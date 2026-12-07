@@ -509,7 +509,7 @@ Create a base report from a run:
 }
 ```
 
-Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template.
+Outputs can render templates (Markdown or HTML). Set `template_name` to use a named template. Each manual report has its own download and evidence snapshot. Submitting the same title and format again adds a short suffix to the new output title. Automatic retries of the same briefing occurrence and version return the original output and its saved content.
 
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
@@ -526,6 +526,8 @@ Stage 5 defensible report fields on `POST /outputs`:
 - `allow_weak_evidence`: allow generation when readiness is `warning`. Set `false` to reject weak evidence with `422 report_readiness_warning`.
 - `template_name` and `template_version`: render a stored Watchlists template. Built-in Stage 5 templates include `cti_osint_report_markdown` and `news_briefing_markdown`.
 - `summarize` and `summarize_prompt`: summarize each included item with the LLM before rendering. In `summarize_prompt`, and in `briefing_summary.prompt` and `briefing_summary.per_group_prompt`, the first `{text}` marks where the text goes; without it the text is appended after the prompt. Other braces are literal. With `summarize`, a user over an LLM quota gets a 402 and no output is created, unless the summaries' provider (`llm_provider`, else the job's `output_prefs.llm.provider`) runs on a key the user stored that bills them (see `Docs/User_Guides/Server/BYOK_User_Guide.md`): then the summaries run on that key, do not count, and the output is created. Briefing summaries and topic grouping run after the response, on the server's key, so a refusal there sets the output's `metadata.enrichment_status` to `failed` and `metadata.enrichment_error` to the 402 text (see `Docs/Operations/Usage_Quotas.md`).
+- Article summaries use the stored full text when available, then the feed summary or title. If the provider returns no usable answer, templates can still display the original excerpt. A later request calls the provider again.
+- Deferred group and briefing summaries record a failed phase when the provider gives no usable answer. Successful group replies remain available in `metadata.enriched_groups`. The Scheduler can retry transient provider failures and rate limits once. A permanent provider error or quota/policy refusal leaves the output available with failed enrichment.
 
 Create a CTI/OSINT report from queued Updates:
 ```json

@@ -48,27 +48,31 @@ import re
 import sqlite3
 import threading
 from collections.abc import Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, NoReturn
 
-from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from loguru import logger
+
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError as _DatabaseError, UniqueConstraintError
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, UniqueConstraintError
+from .backends.base import DatabaseError as _DatabaseError
 from .backends.factory import DatabaseBackendFactory
 from .backends.query_utils import prepare_backend_statement
+from .backends.sqlite_backend import SQLiteBackend
 from .db_path_utils import DatabasePaths
 from .tag_identity import WATCHLIST_TAGS, ensure_tag_identity, match_tag_ids, tags_containing
 from .tag_identity import ensure_tag_ids as ensure_owner_tag_ids
@@ -86,6 +90,73 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
+_OVERVIEW_HEALTHY_SOURCE_STATUSES = frozenset({"ok", "healthy", "ready", "running", "pending", "queued"})
+_OVERVIEW_DEGRADED_SOURCE_STATUSES = frozenset(
+    {"backoff", "deferred", "stale", "warning", "error", "failed", "unreachable", "forum disabled"}
+)
+
+
+def _normalize_run_status_filter(status: str | Iterable[str] | None) -> list[str]:
+    """Normalize exact or comma-separated run status filters, expanding 'completed' -> 'succeeded'."""
+    if status is None:
+        return []
+    raw_items: list[str]
+    if isinstance(status, str):
+        raw_items = status.split(",")
+    else:
+        raw_items = []
+        for entry in status:
+            raw_items.extend(str(entry).split(","))
+    normalized: list[str] = []
+    for item in raw_items:
+        token = item.strip().lower()
+        if not token:
+            continue
+        if token == "completed":
+            for alias in ("completed", "succeeded"):
+                if alias not in normalized:
+                    normalized.append(alias)
+        elif token not in normalized:
+            normalized.append(token)
+    return normalized
+
+
+def _normalize_overview_source_status(status: str | None) -> str:
+    text = re.sub(r"[_-]+", " ", str(status or "").strip().lower())
+    return re.sub(r"\s+", " ", text)
+
+
+def _parse_iso_timestamp_utc(value: str | None) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _run_stats_has_source_error(stats: dict[str, Any]) -> bool:
+    raw_count = stats.get("source_errors")
+    try:
+        if raw_count is not None and float(raw_count) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    statuses = stats.get("source_statuses")
+    if isinstance(statuses, list):
+        for entry in statuses:
+            if not isinstance(entry, dict):
+                continue
+            status_val = str(entry.get("status") or "").strip().lower()
+            if status_val.startswith("error") or status_val.startswith("partial:"):
+                return True
+    return False
+
+
 # Publish time for ordering. Text that could not be read as a date does not sort;
 # those rows use collection time instead.
 _ITEM_PUBLISHED_SQL = (
@@ -93,6 +164,16 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_WEBSUB_OPEN_STATES = ("pending", "verified", "subscribe_failed", "unsubscribing", "unsubscribe_failed")
+# Older callbacks can still finish their own cancellation. Only the newest token
+# for an owner/feed may receive deliveries or negotiate a positive lease.
+_WEBSUB_GENERATION = (
+    "FROM feed_websub_subscriptions s WHERE (s.state IN ('unsubscribing','unsubscribe_failed','unsubscribed') "
+    "OR NOT EXISTS (SELECT 1 FROM feed_websub_subscriptions newer "
+    "WHERE newer.user_id = s.user_id AND newer.source_id = s.source_id AND newer.id > s.id))"
+)
+_WEBSUB_CALLBACK_ROWS = "SELECT s.* " + _WEBSUB_GENERATION
+_WEBSUB_OWNERS = "SELECT DISTINCT s.user_id " + _WEBSUB_GENERATION + " AND s.state IN (?,?,?,?,?)"
 _UNSCOPED_SOURCE_SQL = (
     "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
 )
@@ -603,6 +684,10 @@ class WatchlistsDatabase:
                 probe.replace("{columns}", identifiers).replace("{table}", backend.escape_identifier(table))
             )
 
+        return cls._borrow_backend(user_id, backend)
+
+    @classmethod
+    def _borrow_backend(cls, user_id: str, backend: DatabaseBackend) -> WatchlistsDatabase:
         instance = cls.__new__(cls)
         instance.user_id = user_id
         instance._local = threading.local()
@@ -1999,7 +2084,7 @@ class WatchlistsDatabase:
             """,
             """
             SELECT sj.watchlist_id, COUNT(*) AS monitors,
-                   SUM(CASE WHEN sj.active = 1 AND r.status = 'failed' THEN 1 ELSE 0 END) AS failing_monitors,
+                   SUM(CASE WHEN sj.active = 1 AND LOWER(COALESCE(r.status, '')) IN ('failed', 'partial') THEN 1 ELSE 0 END) AS failing_monitors,
                    MIN(CASE WHEN sj.active = 1 THEN sj.next_run_at END) AS next_run_at
             FROM scrape_jobs sj
             LEFT JOIN scrape_runs r ON r.id = (SELECT MAX(latest.id) FROM scrape_runs latest WHERE latest.job_id = sj.id)
@@ -2383,6 +2468,7 @@ class WatchlistsDatabase:
         offset: int,
         group_ids: list[int] | None = None,
         watchlist_id: int | None = None,
+        source_type: str | None = None,
     ) -> tuple[list[SourceRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -2390,6 +2476,21 @@ class WatchlistsDatabase:
             where.append("(name LIKE ? OR url LIKE ?)")
             like = f"%{q}%"
             params.extend([like, like])
+        if source_type is not None:
+            normalized_types = list(
+                dict.fromkeys(
+                    part.strip().lower()
+                    for part in str(source_type).split(",")
+                    if part.strip()
+                )
+            )
+            if len(normalized_types) == 1:
+                where.append("LOWER(source_type) = ?")
+                params.append(normalized_types[0])
+            elif normalized_types:
+                marks = ",".join("?" for _ in normalized_types)
+                where.append(f"LOWER(source_type) IN ({marks})")  # nosec B608
+                params.extend(normalized_types)
         # Group filter: OR semantics (source belongs to any of the given groups)
         if group_ids:
             placeholders = ",".join(["?"] * len(group_ids))
@@ -3334,43 +3435,62 @@ class WatchlistsDatabase:
             raise RuntimeError("failed_to_create_run")
         return self.get_run(new_id)
 
-    def get_run(self, run_id: int) -> RunRow:
-        row = self.backend.execute(
-            """
+    def get_run(self, run_id: int, *, connection: Any = None, for_update: bool = False) -> RunRow:
+        query = """
             SELECT sr.id, sr.job_id, sr.status, sr.started_at, sr.finished_at, sr.stats_json, sr.error_msg, sr.log_path
             FROM scrape_runs sr
             JOIN scrape_jobs sj ON sj.id = sr.job_id
             WHERE sr.id = ? AND sj.user_id = ?
-            """,
-            (run_id, self.user_id),
-        ).first
+        """
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE OF sr"
+        row = self.backend.execute(query, (run_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("run_not_found")
         return RunRow(**row)
 
-    def list_runs_for_job(self, job_id: int, limit: int, offset: int) -> tuple[list[RunRow], int]:
+    def list_runs_for_job(
+        self,
+        job_id: int,
+        limit: int,
+        offset: int,
+        *,
+        watchlist_id: int | None = None,
+        status: str | Iterable[str] | None = None,
+    ) -> tuple[list[RunRow], int]:
+        where = ["sr.job_id = ?", "sj.user_id = ?"]
+        params: list[Any] = [job_id, self.user_id]
+        if watchlist_id is not None:
+            where.append("sj.watchlist_id = ?")
+            params.append(int(watchlist_id))
+        statuses = _normalize_run_status_filter(status)
+        if statuses:
+            marks = ",".join("?" for _ in statuses)
+            where.append(f"LOWER(COALESCE(sr.status, '')) IN ({marks})")  # nosec B608
+            params.extend(statuses)
+        where_sql = " AND ".join(where)
         total = int(
             self.backend.execute(
-                """
+                f"""
                 SELECT COUNT(*) AS cnt
                 FROM scrape_runs sr
                 JOIN scrape_jobs sj ON sj.id = sr.job_id
-                WHERE sr.job_id = ? AND sj.user_id = ?
-                """,
-                (job_id, self.user_id),
+                WHERE {where_sql}
+                """,  # nosec B608
+                tuple(params),
             ).scalar
             or 0
         )
         rows = self.backend.execute(
-            """
+            f"""
             SELECT sr.id, sr.job_id, sr.status, sr.started_at, sr.finished_at, sr.stats_json, sr.error_msg, sr.log_path
             FROM scrape_runs sr
             JOIN scrape_jobs sj ON sj.id = sr.job_id
-            WHERE sr.job_id = ? AND sj.user_id = ?
+            WHERE {where_sql}
             ORDER BY sr.id DESC
             LIMIT ? OFFSET ?
-            """,
-            (job_id, self.user_id, limit, offset),
+            """,  # nosec B608
+            tuple(params + [limit, offset]),
         ).rows
         return [RunRow(**r) for r in rows], total
 
@@ -3380,10 +3500,12 @@ class WatchlistsDatabase:
         limit: int,
         offset: int,
         watchlist_id: int | None = None,
+        status: str | Iterable[str] | None = None,
     ) -> tuple[list[RunRow], int]:
         """List runs across all jobs for this user.
 
         Optional q filters by job name/description, run status, or run id (text match).
+        Optional status filters by exact run status or comma-separated statuses.
         """
         where = ["j.user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -3395,6 +3517,11 @@ class WatchlistsDatabase:
         if watchlist_id is not None:
             where.append("j.watchlist_id = ?")
             params.append(int(watchlist_id))
+        statuses = _normalize_run_status_filter(status)
+        if statuses:
+            marks = ",".join("?" for _ in statuses)
+            where.append(f"LOWER(COALESCE(sr.status, '')) IN ({marks})")  # nosec B608
+            params.extend(statuses)
         where_sql = " AND ".join(where)
         total = int(
             self.backend.execute(
@@ -3413,6 +3540,338 @@ class WatchlistsDatabase:
             tuple(params + [limit, offset]),
         ).rows
         return [RunRow(**r) for r in rows], total
+
+    def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
+        """Return server-aggregated source, job, run, alert, and unread-item counts."""
+        wl_id = int(watchlist_id) if watchlist_id is not None else None
+
+        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
+        now_iso = _utcnow_iso()
+        src_where = ["s.user_id = ?"]
+        src_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            src_where.append(
+                "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = s.id AND ws.watchlist_id = ?)"
+            )
+            src_params.append(wl_id)
+        src_where_sql = " AND ".join(src_where)
+        src_rows = self.backend.execute(
+            f"""
+            SELECT s.active,
+                   s.status,
+                   CASE WHEN COALESCE(s.consec_errors, 0) > 0 THEN 1 ELSE 0 END AS has_errors,
+                   CASE WHEN s.defer_until IS NOT NULL AND s.defer_until > ? THEN 1 ELSE 0 END AS is_deferred,
+                   COUNT(*) AS cnt
+            FROM sources s
+            WHERE {src_where_sql}
+            GROUP BY s.active, s.status, has_errors, is_deferred
+            """,  # nosec B608
+            tuple([now_iso, *src_params]),
+        ).rows
+        sources_summary = {
+            "total": 0,
+            "active": 0,
+            "healthy": 0,
+            "degraded": 0,
+            "paused": 0,
+            "inactive": 0,
+            "unknown": 0,
+        }
+        for row in src_rows:
+            cnt = int(row.get("cnt") or 0)
+            is_active = bool(row.get("active"))
+            has_errors = bool(row.get("has_errors"))
+            is_deferred = bool(row.get("is_deferred"))
+            normalized = _normalize_overview_source_status(row.get("status"))
+            sources_summary["total"] += cnt
+            if is_active:
+                sources_summary["active"] += cnt
+            if normalized.startswith("paused"):
+                sources_summary["paused"] += cnt
+            elif not is_active:
+                sources_summary["inactive"] += cnt
+            elif (
+                has_errors
+                or is_deferred
+                or normalized.startswith("error")
+                or normalized.startswith("partial")
+                or normalized in _OVERVIEW_DEGRADED_SOURCE_STATUSES
+            ):
+                sources_summary["degraded"] += cnt
+            elif not normalized:
+                sources_summary["unknown"] += cnt
+            elif (
+                normalized.startswith("not modified")
+                or normalized.startswith("304")
+                or normalized in _OVERVIEW_HEALTHY_SOURCE_STATUSES
+            ):
+                sources_summary["healthy"] += cnt
+            else:
+                sources_summary["unknown"] += cnt
+
+        paused_source_rows = self.backend.execute(
+            f"""
+            SELECT s.id, s.name, s.url, s.source_type, s.active, s.status,
+                   COALESCE(s.consec_errors, 0) AS consec_errors,
+                   s.last_scraped_at, s.updated_at
+            FROM sources s
+            WHERE {src_where_sql}
+              AND LOWER(COALESCE(s.status, '')) LIKE 'paused%'
+            ORDER BY COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
+            LIMIT 10
+            """,  # nosec B608
+            tuple(src_params),
+        ).rows
+        paused_sources = [
+            {
+                "id": int(row["id"]),
+                "name": str(row.get("name") or ""),
+                "url": str(row.get("url") or ""),
+                "source_type": str(row.get("source_type") or "rss"),
+                "active": bool(row.get("active")),
+                "status": row.get("status"),
+                "consec_errors": int(row.get("consec_errors") or 0),
+                "last_scraped_at": row.get("last_scraped_at"),
+                "updated_at": row.get("updated_at"),
+            }
+            for row in paused_source_rows
+        ]
+
+        # 2. Jobs summary
+        job_where = ["user_id = ?"]
+        job_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            job_where.append("watchlist_id = ?")
+            job_params.append(wl_id)
+        job_rows = self.backend.execute(
+            f"""
+            SELECT active, schedule_expr, wf_schedule_id, next_run_at
+            FROM scrape_jobs
+            WHERE {' AND '.join(job_where)}
+            """,  # nosec B608
+            tuple(job_params),
+        ).rows
+        jobs_total = 0
+        jobs_active = 0
+        jobs_without_schedule = 0
+        earliest_dt: datetime | None = None
+        earliest_iso: str | None = None
+        for row in job_rows:
+            jobs_total += 1
+            if not bool(row.get("active")):
+                continue
+            jobs_active += 1
+            has_schedule = bool(
+                str(row.get("schedule_expr") or "").strip()
+                or str(row.get("wf_schedule_id") or "").strip()
+            )
+            next_run_raw = row.get("next_run_at")
+            next_dt = _parse_iso_timestamp_utc(next_run_raw)
+            if has_schedule and next_dt is None:
+                jobs_without_schedule += 1
+            if next_dt is not None and (earliest_dt is None or next_dt < earliest_dt):
+                earliest_dt = next_dt
+                earliest_iso = str(next_run_raw)
+        jobs_summary = {
+            "total": jobs_total,
+            "active": jobs_active,
+            "without_schedule": jobs_without_schedule,
+            "next_run_at": earliest_iso,
+        }
+
+        # 3. Runs summary + recent problem runs (failed + partial, up to 10)
+        run_where = ["j.user_id = ?"]
+        run_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            run_where.append("j.watchlist_id = ?")
+            run_params.append(wl_id)
+        run_where_sql = " AND ".join(run_where)
+        run_status_rows = self.backend.execute(
+            f"""
+            SELECT LOWER(COALESCE(sr.status, '')) AS status_norm, COUNT(*) AS cnt
+            FROM scrape_runs sr
+            JOIN scrape_jobs j ON j.id = sr.job_id
+            WHERE {run_where_sql}
+            GROUP BY LOWER(COALESCE(sr.status, ''))
+            """,  # nosec B608
+            tuple(run_params),
+        ).rows
+        runs_total = 0
+        runs_running = 0
+        runs_pending = 0
+        runs_succeeded = 0
+        runs_failed = 0
+        runs_partial = 0
+        for row in run_status_rows:
+            cnt = int(row.get("cnt") or 0)
+            status_norm = str(row.get("status_norm") or "")
+            runs_total += cnt
+            if status_norm == "running":
+                runs_running += cnt
+            elif status_norm in {"pending", "queued"}:
+                runs_pending += cnt
+            elif status_norm in {"succeeded", "completed", "done"}:
+                runs_succeeded += cnt
+            elif status_norm == "failed":
+                runs_failed += cnt
+            elif status_norm == "partial":
+                runs_partial += cnt
+
+        # Compute recent health window over the 10 most recent runs so historical resolved
+        # partial/failed runs do not permanently keep Overview health degraded.
+        latest_run_rows = self.backend.execute(
+            f"""
+            SELECT LOWER(COALESCE(sr.status, '')) AS status_norm, sr.stats_json
+            FROM scrape_runs sr
+            JOIN scrape_jobs j ON j.id = sr.job_id
+            WHERE {run_where_sql}
+            ORDER BY sr.id DESC
+            LIMIT 10
+            """,  # nosec B608
+            tuple(run_params),
+        ).rows
+        recent_failed = 0
+        recent_partial = 0
+        recent_source_error_runs = 0
+        for row in latest_run_rows:
+            st = str(row.get("status_norm") or "")
+            if st == "failed":
+                recent_failed += 1
+            elif st == "partial":
+                recent_partial += 1
+            raw_stats = row.get("stats_json")
+            if raw_stats:
+                try:
+                    loaded = json.loads(raw_stats)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    loaded = None
+                if isinstance(loaded, dict) and _run_stats_has_source_error(loaded):
+                    recent_source_error_runs += 1
+
+        problem_rows = self.backend.execute(
+            f"""
+            SELECT sr.id, sr.job_id, j.name AS job_name, sr.status, sr.started_at, sr.finished_at,
+                   sr.stats_json, sr.error_msg
+            FROM scrape_runs sr
+            JOIN scrape_jobs j ON j.id = sr.job_id
+            WHERE {run_where_sql}
+              AND LOWER(COALESCE(sr.status, '')) IN ('failed', 'partial')
+            ORDER BY sr.id DESC
+            LIMIT 10
+            """,  # nosec B608
+            tuple(run_params),
+        ).rows
+        recent_problem_runs: list[dict[str, Any]] = []
+        for row in problem_rows:
+            parsed_stats: dict[str, Any] | None = None
+            raw_stats = row.get("stats_json")
+            if raw_stats:
+                try:
+                    loaded = json.loads(raw_stats)
+                    if isinstance(loaded, dict):
+                        parsed_stats = loaded
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    parsed_stats = None
+            recent_problem_runs.append(
+                {
+                    "id": int(row["id"]),
+                    "job_id": int(row["job_id"]),
+                    "job_name": row.get("job_name"),
+                    "status": str(row.get("status") or ""),
+                    "started_at": row.get("started_at"),
+                    "finished_at": row.get("finished_at"),
+                    "stats": parsed_stats,
+                    "error_msg": row.get("error_msg"),
+                }
+            )
+
+        # Count runs whose stats report source errors (bounded pre-filter + exact JSON check).
+        source_err_rows = self.backend.execute(
+            f"""
+            SELECT sr.stats_json
+            FROM scrape_runs sr
+            JOIN scrape_jobs j ON j.id = sr.job_id
+            WHERE {run_where_sql}
+              AND sr.stats_json IS NOT NULL
+              AND (sr.stats_json LIKE '%"source_errors"%' OR sr.stats_json LIKE '%error%' OR sr.stats_json LIKE '%partial:%')
+            ORDER BY sr.id DESC
+            LIMIT 500
+            """,  # nosec B608
+            tuple(run_params),
+        ).rows
+        source_error_runs = 0
+        for row in source_err_rows:
+            raw_stats = row.get("stats_json")
+            if not raw_stats:
+                continue
+            try:
+                loaded = json.loads(raw_stats)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if isinstance(loaded, dict) and _run_stats_has_source_error(loaded):
+                source_error_runs += 1
+
+        runs_summary = {
+            "total": runs_total,
+            "running": runs_running,
+            "pending": runs_pending,
+            "succeeded": runs_succeeded,
+            "failed": runs_failed,
+            "partial": runs_partial,
+            "recent_failed": recent_failed,
+            "recent_partial": recent_partial,
+            "recent_source_error_runs": recent_source_error_runs,
+            "source_error_runs": source_error_runs,
+            "recent_problem_runs": recent_problem_runs,
+        }
+
+        # 4. Unread content alerts
+        alert_where = ["user_id = ?", "status = 'unread'"]
+        alert_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            alert_where.append("watchlist_id = ?")
+            alert_params.append(wl_id)
+        unread_alerts = int(
+            self.backend.execute(
+                f"SELECT COUNT(*) AS cnt FROM watchlist_content_alerts WHERE {' AND '.join(alert_where)}",  # nosec B608
+                tuple(alert_params),
+            ).scalar
+            or 0
+        )
+
+        # 5. Unread scraped items (excluding filtered and duplicate repeated items)
+        item_where = [
+            "sj.user_id = ?",
+            "si.reviewed = 0",
+            "si.status <> 'filtered'",
+            f"NOT {self._repeated_item_clause()}",
+        ]
+        item_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            item_where.append("sj.watchlist_id = ?")
+            item_params.append(wl_id)
+        unread_items = int(
+            self.backend.execute(
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM scraped_items si
+                JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE {' AND '.join(item_where)}
+                """,  # nosec B608
+                tuple(item_params),
+            ).scalar
+            or 0
+        )
+
+        return {
+            "watchlist_id": wl_id,
+            "sources": sources_summary,
+            "paused_sources": paused_sources,
+            "jobs": jobs_summary,
+            "runs": runs_summary,
+            "alerts": {"unread": unread_alerts},
+            "items": {"unread": unread_items},
+        }
 
     # ------------------------
     # Briefing occurrences
@@ -5726,6 +6185,7 @@ class WatchlistsDatabase:
         stats_json: str | None = None,
         error_msg: str | None = None,
         log_path: str | None = None,
+        connection: Any = None,
     ) -> RunRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5745,15 +6205,16 @@ class WatchlistsDatabase:
             fields.append("log_path = ?")
             params.append(log_path)
         if not fields:
-            return self.get_run(run_id)
+            return self.get_run(run_id, connection=connection)
         self.backend.execute(
             (
                 f"UPDATE scrape_runs SET {', '.join(fields)} "  # nosec B608
                 "WHERE id = ? AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
             ),
             tuple(params + [run_id, self.user_id]),
+            connection=connection,
         )
-        return self.get_run(run_id)
+        return self.get_run(run_id, connection=connection)
 
     # ------------------------
     # RSS item-level dedup helpers
@@ -6431,6 +6892,60 @@ class WatchlistsDatabase:
     # ------------------------
     # WebSub subscriptions
     # ------------------------
+    @classmethod
+    def websub_owners(cls) -> list[int]:
+        """Find active subscription owners without initializing any user's content store."""
+        shared = get_content_backend(load_comprehensive_config())
+        if shared is not None:
+            if not shared.table_exists("feed_websub_subscriptions"):
+                return []
+            rows = shared.execute(_WEBSUB_OWNERS, _WEBSUB_OPEN_STATES).rows
+            return sorted(int(row["user_id"]) for row in rows if str(row["user_id"]).isdecimal())
+
+        base = DatabasePaths.resolve_user_db_base_dir()
+        owners = []
+        for child in base.iterdir():
+            if not child.name.isdecimal() or str(int(child.name)) != child.name:
+                continue
+            try:
+                directory = DatabasePaths.resolve_user_base_directory(child.name, base_dir_override=base)
+                path = directory / DatabasePaths.MEDIA_DB_NAME
+                if not path.is_file():
+                    continue
+                with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                    present = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_websub_subscriptions'"
+                    ).fetchone()
+                    if present and conn.execute(
+                        _WEBSUB_OWNERS + " AND s.user_id = ? LIMIT 1",
+                        (*_WEBSUB_OPEN_STATES, child.name),
+                    ).fetchone():
+                        owners.append(int(child.name))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Unable to read an existing WebSub store")
+        return sorted(owners)
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_websub_owner(cls, user_id: int | str) -> Generator[WatchlistsDatabase | None, None, None]:
+        """Open only an existing WebSub table. A shared PostgreSQL pool belongs to its provider."""
+        backend = get_content_backend(load_comprehensive_config())
+        local = None
+        if backend is None:
+            path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+            if not path.is_file():
+                yield None
+                return
+            local = SQLiteBackend(DatabaseConfig(
+                backend_type=BackendType.SQLITE, sqlite_path=path.as_uri() + "?mode=rw", sqlite_wal_mode=False,
+            ))
+            backend = local
+        try:
+            yield cls._borrow_backend(str(user_id), backend) if backend.table_exists("feed_websub_subscriptions") else None
+        finally:
+            if local is not None:
+                local.get_pool().close_all()
+
     def _row_to_websub(self, row: dict[str, Any]) -> WebSubRow:
         return WebSubRow(
             id=int(row["id"]),
@@ -6459,17 +6974,35 @@ class WatchlistsDatabase:
         secret: str,
         lease_seconds: int | None = None,
     ) -> WebSubRow:
-        now = _utcnow_iso()
-        res = self._execute_insert(
-            "INSERT INTO feed_websub_subscriptions "
-            "(user_id, source_id, hub_url, topic_url, callback_token, secret, state, lease_seconds, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (self.user_id, source_id, hub_url, topic_url, callback_token, secret, "pending", lease_seconds, now, now),
-        )
-        sid = self._extract_lastrowid(res)
-        if sid is None:
-            raise RuntimeError("failed_to_create_websub_subscription")
-        return self.get_websub_subscription(sid)
+        # Lock the feed itself: on the first subscription there is no child row to lock.
+        with self.transaction() as conn:
+            source_query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                source_query += " FOR UPDATE"
+            if not self.backend.execute(source_query, (source_id, self.user_id), connection=conn).first:
+                raise KeyError("source_not_found")
+            previous = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1",
+                (source_id, self.user_id), connection=conn,
+            ).first
+            if previous and previous["state"] in ("pending", "verified", "subscribe_failed"):
+                return self._row_to_websub(previous)
+            now = _utcnow_iso()
+            res = self._execute_insert(
+                "INSERT INTO feed_websub_subscriptions "
+                "(user_id,source_id,hub_url,topic_url,callback_token,secret,state,lease_seconds,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,'pending',?,?,?)",
+                (self.user_id, source_id, hub_url, topic_url, callback_token, secret, lease_seconds, now, now),
+                connection=conn,
+            )
+            sid = self._extract_lastrowid(res)
+            row = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE id = ? AND user_id = ?", (sid, self.user_id),
+                connection=conn,
+            ).first
+            if row is None:
+                raise RuntimeError("failed_to_create_websub_subscription")
+            return self._row_to_websub(row)
 
     def get_websub_subscription(self, sub_id: int) -> WebSubRow:
         row = self.backend.execute(
@@ -6482,8 +7015,8 @@ class WatchlistsDatabase:
 
     def get_websub_subscription_by_token(self, callback_token: str) -> WebSubRow | None:
         row = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions WHERE callback_token = ?",
-            (callback_token,),
+            _WEBSUB_CALLBACK_ROWS + " AND s.callback_token = ? AND s.user_id = ?",
+            (callback_token, self.user_id),
         ).first
         if not row:
             return None
@@ -6492,7 +7025,7 @@ class WatchlistsDatabase:
     def get_websub_subscription_for_source(self, source_id: int) -> WebSubRow | None:
         row = self.backend.execute(
             "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? "
-            "ORDER BY created_at DESC LIMIT 1",
+            "ORDER BY id DESC LIMIT 1",
             (source_id, self.user_id),
         ).first
         if not row:
@@ -6509,8 +7042,10 @@ class WatchlistsDatabase:
                 params.append(patch[key])
         if not fields:
             return self.get_websub_subscription(sub_id)
-        fields.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        # Delivery has its own timestamp. It must not postpone a pending verification retry.
+        if patch.keys() & (allowed - {"last_push_at"}):
+            fields.append("updated_at = ?")
+            params.append(_utcnow_iso())
         params.extend([sub_id, self.user_id])
         self.backend.execute(
             f"UPDATE feed_websub_subscriptions SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
@@ -6524,10 +7059,89 @@ class WatchlistsDatabase:
             (sub_id, self.user_id),
         )
 
-    def list_expiring_websub_subscriptions(self, before_iso: str) -> list[WebSubRow]:
+    def list_expiring_websub_subscriptions(self, before_iso: str, retry_before: str | None = None) -> list[WebSubRow]:
         rows = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions "
-            "WHERE user_id = ? AND state = 'verified' AND expires_at IS NOT NULL AND expires_at <= ?",
-            (self.user_id, before_iso),
+            _WEBSUB_CALLBACK_ROWS + " AND s.user_id = ? "
+            "AND ((s.state = 'verified' AND (s.expires_at IS NULL OR s.expires_at <= ?)) OR "
+            "(s.state IN ('pending','subscribe_failed','unsubscribing','unsubscribe_failed') AND s.updated_at <= ?)) "
+            "ORDER BY s.id",
+            (self.user_id, before_iso, retry_before),
         ).rows
         return [self._row_to_websub(r) for r in (rows or [])]
+
+    def transition_websub_subscription(
+        self, sub: WebSubRow, state: str,
+    ) -> WebSubRow | None:
+        """Atomically move the observed attempt, returning its new reservation or a lost race."""
+        changed = _utcnow_iso()
+        with self.transaction() as conn:
+            result = self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND callback_token = ? AND state = ? AND updated_at = ?",
+                (state, changed, sub.id, self.user_id, sub.callback_token,
+                 sub.state, sub.updated_at), connection=conn,
+            )
+            return replace(sub, state=state, updated_at=changed) if result.rowcount else None
+
+    def request_websub_cancellation(self, source_id: int, retry_before: str) -> tuple[WebSubRow | None, bool]:
+        """Persist local refusal before sending an unsubscribe request to the hub."""
+        with self.transaction() as conn:
+            query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            self.backend.execute(query, (source_id, self.user_id), connection=conn)
+            latest = "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                latest += " FOR UPDATE"
+            row = self.backend.execute(latest, (source_id, self.user_id), connection=conn).first
+            if not row:
+                return None, False
+            sub = self._row_to_websub(row)
+            if sub.state == "unsubscribed" or (
+                sub.state in ("unsubscribing", "unsubscribe_failed") and sub.updated_at > retry_before
+            ):
+                return sub, False
+            now = _utcnow_iso()
+            self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = 'unsubscribing', updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, sub.id, self.user_id), connection=conn,
+            )
+            return replace(sub, state="unsubscribing", updated_at=now), True
+
+    def confirm_websub_subscription(self, sub: WebSubRow, mode: str, lease_seconds: int) -> bool:
+        """Acknowledge the current intent exactly once, including an already confirmed retry."""
+        with self.transaction() as conn:
+            query = _WEBSUB_CALLBACK_ROWS + " AND s.id = ? AND s.user_id = ? AND s.callback_token = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            params = (sub.id, self.user_id, sub.callback_token)
+            row = self.backend.execute(query, params, connection=conn).first
+            if not row:
+                return False
+            now = datetime.now(timezone.utc)
+            if mode == "subscribe":
+                if row["state"] == "verified":
+                    return True
+                if row["state"] not in ("pending", "subscribe_failed"):
+                    return False
+                try:
+                    expiry = (now + timedelta(seconds=lease_seconds)).isoformat()
+                except OverflowError:
+                    return False
+                self.backend.execute(
+                    "UPDATE feed_websub_subscriptions SET state = 'verified', updated_at = ?, verified_at = ?, "
+                    "lease_seconds = ?, expires_at = ? WHERE id = ? AND user_id = ? AND callback_token = ?",
+                    (now.isoformat(), now.isoformat(), lease_seconds, expiry, *params), connection=conn,
+                )
+                return True
+            if mode == "unsubscribe":
+                if row["state"] == "unsubscribed":
+                    return True
+                if row["state"] in ("unsubscribing", "unsubscribe_failed"):
+                    self.backend.execute(
+                        "UPDATE feed_websub_subscriptions SET state = 'unsubscribed', updated_at = ? "
+                        "WHERE id = ? AND user_id = ? AND callback_token = ?",
+                        (now.isoformat(), *params), connection=conn,
+                    )
+                    return True
+            return False

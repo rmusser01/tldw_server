@@ -105,6 +105,12 @@ Response (ReadingItemDetail) includes:
 
 `PATCH /api/v1/reading/items/{id}`
 
+A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. Item detail reads return fields and tags from the same committed version. A storage failure returns HTTP 500 and preserves the previous item.
+
+`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
+
+On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
+
 Request:
 ```
 {
@@ -227,6 +233,8 @@ Import normalization behavior:
 
 ## Reading Digests
 
+At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
+
 ### Create schedule
 
 `POST /api/v1/reading/digests/schedules`
@@ -331,6 +339,8 @@ Sample template snippet:
 
 ### List digest outputs
 
+Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
+
 `GET /api/v1/reading/digests/outputs`
 
 Response:
@@ -355,6 +365,12 @@ Response:
 
 Notes:
 - Output metadata includes `suggestions_count`, `suggestions_item_ids`, and `suggestions_config` when enabled.
+
+### Purge outputs for the signed-in user
+
+Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
+
+Set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
 
 ## Import Jobs
 
@@ -438,7 +454,7 @@ Response:
   "output_id": 101,
   "title": "Example Article (archive 20251021_120000)",
   "format": "html",
-  "storage_path": "reading_archive_123_example_article_20251021_120000.html",
+  "storage_path": "reading_archive_123_example_article_20251021_120000_v07ct08x.html",
   "created_at": "2025-10-21T12:00:00+00:00",
   "retention_until": "2025-11-20T12:00:00+00:00",
   "download_url": "/api/v1/outputs/101/download"
