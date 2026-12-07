@@ -53,6 +53,10 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 - Domain modules create work through `JobManager.create_job(...)` with domain, queue, type, owner, payload, idempotency, quota, and scheduling metadata.
 - Workers acquire jobs with a lease, process the payload, renew when needed, and finish through `complete_job` or `fail_job`. `WorkerSDK` wraps that loop so cancellation, structured errors, metrics, and retries stay consistent.
 - Admin queue controls in `jobs_admin.py` pause, resume, drain, prune, retry, reschedule, cancel, and requeue quarantined jobs through the same manager and backend state.
+- On `POST /api/v1/jobs/reschedule`, a signed offset shifts each existing deadline.
+  A job without a deadline uses the database clock as its starting point. Queued
+  jobs shifted to the current instant or earlier become ready immediately. The
+  ready and scheduled counters change in the same transaction as the deadlines.
 - `event_stream.py`, `metrics.py`, `audit_bridge.py`, and `tracing.py` observe lifecycle transitions; they should not own domain-specific business logic.
 
 ### State And Data

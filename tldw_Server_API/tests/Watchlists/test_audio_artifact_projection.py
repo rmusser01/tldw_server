@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -520,11 +521,12 @@ def test_mirror_audio_projection_updates_run_and_canonical_output_metadata():
 
     run = SimpleNamespace(id=91, stats_json=json.dumps({"items": 3}))
     output = SimpleNamespace(
-        id=7,
+        id=7, run_id=91, type="briefing_markdown",
         metadata_json=json.dumps({"template_name": "daily_digest", "delivery_status": "sent"}),
     )
-    run_db = SimpleNamespace(update_run=lambda run_id, **kwargs: kwargs)
+    run_db = SimpleNamespace(user_id=1, transaction=nullcontext, get_run=lambda *args, **kwargs: run)
     collections_db = SimpleNamespace(
+        user_id=1, get_output_artifact=lambda *args, **kwargs: output,
         list_output_artifacts=lambda **kwargs: ([output], 1),
         update_output_artifact_metadata=lambda output_id, **kwargs: kwargs,
     )

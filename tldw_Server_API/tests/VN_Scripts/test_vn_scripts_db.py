@@ -253,3 +253,32 @@ def test_publish_version_with_request_replays_without_duplicate_versions(chacha_
 
     _, total_after_conflict = repo.list_versions(script["id"], owner_user_id=42)
     assert total_after_conflict == 1
+
+
+def test_script_detail_preserves_draft_timestamp_and_visibility(chacha_db: CharactersRAGDB) -> None:
+    repo = VNScriptsRepository.initialized(chacha_db)
+    created = repo.create_script(
+        owner_user_id=42,
+        title="Draft detail",
+        primary_asset_pack_id=7,
+        policy_profile_id="local_default",
+        generation_profile_id="story_default",
+        initial_draft={"title": "Stored"},
+        initial_diagnostics={"valid": True, "errors": [], "warnings": []},
+    )
+    script_id = created["id"]
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-01-01' WHERE id = ?", (script_id,))
+        conn.execute("UPDATE vn_script_drafts SET updated_at = '2025-02-01' WHERE script_id = ?", (script_id,))
+    detail = repo.get_script(script_id, owner_user_id=42)
+    assert detail["draft"] == repo.get_draft(script_id, owner_user_id=42)
+    assert (detail["updated_at"], detail["draft"]["updated_at"]) == ("2025-01-01", "2025-02-01")
+    assert repo.get_script(script_id, owner_user_id=7) is None
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_script_drafts SET owner_user_id = 7 WHERE script_id = ?", (script_id,))
+    assert repo.get_script(script_id, owner_user_id=42)["draft"] is None
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_script_drafts SET owner_user_id = 42 WHERE script_id = ?", (script_id,))
+    repo.soft_delete_script(script_id, owner_user_id=42)
+    assert repo.get_script(script_id, owner_user_id=42) is None
+    assert repo.get_script(script_id, owner_user_id=42, include_deleted=True)["draft"] is None

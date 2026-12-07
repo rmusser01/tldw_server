@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from tldw_Server_API.app.core.VN_Assets.constants import (
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
@@ -242,6 +242,15 @@ class VNAssetGenerationRequest(BaseModel):
     source_batch_id: int | None = Field(default=None, strict=True, ge=1)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
 
+    @field_validator("options")
+    @classmethod
+    def _require_top_level_plan_controls(cls, options: dict[str, Any]) -> dict[str, Any]:
+        """Keep output selection and count in the typed admission fields."""
+        reserved = sorted({"slot_ids", "variant_count"} & options.keys())
+        if reserved:
+            raise ValueError(f"Use top-level generation fields for {', '.join(reserved)}")
+        return options
+
 
 class VNAssetSlotPreflight(BaseModel):
     """API-process configuration check for an effective slot backend."""
@@ -253,6 +262,16 @@ class VNAssetSlotPreflight(BaseModel):
     message: str | None = None
 
 
+class VNAssetGenerationStorage(BaseModel):
+    """Registered pack usage and advisory estimate for default generation."""
+
+    registered_bytes: int | None = None
+    approved_bytes: int | None = None
+    estimated_output_bytes: int | None = None
+    unknown_output_count: int = 0
+    estimate_fits_quota: bool | None = None
+
+
 class VNAssetGenerationPreflightResponse(BaseModel):
     """Advisory checks; local flags do not establish external worker health."""
 
@@ -261,6 +280,7 @@ class VNAssetGenerationPreflightResponse(BaseModel):
     local_workers_enabled: bool
     warnings: list[str] = Field(default_factory=list)
     slots: list[VNAssetSlotPreflight] = Field(default_factory=list)
+    storage: VNAssetGenerationStorage = Field(default_factory=VNAssetGenerationStorage)
 
 
 class VNAssetGenerationStatusResponse(BaseModel):

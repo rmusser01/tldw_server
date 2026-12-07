@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     get_chunking_template,
     process_chunks,
     process_unvectorized_chunks,
+    replace_unvectorized_chunk_snapshot,
     update_chunking_template,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
@@ -133,6 +134,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_c
     update_claims_monitoring_config,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_event_ops import (
+    count_claims_monitoring_export_candidates,
     get_claims_monitoring_event,
     get_claims_monitoring_event_export_data_bounded,
     get_claims_monitoring_event_high_water,
@@ -1036,21 +1038,7 @@ class MediaDatabase:
     END;
     """
 
-    _FTS_TABLES_SQL = """
-    -- FTS Tables (Executed Separately) --
-    CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
-        title,
-        content,
-        content='Media',    -- Keep reference to source table
-        content_rowid='id' -- Link to Media.id
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS keyword_fts USING fts5(
-        keyword,
-        content='Keywords',    -- Keep reference to source table
-        content_rowid='id'  -- Link to Keywords.id
-    );
-
+    _CLAIMS_FTS_TABLE_SQL = """
     -- Optional FTS for Claims (content-backed; Stage 1 has no triggers)
     CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
         claim_text,
@@ -2094,6 +2082,7 @@ class MediaDatabase:
     lookup_section_for_offset = lookup_section_for_offset
     process_chunks = process_chunks
     process_unvectorized_chunks = process_unvectorized_chunks
+    replace_unvectorized_chunk_snapshot = replace_unvectorized_chunk_snapshot
     mark_embeddings_error = mark_embeddings_error
     _get_txn_conn = _get_txn_conn
     _set_txn_conn = _set_txn_conn
@@ -2239,6 +2228,7 @@ class MediaDatabase:
     upsert_claims_monitoring_health = upsert_claims_monitoring_health
     insert_claims_monitoring_event = insert_claims_monitoring_event
     get_claims_monitoring_event = get_claims_monitoring_event
+    count_claims_monitoring_export_candidates = count_claims_monitoring_export_candidates
     get_claims_monitoring_event_high_water = get_claims_monitoring_event_high_water
     get_claims_monitoring_event_export_data_bounded = get_claims_monitoring_event_export_data_bounded
     get_claims_monitoring_event_payload_bounded = get_claims_monitoring_event_payload_bounded

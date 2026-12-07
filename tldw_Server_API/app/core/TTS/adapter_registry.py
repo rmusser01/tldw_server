@@ -711,6 +711,13 @@ class TTSAdapterRegistry:
         if adapter is None or adapter.status not in (ProviderStatus.EVICTED, ProviderStatus.INITIALIZING):
             return adapter
 
+        resource_manager = await get_resource_manager()
+        if resource_manager is not None and resource_manager.memory_monitor.is_memory_critical():
+            if self._adapter_generations.get(provider_key, 0) == generation:
+                self._initialized_providers.discard(provider_key)
+            logger.warning(f"Skipping {provider_key} reload due to memory constraints")
+            return None
+
         # An outstanding request may still hold this adapter and already be loading it.
         try:
             ready = await self._initialize_adapter(
@@ -719,6 +726,8 @@ class TTSAdapterRegistry:
         except TTSError:
             ready = False  # _initialize_adapter logged the provider failure.
         if ready:
+            return adapter
+        if adapter.status == ProviderStatus.EVICTED:
             return adapter
         self._invalidate_and_schedule_retry(provider_key, generation)
         return None
@@ -972,7 +981,11 @@ class TTSAdapterRegistry:
             # Don't store failed adapter - it will be retried next time
             return False
         finally:
-            if adapter is not None and not committed:
+            if (
+                adapter is not None
+                and not committed
+                and not (existing_adapter is not None and adapter.status == ProviderStatus.EVICTED)
+            ):
                 try:
                     await adapter.close()
                 except Exception as close_error:  # noqa: BLE001 - preserve the primary init result.

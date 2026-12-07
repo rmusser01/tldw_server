@@ -1533,7 +1533,7 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
     if payload.max_doc_chars is not None:
         cfg.llama_max_doc_chars = payload.max_doc_chars
 
-    reranker = create_reranker(RerankingStrategy.LLAMA_CPP, cfg)
+    reranker = await run_in_threadpool(create_reranker, RerankingStrategy.LLAMA_CPP, cfg)
 
     # Execute reranking
     try:
@@ -1541,9 +1541,7 @@ async def llamacpp_reranker_endpoint(payload: LlamaCppRerankRequest, current_use
         rerank_fn = getattr(reranker, "rerank", None)
         if rerank_fn is None:
             raise RuntimeError("Invalid reranker: missing rerank() method")
-        scored = rerank_fn(payload.query, documents)
-        if hasattr(scored, "__await__"):
-            scored = await scored
+        scored = await _call_rerank(rerank_fn, payload.query, documents)
         # Enforce top_k even if underlying reranker returns more
         if isinstance(scored, list) and cfg.top_k:
             scored = scored[: cfg.top_k]
@@ -1586,6 +1584,14 @@ class PublicRerankResponse(BaseModel):
     results: list[LlamaCppRerankResult]
 
 
+async def _call_rerank(rerank_fn: Callable[..., Any], query: str, documents: list[Any]) -> Any:
+    """Accept async engines and sync adapters without scoring on the request loop."""
+    if inspect.iscoroutinefunction(rerank_fn):
+        return await rerank_fn(query, documents)
+    result = await run_in_threadpool(rerank_fn, query, documents)
+    return await result if inspect.isawaitable(result) else result
+
+
 async def _run_public_rerank(
     query: str, docs: list[str], model_override: Optional[str], top_k: Optional[int], backend: str
 ) -> list[LlamaCppRerankResult]:
@@ -1624,14 +1630,12 @@ async def _run_public_rerank(
         top_k=min(top_k or len(documents), len(documents)) if documents else 0,
         model_name=model_name,
     )
-    reranker = create_reranker(strategy, cfg)
+    reranker = await run_in_threadpool(create_reranker, strategy, cfg)
     # Support both async and sync reranker implementations
     rerank_fn = getattr(reranker, "rerank", None)
     if rerank_fn is None:
         raise HTTPException(status_code=500, detail="Invalid reranker: missing rerank() method")
-    scored = rerank_fn(query, documents)
-    if hasattr(scored, "__await__"):
-        scored = await scored
+    scored = await _call_rerank(rerank_fn, query, documents)
     # Enforce top_k even if underlying reranker returns more
     if isinstance(scored, list) and cfg.top_k:
         scored = scored[: cfg.top_k]

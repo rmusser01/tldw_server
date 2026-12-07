@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.preview import (
     _section_list,
     _section_record,
 )
+from tldw_Server_API.app.core.VN_Assets.portability.relationships import local_item_parents, ordered_slots, validate_item_parents
 from tldw_Server_API.app.core.VN_Assets.storage import image_format_from_mime_type
 
 QuotaPreflight = Callable[..., tuple[bool, dict[str, Any]] | Awaitable[tuple[bool, dict[str, Any]]]]
@@ -128,6 +129,8 @@ class VNPackImporter:
                     journal=journal,
                     preview_id=preview_id,
                     pack_id=imported_pack_id,
+                    items=archive_data["items"],
+                    trust_mode=trust_mode,
                     id_maps=id_maps,
                     created_records=created_records,
                     created_generated_file_ids=created_generated_file_ids,
@@ -189,6 +192,17 @@ class VNPackImporter:
                 created_generated_file_ids=created_generated_file_ids,
                 progress=progress,
             )
+            result = await self._complete_import(
+                journal=journal,
+                preview_id=preview_id,
+                pack_id=created_pack_id,
+                items=archive_data["items"],
+                trust_mode=trust_mode,
+                id_maps=id_maps,
+                created_records=created_records,
+                created_generated_file_ids=created_generated_file_ids,
+                progress=None,
+            )
         except Exception as exc:
             cleanup_status = await self._cleanup_after_failure(
                 created_generated_file_ids=created_generated_file_ids,
@@ -209,33 +223,12 @@ class VNPackImporter:
             )
             raise
 
-        completed_at = datetime.now(timezone.utc).isoformat()
-        self.repo.update_import_journal(
-            int(journal["id"]),
-            {
-                "status": "completed",
-                "stage": "completed",
-                "target_pack_id": imported_pack_id,
-                "id_maps": id_maps,
-                "created_records": created_records,
-                "cleanup_status": {"status": "not_required"},
-                "completed_at": completed_at,
-            },
-            owner_user_id=self.owner_user_id,
-        )
         self._progress(
             progress,
             "completed",
             {"pack_id": imported_pack_id, "generated_file_count": len(created_generated_file_ids)},
         )
-        return {
-            "status": "imported",
-            "import_id": int(journal["id"]),
-            "preview_id": int(preview_id),
-            "pack_id": int(imported_pack_id or 0),
-            "id_maps": id_maps,
-            "created_records": created_records,
-        }
+        return result
 
     def _load_preview(self, preview_id: int) -> dict[str, Any]:
         preview = self.repo.get_import_preview(preview_id, owner_user_id=self.owner_user_id)
@@ -387,30 +380,18 @@ class VNPackImporter:
         slots: list[dict[str, Any]],
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
+        existing_slots: dict[int, dict[str, Any]] | None = None,
     ) -> dict[int, dict[str, Any]]:
-        created_by_source_id: dict[int, dict[str, Any]] = {}
-        pending_dependents: list[dict[str, Any]] = []
+        mapped = {} if existing_slots is None else existing_slots
         for slot in slots:
-            if slot.get("depends_on_slot_id") not in (None, ""):
-                pending_dependents.append(slot)
-                continue
-            created = self._create_slot(pack_id=pack_id, slot=slot)
-            source_slot_id = int(slot["source_slot_id"])
-            created_by_source_id[source_slot_id] = created
-            id_maps["slots"][str(source_slot_id)] = int(created["id"])
+            source_parent = slot.get("depends_on_slot_id")
+            local_parent = None if source_parent in (None, "") else mapped[int(source_parent)]["id"]
+            created = self._create_slot(pack_id=pack_id, slot=slot, depends_on_slot_id=local_parent)
+            source_id = int(slot["source_slot_id"])
+            mapped[source_id] = created
+            id_maps["slots"][str(source_id)] = int(created["id"])
             created_records["slot_ids"].append(int(created["id"]))
-
-        for slot in pending_dependents:
-            source_parent_id = int(slot["depends_on_slot_id"])
-            parent = created_by_source_id.get(source_parent_id)
-            if parent is None:
-                raise ValueError("dependent_slot_not_found")
-            created = self._create_slot(pack_id=pack_id, slot=slot, depends_on_slot_id=int(parent["id"]))
-            source_slot_id = int(slot["source_slot_id"])
-            created_by_source_id[source_slot_id] = created
-            id_maps["slots"][str(source_slot_id)] = int(created["id"])
-            created_records["slot_ids"].append(int(created["id"]))
-        return created_by_source_id
+        return mapped
 
     def _create_slot(
         self,
@@ -617,15 +598,13 @@ class VNPackImporter:
         if archive_data["pack"].get("source_pack_id") not in (None, ""):
             id_maps["packs"][str(archive_data["pack"]["source_pack_id"])] = int(target_pack_id)
         slot_by_source_id = self._map_existing_slots(candidate=candidate, id_maps=id_maps)
-        slot_by_source_id.update(
-            self._create_update_slots(
-                pack_id=int(target_pack_id),
-                slots=archive_data["slots"],
-                candidate=candidate,
-                slot_by_source_id=slot_by_source_id,
-                id_maps=id_maps,
-                created_records=created_records,
-            )
+        self._create_update_slots(
+            pack_id=int(target_pack_id),
+            slots=archive_data["slots"],
+            candidate=candidate,
+            slot_by_source_id=slot_by_source_id,
+            id_maps=id_maps,
+            created_records=created_records,
         )
         for matched_item in candidate["matched_items"]:
             id_maps["items"][str(matched_item["source_item_id"])] = int(matched_item["local_item_id"])
@@ -684,40 +663,15 @@ class VNPackImporter:
         slot_by_source_id: dict[int, dict[str, Any]],
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
-    ) -> dict[int, dict[str, Any]]:
-        added_source_slot_ids = {
-            int(slot["source_slot_id"])
-            for slot in candidate["added_slots"]
-            if slot.get("source_slot_id") is not None
-        }
-        created: dict[int, dict[str, Any]] = {}
-        remaining = [slot for slot in slots if int(slot["source_slot_id"]) in added_source_slot_ids]
-        while remaining:
-            next_remaining: list[dict[str, Any]] = []
-            created_this_pass = False
-            for slot in remaining:
-                depends_on_slot_id = None
-                if slot.get("depends_on_slot_id") not in (None, ""):
-                    parent = slot_by_source_id.get(int(slot["depends_on_slot_id"]))
-                    if parent is None:
-                        next_remaining.append(slot)
-                        continue
-                    depends_on_slot_id = int(parent["id"])
-                created_slot = self._create_slot(
-                    pack_id=pack_id,
-                    slot=slot,
-                    depends_on_slot_id=depends_on_slot_id,
-                )
-                source_slot_id = int(slot["source_slot_id"])
-                slot_by_source_id[source_slot_id] = created_slot
-                created[source_slot_id] = created_slot
-                id_maps["slots"][str(source_slot_id)] = int(created_slot["id"])
-                created_records["slot_ids"].append(int(created_slot["id"]))
-                created_this_pass = True
-            if not created_this_pass:
-                raise ValueError("dependent_slot_not_found")
-            remaining = next_remaining
-        return created
+    ) -> None:
+        added_ids = {int(slot["source_slot_id"]) for slot in candidate["added_slots"]}
+        self._create_slots(
+            pack_id=pack_id,
+            slots=[slot for slot in slots if int(slot["source_slot_id"]) in added_ids],
+            id_maps=id_maps,
+            created_records=created_records,
+            existing_slots=slot_by_source_id,
+        )
 
     async def _complete_import(
         self,
@@ -725,28 +679,35 @@ class VNPackImporter:
         journal: Mapping[str, Any],
         preview_id: int,
         pack_id: int,
+        items: list[dict[str, Any]],
+        trust_mode: str,
         id_maps: dict[str, Any],
         created_records: dict[str, Any],
         created_generated_file_ids: list[int],
         progress: Callable[[str, dict[str, Any]], None] | None,
     ) -> dict[str, Any]:
-        completed_at = datetime.now(timezone.utc).isoformat()
-        self.repo.update_import_journal(
-            int(journal["id"]),
-            {
-                "status": "completed",
-                "stage": "completed",
-                "target_pack_id": int(pack_id),
-                "id_maps": id_maps,
-                "created_records": created_records,
-                "cleanup_status": {"status": "not_required"},
-                "completed_at": completed_at,
-            },
-            owner_user_id=self.owner_user_id,
+        parents = local_item_parents(
+            items, id_maps["items"], created_ids=set(created_records["item_ids"]),
+            include_matched=trust_mode == TRUST_MODE_TRUSTED_RESTORE,
         )
+        with self.repo.db.transaction():
+            self.repo.restore_item_parents(pack_id=pack_id, owner_user_id=self.owner_user_id, parents=parents)
+            completed_at = datetime.now(timezone.utc).isoformat()
+            self.repo.update_import_journal(
+                int(journal["id"]),
+                {
+                    "status": "completed",
+                    "stage": "completed",
+                    "target_pack_id": int(pack_id),
+                    "id_maps": id_maps,
+                    "created_records": created_records,
+                    "cleanup_status": {"status": "not_required"},
+                    "completed_at": completed_at,
+                },
+                owner_user_id=self.owner_user_id,
+            )
         self._progress(
-            progress,
-            "completed",
+            progress, "completed",
             {"pack_id": int(pack_id), "generated_file_count": len(created_generated_file_ids)},
         )
         return {
@@ -822,11 +783,15 @@ def _load_archive_payloads(archive_path: Path) -> dict[str, Any]:
         slots_payload = _read_required_json(archive, members, "metadata/slots.json")
         items_payload = _read_required_json(archive, members, "metadata/items.json")
         character_payload = _read_optional_json(archive, members, "metadata/character.json")
+    pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
+    slots = ordered_slots(_section_list(slots_payload, key="slots", path="metadata/slots.json"))
+    items = _section_list(items_payload, key="items", path="metadata/items.json")
+    validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
     return {
         "manifest": manifest,
-        "pack": _section_record(pack_payload, key="pack", path="metadata/pack.json"),
-        "slots": _section_list(slots_payload, key="slots", path="metadata/slots.json"),
-        "items": _section_list(items_payload, key="items", path="metadata/items.json"),
+        "pack": pack,
+        "slots": slots,
+        "items": items,
         "character": (
             _section_record(character_payload, key="character", path="metadata/character.json")
             if character_payload is not None

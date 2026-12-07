@@ -236,21 +236,46 @@ async def test_registry_rechecks_memory_and_honours_backoff_after_eviction(local
     )
     registry.register_adapter("index_tts", IndexTTS2Adapter, config_override={"model_dir": str(configured.model_dir)})
     monkeypatch.setattr(adapter_registry, "get_resource_manager", AsyncMock(return_value=manager))
-    monkeypatch.setattr(IndexTTS2Adapter, "_create_engine", lambda self: configured._create_engine())
-    assert await registry.get_adapter("index_tts") is not None
+    fail_load = False
+
+    def create_engine(_self):
+        if fail_load:
+            raise RuntimeError("transient reload failure")
+        return configured._create_engine()
+
+    monkeypatch.setattr(IndexTTS2Adapter, "_create_engine", create_engine)
+    initial = await registry.get_adapter("index_tts")
+    assert initial is not None
     await replace_model(manager)
 
-    # The first readmission is denied by real registry policy and enters its configured backoff.
+    # Critical memory pressure defers reload without invalidating the adapter or entering failure backoff.
     monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: True)
     assert await registry.get_adapter("index_tts") is None
-    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
-    assert await registry.get_adapter("index_tts") is None
+    assert not registry.get_status_summary()["providers"]["index_tts"]["failed"]
     assert len(engines) == 1
+
+    # Once memory pressure clears, the next request reloads the cached adapter immediately.
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    reloaded = await registry.get_adapter("index_tts")
+    assert reloaded is initial
+    assert reloaded.status is ProviderStatus.AVAILABLE
+    assert len(engines) == 2
+
+    # A genuine init failure during reload invalidates the cached adapter and honours configured backoff.
+    await replace_model(manager)
+    fail_load = True
+    assert await registry.get_adapter("index_tts") is None
+    assert registry.get_status_summary()["providers"]["index_tts"]["failed"]
+    fail_load = False
+    assert await registry.get_adapter("index_tts") is None
+    assert len(engines) == 2
     later = provider_registry.time.time() + 61
     with monkeypatch.context() as clock:
         clock.setattr(provider_registry.time, "time", lambda: later)
-        assert await registry.get_adapter("index_tts") is not None
-    assert len(engines) == 2
+        recovered = await registry.get_adapter("index_tts")
+    assert recovered is not None
+    assert recovered.status is ProviderStatus.AVAILABLE
+    assert len(engines) == 3
 
 
 async def test_registry_recovers_after_retained_adapter_fails_reload(local_models, monkeypatch):

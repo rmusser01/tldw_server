@@ -43,6 +43,7 @@ async def test_watchlists_enrich_output_calls_core_handler(monkeypatch):
 
     async def fake_enrich_output(**kwargs):
         captured.update(kwargs)
+        return "completed"
 
     monkeypatch.setattr(watchlist_handler.output_enrichment_handler, "enrich_output", fake_enrich_output)
 
@@ -57,6 +58,7 @@ async def test_watchlists_enrich_output_calls_core_handler(monkeypatch):
 
     assert result == {"output_id": 77, "status": "completed"}
     assert captured == {
+        "retry_transient": True,
         "output_id": 77,
         "user_id": 555,
         "grouping_config": {"group_by": "topic"},
