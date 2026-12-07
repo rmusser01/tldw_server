@@ -5,10 +5,100 @@ Tests the llama.cpp grammar-library persistence service against the real
 per-user ChaChaNotes database.
 """
 
+from contextlib import contextmanager
+
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat.chat_grammar import ChatGrammarService
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, QueryResult
+from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+
+
+@pytest.mark.unit
+def test_postgres_constructor_initializes_grammars_via_transient_transaction(monkeypatch):
+    """PostgreSQL CharactersRAGDB construction must not pin _local.conn or leak a checkout."""
+    backend = PostgreSQLBackend(
+        DatabaseConfig(
+            backend_type=BackendType.POSTGRESQL,
+            pg_host="127.0.0.1",
+            pg_database="test_db",
+            pg_user="test_user",
+            pg_password="test_password",  # pragma: allowlist secret
+        )
+    )
+    state = {
+        "active_checkouts": 0,
+        "peak_checkouts": 0,
+        "created_table": False,
+        "acquired_lock": False,
+    }
+
+    @contextmanager
+    def _transient_transaction():
+        state["active_checkouts"] += 1
+        state["peak_checkouts"] = max(state["peak_checkouts"], state["active_checkouts"])
+        try:
+            yield object()
+        finally:
+            state["active_checkouts"] -= 1
+
+    def _execute(query, params=None, connection=None, **_kwargs):
+        _ = params
+        if connection is None:
+            raise AssertionError("ensure_chat_grammars_table must pass the transient connection")
+        if "AS ready" in query:
+            return QueryResult(rows=[{"ready": False}], rowcount=1)
+        if "pg_advisory_xact_lock" in query:
+            state["acquired_lock"] = True
+        if "CREATE TABLE IF NOT EXISTS chat_grammars" in query:
+            state["created_table"] = True
+        return QueryResult(rows=[], rowcount=0)
+
+    def _forbid_pool():
+        raise AssertionError("CharactersRAGDB PostgreSQL bootstrap must not check out a thread-local pool connection")
+
+    monkeypatch.setattr(schema_bootstrap, "_initialize_schema_postgres", lambda ctx: None)
+    monkeypatch.setattr(backend, "transaction", _transient_transaction)
+    monkeypatch.setattr(backend, "execute", _execute)
+    monkeypatch.setattr(backend, "get_pool", _forbid_pool)
+
+    db = CharactersRAGDB(":memory:", client_id="owner", backend=backend)
+
+    assert state["peak_checkouts"] == 1  # nosec B101
+    assert state["active_checkouts"] == 0  # nosec B101
+    assert state["acquired_lock"] is True  # nosec B101
+    assert state["created_table"] is True  # nosec B101
+    assert getattr(db._local, "conn", None) is None  # nosec B101
+    assert getattr(db._local, "checkout_guard", None) is None  # nosec B101
+
+
+@pytest.mark.unit
+def test_sqlite_constructor_initializes_grammars_without_pinned_checkout(tmp_path):
+    db = CharactersRAGDB(tmp_path / "init_grammars.db", client_id="owner")
+    try:
+        assert getattr(db._local, "conn", None) is None  # nosec B101
+        assert db.count_chat_grammars() == 0  # nosec B101
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.unit
+def test_warm_grammar_reads_issue_only_page_count_and_detail_queries(tmp_path):
+    db = CharactersRAGDB(tmp_path / "queries.db", client_id="owner")
+    try:
+        key = db.insert_chat_grammar({"name": "One", "grammar_text": "root"})
+        queries = []
+        db.get_connection().set_trace_callback(queries.append)
+        service = ChatGrammarService(db)
+        assert service.list_grammars()[0]["id"] == key  # nosec B101
+        assert service.count_grammars() == 1  # nosec B101
+        assert service.get_grammar(key)["id"] == key  # nosec B101
+        operations = [q.strip().split()[0].upper() for q in queries if "chat_grammars" in q.lower()]
+        assert operations == ["SELECT", "SELECT", "SELECT"]  # nosec B101
+    finally:
+        db.close_connection()
 
 
 class TestChatGrammarService:

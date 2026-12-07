@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BenchmarkInput
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_judge_score
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
@@ -595,7 +597,8 @@ class EvaluationManager:
         or the reply held none): the callers count it unscored, in no average (TASK-15485).
         """
         runtime_input_data = dict(input_data)
-        if self._contains_model_response_placeholder(runtime_input_data):
+        response_keys = self._model_response_keys(runtime_input_data)
+        if response_keys:
             model_call = self._generate_model_response(
                 input_data=runtime_input_data,
                 api_name=api_name,
@@ -618,15 +621,14 @@ class EvaluationManager:
                     "explanation": model_response,
                     "raw_output": None,
                 }
-            runtime_input_data = {
-                key: (model_response if value == "{model_response}" else value)
-                for key, value in runtime_input_data.items()
-            }
+            runtime_input_data.update(dict.fromkeys(response_keys, model_response))
 
-        # Format the evaluation prompt with input data
+        # Match literal field names only in the original template. Replacement text stays opaque.
+        fields = {f"{{{key}}}": value for key, value in runtime_input_data.items()}
         formatted_prompt = evaluation_prompt
-        for key, value in runtime_input_data.items():
-            formatted_prompt = formatted_prompt.replace(f"{{{key}}}", str(value))
+        if fields:
+            pattern = "|".join(map(re.escape, sorted(fields, key=len, reverse=True)))
+            formatted_prompt = re.sub(pattern, lambda match: str(fields[match[0]]), evaluation_prompt)
 
         # Add scoring criteria to prompt
         criteria_text = "\n".join([f"- {k}: {v}" for k, v in scoring_criteria.items()])
@@ -656,7 +658,6 @@ class EvaluationManager:
 
             # Parse response with strict validation
             import json as json_module
-            import re
 
             # A JSON object is the most reliable; anything else (prose, a bare number) is read by the patterns below
             score = None
@@ -743,16 +744,15 @@ class EvaluationManager:
             }
 
     @staticmethod
-    def _contains_model_response_placeholder(input_data: dict[str, Any]) -> bool:
-        return any(value == "{model_response}" for value in input_data.values())
+    def _model_response_keys(input_data: dict[str, Any]) -> set[str]:
+        """Built-in benchmarks mark the generated field; custom metrics may use the original string."""
+        designated = {key for key, value in input_data.items() if value is BenchmarkInput.MODEL_RESPONSE}
+        return designated or {key for key, value in input_data.items() if value == "{model_response}"}
 
     @staticmethod
     def _build_model_response_prompt(input_data: dict[str, Any]) -> str:
-        visible = {
-            key: value
-            for key, value in input_data.items()
-            if value != "{model_response}"
-        }
+        response_keys = EvaluationManager._model_response_keys(input_data)
+        visible = {key: value for key, value in input_data.items() if key not in response_keys}
 
         question = visible.get("question")
         if question:

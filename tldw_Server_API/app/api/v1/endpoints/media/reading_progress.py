@@ -129,7 +129,7 @@ async def get_reading_progress(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("get", media_id, user_id, db)
         raise HTTPException(
@@ -209,7 +209,7 @@ async def update_reading_progress(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("update", media_id, user_id, db)
         raise HTTPException(
@@ -286,7 +286,7 @@ async def delete_reading_progress(
     )
 
     # Verify media exists
-    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         _log_missing_media_context("delete", media_id, user_id, db)
         raise HTTPException(
