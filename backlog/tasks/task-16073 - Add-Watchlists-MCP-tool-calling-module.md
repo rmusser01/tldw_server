@@ -27,6 +27,7 @@ Expose Watchlists management (watchlists, sources/feeds, groups, tags, scraped i
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. Governing ADRs: ADR-020, ADR-026, ADR-033, ADR-116. Adds a standard domain module to MCP_unified following existing module/config patterns without changing durable architectural rules. Spec: Docs/superpowers/specs/2026-12-07-watchlists-mcp-tool-calling-design.md
+Implementation plan: Docs/superpowers/plans/2026-12-07-watchlists-mcp-tool-calling.md
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
