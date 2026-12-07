@@ -94,4 +94,7 @@ def test_old_owned_104_upgrades_usage_attribution_without_losing_discovery(tmp_p
         assert conn.execute("SELECT credential_source FROM llm_usage_log WHERE request_id='new-own-key-call'").fetchone() == ("user",)  # nosec B101 -- New settlement writes can retain own-key attribution.
         if has_server_table:
             assert conn.execute("SELECT * FROM mcp_external_servers").fetchall() == server_before  # nosec B101 -- Configuration, revision and real discovery history survive intact.
-        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == get_authnz_migrations()[-1].version  # nosec B101 -- Normal registry from 105 on completes without renumbering incoming migrations.
+        applied = conn.execute("SELECT version FROM schema_migrations WHERE version > 104 ORDER BY version").fetchall()
+        assert [row[0] for row in applied] == [  # nosec B101 -- all subsequent real migrations complete after the historical collision.
+            migration.version for migration in get_authnz_migrations() if migration.version > 104
+        ]
