@@ -769,83 +769,97 @@ class AuthnzSessionsRepo:
         revoked_by: int | None,
         reason: str | None,
         except_session_id: int | None = None,
+        conn: Any | None = None,
     ) -> int:
         """
         Mark all sessions for a user as revoked with audit metadata.
 
         This mirrors the semantics previously embedded in
         ``token_blacklist.revoke_all_user_tokens`` while keeping the
-        logic backend-agnostic.
+        logic backend-agnostic. With ``conn`` the update runs on the caller's connection, inside its transaction
+        when one is open, and driver errors are raised as ``DatabaseError`` (TASK-15682).
         """
-        try:
-            async with self.db_pool.transaction() as conn:
-                affected = 0
-                if self._is_postgres_backend():
-                    if except_session_id is None:
-                        result = await conn.execute(
-                            f"""
-                            UPDATE sessions
-                            SET is_revoked = TRUE,
-                                is_active = FALSE,
-                                revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
-                                revoked_by = COALESCE($2, revoked_by),
-                                revoke_reason = COALESCE($3, revoke_reason)
-                            WHERE user_id = $1 AND {LIVE_SESSION_PREDICATE_PG}
-                            """,
-                            user_id,
-                            revoked_by,
-                            reason,
-                        )
-                    else:
-                        result = await conn.execute(
-                            f"""
-                            UPDATE sessions
-                            SET is_revoked = TRUE,
-                                is_active = FALSE,
-                                revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
-                                revoked_by = COALESCE($3, revoked_by),
-                                revoke_reason = COALESCE($4, revoke_reason)
-                            WHERE user_id = $1 AND id != $2 AND {LIVE_SESSION_PREDICATE_PG}
-                            """,
-                            user_id,
-                            except_session_id,
-                            revoked_by,
-                            reason,
-                        )
-                    try:
-                        affected = int(result.split()[-1]) if isinstance(result, str) else 0
-                    except Exception:
-                        affected = 0
-                else:
-                    if except_session_id is None:
-                        cursor = await conn.execute(
-                            f"""
-                            UPDATE sessions
-                            SET is_revoked = 1,
-                                is_active = 0,
-                                revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
-                                revoked_by = COALESCE(?, revoked_by),
-                                revoke_reason = COALESCE(?, revoke_reason)
-                            WHERE user_id = ? AND {LIVE_SESSION_PREDICATE_SQLITE}
-                            """,
-                            (revoked_by, reason, user_id),
-                        )
-                    else:
-                        cursor = await conn.execute(
-                            f"""
-                            UPDATE sessions
-                            SET is_revoked = 1,
-                                is_active = 0,
-                                revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
-                                revoked_by = COALESCE(?, revoked_by),
-                                revoke_reason = COALESCE(?, revoke_reason)
-                            WHERE user_id = ? AND id != ? AND {LIVE_SESSION_PREDICATE_SQLITE}
-                            """,
-                            (revoked_by, reason, user_id, except_session_id),
-                        )
-                    affected = getattr(cursor, "rowcount", 0) or 0
 
-                return int(affected)
+        async def _mark(conn: Any) -> int:
+            affected = 0
+            if self._is_postgres_backend():
+                if except_session_id is None:
+                    result = await conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET is_revoked = TRUE,
+                            is_active = FALSE,
+                            revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
+                            revoked_by = COALESCE($2, revoked_by),
+                            revoke_reason = COALESCE($3, revoke_reason)
+                        WHERE user_id = $1 AND {LIVE_SESSION_PREDICATE_PG}
+                        """,
+                        user_id,
+                        revoked_by,
+                        reason,
+                    )
+                else:
+                    result = await conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET is_revoked = TRUE,
+                            is_active = FALSE,
+                            revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
+                            revoked_by = COALESCE($3, revoked_by),
+                            revoke_reason = COALESCE($4, revoke_reason)
+                        WHERE user_id = $1 AND id != $2 AND {LIVE_SESSION_PREDICATE_PG}
+                        """,
+                        user_id,
+                        except_session_id,
+                        revoked_by,
+                        reason,
+                    )
+                try:
+                    affected = int(result.split()[-1]) if isinstance(result, str) else 0
+                except Exception:
+                    affected = 0
+            else:
+                if except_session_id is None:
+                    cursor = await conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET is_revoked = 1,
+                            is_active = 0,
+                            revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
+                            revoked_by = COALESCE(?, revoked_by),
+                            revoke_reason = COALESCE(?, revoke_reason)
+                        WHERE user_id = ? AND {LIVE_SESSION_PREDICATE_SQLITE}
+                        """,
+                        (revoked_by, reason, user_id),
+                    )
+                else:
+                    cursor = await conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET is_revoked = 1,
+                            is_active = 0,
+                            revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
+                            revoked_by = COALESCE(?, revoked_by),
+                            revoke_reason = COALESCE(?, revoke_reason)
+                        WHERE user_id = ? AND id != ? AND {LIVE_SESSION_PREDICATE_SQLITE}
+                        """,
+                        (revoked_by, reason, user_id, except_session_id),
+                    )
+                affected = getattr(cursor, "rowcount", 0) or 0
+
+            return int(affected)
+
+        try:
+            if conn is None:
+                async with self.db_pool.transaction() as own:
+                    return await _mark(own)
+            try:
+                async with conn.transaction():
+                    return await _mark(conn)
+            except DatabaseError:
+                raise
+            except Exception as exc:
+                raise DatabaseError("Failed to mark the user's sessions revoked") from exc
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzSessionsRepo.mark_sessions_revoked_for_user_with_audit failed: {exc}"

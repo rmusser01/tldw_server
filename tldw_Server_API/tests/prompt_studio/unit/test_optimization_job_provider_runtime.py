@@ -2842,6 +2842,7 @@ async def test_core_cancel_after_final_gate_overrides_prompt_completion(
                 iterations_completed=1,
                 final_metrics={"score": 0.9},
             )
+            kwargs["on_completion_applied"]()
             return {
                 "optimization_id": optimization_id,
                 "status": "completed",

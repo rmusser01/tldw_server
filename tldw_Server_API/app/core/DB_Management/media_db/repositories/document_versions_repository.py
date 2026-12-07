@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -9,6 +10,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
     InputError,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    version_write_savepoint,
+    write_version_identifiers,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
@@ -42,7 +47,7 @@ class DocumentVersionsRepository:
         new_version = 1
 
         try:
-            with db.transaction() as conn:
+            with db.transaction() as conn, version_write_savepoint(db, conn):
                 def _exec(query: str, params: tuple | list | dict | None = None):
                     return db._execute_with_connection(conn, query, params)
 
@@ -144,47 +149,14 @@ class DocumentVersionsRepository:
                 if not version_id:
                     raise DatabaseError("Failed to get last row ID for new document version.")  # noqa: TRY003, TRY301
 
-                try:
-                    if insert_data.get("safe_metadata"):
-                        import json as _json
-
-                        try:
-                            safe_metadata_data = (
-                                _json.loads(insert_data["safe_metadata"])
-                                if isinstance(insert_data["safe_metadata"], str)
-                                else insert_data["safe_metadata"]
-                            )
-                        except Exception:
-                            safe_metadata_data = None
-                        if isinstance(safe_metadata_data, dict):
-                            doi = safe_metadata_data.get("doi") or safe_metadata_data.get("DOI")
-                            pmid = safe_metadata_data.get("pmid") or safe_metadata_data.get("PMID")
-                            pmcid = safe_metadata_data.get("pmcid") or safe_metadata_data.get("PMCID")
-                            arxiv_id = (
-                                safe_metadata_data.get("arxiv_id")
-                                or safe_metadata_data.get("arxiv")
-                                or safe_metadata_data.get("ArXiv")
-                            )
-                            s2id = safe_metadata_data.get("s2_paper_id") or safe_metadata_data.get("paperId")
-                            try:
-                                if db.backend_type.name == "POSTGRESQL":
-                                    ident_sql = (
-                                        "INSERT INTO DocumentVersionIdentifiers (dv_id, doi, pmid, pmcid, arxiv_id, s2_paper_id) "
-                                        "VALUES (?, ?, ?, ?, ?, ?) "
-                                        "ON CONFLICT (dv_id) DO UPDATE SET "
-                                        "doi = EXCLUDED.doi, pmid = EXCLUDED.pmid, pmcid = EXCLUDED.pmcid, "
-                                        "arxiv_id = EXCLUDED.arxiv_id, s2_paper_id = EXCLUDED.s2_paper_id"
-                                    )
-                                else:
-                                    ident_sql = (
-                                        "INSERT OR REPLACE INTO DocumentVersionIdentifiers (dv_id, doi, pmid, pmcid, arxiv_id, s2_paper_id) "
-                                        "VALUES (?, ?, ?, ?, ?, ?)"
-                                    )
-                                _exec(ident_sql, (version_id, doi, pmid, pmcid, arxiv_id, s2id))
-                            except DatabaseError:
-                                pass
-                except Exception as exc:
-                    logger.warning("Document version identifiers skipped (error_type={})", exception_type_for_log(exc))
+                metadata = insert_data.get("safe_metadata")
+                if isinstance(metadata, str) and metadata:
+                    try:
+                        metadata = json.loads(metadata)
+                    except (ValueError, RecursionError):
+                        metadata = None
+                if isinstance(metadata, dict):
+                    write_version_identifiers(db, version_id, metadata, conn)
 
                 db._log_sync_event(conn, "DocumentVersions", new_uuid, "create", new_version, insert_data)
         except (InputError, DatabaseError, sqlite3.Error) as exc:

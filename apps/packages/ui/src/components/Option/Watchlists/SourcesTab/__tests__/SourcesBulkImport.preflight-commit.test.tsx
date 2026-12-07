@@ -109,6 +109,12 @@ vi.mock("antd", () => {
       {title}
     </div>
   )
+  const Popover = ({ children, content }: any) => (
+    <div>
+      {children}
+      {content}
+    </div>
+  )
   const Alert = ({ title, message, description }: any) => (
     <div>
       <div>{title ?? message}</div>
@@ -120,6 +126,7 @@ vi.mock("antd", () => {
     Alert,
     Button,
     Modal,
+    Popover,
     Select,
     Space,
     Switch,
