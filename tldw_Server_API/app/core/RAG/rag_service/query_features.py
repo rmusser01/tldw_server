@@ -113,13 +113,11 @@ def _download_with_timeout(resource: str, timeout_s: int = 60) -> bool:
     except Exception:
         return False
 
-# Ensure NLTK resources are present, but avoid hangs by enforcing timeouts.
-# In tests or when explicitly disabled, skip downloads and degrade gracefully.
+# Corpus downloads are an explicit deployment choice, including for a first query.
 _TEST_MODE = is_test_mode()
 _DISABLE_NLTK_DOWNLOADS = env_flag_enabled("DISABLE_NLTK_DOWNLOADS")
 _RUNNING_PYTEST = is_explicit_pytest_runtime()
-_FORCE_ALLOW_NLTK = env_flag_enabled("ALLOW_NLTK_DOWNLOADS")
-_ALLOW_NLTK_DOWNLOADS = _FORCE_ALLOW_NLTK or not (_TEST_MODE or _DISABLE_NLTK_DOWNLOADS or _RUNNING_PYTEST)
+_ALLOW_NLTK_DOWNLOADS = env_flag_enabled("ALLOW_NLTK_DOWNLOADS")
 
 def _ensure_resource(path: str, resource_key: str) -> bool:
     try:
@@ -139,12 +137,14 @@ def _ensure_resource(path: str, resource_key: str) -> bool:
 
 @lru_cache(maxsize=None)
 def _has_punkt() -> bool:
-    return _ensure_resource('tokenizers/punkt', 'punkt')
+    if hasattr(_lazy_nltk("nltk").tokenize, "PunktTokenizer"):
+        return _ensure_resource("tokenizers/punkt_tab/english/", "punkt_tab")
+    return _ensure_resource("tokenizers/punkt/english.pickle", "punkt")
 
 
 @lru_cache(maxsize=None)
 def _has_wordnet() -> bool:
-    return _ensure_resource('corpora/wordnet', 'wordnet')
+    return _ensure_resource('corpora/wordnet/', 'wordnet')
 
 
 @lru_cache(maxsize=None)

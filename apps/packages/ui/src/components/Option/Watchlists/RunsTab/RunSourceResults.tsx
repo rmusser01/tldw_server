@@ -1,12 +1,15 @@
 import React from "react"
-import { Button, Tag } from "antd"
+import { Button } from "antd"
 import { useTranslation } from "react-i18next"
-import { getSourceStatusVisual } from "../SourcesTab/sourceStatus"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { SOURCE_STATUS_BADGE, getSourceStatusVisual } from "../SourcesTab/sourceStatus"
 
 interface RunSourceResultsProps {
   /** `stats.source_statuses` from a run; stored as free-form JSON, so it is validated here. */
   statuses: unknown
   onEditSource: (sourceId: number) => void
+  onResumeSource?: (sourceId: number) => void
+  resumingSourceIds?: number[]
 }
 
 interface SourceResult {
@@ -36,19 +39,27 @@ const toResult = (value: unknown): SourceResult => {
   }
 }
 
+const isPausedStatus = (status: string): boolean =>
+  status.trim().toLowerCase().startsWith("paused")
+
 const SEVERITY: Record<string, number> = { red: 0, gold: 1 }
 const severity = (result: SourceResult): number =>
-  SEVERITY[getSourceStatusVisual(result.status, true).color] ?? 2
+  SEVERITY[getSourceStatusVisual(result.status, !isPausedStatus(result.status)).color] ?? 2
 
 /** What each source did in one run, problems first. */
-export const RunSourceResults: React.FC<RunSourceResultsProps> = ({ statuses, onEditSource }) => {
+export const RunSourceResults: React.FC<RunSourceResultsProps> = ({
+  statuses,
+  onEditSource,
+  onResumeSource,
+  resumingSourceIds
+}) => {
   const { t } = useTranslation(["watchlists"])
   if (!Array.isArray(statuses) || statuses.length === 0) return null
 
   const results = statuses.map(toResult).sort((left, right) => severity(left) - severity(right))
   const ingested = results.reduce((total, result) => total + result.ingested, 0)
   const working = results.filter(
-    (result) => severity(result) > 0 && !result.status.startsWith("paused")
+    (result) => severity(result) >= 2 && !isPausedStatus(result.status)
   ).length
 
   return (
@@ -83,14 +94,19 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({ statuses, on
           </thead>
           <tbody>
             {results.map((result, index) => {
-              const visual = getSourceStatusVisual(result.status, true, t)
-              const name = result.name ?? t("watchlists:runs.sources.unknown", "Unknown feed")
+              const paused = isPausedStatus(result.status)
+              const visual = getSourceStatusVisual(result.status, !paused, t)
+              const name =
+                result.name ??
+                (result as { source_name?: string }).source_name ??
+                t("watchlists:runs.sources.unknown", "Unknown feed")
               const sourceId = result.id
+              const resuming = sourceId != null && Boolean(resumingSourceIds?.includes(sourceId))
               return (
                 <tr key={`${sourceId ?? "unknown"}-${index}`} className="border-t border-border align-top">
                   <td className="py-2 pe-3 text-text">{name}</td>
                   <td className="py-2 pe-3">
-                    <Tag color={visual.color}>{visual.label}</Tag>
+                    <Badge variant={SOURCE_STATUS_BADGE[visual.color]}>{visual.label}</Badge>
                     {result.error && <div className="mt-1 text-xs text-text-muted">{result.error}</div>}
                   </td>
                   <td className="whitespace-nowrap py-2 pe-3 text-end tabular-nums text-text-muted">
@@ -101,13 +117,26 @@ export const RunSourceResults: React.FC<RunSourceResultsProps> = ({ statuses, on
                   </td>
                   <td className="py-2 text-end">
                     {sourceId != null && severity(result) < 2 && (
-                      <Button
-                        size="small"
-                        aria-label={t("watchlists:runs.sources.editAria", "Edit feed: {{name}}", { name })}
-                        onClick={() => onEditSource(sourceId)}
-                      >
-                        {t("watchlists:runs.sources.edit", "Edit feed")}
-                      </Button>
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {paused && onResumeSource && (
+                          <Button
+                            size="small"
+                            type="primary"
+                            loading={resuming}
+                            aria-label={t("watchlists:sources.resumeAria", "Resume feed: {{name}}", { name })}
+                            onClick={() => onResumeSource(sourceId)}
+                          >
+                            {t("watchlists:sources.resume", "Resume feed")}
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          aria-label={t("watchlists:runs.sources.editAria", "Edit feed: {{name}}", { name })}
+                          onClick={() => onEditSource(sourceId)}
+                        >
+                          {t("watchlists:runs.sources.edit", "Edit feed")}
+                        </Button>
+                      </div>
                     )}
                   </td>
                 </tr>

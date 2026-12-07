@@ -24,13 +24,15 @@ Module: `tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki.Media_Wik
 
 The iterator yields dicts with the following `type` fields:
 
-- `progress_total`: `{ "type": "progress_total", "total_pages": int, "message": str }`
-- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": float }`
-- `item_result`: `{ "type": "item_result", "data": { title, content, chunks, media_id?, message, status, ... } }`
-- `summary`: `{ "type": "summary", "message": str }`
+- `progress_total`: `{ "type": "progress_total", "total_pages": int | None, "message": str }` (`None` while streaming single-pass; integer total when no revision items are emitted)
+- `progress_item`: `{ "type": "progress_item", "status": str, "title": str, "page_id": int, "progress_percent": float | None }`
+- `item_result`: `{ "type": "item_result", "data": { title, content, chunks, media_id?, message, status, ... }, "progress_percent": float | None }`
+- `summary`: `{ "type": "summary", "total_pages": int, "message": str }`
 - `error`: `{ "type": "error", "message": str }`
 
 Note: The ephemeral endpoint validates `item_result.data` against `ProcessedMediaWikiPage`. Validation failures are streamed as `{ "type": "validation_error", ... }` lines.
+
+A historical page produces one item per revision. The importer streams in a single pass, emitting indeterminate progress (`total_pages: None`, `progress_percent: None`) while streaming and reporting the exact eligible page count after namespace and redirect filtering in the final `summary`. A page increments the completed page count only on its last revision. An eligible page with no revisions counts toward the summary and emits no item. Ingest checkpoints record complete page IDs. An interruption within a page can replay its earlier revisions.
 
 ## Example (Ephemeral)
 
@@ -54,6 +56,8 @@ for ev in events:
 
 - `POST /api/v1/media/mediawiki/ingest-dump`: saves upload to temp, streams iterator with `store_to_db=True`, `store_to_vector_db=True` as NDJSON.
 - `POST /api/v1/media/mediawiki/process-dump`: ephemeral processing; streams validated `ProcessedMediaWikiPage` items as NDJSON (plus `progress_*`, `summary`, `error`, `validation_error`).
+
+Each stream parses the dump in a single pass and pulls one NDJSON result per network send on a dedicated worker. A disconnect prevents further reads or storage stages. An in-flight filesystem or provider call can finish before cleanup removes the staged file.
 
 Accepted form fields for both endpoints:
 - `wiki_name` (str, required)
