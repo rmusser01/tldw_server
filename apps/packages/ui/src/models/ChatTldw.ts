@@ -57,6 +57,7 @@ export interface ChatTldwOptions {
   reasoningEffort?: "low" | "medium" | "high"
   toolChoice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   supportsMultimodal?: boolean
   saveToDb?: boolean
   conversationId?: string
@@ -91,6 +92,7 @@ export class ChatTldw {
   reasoningEffort?: "low" | "medium" | "high"
   toolChoice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   supportsMultimodal: boolean
   saveToDb?: boolean
   conversationId?: string
@@ -132,6 +134,7 @@ export class ChatTldw {
     this.reasoningEffort = options.reasoningEffort
     this.toolChoice = options.toolChoice
     this.tools = options.tools
+    this.maxToolCalls = options.maxToolCalls
     this.supportsMultimodal = Boolean(options.supportsMultimodal)
     this.clientManagedHistory = options.clientManagedHistory
     this.saveToDb = options.clientManagedHistory ? false : options.saveToDb
@@ -305,6 +308,7 @@ export class ChatTldw {
         routing: this.routing,
         toolChoice: this.toolChoice,
         tools: this.tools,
+        maxToolCalls: this.maxToolCalls,
         saveToDb: this.saveToDb,
         retryFailedTurn: this.retryFailedTurn,
         clientMessageId: this.clientMessageId,
@@ -446,6 +450,7 @@ export class ChatTldw {
       reasoningEffort: this.reasoningEffort,
       toolChoice: this.toolChoice,
       tools: this.tools,
+      maxToolCalls: this.maxToolCalls,
       apiProvider: this.apiProvider,
       extraHeaders: this.extraHeaders,
       saveToDb: this.clientManagedHistory ? false : this.saveToDb,
@@ -478,6 +483,7 @@ export class ChatTldw {
       routing: this.routing,
       toolChoice: this.toolChoice,
       tools: this.tools,
+      maxToolCalls: this.maxToolCalls,
       saveToDb: this.saveToDb,
       retryFailedTurn: this.retryFailedTurn,
       clientMessageId: this.clientMessageId,

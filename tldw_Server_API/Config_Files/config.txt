@@ -286,9 +286,12 @@ persona_ioo_budget_auto_min_tokens = 240
 # Server-side tool auto-execution (Phase 2; default remains off)
 # Env: CHAT_AUTO_EXECUTE_TOOLS=true|false
 chat_auto_execute_tools = false
-# Per-response ceiling for model-requested tool calls. Clamped to [1, 20].
+# Per-response default cap for model-requested tool calls. Clamped to [1, chat_max_tool_calls_cap].
 # Env: CHAT_MAX_TOOL_CALLS
-chat_max_tool_calls = 3
+chat_max_tool_calls = 250
+# Hard server ceiling for per-response tool calls (applies to default and per-request max_tool_calls).
+# Clamped to [1, 10000]. Env: CHAT_MAX_TOOL_CALLS_CAP
+chat_max_tool_calls_cap = 1000
 # Per-tool-call execution timeout budget in milliseconds. Clamped to [1000, 120000].
 # Env: CHAT_TOOL_TIMEOUT_MS
 chat_tool_timeout_ms = 15000

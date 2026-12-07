@@ -5,6 +5,7 @@ import { useStorage } from "@plasmohq/storage/hook"
 import { useTranslation } from "react-i18next"
 import {
   DEFAULT_CHAT_SETTINGS,
+  normalizeMaxToolCallsPerTurn,
   SIDEPANEL_STICKY_CHAT_INPUT_DEFAULT,
   SIDEPANEL_STICKY_CHAT_INPUT_KEY,
   type ChatRichTextColorOption,
@@ -170,7 +171,9 @@ export const ChatSettings = () => {
     userTextSize,
     setUserTextSize,
     assistantTextSize,
-    setAssistantTextSize
+    setAssistantTextSize,
+    maxToolCallsPerTurn,
+    setMaxToolCallsPerTurn
   } = useChatSettings()
 
   const colorOptions = useMemo(
@@ -554,6 +557,40 @@ export const ChatSettings = () => {
             checked={copilotResumeLastChat}
             onChange={setCopilotResumeLastChat}
             aria-label={t("generalSettings.settings.copilotResumeLastChat.label")}
+          />
+        }
+      />
+      <SettingRow
+        label={t(
+          "generalSettings.settings.maxToolCallsPerTurn.label",
+          "Max tool calls per turn"
+        )}
+        description={t(
+          "generalSettings.settings.maxToolCallsPerTurn.description",
+          "Maximum server-executed tool calls allowed per assistant turn (clamped to the server cap)."
+        )}
+        {...getResetProps(
+          maxToolCallsPerTurn,
+          DEFAULT_CHAT_SETTINGS.maxToolCallsPerTurn,
+          setMaxToolCallsPerTurn
+        )}
+        control={
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            value={maxToolCallsPerTurn}
+            onChange={(event) => {
+              const parsed = normalizeMaxToolCallsPerTurn(event.target.value)
+              if (parsed !== undefined) {
+                void setMaxToolCallsPerTurn(parsed)
+              }
+            }}
+            className="w-28"
+            aria-label={t(
+              "generalSettings.settings.maxToolCallsPerTurn.label",
+              "Max tool calls per turn"
+            )}
           />
         }
       />
