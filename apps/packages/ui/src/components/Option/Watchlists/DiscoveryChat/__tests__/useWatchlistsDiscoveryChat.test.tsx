@@ -287,7 +287,8 @@ describe("useWatchlistsDiscoveryChat", () => {
     rerender({ ...initialProps, open: true })
     await waitFor(() => expect(mocks.fetchMcpTools).toHaveBeenCalledTimes(1))
     expect(mocks.fetchMcpTools).toHaveBeenCalledWith({
-      module: ["watchlists", "web_search"]
+      module: ["watchlists", "web_search"],
+      throwOnError: true
     })
     expect(result.current.toolsLoading).toBe(true)
 
@@ -1667,5 +1668,384 @@ describe("useWatchlistsDiscoveryChat", () => {
       model: "gpt-4o",
       apiProvider: "openai"
     })
+  })
+
+  it("unwraps server tool_results MCP content/result envelopes before storing role:tool payloads and checking extractToolErrorText", async () => {
+    const capturedRoundMessages: ChatMessage[][] = []
+    let round = 0
+    mocks.streamMessage.mockImplementation(
+      (messages: ChatMessage[], _opts: unknown, onChunk?: (c: unknown) => Promise<void>) => {
+        capturedRoundMessages.push(messages.map((m) => ({ ...m })))
+        if (round++ === 0) {
+          return emitStreamChunks(
+            [
+              {
+                chunk: {
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "srv_mcp_404",
+                            function: {
+                              name: "watchlists_sources_test",
+                              arguments: '{"url":"https://missing.example/rss.xml"}'
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                chunk: {
+                  tool_results: [
+                    {
+                      tool_call_id: "srv_mcp_404",
+                      name: "watchlists.sources.test",
+                      ok: true,
+                      result: {
+                        content: [
+                          {
+                            type: "json",
+                            json: {
+                              resolved_url: "https://missing.example/rss.xml",
+                              items: [],
+                              diagnostics: { fetch_error: "404 Not Found" }
+                            }
+                          }
+                        ],
+                        module: "watchlists"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            onChunk
+          )
+        }
+        return emitStreamChunks(
+          [{ chunk: { choices: [{ delta: { content: "Feed returned 404." } }] }, yieldToken: "Feed returned 404." }],
+          onChunk
+        )
+      }
+    )
+
+    const { result } = renderHook(() =>
+      useWatchlistsDiscoveryChat({
+        open: true,
+        targetWatchlist: TARGET_WATCHLIST,
+        existingSources: []
+      })
+    )
+
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+
+    await act(async () => {
+      await result.current.sendMessage("Verify https://missing.example/rss.xml")
+    })
+
+    expect(mocks.executeMcpTool).not.toHaveBeenCalled()
+
+    const activity = result.current.messages[1]?.toolActivities?.[0]
+    expect(activity).toMatchObject({
+      rawName: "watchlists.sources.test",
+      status: "error",
+      error: "404 Not Found"
+    })
+    expect(result.current.messages[1]?.verifiedFeeds).toBeUndefined()
+
+    const toolMsg = capturedRoundMessages[1]?.find((m) => m.role === "tool")
+    expect(toolMsg).toBeDefined()
+    const parsedToolMsg = JSON.parse(toolMsg!.content) as Record<string, unknown>
+    expect(parsedToolMsg).toEqual({
+      resolved_url: "https://missing.example/rss.xml",
+      items: [],
+      diagnostics: { fetch_error: "404 Not Found" }
+    })
+    expect("content" in parsedToolMsg).toBe(false)
+    expect("module" in parsedToolMsg).toBe(false)
+  })
+
+  it("does not poison per-account toolset cache when fetchMcpTools rejects or returns empty, and retries cleanly on reopen", async () => {
+    mocks.fetchMcpTools
+      .mockRejectedValueOnce(new Error("Network offline"))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(DEFAULT_TOOLS)
+
+    const { result, rerender } = renderHook(
+      (props: UseWatchlistsDiscoveryChatOptions) => useWatchlistsDiscoveryChat(props),
+      {
+        initialProps: {
+          open: true,
+          targetWatchlist: TARGET_WATCHLIST,
+          existingSources: []
+        }
+      }
+    )
+
+    // 1) Initial fetch rejects -> toolsLoaded stays false, cache is not poisoned
+    await waitFor(() => expect(mocks.fetchMcpTools).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(result.current.toolsLoading).toBe(false))
+    expect(result.current.toolsLoaded).toBe(false)
+
+    // 2) Close and reopen -> retries; empty [] response is not cached either
+    rerender({
+      open: false,
+      targetWatchlist: TARGET_WATCHLIST,
+      existingSources: []
+    })
+    rerender({
+      open: true,
+      targetWatchlist: TARGET_WATCHLIST,
+      existingSources: []
+    })
+    await waitFor(() => expect(mocks.fetchMcpTools).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.toolsLoading).toBe(false))
+
+    // 3) Close and reopen again -> retries and loads full tools cleanly
+    rerender({
+      open: false,
+      targetWatchlist: TARGET_WATCHLIST,
+      existingSources: []
+    })
+    rerender({
+      open: true,
+      targetWatchlist: TARGET_WATCHLIST,
+      existingSources: []
+    })
+    await waitFor(() => expect(mocks.fetchMcpTools).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+    expect(result.current.capabilities).toEqual({
+      canVerifyFeeds: true,
+      canWebSearch: true,
+      canManageWatchlists: true
+    })
+  })
+
+  it("surfaces diagnostics.fetch_error in testUrlInline when preview has no verified or discovered feeds, while still merging discoveredFeeds if present", async () => {
+    window.sessionStorage.setItem(
+      "watchlists:discovery-chat:v1:gen-1:7",
+      JSON.stringify([
+        { id: "u1", role: "user", content: "Check URL", createdAt: 100 },
+        {
+          id: "a1",
+          role: "assistant",
+          content: "Try https://broken.example/rss.xml or https://site.example",
+          createdAt: 200
+        }
+      ])
+    )
+
+    mocks.testWatchlistSourceDraft.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      ingestable: 0,
+      filtered: 0,
+      diagnostics: { fetch_error: "404 Not Found" }
+    } satisfies JobPreviewResult)
+
+    const { result } = renderHook(() =>
+      useWatchlistsDiscoveryChat({
+        open: true,
+        targetWatchlist: TARGET_WATCHLIST,
+        existingSources: []
+      })
+    )
+
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+
+    await act(async () => {
+      await result.current.testUrlInline("https://broken.example/rss.xml", "a1")
+    })
+
+    expect(result.current.error).toContain("404 Not Found")
+
+    // When diagnostics includes suggested_feed_urls alongside fetch_error, still merge discoveredFeeds
+    mocks.testWatchlistSourceDraft.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      ingestable: 0,
+      filtered: 0,
+      diagnostics: {
+        fetch_error: "HTML page, not a feed",
+        suggested_feed_urls: ["https://site.example/feed.xml"]
+      }
+    } satisfies JobPreviewResult)
+
+    await act(async () => {
+      await result.current.testUrlInline("https://site.example", "a1")
+    })
+
+    expect(result.current.error).toBeNull()
+    expect(result.current.messages[1].discoveredFeeds).toEqual([
+      "https://site.example/feed.xml"
+    ])
+  })
+
+  it("does not fall back across providers in findCatalogModelForSelection when targetProvider does not match", async () => {
+    mocks.selectedModel = "openai:gpt-4o"
+    mocks.catalogModels = [
+      {
+        model: "gpt-4o",
+        provider: "ollama",
+        details: { capabilities: ["chat"] }
+      }
+    ]
+
+    const { result } = renderHook(() =>
+      useWatchlistsDiscoveryChat({
+        open: true,
+        targetWatchlist: TARGET_WATCHLIST,
+        existingSources: []
+      })
+    )
+
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+    expect(result.current.modelSupportsTools).toBe(true)
+  })
+
+  it("migrates active :all session to materialized default watchlist when adding the first feed for a 0-watchlist user", async () => {
+    const feed1: VerifiedFeedCandidate = {
+      resolvedUrl: "https://one.example/rss.xml",
+      sourceType: "rss",
+      suggestedName: "Feed One",
+      feedTitle: "Feed One",
+      itemCount: 3,
+      headlines: [{ title: "Story 1" }],
+      alreadyTracked: false
+    }
+    const feed2: VerifiedFeedCandidate = {
+      resolvedUrl: "https://two.example/atom.xml",
+      sourceType: "rss",
+      suggestedName: "Feed Two",
+      feedTitle: "Feed Two",
+      itemCount: 2,
+      headlines: [{ title: "Story 2" }],
+      alreadyTracked: false
+    }
+
+    let round = 0
+    mocks.streamMessage.mockImplementation(
+      (_m: ChatMessage[], _o: unknown, onChunk?: (c: unknown) => Promise<void>) => {
+        if (round++ === 0) {
+          return emitStreamChunks(
+            [
+              {
+                chunk: {
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "test_1",
+                            function: {
+                              name: "watchlists_sources_test",
+                              arguments: '{"url":"https://one.example/rss.xml"}'
+                            }
+                          },
+                          {
+                            index: 1,
+                            id: "test_2",
+                            function: {
+                              name: "watchlists_sources_test",
+                              arguments: '{"url":"https://two.example/atom.xml"}'
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            onChunk
+          )
+        }
+        return emitStreamChunks(
+          [
+            {
+              chunk: { choices: [{ delta: { content: "Verified 2 feeds." } }] },
+              yieldToken: "Verified 2 feeds."
+            }
+          ],
+          onChunk
+        )
+      }
+    )
+
+    mocks.executeMcpTool.mockImplementation(
+      async (payload: { arguments: { url: string } }) => {
+        const isOne = payload.arguments.url === feed1.resolvedUrl
+        return {
+          result: {
+            resolved_url: isOne ? feed1.resolvedUrl : feed2.resolvedUrl,
+            feed_title: isOne ? feed1.feedTitle : feed2.feedTitle,
+            items: [{ title: isOne ? "Story 1" : "Story 2" }]
+          }
+        }
+      }
+    )
+
+    const { result, rerender } = renderHook(
+      (props: UseWatchlistsDiscoveryChatOptions) => useWatchlistsDiscoveryChat(props),
+      {
+        initialProps: {
+          open: true,
+          targetWatchlist: null,
+          existingSources: []
+        }
+      }
+    )
+
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+
+    await act(async () => {
+      await result.current.sendMessage("Find two feeds")
+    })
+
+    expect(result.current.messages).toHaveLength(2)
+    expect(result.current.messages[1].verifiedFeeds).toHaveLength(2)
+    expect(result.current.messages[1].toolActivities?.[0].summary).toBe(
+      "Verified 1 feed"
+    )
+
+    // User clicks Add on feed #1 while in 0-watchlist (:all) mode
+    await act(async () => {
+      await result.current.addVerifiedFeed(feed1)
+    })
+
+    // Watchlist invalidation materializes Default Watchlist { id: 1 }
+    rerender({
+      open: true,
+      targetWatchlist: { id: 1, name: "Default Watchlist" },
+      existingSources: [{ url: feed1.resolvedUrl }]
+    })
+
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    expect(result.current.messages[0].content).toBe("Find two feeds")
+    expect(result.current.messages[1].content).toBe("Verified 2 feeds.")
+    expect(result.current.messages[1].verifiedFeeds).toHaveLength(2)
+    expect(result.current.messages[1].verifiedFeeds?.[0]).toMatchObject({
+      resolvedUrl: feed1.resolvedUrl,
+      added: true,
+      alreadyTracked: true
+    })
+    expect(result.current.messages[1].verifiedFeeds?.[1]).toMatchObject({
+      resolvedUrl: feed2.resolvedUrl,
+      alreadyTracked: false
+    })
+    expect(result.current.messages[1].verifiedFeeds?.[1].added).not.toBe(true)
+
+    // Migrated session is persisted under the new watchlist storageKey
+    const migratedStored = window.sessionStorage.getItem(
+      "watchlists:discovery-chat:v1:gen-1:1"
+    )
+    expect(migratedStored).toBeTruthy()
+    expect(migratedStored).toContain(feed2.resolvedUrl)
   })
 })

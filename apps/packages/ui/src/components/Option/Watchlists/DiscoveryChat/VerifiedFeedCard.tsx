@@ -231,11 +231,12 @@ export const VerifiedFeedCardList: React.FC<VerifiedFeedCardListProps> = ({
   const [testingUrls, setTestingUrls] = useState<Record<string, boolean>>({})
 
   const handleNameChange = useCallback((resolvedUrl: string, nextName: string) => {
+    const key = normalizeFeedUrlForComparison(resolvedUrl) || resolvedUrl
     setNameOverrides((prev) => {
-      if (prev[resolvedUrl] === nextName) return prev
+      if (prev[key] === nextName) return prev
       return {
         ...prev,
-        [resolvedUrl]: nextName
+        [key]: nextName
       }
     })
   }, [])
@@ -321,16 +322,21 @@ export const VerifiedFeedCardList: React.FC<VerifiedFeedCardListProps> = ({
         </div>
       )}
 
-      {verifiedFeeds.map((candidate) => (
-        <VerifiedFeedCard
-          key={normalizeFeedUrlForComparison(candidate.resolvedUrl)}
-          candidate={candidate}
-          nameValue={nameOverrides[candidate.resolvedUrl]}
-          onNameChange={handleNameChange}
-          onAdd={onAdd}
-          disabled={disabled}
-        />
-      ))}
+      {verifiedFeeds.map((candidate) => {
+        const normKey = normalizeFeedUrlForComparison(candidate.resolvedUrl)
+        return (
+          <VerifiedFeedCard
+            key={normKey}
+            candidate={candidate}
+            nameValue={
+              nameOverrides[candidate.resolvedUrl] ?? nameOverrides[normKey]
+            }
+            onNameChange={handleNameChange}
+            onAdd={onAdd}
+            disabled={disabled}
+          />
+        )
+      })}
 
       {unverifiedDiscoveredUrls.length > 0 && (
         <div className="space-y-1 pt-1">

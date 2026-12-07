@@ -114,6 +114,12 @@ type PersistedSessionState = {
   messages: DiscoveryChatMessage[]
 }
 
+type PendingDefaultWatchlistMigration = {
+  fromStorageKey: string
+  accountGeneration: number
+  messages: DiscoveryChatMessage[]
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -270,6 +276,39 @@ const syncMessagesTrackedFlags = (
   return anyChanged ? next : messages
 }
 
+const patchCandidatesInMessages = (
+  messages: DiscoveryChatMessage[],
+  normalizedUrls: Set<string>,
+  patch: Partial<
+    Pick<VerifiedFeedCandidate, "adding" | "added" | "alreadyTracked">
+  >
+): DiscoveryChatMessage[] => {
+  if (normalizedUrls.size === 0) return messages
+  let anyChanged = false
+  const next = messages.map((msg) => {
+    if (!Array.isArray(msg.verifiedFeeds) || msg.verifiedFeeds.length === 0) {
+      return msg
+    }
+    let msgChanged = false
+    const nextFeeds = msg.verifiedFeeds.map((candidate) => {
+      const normUrl = normalizeFeedUrlForComparison(candidate.resolvedUrl)
+      if (!normalizedUrls.has(normUrl)) return candidate
+      msgChanged = true
+      return {
+        ...candidate,
+        ...patch
+      }
+    })
+    if (!msgChanged) return msg
+    anyChanged = true
+    return {
+      ...msg,
+      verifiedFeeds: nextFeeds
+    }
+  })
+  return anyChanged ? next : messages
+}
+
 const loadPersistedMessages = (
   storageKey: string,
   trackedSet: Set<string>
@@ -392,11 +431,12 @@ const findCatalogModelForSelection = (
   if (candidates.length === 0) return null
 
   if (targetProvider) {
-    const providerMatch = candidates.find(
-      (candidate) =>
-        normalizeApiProviderKey(getModelProvider(candidate)) === targetProvider
+    return (
+      candidates.find(
+        (candidate) =>
+          normalizeApiProviderKey(getModelProvider(candidate)) === targetProvider
+      ) ?? null
     )
-    if (providerMatch) return providerMatch
   }
 
   return candidates[0] ?? null
@@ -506,6 +546,26 @@ const tryParseJsonValue = (raw: unknown): unknown => {
     return raw
   }
 }
+
+const isMcpEnvelopeRecord = (value: Record<string, unknown>): boolean =>
+  Array.isArray(value.content) ||
+  ("result" in value && value.result !== undefined && value.result !== null)
+
+const normalizeServerToolPayload = (candidatePayload: unknown): unknown => {
+  const parsedInitial = tryParseJsonValue(candidatePayload)
+  if (!isRecord(parsedInitial)) {
+    return parsedInitial
+  }
+  const shouldUnwrap =
+    typeof candidatePayload !== "string" || isMcpEnvelopeRecord(parsedInitial)
+  if (!shouldUnwrap) {
+    return parsedInitial
+  }
+  return tryParseJsonValue(unwrapMcpToolResult(parsedInitial))
+}
+
+const formatVerifiedFeedSummary = (count: number): string =>
+  count === 1 ? "Verified 1 feed" : `Verified ${count} feeds`
 
 const extractToolErrorText = (payload: unknown): string | null => {
   if (!isRecord(payload)) return null
@@ -622,12 +682,16 @@ export const useWatchlistsDiscoveryChat = ({
   const trackedUrlSetRef = useRef(trackedUrlSet)
   const toolsetCacheByGenRef = useRef(new Map<number, DiscoveryToolset>())
   const inFlightToolsGenRef = useRef<number | null>(null)
+  const pendingDefaultWatchlistMigrationRef =
+    useRef<PendingDefaultWatchlistMigration | null>(null)
+  const latestSessionStateRef = useRef(sessionState)
 
   latestAccountGenerationRef.current = accountGeneration
   latestStorageKeyRef.current = storageKey
   existingUrlsRef.current = existingUrls
   trackedUrlSetRef.current = trackedUrlSet
   isStreamingRef.current = isStreaming
+  latestSessionStateRef.current = sessionState
 
   const abortActiveTurn = useCallback(() => {
     const controller = abortControllerRef.current
@@ -644,11 +708,42 @@ export const useWatchlistsDiscoveryChat = ({
     if (sessionState.storageKey === storageKey) return
     abortActiveTurn()
     setError(null)
+
+    const pending = pendingDefaultWatchlistMigrationRef.current
+    pendingDefaultWatchlistMigrationRef.current = null
+
+    const existingMessages = loadPersistedMessages(
+      storageKey,
+      trackedUrlSetRef.current
+    )
+    const canMigratePending =
+      pending !== null &&
+      pending.accountGeneration === accountGeneration &&
+      pending.fromStorageKey === sessionState.storageKey &&
+      pending.fromStorageKey.endsWith(":all") &&
+      !storageKey.endsWith(":all") &&
+      storageKey.startsWith(pending.fromStorageKey.slice(0, -3)) &&
+      existingMessages.length === 0
+
+    if (canMigratePending) {
+      const migratedMessages = syncMessagesTrackedFlags(
+        boundMessagesForStorage(pending.messages),
+        trackedUrlSetRef.current
+      )
+      persistMessagesToStorage(storageKey, migratedMessages)
+      removePersistedMessages(pending.fromStorageKey)
+      setSessionState({
+        storageKey,
+        messages: migratedMessages
+      })
+      return
+    }
+
     setSessionState({
       storageKey,
-      messages: loadPersistedMessages(storageKey, trackedUrlSetRef.current)
+      messages: existingMessages
     })
-  }, [abortActiveTurn, sessionState.storageKey, storageKey])
+  }, [abortActiveTurn, accountGeneration, sessionState.storageKey, storageKey])
 
   // Keep alreadyTracked flags synced whenever existingSources updates.
   useEffect(() => {
@@ -663,7 +758,23 @@ export const useWatchlistsDiscoveryChat = ({
   useEffect(() => {
     if (sessionState.storageKey !== storageKey) return
     persistMessagesToStorage(storageKey, sessionState.messages)
-  }, [sessionState, storageKey])
+    const pending = pendingDefaultWatchlistMigrationRef.current
+    if (
+      pending &&
+      pending.fromStorageKey === storageKey &&
+      pending.accountGeneration === accountGeneration
+    ) {
+      const hasAdding = sessionState.messages.some((msg) =>
+        msg.verifiedFeeds?.some((candidate) => candidate.adding === true)
+      )
+      if (!hasAdding) {
+        pendingDefaultWatchlistMigrationRef.current = {
+          ...pending,
+          messages: sessionState.messages
+        }
+      }
+    }
+  }, [accountGeneration, sessionState, storageKey])
 
   // Cleanup active stream on unmount.
   useEffect(() => {
@@ -723,7 +834,10 @@ export const useWatchlistsDiscoveryChat = ({
       toolset: EMPTY_TOOLSET
     })
 
-    void fetchMcpTools({ module: ["watchlists", "web_search"] })
+    void fetchMcpTools({
+      module: ["watchlists", "web_search"],
+      throwOnError: true
+    })
       .then((rawTools) => {
         const resolved = resolveDiscoveryToolset(rawTools)
         const isStillCurrent =
@@ -732,8 +846,10 @@ export const useWatchlistsDiscoveryChat = ({
           getWatchlistsAccountGeneration() === fetchBoundaryGeneration
         if (!isStillCurrent) return
 
-        toolsetCacheByGenRef.current.set(fetchHookGeneration, resolved)
         inFlightToolsGenRef.current = null
+        if (Array.isArray(rawTools) && rawTools.length > 0) {
+          toolsetCacheByGenRef.current.set(fetchHookGeneration, resolved)
+        }
         setToolsetState({
           generation: fetchHookGeneration,
           loading: false,
@@ -822,33 +938,51 @@ export const useWatchlistsDiscoveryChat = ({
       patch: Partial<Pick<VerifiedFeedCandidate, "adding" | "added" | "alreadyTracked">>
     ) => {
       if (normalizedUrls.size === 0) return
-      updateMessagesForScope(targetScopeKey, (prev) => {
-        let anyChanged = false
-        const next = prev.map((msg) => {
-          if (!Array.isArray(msg.verifiedFeeds) || msg.verifiedFeeds.length === 0) {
-            return msg
-          }
-          let msgChanged = false
-          const nextFeeds = msg.verifiedFeeds.map((candidate) => {
-            const normUrl = normalizeFeedUrlForComparison(candidate.resolvedUrl)
-            if (!normalizedUrls.has(normUrl)) return candidate
-            msgChanged = true
-            return {
-              ...candidate,
-              ...patch
-            }
-          })
-          if (!msgChanged) return msg
-          anyChanged = true
-          return {
-            ...msg,
-            verifiedFeeds: nextFeeds
-          }
-        })
-        return anyChanged ? next : prev
-      })
+      updateMessagesForScope(targetScopeKey, (prev) =>
+        patchCandidatesInMessages(prev, normalizedUrls, patch)
+      )
     },
     [updateMessagesForScope]
+  )
+
+  const stageDefaultWatchlistMigration = useCallback(
+    (
+      opStorageKey: string,
+      opAccountGeneration: number,
+      addedUrls: Set<string>,
+      clearedAddingUrls: Set<string> = addedUrls
+    ) => {
+      const existingPending = pendingDefaultWatchlistMigrationRef.current
+      const baseMessages =
+        existingPending &&
+        existingPending.fromStorageKey === opStorageKey &&
+        existingPending.accountGeneration === opAccountGeneration
+          ? existingPending.messages
+          : latestSessionStateRef.current.storageKey === opStorageKey
+            ? latestSessionStateRef.current.messages
+            : loadPersistedMessages(opStorageKey, trackedUrlSetRef.current)
+      const withoutAdding = patchCandidatesInMessages(
+        baseMessages,
+        clearedAddingUrls,
+        { adding: false }
+      )
+      const migratedMessages = patchCandidatesInMessages(
+        withoutAdding,
+        addedUrls,
+        {
+          adding: false,
+          added: true,
+          alreadyTracked: true
+        }
+      )
+      if (migratedMessages.length === 0) return
+      pendingDefaultWatchlistMigrationRef.current = {
+        fromStorageKey: opStorageKey,
+        accountGeneration: opAccountGeneration,
+        messages: migratedMessages
+      }
+    },
+    []
   )
 
   const stopStreaming = useCallback(() => {
@@ -858,6 +992,11 @@ export const useWatchlistsDiscoveryChat = ({
   const clearChat = useCallback(() => {
     abortActiveTurn()
     setError(null)
+    if (
+      pendingDefaultWatchlistMigrationRef.current?.fromStorageKey === storageKey
+    ) {
+      pendingDefaultWatchlistMigrationRef.current = null
+    }
     removePersistedMessages(storageKey)
     setSessionState({
       storageKey,
@@ -1154,8 +1293,10 @@ export const useWatchlistsDiscoveryChat = ({
                     ? srv.result
                     : typeof srv.content === "string"
                       ? srv.content
-                      : srv
-                const parsedPayload = tryParseJsonValue(candidatePayload)
+                      : Array.isArray(srv.content)
+                        ? { content: srv.content }
+                        : srv
+                const parsedPayload = normalizeServerToolPayload(candidatePayload)
                 toolPayloadsByIndex[index] = parsedPayload
 
                 const serverErrorText = extractToolErrorText(parsedPayload)
@@ -1168,22 +1309,42 @@ export const useWatchlistsDiscoveryChat = ({
 
                 if (rawName === "watchlists.sources.test") {
                   const extracted = extractVerifiedFeedsFromToolResult(
-                    candidatePayload,
+                    parsedPayload,
                     existingUrlsRef.current
                   )
                   mergeExtractedFeeds(extracted.verified, extracted.discoveredFeeds)
                   if (!serverErrorText && extracted.verified.length > 0) {
-                    activity.summary = `Verified ${extracted.verified.length} feed`
+                    activity.summary = formatVerifiedFeedSummary(
+                      extracted.verified.length
+                    )
                   }
                 }
                 if (isMutatingWatchlistsTool(rawName) && !serverErrorText) {
                   roundDidMutateWatchlists = true
                 }
               } else {
-                const errorText =
+                let errorText =
                   typeof srv.error === "string" && srv.error.trim().length > 0
                     ? srv.error.trim()
-                    : "Tool execution failed"
+                    : ""
+                if (!errorText) {
+                  const candidatePayload =
+                    srv.result !== undefined && srv.result !== null
+                      ? srv.result
+                      : typeof srv.content === "string"
+                        ? srv.content
+                        : Array.isArray(srv.content)
+                          ? { content: srv.content }
+                          : null
+                  if (candidatePayload !== null) {
+                    const parsedPayload =
+                      normalizeServerToolPayload(candidatePayload)
+                    errorText = extractToolErrorText(parsedPayload) ?? ""
+                  }
+                }
+                if (!errorText) {
+                  errorText = "Tool execution failed"
+                }
                 activity.status = "error"
                 activity.error = errorText
                 toolPayloadsByIndex[index] = { ok: false, error: errorText }
@@ -1227,7 +1388,9 @@ export const useWatchlistsDiscoveryChat = ({
                 )
                 mergeExtractedFeeds(extracted.verified, extracted.discoveredFeeds)
                 if (!toolErrorText && extracted.verified.length > 0) {
-                  entry.activity.summary = `Verified ${extracted.verified.length} feed`
+                  entry.activity.summary = formatVerifiedFeedSummary(
+                    extracted.verified.length
+                  )
                 }
               }
 
@@ -1376,6 +1539,13 @@ export const useWatchlistsDiscoveryChat = ({
             added: true,
             alreadyTracked: true
           })
+          if (!targetWatchlist && latestStorageKeyRef.current === opStorageKey) {
+            stageDefaultWatchlistMigration(
+              opStorageKey,
+              opAccountGeneration,
+              targetUrlSet
+            )
+          }
           await invalidateWatchlists()
         }
         return true
@@ -1398,6 +1568,7 @@ export const useWatchlistsDiscoveryChat = ({
       accountGeneration,
       invalidateWatchlists,
       markCandidatesState,
+      stageDefaultWatchlistMigration,
       storageKey,
       targetWatchlist
     ]
@@ -1503,6 +1674,17 @@ export const useWatchlistsDiscoveryChat = ({
               added: true,
               alreadyTracked: true
             })
+            if (
+              !targetWatchlist &&
+              latestStorageKeyRef.current === opStorageKey
+            ) {
+              stageDefaultWatchlistMigration(
+                opStorageKey,
+                opAccountGeneration,
+                succeededUrls,
+                targetUrlSet
+              )
+            }
             await invalidateWatchlists()
           }
         }
@@ -1535,6 +1717,7 @@ export const useWatchlistsDiscoveryChat = ({
       accountGeneration,
       invalidateWatchlists,
       markCandidatesState,
+      stageDefaultWatchlistMigration,
       storageKey,
       targetWatchlist
     ]
@@ -1568,12 +1751,27 @@ export const useWatchlistsDiscoveryChat = ({
           return
         }
 
+        const fetchError =
+          typeof preview?.diagnostics?.fetch_error === "string"
+            ? preview.diagnostics.fetch_error.trim()
+            : ""
+
         const extracted = extractVerifiedFeedsFromDraftPreview(
           sanitizedUrl,
           sourceType,
           preview,
           existingUrlsRef.current
         )
+
+        if (
+          extracted.verified.length === 0 &&
+          extracted.discoveredFeeds.length === 0
+        ) {
+          setError(
+            fetchError || "No readable feed items were found at that URL."
+          )
+          return
+        }
 
         updateAssistantMessage(opStorageKey, messageId, (msg) => {
           const nextVerified = mergeVerifiedFeedCandidates(
