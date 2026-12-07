@@ -363,7 +363,7 @@ class _ConflictPruneCoordinationCursor:
     def execute(self, sql: Any, params: Any = None) -> Any:
         statement = str(sql)
         self._idempotent_insert = statement.lstrip().startswith("INSERT INTO jobs") and (
-            "ON CONFLICT (domain, queue, job_type, idempotency_key) DO NOTHING" in statement
+            "ON CONFLICT (" in statement and "DO NOTHING RETURNING *" in statement
         )
         return self._inner.execute(sql, params)
 
