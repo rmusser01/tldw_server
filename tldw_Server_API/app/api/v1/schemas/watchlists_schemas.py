@@ -101,8 +101,94 @@ class WatchlistSummary(BaseModel):
     feeds: int
     feed_problems: int = Field(description="Feeds that are failing, paused or only partly readable.")
     monitors: int
-    failing_monitors: int = Field(description="Active monitors whose latest run failed.")
+    failing_monitors: int = Field(description="Active monitors whose latest run failed or ended partial.")
     next_run_at: str | None = None
+
+
+class WatchlistsOverviewSourcesSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    healthy: int = 0
+    degraded: int = Field(default=0, description="Active sources reporting error, partial, backoff, or degraded status.")
+    paused: int = Field(
+        default=0,
+        description="Auto-paused sources (ADR-116 status 'paused'/'paused:<code>'), excluded from inactive.",
+    )
+    inactive: int = Field(default=0, description="Manually disabled sources (inactive and not auto-paused).")
+    unknown: int = 0
+
+
+class WatchlistsOverviewJobsSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    without_schedule: int = Field(
+        default=0,
+        description="Active scheduled monitors missing a valid next_run_at.",
+    )
+    next_run_at: str | None = None
+
+
+class WatchlistsOverviewProblemRun(BaseModel):
+    id: int
+    job_id: int
+    job_name: str | None = None
+    status: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    stats: dict[str, Any] | None = None
+    error_msg: str | None = None
+
+
+class WatchlistsOverviewPausedSource(BaseModel):
+    id: int
+    name: str
+    url: str
+    source_type: str = "rss"
+    active: bool = False
+    status: str | None = None
+    consec_errors: int = 0
+    last_scraped_at: str | None = None
+    updated_at: str | None = None
+
+
+class WatchlistsOverviewRunsSummary(BaseModel):
+    total: int = 0
+    running: int = 0
+    pending: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    partial: int = 0
+    recent_failed: int = 0
+    recent_partial: int = 0
+    recent_source_error_runs: int = 0
+    source_error_runs: int = 0
+    recent_problem_runs: list[WatchlistsOverviewProblemRun] = Field(default_factory=list)
+
+
+class WatchlistsOverviewOutputsSummary(BaseModel):
+    total: int = 0
+    expired: int = 0
+    delivery_issues: int = 0
+    audio_issues: int = 0
+
+
+class WatchlistsOverviewAlertsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewItemsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewSummaryResponse(BaseModel):
+    watchlist_id: int | None = None
+    sources: WatchlistsOverviewSourcesSummary = Field(default_factory=WatchlistsOverviewSourcesSummary)
+    paused_sources: list[WatchlistsOverviewPausedSource] = Field(default_factory=list)
+    jobs: WatchlistsOverviewJobsSummary = Field(default_factory=WatchlistsOverviewJobsSummary)
+    runs: WatchlistsOverviewRunsSummary = Field(default_factory=WatchlistsOverviewRunsSummary)
+    outputs: WatchlistsOverviewOutputsSummary = Field(default_factory=WatchlistsOverviewOutputsSummary)
+    alerts: WatchlistsOverviewAlertsSummary = Field(default_factory=WatchlistsOverviewAlertsSummary)
+    items: WatchlistsOverviewItemsSummary = Field(default_factory=WatchlistsOverviewItemsSummary)
 
 
 class WatchlistContainer(BaseModel):
@@ -331,7 +417,16 @@ class SourceSeenStats(BaseModel):
     latest_seen_at: str | None = None
     defer_until: str | None = None
     consec_not_modified: int | None = None
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
     recent_keys: list[str] = Field(default_factory=list)
+
+    @field_validator("last_success_at", mode="before")
+    @classmethod
+    def _coerce_last_success_at(cls, value: Any) -> str | None:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return value
 
 
 class SourceSeenResetResponse(BaseModel):
@@ -466,6 +561,7 @@ class WatchlistSchedulePreviewRequest(BaseModel):
 class WatchlistSchedulePreviewResponse(BaseModel):
     next_run_at: datetime | None
     following_run_at: datetime | None
+    next_runs: list[datetime] = Field(default_factory=list)
 
 
 class JobUpdateRequest(BaseModel):

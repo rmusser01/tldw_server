@@ -317,7 +317,8 @@ class TestTTLCache:
         finally:
             await cache.stop_cleanup_task()
 
-        assert await cache.get("stale") is None
+        # `get` drops an expired entry itself, so check the store: only the cleanup task removes it.
+        assert "stale" not in cache.cache
 
 
 class TestConnectionPooling:

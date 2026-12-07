@@ -157,14 +157,32 @@ _WORKFLOW_REQUIRED_COLUMNS = {
 }
 
 
+# Older workflow databases predate these tables. Missing tables represent
+# empty history in a full replacement; schema version belongs to the target.
+_WORKFLOW_OPTIONAL_TABLES = {
+    "workflow_step_attempts": (
+        "attempt_id", "tenant_id", "run_id", "step_run_id", "step_id", "attempt_number", "status", "started_at",
+    ),
+    "workflow_research_waits": (
+        "wait_id", "tenant_id", "workflow_run_id", "step_id", "research_run_id", "checkpoint_id", "checkpoint_type",
+        "wait_status", "wait_payload_json", "created_at", "updated_at",
+    ),
+    "workflow_webhook_dlq": ("id", "tenant_id", "run_id", "url", "created_at"),
+    "workflow_event_counters": ("run_id", "next_seq"),
+}
+_WORKFLOW_TABLES = _WORKFLOW_REQUIRED_COLUMNS | _WORKFLOW_OPTIONAL_TABLES
+
+
 def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
-    """Validate the five imported tables while the source snapshot is held."""
+    """Validate the imported tables while the source snapshot is held."""
     existing = {
         row[0].lower() for row in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     tables = []
-    for name, required in _WORKFLOW_REQUIRED_COLUMNS.items():
+    for name, required in _WORKFLOW_TABLES.items():
         if name not in existing:
+            if name in _WORKFLOW_OPTIONAL_TABLES:
+                continue
             raise ValueError(f"Workflows SQLite source is missing table {name}")
         columns = [row["name"] for row in source.execute("SELECT name FROM pragma_table_info(?)", (name,))]
         source_name = name
@@ -190,6 +208,30 @@ def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
             pk_columns=[required[0]], sequence_columns=[],
         ))
     return tables
+
+
+def _advance_workflow_sequences(backend: DatabaseBackend, pg_conn: Any) -> None:
+    """Keep workflow serials ahead of imported IDs and preserve allocations on rollback."""
+    for table, column in (("workflows", "id"), ("workflow_events", "event_id"), ("workflow_webhook_dlq", "id")):
+        sequence = backend.execute(
+            f"SELECT seqrelid::regclass::text AS name, seqstart, seqincrement, seqcache, "  # nosec B608
+            f"(SELECT MAX({column}) FROM {table}) AS imported_max FROM pg_sequence "
+            "WHERE seqrelid = pg_get_serial_sequence(%s, %s)::regclass",
+            (table, column), connection=pg_conn,
+        ).first
+        if not sequence or sequence["imported_max"] is None:
+            continue
+        # regclass renders a quoted SQL identifier. Reapply the recorded start
+        # to lock out direct nextval calls before reading the allocation state.
+        name = sequence["name"]
+        backend.execute(f"ALTER SEQUENCE {name} START WITH {int(sequence['seqstart'])}", connection=pg_conn)
+        state = backend.execute(f"SELECT last_value, is_called FROM {name}", connection=pg_conn).one  # nosec B608
+        next_id = state["last_value"] + (sequence["seqincrement"] if state["is_called"] else 0)
+        if sequence["seqcache"] == 1 and next_id > sequence["imported_max"]:
+            continue
+        restart = max(next_id, sequence["imported_max"] + 1)
+        # RESTART is transactional and invalidates other sessions' cached IDs.
+        backend.execute(f"ALTER SEQUENCE {name} RESTART WITH {int(restart)}", connection=pg_conn)
 
 
 def migrate_workflows_sqlite_to_postgres(
@@ -218,16 +260,23 @@ def migrate_workflows_sqlite_to_postgres(
             with backend.transaction() as pg_conn:
                 WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
                 # Exclude concurrent replacements and ordinary writers while copying.
-                backend.execute(
-                    "LOCK TABLE workflows, workflow_runs, workflow_step_runs, workflow_events, workflow_artifacts "
-                    "IN SHARE ROW EXCLUSIVE MODE",
-                    connection=pg_conn,
-                )
-                for table in reversed(tables):
-                    identifier = _escape_backend_identifier(backend, table.name)
+                names = ", ".join(_WORKFLOW_TABLES)
+                backend.execute(f"LOCK TABLE {names} IN SHARE ROW EXCLUSIVE MODE", connection=pg_conn)
+                for name in reversed(_WORKFLOW_TABLES):
+                    identifier = _escape_backend_identifier(backend, name)
                     backend.execute(f"DELETE FROM {identifier}", connection=pg_conn)  # nosec B608
                 for table in tables:
                     _copy_table(source, backend, pg_conn, table, batch_size, ignore_conflicts=False)
+                # The counter stores the last issued per-run number. Some older
+                # sources lack it; retained events set a floor for stale rows.
+                backend.execute(
+                    "INSERT INTO workflow_event_counters (run_id, next_seq) "
+                    "SELECT run_id, MAX(event_seq) FROM workflow_events GROUP BY run_id "
+                    "ON CONFLICT (run_id) DO UPDATE SET next_seq = "
+                    "GREATEST(workflow_event_counters.next_seq, EXCLUDED.next_seq)",
+                    connection=pg_conn,
+                )
+                _advance_workflow_sequences(backend, pg_conn)
                 definitions = backend.execute('SELECT COUNT(*) FROM workflows', connection=pg_conn).scalar
                 runs = backend.execute('SELECT COUNT(*) FROM workflow_runs', connection=pg_conn).scalar
         finally:
