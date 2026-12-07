@@ -289,6 +289,7 @@ def create_job_admission(
     submits_per_minute_quota: int,
     counters_enabled: bool,
     begin_immediate: bool = False,
+    replay_only_error: ValueError | None = None,
     pre_admission_lookup: Callable[[sqlite3.Connection], dict[str, Any] | None] | None = None,
     resource_request: ResourceAdmissionRequest | None = None,
     prepare_command: Callable[[CreateJobCommand], CreateJobCommand | AdmissionResult] | None = None,
@@ -309,7 +310,7 @@ def create_job_admission(
     available_at_sql = _sqlite_timestamp(available_at) if available_at else None
 
     quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
-    if quota_enabled or begin_immediate or resource_request is not None:
+    if quota_enabled or begin_immediate or resource_request is not None or replay_only_error is not None:
         conn.execute("BEGIN IMMEDIATE")
 
     with conn:
@@ -331,14 +332,16 @@ def create_job_admission(
             if existing is not None:
                 return AdmissionResult.existing(row=existing)
         idempotent_replay = False
-        if quota_enabled and command.idempotency_key:
+        if (quota_enabled or replay_only_error is not None) and command.idempotency_key:
             row = conn.execute(
-                "SELECT 1 FROM jobs WHERE domain = ? AND queue = ? AND job_type = ? AND idempotency_key = ?",
-                (command.domain, command.queue, command.job_type, command.idempotency_key),
+                "SELECT 1 FROM jobs WHERE domain = ? AND queue = ? AND job_type = ? AND idempotency_key = ? AND owner_user_id IS ?",
+                (command.domain, command.queue, command.job_type, command.idempotency_key, command.owner_user_id),
             ).fetchone()
             idempotent_replay = row is not None
 
         if not idempotent_replay:
+            if replay_only_error is not None:
+                raise replay_only_error
             quota_result = _quota_rejection(
                 conn,
                 command=command,
@@ -365,8 +368,8 @@ def create_job_admission(
             inserted = row_id is not None
             row = _row_to_dict(
                 conn.execute(
-                    "SELECT * FROM jobs WHERE domain = ? AND queue = ? AND job_type = ? AND idempotency_key = ?",
-                    (command.domain, command.queue, command.job_type, command.idempotency_key),
+                    "SELECT * FROM jobs WHERE domain = ? AND queue = ? AND job_type = ? AND idempotency_key = ? AND owner_user_id IS ?",
+                    (command.domain, command.queue, command.job_type, command.idempotency_key, command.owner_user_id),
                 ).fetchone()
             )
             if not row:

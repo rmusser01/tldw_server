@@ -33,8 +33,9 @@ PROMPT_TEMPLATES_DIR = (_BASE_DIR / "prompt_templates").resolve()
 if PROMPT_TEMPLATES_DIR.exists() and not PROMPT_TEMPLATES_DIR.is_dir():
     raise RuntimeError(f"Expected directory but found file at: {PROMPT_TEMPLATES_DIR}")
 
-# Create the directory if it doesn't exist
-PROMPT_TEMPLATES_DIR.mkdir(exist_ok=True)
+# Prompt content goes to the model as plain text. The built-in identity
+# interpolation preserves it verbatim while custom expressions keep their own filters.
+_RAW_MESSAGE_CONTENT = "{{ message_content | safe }}"
 #
 #
 # Functions:
@@ -48,7 +49,7 @@ class PromptTemplate(BaseModel):
     name: str
     description: Optional[str] = None
     system_message_template: Optional[str] = None
-    user_message_content_template: str = "{message_content}" # Default passthrough
+    user_message_content_template: str = _RAW_MESSAGE_CONTENT
     assistant_message_content_template: Optional[str] = None
     placeholders: Optional[PromptTemplatePlaceholders] = None
 
@@ -135,9 +136,8 @@ def get_available_templates() -> list[str]:
 DEFAULT_RAW_PASSTHROUGH_TEMPLATE = PromptTemplate(
     name="raw_passthrough",
     description="Default template that makes no changes to the prompts.",
-    system_message_template="{{system_messages_combined or original_system_message_from_request}}",
-    user_message_content_template="{{message_content}}",
-    assistant_message_content_template="{{message_content}}"
+    system_message_template="{{ (system_messages_combined or original_system_message_from_request) | safe }}",
+    assistant_message_content_template=_RAW_MESSAGE_CONTENT,
 )
 _loaded_templates["raw_passthrough"] = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
 

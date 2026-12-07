@@ -814,7 +814,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_worker_drive_bootstrap_reconcile_failure_retains_snapshot(monkeypatch):
+async def test_worker_drive_bootstrap_reconcile_failure_keeps_catalog_pending(monkeypatch):
     import tldw_Server_API.app.services.connectors_worker as worker
 
     class FakeJM:
@@ -964,10 +964,11 @@ async def test_worker_drive_bootstrap_reconcile_failure_retains_snapshot(monkeyp
 
     jm = FakeJM()
 
-    with pytest.raises(worker._FileSyncIncomplete) as pending:
+    with pytest.raises(worker._FileBootstrapIncomplete) as pending:
         await worker._process_import_job(
             jm, jid=91011, lease_id="lease-1", worker_id="worker-1", source_id=99, user_id=42,
         )
+    assert isinstance(pending.value, worker._FileSyncIncomplete)
     assert jm.completed is None
     assert pending.value.counts["processed"] == 0
     assert pending.value.counts["failed"] == 1
@@ -976,6 +977,7 @@ async def test_worker_drive_bootstrap_reconcile_failure_retains_snapshot(monkeyp
     assert reconcile_calls[0]["change"].event_type == "created"
     assert reconcile_calls[0]["job_id"] == "91011"
     assert sync_state_updates[0]["last_sync_started_at"] is not None
+    assert sync_state_updates[-1]["bootstrap_cursor"] == "cursor-bootstrap"
     assert all(not row.get("last_bootstrap_at") and not row.get("last_sync_succeeded_at") for row in sync_state_updates)
 
 
@@ -1022,6 +1024,9 @@ def bootstrap_http_error_harness(monkeypatch):
                 resp = httpx.Response(503, request=req)
                 raise httpx.HTTPStatusError("upstream unavailable", request=req, response=resp)
             return f"body-{file_id}".encode()
+
+        async def get_start_page_token(self, account):
+            return "cursor-bootstrap"
 
     class _DummyDb:
         async def execute(self, *args, **kwargs):

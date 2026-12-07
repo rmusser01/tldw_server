@@ -52,6 +52,7 @@ Core tables in `Meetings_DB`:
 3. `meeting_artifacts`
 4. `meeting_integration_dispatch`
 5. `meeting_event_log`
+6. `meeting_finalizations`
 
 `meeting_artifacts`, `meeting_integration_dispatch`, and `meeting_event_log` enforce:
 
@@ -60,6 +61,10 @@ FOREIGN KEY(session_id) REFERENCES meeting_sessions(id) ON DELETE CASCADE
 ```
 
 Migration logic in `_run_schema_migrations` rebuilds older dispatch/event tables if cascade FKs are missing.
+
+`POST /sessions/{session_id}/commit` prepares the selected artifact kinds before acquiring the SQLite write lock. The artifacts, completed status, events, and latest finalization receipt commit together. Retrying the latest commit with the same transcript text and normalized, ordered selection returns the same artifact IDs without appending more events. A different transcript or selection replaces the requested version-one artifacts. An empty selection clears the generated kinds. Older sessions acquire their first receipt on their next commit.
+
+The status endpoint writes its event in the same transaction as a successful state change. Repeating an already-reached target returns the session without adding an event.
 
 ## Event Semantics
 
@@ -81,9 +86,13 @@ Share endpoints enqueue dispatch rows via `MeetingIntegrationService.queue_dispa
 
 1. Discovers per-user media DB targets.
 2. Reuses `MeetingsDatabase` instances across loop iterations (cached by `(db_path, user_id)`).
-3. Claims due dispatches with `claim_due_integration_dispatches`.
-4. Applies egress policy and backoff retry rules.
-5. Emits `integration.retrying`, `integration.delivered`, or `integration.failed` events.
+3. Claims one due dispatch immediately before each send, up to the configured batch size per user per sweep. A clean stop leaves unstarted dispatches available on restart.
+4. Checks egress policy and posts the queued Slack or webhook body with an opaque `Idempotency-Key` header. Every attempt for the same dispatch uses the same key. Receivers that store the key can deduplicate a delivery whose acknowledgment was lost.
+5. Records the result and its `integration.retrying`, `integration.delivered`, or `integration.failed` event together. Network failures and timeouts schedule exponential backoff while attempts remain. A policy denial before or during delivery ends the dispatch. Failure events record the category without the destination or transport exception text.
+
+The worker counts an attempt when it claims the dispatch. While the dispatch is `processing`, `next_attempt_at` holds the lease deadline. The lease lasts twice the configured HTTP timeout, with a minimum of 60 seconds. An interrupted dispatch becomes eligible again at the deadline. Only the current unexpired attempt can record a result. If the last permitted attempt expires, the worker marks the dispatch failed. Receivers that ignore the idempotency header can receive the same delivery twice.
+
+Stop workers running the previous release before starting the upgraded workers. The database upgrade preserves queued dispatches and adds a nullable due time to older tables. It creates the retry index and repairs an existing index whose columns omit the due time. The next sweep also picks up older `processing` rows with a missing or elapsed due time. Sends made by the previous release had no idempotency header.
 
 Control variables:
 
@@ -101,7 +110,7 @@ Control variables:
 
 1. Update `MeetingArtifactKind` literal in schemas.
 2. Add DB validation support in `_ARTIFACT_KINDS`.
-3. Extend `MeetingArtifactService._build_finalize_payloads`.
+3. Add the selected payload builder to `MeetingArtifactService._final_payload`.
 4. Add unit + API tests.
 
 ### Add a new integration target

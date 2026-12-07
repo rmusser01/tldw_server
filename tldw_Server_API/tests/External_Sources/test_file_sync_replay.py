@@ -29,6 +29,7 @@ def file_change(file_id, revision):
         "content_updated",
         file_id,
         remote_name=file_id + ".txt",
+        remote_parent_id="root",
         remote_revision=revision,
         metadata={"mime_type": "text/plain", "fixture_revision": revision},
     )
@@ -74,7 +75,7 @@ async def file_sync(request, tmp_path, monkeypatch, file_provider):
             remote_id="root",
             type_="folder",
             path="/",
-            options={"recursive": False, "include_types": ["txt", "pdf"]},
+            options={"recursive": True, "include_types": ["txt", "pdf"]},
         )
     sid = source["id"]
     local = SimpleNamespace(
@@ -480,7 +481,9 @@ def synthetic_file_provider(file_sync, file_provider, monkeypatch):
             "mimeType": "text/plain",
             "version": state.revision,
             "md5Checksum": "hash",
+            "parents": ["root"],
             "eTag": state.revision,
+            "parentReference": {"id": "root"},
             "file": {"mimeType": "text/plain"},
         }
 
@@ -497,9 +500,12 @@ def synthetic_file_provider(file_sync, file_provider, monkeypatch):
         elif url.endswith("/children"):
             body = {"value": [_wire_item()]}
         elif url.endswith("/delta"):
-            body = {"value": [], "@odata.nextLink": "https://example.test/next"}
+            body = {"value": [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?next"}
         else:
-            body = {"value": [_wire_item()], "@odata.deltaLink": "https://example.test/more"}
+            body = {
+                "value": [_wire_item()],
+                "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/drive/root/delta?more",
+            }
         return httpx.Response(200, json=body, request=httpx.Request("GET", "https://example.test/synthetic"))
 
     async def _download(*_args, **_kwargs):

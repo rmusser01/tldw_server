@@ -259,7 +259,7 @@ def test_indexer_passes_foreground_bounds_to_resolver(
     )
 
     assert result.status == "complete"
-    assert captured["source_file_paths"] == {"app.py"}
+    assert captured["source_file_paths"] is None  # Full persisted workspace, including concurrent publications.
     assert captured["max_import_nodes"] > 0
     assert captured["max_refs"] > 0
     assert captured["deadline_monotonic"] == 25.0
