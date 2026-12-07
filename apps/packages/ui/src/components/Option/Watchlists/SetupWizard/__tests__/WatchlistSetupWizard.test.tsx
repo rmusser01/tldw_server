@@ -98,25 +98,32 @@ beforeEach(() => {
 })
 
 describe("WatchlistSetupWizard", () => {
-  it("continues in the canonical wizard at Sources without saving anything", async () => {
+  it("continues in the canonical wizard at Feeds without saving anything and supports going Back", async () => {
     const props = renderWizard()
 
     fireEvent.change(screen.getByLabelText("Watchlist name"), {
       target: { value: "Lakers weekly" }
     })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
 
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    expect(pipeline.getByLabelText("Add a new source")).toBeChecked()
+    expect(pipeline.queryByLabelText("Use existing feeds")).not.toBeInTheDocument()
+    expect(pipeline.getByLabelText("Feed URL")).toBeInTheDocument()
     expect(pipeline.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Sources"),
+      expect.stringContaining("Feeds"),
       expect.stringContaining("Cadence"),
       expect.stringContaining("Briefing"),
       expect.stringContaining("Delivery"),
       expect.stringContaining("Test")
     ])
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Cancel" }))
+    // Back from step 0 returns to the Watchlist container step preserving the name.
+    fireEvent.click(pipeline.getByRole("button", { name: "Back" }))
+    expect(await screen.findByLabelText("Watchlist name")).toHaveValue("Lakers weekly")
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
+    const reopened = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
+
+    fireEvent.click(reopened.getByRole("button", { name: "Cancel" }))
     expect(props.onCancel).toHaveBeenCalledTimes(1)
     expect(props.onCreateWatchlist).not.toHaveBeenCalled()
     expect(props.onComplete).not.toHaveBeenCalled()
@@ -147,9 +154,9 @@ describe("WatchlistSetupWizard", () => {
   it("uses the same advanced schedule preview adapter after container setup", async () => {
     renderWizard()
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Lakers weekly" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/lakers.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/lakers.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
 
     fireEvent.mouseDown(pipeline.getByLabelText("Schedule"))
@@ -173,9 +180,9 @@ describe("WatchlistSetupWizard", () => {
     const props = renderWizard({ onCreateWatchlist })
 
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Research watchlist" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "example.com/feed.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "example.com/feed.xml" } })
     for (const step of ["Cadence", "Briefing", "Delivery", "Test"]) {
       fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
     }
@@ -195,9 +202,9 @@ describe("WatchlistSetupWizard", () => {
   it("keeps what a test already saved when the user stops there", async () => {
     const props = renderWizard()
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "example.com/feed.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "example.com/feed.xml" } })
     for (const step of ["Cadence", "Briefing", "Delivery", "Test"]) {
       fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
     }
@@ -213,10 +220,10 @@ describe("WatchlistSetupWizard", () => {
   it("tests an inactive canonical monitor and activates the same id", async () => {
     const props = renderWizard()
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Lakers weekly" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/lakers.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/lakers.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.change(pipeline.getByLabelText("Monitor name"), { target: { value: "Lakers weekly monitor" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
@@ -251,11 +258,11 @@ describe("WatchlistSetupWizard", () => {
     const onUpdateSource = vi.fn().mockResolvedValue({ id: 301, active: true })
     const props = renderWizard({ onCreateSources, onUpdateSource })
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "Policy feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/one.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed name"), { target: { value: "Policy feed" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/one.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
@@ -263,8 +270,8 @@ describe("WatchlistSetupWizard", () => {
     fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(onCreateSources).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/two.xml" } })
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/two.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
@@ -293,10 +300,10 @@ describe("WatchlistSetupWizard", () => {
     }
     const props = renderWizard({ sources: [existingSource] })
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.click(pipeline.getByLabelText("Use existing sources"))
+    fireEvent.click(pipeline.getByLabelText("Use existing feeds"))
     fireEvent.click(pipeline.getByLabelText("Existing feed"))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
@@ -305,10 +312,10 @@ describe("WatchlistSetupWizard", () => {
     fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(props.onCreateJob).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline.getByLabelText("Add a new source"))
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "New feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline.getByLabelText("Add a new feed"))
+    fireEvent.change(pipeline.getByLabelText("Feed name"), { target: { value: "New feed" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/new.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
@@ -322,8 +329,8 @@ describe("WatchlistSetupWizard", () => {
       expect.objectContaining({ scope: { sources: [301] }, active: false })
     )
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline.getByLabelText("Use existing sources"))
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline.getByLabelText("Use existing feeds"))
     fireEvent.click(pipeline.getByLabelText("Existing feed"))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))

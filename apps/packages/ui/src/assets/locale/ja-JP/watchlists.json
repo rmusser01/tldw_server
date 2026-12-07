@@ -1092,7 +1092,8 @@
     "totalItems": "アラート {{total}} 件",
     "validation": {
       "required": "名前とパターンは必須です",
-      "saveFailed": "コンテンツアラートルールを保存できませんでした"
+      "saveFailed": "コンテンツアラートルールを保存できませんでした",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "ルール名",
@@ -1101,7 +1102,13 @@
       "severity": "重要度",
       "pattern": "パターン",
       "sourceTags": "フィードのタグ",
-      "sourceTagsPlaceholder": "例: advisory, cti"
+      "sourceTagsPlaceholder": "例: advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "アラートの状態",
@@ -1111,12 +1118,23 @@
       "allRules": "すべてのルール",
       "allSeverity": "すべての重要度",
       "feed": "フィード",
-      "allFeeds": "すべてのフィード"
+      "allFeeds": "すべてのフィード",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "既読にする",
       "markUnread": "未読にする",
-      "dismiss": "閉じる"
+      "dismiss": "閉じる",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "項目 #{{id}}",
@@ -1125,7 +1143,74 @@
     },
     "emptyInboxNoRules": "更新がルールに一致すると、ここにアラートが表示されます。",
     "totalItems_one": "アラート {{total}} 件",
-    "totalItems_other": "アラート {{total}} 件"
+    "totalItems_other": "アラート {{total}} 件",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1204,6 +1289,9 @@
         "label": "主張の追跡",
         "title": "ソース間で繰り返される主張を追跡",
         "description": "主張クラスターを購読すると、手動でタグ付けしなくても、同じ主張がフィード間でどのように変化するかを追跡できます。"
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2314,17 @@
       "filtered": "フィルターで除外",
       "error": "要約のみ",
       "label": "収集したテキスト",
-      "summary": "要約"
+      "summary": "要約",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "並べ替え",
       "newest": "新しい順",
       "oldest": "古い順",
-      "unreadFirst": "未読を先に表示"
+      "unreadFirst": "未読を先に表示",
+      "alertSeverity": "Alert severity"
     },
     "empty": "更新が見つかりません",
     "unknownSource": "不明なフィード",
@@ -2317,7 +2409,15 @@
       },
       "confirmDescriptionScoped_one": "範囲: {{scope}}。{{count}} 件の更新を既読にします。",
       "chatSelected": "選択した項目についてチャット（{{count}}）",
-      "watchlistRequired": "先にウォッチリストを選択してください。"
+      "watchlistRequired": "先にウォッチリストを選択してください。",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "保存済みビュー",
@@ -2364,7 +2464,14 @@
       "openOriginal": "選択した更新を新しいタブで開きます。",
       "refresh": "フィード、更新、スマートカウントを再読み込みします。",
       "newFlow": "フィードの追加画面を開いて、新しいフィードを登録します。",
-      "help": "このショートカットのヘルプパネルを開きます。"
+      "help": "このショートカットのヘルプパネルを開きます。",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "{{source}}の{{title}}を選択しました（{{state}}）。",
@@ -2390,7 +2497,9 @@
       "group": "話題ごとにまとめる",
       "error": "話題ごとにまとめられませんでした。すべての更新を表示しています。",
       "none": "このページには、複数のフィードに共通する話題はありません。",
-      "heading": "{{count}} 件のフィードに同じ話題"
+      "heading": "{{count}} 件のフィードに同じ話題",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "更新の一覧",
     "articleListRegionAria": "更新の一覧と仕分けの操作",
@@ -2405,7 +2514,24 @@
     "feedFiltersRegionAria": "フィードのフィルター",
     "feedListAria": "フィードの一覧",
     "readerRegionAria": "更新リーダー",
-    "sourceCapHint": "最初の {{limit}} 件のフィードを表示しています。フィードタブのフィルターで一覧を絞り込めます。"
+    "sourceCapHint": "最初の {{limit}} 件のフィードを表示しています。フィードタブのフィルターで一覧を絞り込めます。",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2566,13 @@
       "sourceCount_one": "ソース {{count}} 件",
       "sourceCount_other": "ソース {{count}} 件",
       "excludedCount_one": "キューにない更新 {{count}} 件",
-      "excludedCount_other": "キューにない更新 {{count}} 件"
+      "excludedCount_other": "キューにない更新 {{count}} 件",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "CTI / OSINT（脅威情報）",
@@ -2488,7 +2620,9 @@
         "alerts": "アラートの根拠",
         "state": "既読とキューの状態",
         "link": "リンク"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2666,8 @@
       "partial": "一部",
       "pending": "保留中",
       "sent": "送信済み",
-      "stored": "保存済み"
+      "stored": "保存済み",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "完了",
@@ -2608,7 +2743,19 @@
     "totalItems_other": "レポート {{total}} 件",
     "deliveryIssuesBannerTitle_one": "レポート {{count}} 件で配信の問題が見つかりました。",
     "deliveryIssuesBannerTitle_other": "レポート {{count}} 件で配信の問題が見つかりました。",
-    "chatAbout": "これについてチャット"
+    "chatAbout": "これについてチャット",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "テンプレート",
@@ -2678,7 +2825,8 @@
       "description": "説明",
       "format": "形式",
       "updated": "更新日時",
-      "actions": "操作"
+      "actions": "操作",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "テンプレート名",
@@ -2711,7 +2859,10 @@
       "renderWarningsTitle": "レンダリングの警告",
       "renderErrorTitle": "ライブプレビューに失敗しました",
       "renderErrorHint": "テンプレートの構文を確認するか別の実行を選んでから、もう一度ライブプレビューをお試しください。",
-      "liveEmpty": "プレビューの内容はまだありません。少し待つとテンプレートがレンダリングされます。"
+      "liveEmpty": "プレビューの内容はまだありません。少し待つとテンプレートがレンダリングされます。",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "変数",
@@ -2781,8 +2932,66 @@
     "versionLoaded": "テンプレートのバージョン {{version}} を読み込みました",
     "versionTools": "バージョンツール",
     "visual": {
-      "tab": "ビジュアル"
-    }
+      "tab": "ビジュアル",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "設定",
@@ -2821,9 +3030,12 @@
         "cluster": "トピック",
         "members": "記述",
         "updated": "更新日時",
-        "subscribed": "含める"
-      }
-    }
+        "subscribed": "含める",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | ウォッチリスト",
   "subViews": {

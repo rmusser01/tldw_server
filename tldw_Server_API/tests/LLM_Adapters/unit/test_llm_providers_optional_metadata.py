@@ -110,3 +110,70 @@ def test_invalid_nonblank_max_tokens_keeps_config_error_contract(
 
     assert result["providers"] == []
     assert result["error"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("openai_max_tokens", "private-invalid-marker"),
+        ("openai_temperature", "private-invalid-marker"),
+        ("openai_temperature", "nan"),
+        ("openai_temperature", "inf"),
+    ],
+)
+def test_bad_provider_default_keeps_other_configured_models(monkeypatch: pytest.MonkeyPatch, field: str, value: str) -> None:
+    config = _catalog_config("1000")
+    config.set("API", field, value)
+    config.set("API", "anthropic_api_key", "test-anthropic")
+    config.set("API", "anthropic_model", "model-ok")
+    _patch_catalog_dependencies(monkeypatch, config)
+    result = llm_providers.get_configured_providers()
+
+    assert any(p["name"] == "anthropic" and p["is_configured"] and p["models"] for p in result["providers"])
+    assert result["total_configured"] == 1
+    assert "openai" in str(result["warnings"]).lower()
+    assert "private-invalid-marker" not in str(result["warnings"])
+    assert "error" not in result
+
+
+@pytest.mark.parametrize("configured", [(), ("openai",), ("openai", "anthropic")])
+def test_total_configured_excludes_catalog_only_entries(
+    monkeypatch: pytest.MonkeyPatch, configured: tuple[str, ...]
+) -> None:
+    config = _catalog_config("2000")
+    config.remove_option("API", "openai_api_key")
+    for provider in configured:
+        config.set("API", f"{provider}_api_key", f"test-{provider}")
+    _patch_catalog_dependencies(monkeypatch, config)
+    result = llm_providers.get_configured_providers()
+
+    assert {p["name"] for p in result["providers"] if p["is_configured"]} == set(configured)
+    assert len(result["providers"]) > len(configured)
+    assert result["total_configured"] == len(configured)
+
+
+def test_administratively_disabled_provider_remains_distinct_from_missing_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+
+    _patch_catalog_dependencies(monkeypatch, _catalog_config("2000"))
+    monkeypatch.setattr(
+        overrides,
+        "get_llm_provider_overrides_snapshot",
+        lambda: {"openai": overrides.LLMProviderOverride("openai", is_enabled=False)},
+    )
+    result = llm_providers.get_configured_providers()
+    disabled = next(p for p in result["providers"] if p["name"] == "openai")
+    assert disabled["readiness_reason_code"] == "provider_disabled"
+    assert result["total_configured"] == 0
+
+
+@pytest.mark.asyncio
+async def test_empty_listing_preserves_unavailable_source_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def cannot_read():
+        raise ValueError("private-invalid-marker")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", cannot_read)
+    result = await llm_providers.get_llm_providers(include_deprecated=False, user_id=None)
+    assert result["total_configured"] == 0
+    assert result["error"]
+    assert "private-invalid-marker" not in str(result)
