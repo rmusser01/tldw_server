@@ -276,6 +276,8 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
 
     @staticmethod
     def _next_cursor(headers: dict[str, str], start: int, count: int) -> str | None:
+        if not count:
+            return None
         total_results = str(headers.get("Total-Results") or "").strip()
         if not total_results:
             return None
@@ -538,31 +540,36 @@ class ZoteroConnector(BaseConnector, ReferenceManagerAdapter):
         account: dict[str, Any],
         provider_item_key: str,
     ) -> list[ReferenceAttachmentCandidate]:
-        resp = await afetch(
-            method="GET",
-            url=f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{provider_item_key}/children",
-            headers=self._build_headers(account),
-            params={"format": "json"},
-            timeout=30,
-        )
-        try:
-            resp.raise_for_status()
-            payload = resp.json() or []
-        finally:
-            close = getattr(resp, "aclose", None)
-            if callable(close):
-                await close()
-
+        url = f"{_ZOTERO_API_BASE}/{self._library_path(account)}/items/{provider_item_key}/children"
+        headers = self._build_headers(account)
         attachments: list[ReferenceAttachmentCandidate] = []
-        for raw_attachment in payload:
-            if not isinstance(raw_attachment, dict):
-                continue
-            candidate = self._normalize_attachment_candidate(
-                raw_attachment,
-                provider_item_key=provider_item_key,
-            )
-            if candidate is not None:
-                attachments.append(candidate)
+        seen_keys: set[str] = set()
+        cursor = None
+        while True:
+            params, start = self._build_paging_params(cursor, 100)
+            resp = await afetch(method="GET", url=url, headers=headers, params=params, timeout=30)
+            try:
+                resp.raise_for_status()
+                payload = resp.json() or []
+                cursor = self._next_cursor(resp.headers, start, len(payload))
+            finally:
+                close = getattr(resp, "aclose", None)
+                if callable(close):
+                    await close()
+
+            previous_count = len(seen_keys)
+            for child in payload:
+                if not isinstance(child, dict):
+                    continue
+                key = str((child.get("data") or {}).get("key") or child.get("key") or "").strip()
+                if not key or key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                candidate = self._normalize_attachment_candidate(child, provider_item_key=provider_item_key)
+                if candidate is not None:
+                    attachments.append(candidate)
+            if cursor is None or (start and len(seen_keys) == previous_count):
+                break
         return attachments
 
     async def download_file(
