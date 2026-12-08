@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -115,3 +116,21 @@ def test_notification_queue_is_bounded(tmp_path: Path):
     assert len(client._notifications) == _MAX_QUEUED_NOTIFICATIONS  # noqa: SLF001
     assert client._notifications[0]["params"]["seq"] == 25  # noqa: SLF001
     assert client._notifications[-1]["params"]["seq"] == _MAX_QUEUED_NOTIFICATIONS + 24  # noqa: SLF001
+
+
+async def test_request_cancellation_cleans_up_pending_future(tmp_path: Path):
+    config = LspRuntimeConfig(request_timeout_seconds=5.0, startup_timeout_seconds=1.0)
+    client, _ = await _client(tmp_path, config=config)
+    try:
+        task = asyncio.create_task(client.request("test/sleep", {"seconds": 2.0}))
+        for _ in range(50):
+            if client._pending:  # noqa: SLF001
+                break
+            await asyncio.sleep(0.01)
+        assert len(client._pending) == 1  # noqa: SLF001
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert client._pending == {}  # noqa: SLF001
+    finally:
+        await client.close()
