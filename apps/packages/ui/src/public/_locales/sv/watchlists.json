@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Det gick inte att läsa in förhandsgranskningen av bevakaren."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Anpassad bevakningslista"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Börja från ett startpaket"
   }
 }

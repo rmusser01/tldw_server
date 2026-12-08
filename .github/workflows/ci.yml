@@ -964,9 +964,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -1041,6 +1045,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -1153,6 +1158,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -2092,7 +2098,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -2772,9 +2778,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -2849,6 +2859,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -2962,6 +2973,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -3901,7 +3913,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -4394,9 +4406,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -4471,6 +4487,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -4584,6 +4601,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -5491,7 +5509,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -5920,9 +5938,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -5997,6 +6019,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -6110,6 +6133,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -7017,7 +7041,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -7437,9 +7461,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -7514,6 +7542,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -7627,6 +7656,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -8534,7 +8564,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
