@@ -249,10 +249,14 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
 
     Raises ``TakeBackUnavailableError``, with the account still locked, when the address cannot be restored.
     Any error deleting the SSO links or turning MFA off propagates, with the account still locked: nothing else
-    removes an intruder's link or authenticator. The links go first and MFA is turned off in the transaction that
-    restores the address, so such an error leaves ``previous_email`` set and the next link to that address runs
-    the whole take-back again (TASK-15679, TASK-15680).
+    removes an intruder's link or authenticator. The replacement password is hashed first, so hashing adds nothing
+    to the window between the links' delete and the compare-and-set (TASK-15685). The links go next and MFA is
+    turned off in the transaction that restores the address, so such an error leaves ``previous_email`` set and
+    the next link to that address runs the whole take-back again (TASK-15679, TASK-15680).
     """
+    passwords = PasswordService()
+    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
+    password_hash = passwords.hash_password(passwords.generate_secure_password(64))
     links = FederatedIdentityRepo(users.db_pool)
     await links.ensure_tables()
     try:
@@ -260,9 +264,6 @@ async def _take_address_back(users: AuthnzUsersRepo, user_id: int, address: str,
     except asyncpg.UndefinedTableError:
         # PostgreSQL creates the SSO tables on first use; where the role could not, no link can exist.
         logger.info("Take-back of user {}: no SSO link table, so no SSO links to drop", user_id)
-    passwords = PasswordService()
-    # A password nobody knows; the column is NOT NULL on SQLite, so it is replaced rather than cleared.
-    password_hash = passwords.hash_password(passwords.generate_secure_password(64))
     if not await _restore_address(users, user_id, address, password_hash):
         current = str(((await users.get_user_by_id(user_id)) or {}).get("email") or "")
         if current.strip().lower() != address.strip().lower():

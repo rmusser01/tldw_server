@@ -447,6 +447,24 @@ async def test_take_back_removes_sso_links_made_since_the_week_before_the_email_
     assert await _identity_links(lock_db) == []
 
 
+async def test_take_back_after_a_chain_of_email_changes_counts_from_the_first(lock_db) -> None:
+    """A change inside the 7 days keeps the first change's time with its previous address, so the take-back removes
+    what was made since the week before the first change, not the latest (TASK-15685 #7)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    await lock_db.age("users", "email_changed_at", uid, timedelta(days=6))
+    link, key = await _link_identity(lock_db, "chain"), await _key(lock_db, "chain")
+    await lock_db.age("federated_identities", "created_at", link, timedelta(days=10))
+    await lock_db.age("api_keys", "created_at", key, timedelta(days=10))
+    await _move_email(lock_db, "newer@example.com")
+    row = await _row(lock_db)
+    assert row["previous_email"] == OLD
+    assert parse_iso_utc(row["email_changed_at"]) < datetime.now(timezone.utc) - timedelta(days=5)
+    assert await clear_lock(uid, take_back=OLD) is not None
+    assert await _identity_links(lock_db) == []
+    assert key in await _suspended_ids(lock_db)
+
+
 async def test_email_change_to_an_address_another_account_just_released_is_refused(lock_db) -> None:
     await _move_email(lock_db, NEW)  # the owner releases OLD
     await lock_db.age("users", "email_changed_at", lock_db.user_id, timedelta(days=1))
@@ -637,6 +655,25 @@ async def test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped(lock_
     with pytest.raises(RuntimeError):
         await clear_lock(uid, take_back=OLD)
     row = await _row(lock_db)
+    assert row["security_locked_at"] is not None
+    assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+
+async def test_take_back_whose_password_hash_fails_leaves_the_sso_links(lock_db, monkeypatch) -> None:
+    """The replacement password is hashed before the SSO links are deleted, so hashing adds nothing to the window
+    between the delete and the compare-and-set, and a hash that fails has deleted nothing (TASK-15685 #9)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    link = await _link_identity(lock_db, "hash")
+
+    def _hash_fails(self, _password: str) -> str:
+        raise RuntimeError("hash failed")
+
+    monkeypatch.setattr(PasswordService, "hash_password", _hash_fails)
+    with pytest.raises(RuntimeError, match="hash failed"):
+        await clear_lock(uid, take_back=OLD)
+    row = await _row(lock_db)
+    assert [found["id"] for found in await _identity_links(lock_db)] == [link]
     assert row["security_locked_at"] is not None
     assert (row["email"], row["previous_email"]) == (NEW, OLD)
 
