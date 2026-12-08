@@ -1,8 +1,8 @@
 # Design Spec: In-Page Watchlists LLM Discovery Chat
 
-**Date:** 2026-12-07  
-**Status:** Implemented  
-**Backlog Task:** `TASK-16130` (renumbered from `TASK-16075`; depends on `TASK-16128` — Done)  
+**Date:** 2026-12-07
+**Status:** Implemented
+**Backlog Task:** `TASK-16130` (renumbered from `TASK-16075`; depends on `TASK-16128` — Done)
 **Series:** Part 2 of 3 linked Watchlists specs:
 1. **Watchlists MCP Tool Calling** (`Docs/superpowers/specs/2026-12-07-watchlists-mcp-tool-calling-design.md`, `TASK-16128`)
 2. **In-Page Watchlists Discovery Chat** (this spec)

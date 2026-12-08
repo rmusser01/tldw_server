@@ -1724,4 +1724,3 @@ class StarterListApplyResponse(BaseModel):
     sources_existing: int
     sources: list[Source]
     monitor_job: Job | None = None
-

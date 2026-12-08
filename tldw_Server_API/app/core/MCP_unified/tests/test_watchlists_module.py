@@ -1623,5 +1623,3 @@ async def test_watchlists_starter_lists_tool_filters_annotates_and_isolates_user
     with pytest.raises(ValueError, match="starter_lists_unavailable"):
         await mod.execute_tool("watchlists.starter_lists.list", {}, ctx1)
     clear_starter_lists_cache()
-
-

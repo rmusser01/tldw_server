@@ -684,4 +684,3 @@ def test_runtime_env_switch_bypasses_previous_cache_without_manual_clear(
 
     monkeypatch.delenv(STARTER_LISTS_ENV_VAR)
     assert len(load_starter_lists_catalog().packs) == 7
-

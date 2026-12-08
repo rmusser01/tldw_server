@@ -3654,8 +3654,40 @@ export class TldwApiClientBase {
       minSize?: number
       signal?: AbortSignal
     }
-  ) {
-    return await mediaMethods.getDocumentFigures(mediaId, options)
+  ): Promise<{
+    media_id: number
+    has_figures: boolean
+    figures: Array<{
+      id: string
+      page: number
+      width: number
+      height: number
+      format: string
+      data_url?: string
+      caption?: string
+    }>
+    total_count: number
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    const minSize = options?.minSize ?? 50
+    return await bgRequest<{
+      media_id: number
+      has_figures: boolean
+      figures: Array<{
+        id: string
+        page: number
+        width: number
+        height: number
+        format: string
+        data_url?: string
+        caption?: string
+      }>
+      total_count: number
+    }>({
+      path: `/api/v1/media/${id}/figures?min_size=${minSize}`,
+      method: "GET",
+      abortSignal: options?.signal
+    })
   }
 
   async getDocumentReferences(
@@ -3763,58 +3795,131 @@ export class TldwApiClientBase {
   }
 
   // Document Annotations Methods
-  async listAllAnnotations(
-    params?: Parameters<typeof mediaMethods.listAllAnnotations>[0],
-    options?: Parameters<typeof mediaMethods.listAllAnnotations>[1]
-  ) {
-    return await mediaMethods.listAllAnnotations(params, options)
-  }
-
-  async createMediaFileStreamToken(
-    mediaId: string | number,
-    fileType?: string,
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.createMediaFileStreamToken(mediaId, fileType, options)
-  }
-
-  async getReadingProgressBatch(
-    mediaIds: Array<number | string>,
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.getReadingProgressBatch(mediaIds, options)
-  }
-
-  async getMediaClaims(
-    mediaId: string | number,
-    params?: { limit?: number; offset?: number },
-    options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.getMediaClaims(mediaId, params, options)
-  }
-
   async listAnnotations(
     mediaId: string | number,
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.listAnnotations(mediaId, options)
+  ): Promise<{
+    media_id: number
+    annotations: Array<{
+      id: string
+      media_id: number
+      location: string
+      text: string
+      color: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type: "highlight" | "page_note"
+      created_at: string
+      updated_at: string
+    }>
+    total_count: number
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest<{
+      media_id: number
+      annotations: Array<{
+        id: string
+        media_id: number
+        location: string
+        text: string
+        color: "yellow" | "green" | "blue" | "pink"
+        note?: string
+        annotation_type: "highlight" | "page_note"
+        created_at: string
+        updated_at: string
+      }>
+      total_count: number
+    }>({
+      path: `/api/v1/media/${id}/annotations`,
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
   }
 
   async createAnnotation(
     mediaId: string | number,
-    annotation: Parameters<typeof mediaMethods.createAnnotation>[1],
+    annotation: {
+      location: string
+      text: string
+      color?: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type?: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+    },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.createAnnotation(mediaId, annotation, options)
+  ): Promise<{
+    id: string
+    media_id: number
+    location: string
+    text: string
+    color: "yellow" | "green" | "blue" | "pink"
+    note?: string
+    annotation_type: "highlight" | "page_note"
+    created_at: string
+    updated_at: string
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest<{
+      id: string
+      media_id: number
+      location: string
+      text: string
+      color: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type: "highlight" | "page_note"
+      created_at: string
+      updated_at: string
+    }>({
+      path: `/api/v1/media/${id}/annotations`,
+      method: "POST",
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: annotation,
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
   }
 
   async updateAnnotation(
     mediaId: string | number,
     annotationId: string,
-    updates: Parameters<typeof mediaMethods.updateAnnotation>[2],
+    updates: {
+      text?: string
+      color?: "yellow" | "green" | "blue" | "pink"
+      note?: string
+    },
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.updateAnnotation(mediaId, annotationId, updates, options)
+  ): Promise<{
+    id: string
+    media_id: number
+    location: string
+    text: string
+    color: "yellow" | "green" | "blue" | "pink"
+    note?: string
+    annotation_type: "highlight" | "page_note"
+    created_at: string
+    updated_at: string
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    const annId = encodeURIComponent(annotationId)
+    return await bgRequest<{
+      id: string
+      media_id: number
+      location: string
+      text: string
+      color: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type: "highlight" | "page_note"
+      created_at: string
+      updated_at: string
+    }>({
+      path: `/api/v1/media/${id}/annotations/${annId}`,
+      method: "PUT",
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: updates,
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
   }
 
   async deleteAnnotation(
@@ -3822,16 +3927,72 @@ export class TldwApiClientBase {
     annotationId: string,
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
   ): Promise<void> {
-    return await mediaMethods.deleteAnnotation(mediaId, annotationId, options)
+    const id = encodeURIComponent(String(mediaId))
+    const annId = encodeURIComponent(annotationId)
+    await bgRequest<void>({
+      path: `/api/v1/media/${id}/annotations/${annId}`,
+      method: "DELETE",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
   }
 
   async syncAnnotations(
     mediaId: string | number,
-    annotations: Parameters<typeof mediaMethods.syncAnnotations>[1],
+    annotations: Array<{
+      location: string
+      text: string
+      color?: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type?: "highlight" | "page_note"
+      chapter_title?: string
+      percentage?: number
+    }>,
     clientIds?: string[],
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
-  ) {
-    return await mediaMethods.syncAnnotations(mediaId, annotations, clientIds, options)
+  ): Promise<{
+    media_id: number
+    synced_count: number
+    annotations: Array<{
+      id: string
+      media_id: number
+      location: string
+      text: string
+      color: "yellow" | "green" | "blue" | "pink"
+      note?: string
+      annotation_type: "highlight" | "page_note"
+      created_at: string
+      updated_at: string
+    }>
+    id_mapping?: Record<string, string>
+  }> {
+    const id = encodeURIComponent(String(mediaId))
+    return await bgRequest<{
+      media_id: number
+      synced_count: number
+      annotations: Array<{
+        id: string
+        media_id: number
+        location: string
+        text: string
+        color: "yellow" | "green" | "blue" | "pink"
+        note?: string
+        annotation_type: "highlight" | "page_note"
+        created_at: string
+        updated_at: string
+      }>
+      id_mapping?: Record<string, string>
+    }>({
+      path: `/api/v1/media/${id}/annotations/sync`,
+      method: "POST",
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: {
+        annotations,
+        ...(clientIds && { client_ids: clientIds })
+      },
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
   }
 
   // Reading Progress Methods

@@ -601,6 +601,3 @@ async def test_build_source_preview_custom_max_bytes_timeout_guards_and_whitespa
     assert whitespace_rules["list_url"] == "   "
     assert draft_preview.diagnostics is not None
     assert any("entry_selector" in err for err in draft_preview.diagnostics.selector_errors)
-
-
-

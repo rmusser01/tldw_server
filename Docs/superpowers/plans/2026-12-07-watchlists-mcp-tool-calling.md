@@ -183,7 +183,7 @@ def test_create_or_attach_source_non_clobbering_merges_metadata(tmp_path) -> Non
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'tldw_Server_API.app.core.Watchlists.source_validation'`
 
 - [ ] **Step 3: Implement `source_validation.py`, update `WatchlistsDatabase.update_group`, and wire `endpoints/watchlists.py`**
@@ -433,7 +433,7 @@ def create_or_attach_source_non_clobbering(
 
 - [ ] **Step 4: Run tests to verify pass**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`
 Expected: All 5 tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -554,7 +554,7 @@ async def test_build_source_preview_returns_feed_title_discovered_feeds_and_sani
 
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`
 Expected: FAIL on the 3 new tests (`source_preview` missing, `feed_title` missing, `tenant_id` unexpected kwarg).
 
 - [ ] **Step 3: Implement `fetchers.py` hardening, `PreviewResponse.feed_title`, `source_preview.py`, and rewire `endpoints/watchlists.py`**
@@ -577,7 +577,7 @@ Expected: FAIL on the 3 new tests (`source_preview` missing, `feed_title` missin
 
 - [ ] **Step 4: Run tests to verify pass (including existing REST preview regression tests)**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py -v`
 Expected: All 8 tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -713,7 +713,7 @@ async def test_watchlists_groups_lifecycle_cycle_check_and_tags_list(tmp_path: P
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module'`
 
 - [ ] **Step 3: Implement `WatchlistsModule` core scaffold and the first 11 tools**
@@ -727,7 +727,7 @@ Create `tldw_Server_API/app/core/MCP_unified/modules/implementations/watchlists_
 
 - [ ] **Step 4: Run tests to verify pass**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`
 Expected: All 3 tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -942,7 +942,7 @@ async def test_scraped_items_list_get_truncation_and_status_enum(tmp_path: Path)
 
 - [ ] **Step 2: Run test to verify failure**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`
 Expected: FAIL on the 3 new tests (`Unknown tool: watchlists.sources.create`, etc.).
 
 - [ ] **Step 3: Implement the 8 Sources tools and 3 Scraped Items tools in `watchlists_module.py`**
@@ -966,7 +966,7 @@ Add to `WatchlistsModule`:
 
 - [ ] **Step 4: Run tests to verify pass**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py -v`
 Expected: All 6 tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -1075,7 +1075,7 @@ async def test_tool_executor_discovers_and_executes_watchlists_tools(
 
 - [ ] **Step 2: Run test to verify failure**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py -v`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py -v`
 Expected: FAIL (`AssertionError: 'watchlists' not in modules`).
 
 - [ ] **Step 3: Register `watchlists` in `mcp_modules.yaml`, `module_surface.py`, and `mcp_tool_categories.yaml`**
@@ -1103,7 +1103,7 @@ Expected: FAIL (`AssertionError: 'watchlists' not in modules`).
 
 - [ ] **Step 4: Run registration + existing MCP catalog tests to verify pass**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py tldw_Server_API/app/core/MCP_unified/tests/test_dynamic_module_catalog.py tldw_Server_API/app/core/MCP_unified/tests/test_basic_functionality.py -q`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py tldw_Server_API/app/core/MCP_unified/tests/test_dynamic_module_catalog.py tldw_Server_API/app/core/MCP_unified/tests/test_basic_functionality.py -q`
 Expected: All tests PASS.
 
 - [ ] **Step 5: Commit**
@@ -1129,12 +1129,12 @@ git commit -m "feat(mcp): register WatchlistsModule in MCP config, surface, and 
 
 - [ ] **Step 1: Run Watchlists REST regression + MCP module test suites**
 
-Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/ tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py -q`  
+Run: `source .venv/bin/activate && python -m pytest tldw_Server_API/tests/Watchlists/ tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module.py tldw_Server_API/app/core/MCP_unified/tests/test_watchlists_module_registration.py -q`
 Expected: All tests PASS with zero regressions.
 
 - [ ] **Step 2: Run Bandit security gate on all touched Python files (ADR-006)**
 
-Run: `source .venv/bin/activate && bandit -ll tldw_Server_API/app/core/Watchlists/source_validation.py tldw_Server_API/app/core/Watchlists/source_preview.py tldw_Server_API/app/core/Watchlists/fetchers.py tldw_Server_API/app/core/MCP_unified/modules/implementations/watchlists_module.py tldw_Server_API/app/core/MCP_unified/module_surface.py`  
+Run: `source .venv/bin/activate && bandit -ll tldw_Server_API/app/core/Watchlists/source_validation.py tldw_Server_API/app/core/Watchlists/source_preview.py tldw_Server_API/app/core/Watchlists/fetchers.py tldw_Server_API/app/core/MCP_unified/modules/implementations/watchlists_module.py tldw_Server_API/app/core/MCP_unified/module_surface.py`
 Expected: `No issues identified.`
 
 - [ ] **Step 3: Mark `TASK-16073` Done via `backlog-py` and commit**

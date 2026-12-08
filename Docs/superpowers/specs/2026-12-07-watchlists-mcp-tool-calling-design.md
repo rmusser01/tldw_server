@@ -1,8 +1,8 @@
 # Design Spec: Watchlists MCP Tool-Calling Module
 
-**Date:** 2026-12-07  
-**Status:** Implemented  
-**Backlog Task:** `TASK-16128` (renumbered from `TASK-16073`)  
+**Date:** 2026-12-07
+**Status:** Implemented
+**Backlog Task:** `TASK-16128` (renumbered from `TASK-16073`)
 **Series:** Part 1 of 3 linked Watchlists specs:
 1. **Watchlists MCP Tool Calling** (this spec — foundation for LLM/agent access)
 2. **In-Page Watchlists Discovery Chat** (upcoming — uses these tools + web search to find and add feeds)

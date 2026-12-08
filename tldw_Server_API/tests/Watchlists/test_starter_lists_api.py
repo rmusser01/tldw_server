@@ -561,4 +561,3 @@ def test_onboarding_telemetry_accepts_starter_pack_applied_event(
     summary_resp = client.get("/api/v1/watchlists/telemetry/onboarding/summary")
     assert summary_resp.status_code == 200, summary_resp.text
     assert summary_resp.json()["counters"]["starter_pack_applied"] == 2
-
