@@ -1032,6 +1032,18 @@ jobs:
             tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py \
             tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
 
+      # TASK-13950.85: keep the required Workspaces suite on full backend runs.
+      - name: Workspaces API tests
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        env:
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          TEST_MODE: "true"
+          DISABLE_HEAVY_STARTUP: "1"
+        run: |
+          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            tldw_Server_API/tests/Workspaces/test_workspaces_api.py
+
       - name: Backend unit smoke
         if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
         env:
