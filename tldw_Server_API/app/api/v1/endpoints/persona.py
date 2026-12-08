@@ -1281,25 +1281,26 @@ def _persist_persona_session_preferences(
     base_preferences: Any = None,
     patch_preferences: Any = None,
 ) -> dict[str, Any]:
-    merged_preferences = _merge_private_persona_session_preferences(
-        base_preferences,
-        _normalize_persisted_persona_session_preferences(patch_preferences),
-    )
+    patch = _normalize_persisted_persona_session_preferences(patch_preferences)
+    merged_preferences = _merge_private_persona_session_preferences(base_preferences, patch)
     sid = str(session_id or "").strip()
     uid = str(user_id or "").strip()
-    if db is None or not sid or not uid:
-        return merged_preferences
-
-    current_preferences = _merge_private_persona_session_preferences(base_preferences)
-    if current_preferences == merged_preferences:
+    if db is None or not sid or not uid or not patch:
         return merged_preferences
 
     try:
-        _ = db.update_persona_session(
-            session_id=session_id,
-            user_id=user_id,
-            update_data={"preferences_json": merged_preferences},
-        )
+        store = db.persona_state_store
+        with store.live_control_transaction(uid):
+            row = store.get_persona_session(sid, user_id=uid)
+            if row is None:
+                return merged_preferences
+            current = row.get("preferences") or {}
+            merged_preferences = _merge_private_persona_session_preferences(current, patch)
+            if merged_preferences != current:
+                store.update_persona_session(
+                    session_id=sid, user_id=uid, update_data={"preferences_json": merged_preferences},
+                    expected_version=row["version"],
+                )
     except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
         logger.debug(
             "persona session preference persistence skipped for session_hash {}: {}",
