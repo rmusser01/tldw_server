@@ -1007,6 +1007,16 @@ class StorageQuotaService:
     # Generated Files Integration
     # =========================================================================
 
+    @contextlib.asynccontextmanager
+    async def file_export_transaction(self, user_id: int):
+        """Serialize a Files registration and its quota charge under the existing owner lock."""
+        if not self._initialized:
+            await self.initialize()
+        async with self._accounting_transaction() as bound:
+            repo = await bound.get_generated_files_repo()
+            await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
+            yield bound, repo
+
     async def get_vn_generated_file(
         self, *, user_id: int, source_ref: str,
     ) -> dict[str, Any] | None:
@@ -1086,6 +1096,7 @@ class StorageQuotaService:
         expires_at: Optional[datetime] = None,
         retention_policy: str = "user_default",
         check_quota: bool = True,
+        file_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Register a generated file and update storage usage.
@@ -1147,6 +1158,8 @@ class StorageQuotaService:
             "retention_policy": retention_policy,
         }
 
+        if file_uuid is not None:
+            file_values["file_uuid"] = file_uuid
         if is_vn_item_source_ref(source_feature, source_ref):
             return await self._register_vn_generated_file(file_values, check_quota=check_quota)
         async with self._accounting_transaction() as bound:

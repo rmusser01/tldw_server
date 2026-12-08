@@ -10,14 +10,18 @@ import { MediaReviewFilterSidebar } from "@/components/Review/MediaReviewFilterS
 import { MediaReviewResultsList } from "@/components/Review/MediaReviewResultsList"
 import { MediaReviewReadingPane } from "@/components/Review/MediaReviewReadingPane"
 import { ResizablePanels } from "@/components/Review/ResizablePanels"
-import type { MediaItem, MediaReviewState } from "@/components/Review/media-review-types"
+import type { MediaItem, MediaReviewInitialFilters, MediaReviewState } from "@/components/Review/media-review-types"
 import {
   DEFAULT_SORT_BY
 } from "@/components/Review/media-review-types"
 
-export const MediaReviewPage: React.FC = () => {
+export interface MediaReviewPageProps {
+  initialFilters?: MediaReviewInitialFilters
+}
+
+export const MediaReviewPage: React.FC<MediaReviewPageProps> = ({ initialFilters }) => {
   const fetchListRef = React.useRef<(() => Promise<MediaItem[]>) | null>(null)
-  const state = useMediaReviewState(fetchListRef)
+  const state = useMediaReviewState(fetchListRef, initialFilters)
   const actions = useMediaReviewActions(state)
 
   // Wire up the fetchList ref for the query
