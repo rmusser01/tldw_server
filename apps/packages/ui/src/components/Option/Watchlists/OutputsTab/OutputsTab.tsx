@@ -69,6 +69,7 @@ import {
 import { ReportBuilderDrawer } from "./ReportBuilderDrawer"
 import { getTemplateDisplay } from "../TemplatesTab/template-display"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { fetchAllWatchlistPages } from "../shared/fetchAllPages"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -192,14 +193,24 @@ export const OutputsTab: React.FC = () => {
 
   const accountGeneration = useWatchlistsAccountGeneration()
   const invalidateWatchlists = useInvalidateWatchlists()
-  const outputParams = {
+  const isDeliveryFiltered = Boolean(normalizedDeliveryStatusFilter)
+  const outputBaseParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
     job_id: outputsJobFilter || undefined,
-    run_id: outputsRunFilter || undefined,
-    page: outputsPage,
-    size: outputsPageSize
+    run_id: outputsRunFilter || undefined
   }
-  const outputsQuery = useWatchlistsQuery("outputs", outputParams, ({ signal }) => fetchWatchlistOutputs(outputParams, signal))
+  const outputParams = isDeliveryFiltered
+    ? { ...outputBaseParams, allPages: true }
+    : { ...outputBaseParams, page: outputsPage, size: outputsPageSize }
+  const outputsQuery = useWatchlistsQuery("outputs", outputParams, ({ signal }) =>
+    isDeliveryFiltered
+      ? fetchAllWatchlistPages(
+          (pageParams, pageSignal) =>
+            fetchWatchlistOutputs({ ...outputBaseParams, ...pageParams }, pageSignal),
+          { signal }
+        )
+      : fetchWatchlistOutputs({ ...outputBaseParams, page: outputsPage, size: outputsPageSize }, signal)
+  )
   const outputs = outputsQuery.data?.items ?? EMPTY_OUTPUTS
   const outputsTotal = outputsQuery.data?.total ?? 0
   const outputsLoading = outputsQuery.isFetching
@@ -361,6 +372,18 @@ export const OutputsTab: React.FC = () => {
     () => filteredOutputs.filter((output) => hasOutputDeliveryIssue(output)),
     [filteredOutputs]
   )
+  const effectiveOutputsTotal = isDeliveryFiltered ? filteredOutputs.length : outputsTotal
+  const effectiveOutputsPage = isDeliveryFiltered
+    ? Math.min(
+        outputsPage,
+        Math.max(1, Math.ceil(Math.max(1, effectiveOutputsTotal) / Math.max(1, outputsPageSize)))
+      )
+    : outputsPage
+  const visibleOutputs = useMemo(() => {
+    if (!isDeliveryFiltered) return filteredOutputs
+    const start = (effectiveOutputsPage - 1) * outputsPageSize
+    return filteredOutputs.slice(start, start + outputsPageSize)
+  }, [effectiveOutputsPage, filteredOutputs, isDeliveryFiltered, outputsPageSize])
 
   const openFailedRuns = useCallback((jobId: number | null = null) => {
     setRunsStatusFilter("failed,partial")
@@ -796,11 +819,11 @@ export const OutputsTab: React.FC = () => {
     : allColumns.filter((column) => defaultColumnKeys.has(resolveColumnKey(column)))
 
   const renderConstrainedOutputList = () => {
-    const effectiveTotal = normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal
+    const effectiveTotal = effectiveOutputsTotal
     const totalPages = Math.max(1, Math.ceil(effectiveTotal / Math.max(1, outputsPageSize)))
     return (
     <div className="space-y-3" data-testid="watchlists-outputs-constrained-list">
-      {filteredOutputs.map((output) => {
+      {visibleOutputs.map((output) => {
         const deliveries = getOutputDeliveryStatuses(output.metadata)
         const deliveryDisclosure = buildDeliveryDisclosureSummary(deliveries, {
           maxVisible: showAdvancedFilters ? deliveries.length : 2
@@ -1002,22 +1025,22 @@ export const OutputsTab: React.FC = () => {
             <Button
               size="small"
               className="min-h-11"
-              disabled={outputsPage <= 1}
-              onClick={() => setOutputsPage(Math.max(1, outputsPage - 1))}
+              disabled={effectiveOutputsPage <= 1}
+              onClick={() => setOutputsPage(Math.max(1, effectiveOutputsPage - 1))}
             >
               {t("common:previous", "Previous")}
             </Button>
             <span className="text-xs text-text-muted tabular-nums">
               {t("watchlists:outputs.pageIndicator", "Page {{page}} of {{total}}", {
-                page: outputsPage,
+                page: effectiveOutputsPage,
                 total: totalPages
               })}
             </span>
             <Button
               size="small"
               className="min-h-11"
-              disabled={outputsPage >= totalPages}
-              onClick={() => setOutputsPage(Math.min(totalPages, outputsPage + 1))}
+              disabled={effectiveOutputsPage >= totalPages}
+              onClick={() => setOutputsPage(Math.min(totalPages, effectiveOutputsPage + 1))}
             >
               {t("common:next", "Next")}
             </Button>
@@ -1188,15 +1211,15 @@ export const OutputsTab: React.FC = () => {
         renderConstrainedOutputList()
       ) : (
         <Table
-          dataSource={filteredOutputs}
+          dataSource={visibleOutputs}
           columns={columns}
           rowKey="id"
           aria-label={t("watchlists:outputs.tableAria", "Reports table")}
           loading={outputsLoading}
           pagination={{
-            current: outputsPage,
+            current: effectiveOutputsPage,
             pageSize: outputsPageSize,
-            total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal,
+            total: effectiveOutputsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
               t("watchlists:outputs.totalItems", "{{total}} reports", { total, count: total }),

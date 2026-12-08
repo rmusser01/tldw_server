@@ -47,6 +47,7 @@ import {
 import { JobPreviewModal } from "./JobPreviewModal"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { fetchAllWatchlistPages } from "../shared/fetchAllPages"
 import { buildClonedWatchlistJobPayload } from "./clone-utils"
 
 const EMPTY_JOBS: WatchlistJob[] = []
@@ -116,13 +117,23 @@ export const JobsTab: React.FC = () => {
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
   const fetchWatchlistsQuery = useFetchWatchlistsQuery()
   const trimmedSearch = jobsSearch.trim()
-  const jobsParams = {
+  const isStatusFiltered = jobsStatusFilter !== "all"
+  const jobsBaseParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
-    ...(trimmedSearch ? { q: trimmedSearch } : {}),
-    page: jobsPage,
-    size: jobsPageSize
+    ...(trimmedSearch ? { q: trimmedSearch } : {})
   }
-  const jobsQuery = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal))
+  const jobsParams = isStatusFiltered
+    ? { ...jobsBaseParams, allPages: true }
+    : { ...jobsBaseParams, page: jobsPage, size: jobsPageSize }
+  const jobsQuery = useWatchlistsQuery("jobs", jobsParams, ({ signal }) =>
+    isStatusFiltered
+      ? fetchAllWatchlistPages(
+          (pageParams, pageSignal) =>
+            fetchWatchlistJobs({ ...jobsBaseParams, ...pageParams }, pageSignal),
+          { signal }
+        )
+      : fetchWatchlistJobs({ ...jobsBaseParams, page: jobsPage, size: jobsPageSize }, signal)
+  )
   const fetchedJobs = jobsQuery.data?.items ?? EMPTY_JOBS
   const jobs = useMemo(() => {
     let list = fetchedJobs
@@ -142,10 +153,17 @@ export const JobsTab: React.FC = () => {
     return list
   }, [fetchedJobs, jobsStatusFilter, trimmedSearch])
   const jobsLoading = jobsQuery.isFetching
-  const jobsTotal =
-    jobsStatusFilter !== "all"
-      ? jobs.length
-      : (jobsQuery.data?.total ?? jobs.length)
+  const jobsTotal = isStatusFiltered
+    ? jobs.length
+    : (jobsQuery.data?.total ?? jobs.length)
+  const effectiveJobsPage = isStatusFiltered
+    ? Math.min(jobsPage, Math.max(1, Math.ceil(Math.max(1, jobsTotal) / Math.max(1, jobsPageSize))))
+    : jobsPage
+  const visibleJobs = useMemo(() => {
+    if (!isStatusFiltered) return jobs
+    const start = (effectiveJobsPage - 1) * jobsPageSize
+    return jobs.slice(start, start + jobsPageSize)
+  }, [effectiveJobsPage, isStatusFiltered, jobs, jobsPageSize])
   const jobsLoadError = jobsQuery.error
     ? mapWatchlistsError(jobsQuery.error, {
         t,
@@ -681,7 +699,7 @@ export const JobsTab: React.FC = () => {
 
   const renderConstrainedJobList = () => (
     <div className="space-y-3" data-testid="watchlists-jobs-constrained-list">
-      {(Array.isArray(jobs) ? jobs : []).map((job) => {
+      {(Array.isArray(visibleJobs) ? visibleJobs : []).map((job) => {
         const runNowLabel = job.active
           ? t("watchlists:jobs.runNow", "Run Now")
           : t("watchlists:jobs.runNowDisabledHint", "Activate this monitor to run it manually")
@@ -825,7 +843,7 @@ export const JobsTab: React.FC = () => {
       </div>
       {jobsTotal > jobsPageSize && (
         <Pagination
-          current={jobsPage}
+          current={effectiveJobsPage}
           pageSize={jobsPageSize}
           total={jobsTotal}
           showSizeChanger
@@ -956,13 +974,13 @@ export const JobsTab: React.FC = () => {
         renderConstrainedJobList()
       ) : (
         <Table
-          dataSource={Array.isArray(jobs) ? jobs : []}
+          dataSource={Array.isArray(visibleJobs) ? visibleJobs : []}
           columns={columns}
           rowKey="id"
           aria-label={t("watchlists:jobs.tableAria", "Monitors table")}
           loading={jobsLoading}
           pagination={{
-            current: jobsPage,
+            current: effectiveJobsPage,
             pageSize: jobsPageSize,
             total: jobsTotal,
             showSizeChanger: true,

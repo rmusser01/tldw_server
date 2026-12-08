@@ -44,6 +44,7 @@ import {
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
+import { fetchAllWatchlistPages } from "../shared/fetchAllPages"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useDebounce } from "@/hooks/useDebounce"
@@ -408,15 +409,17 @@ export const AlertsTab: React.FC = () => {
     [statusLabels]
   )
 
-  const alertParams = {
+  const isItemFiltered = alertsItemFilter != null
+  const alertBaseParams = {
     status: statusFilter === "all" ? undefined : statusFilter,
     severity: severityFilter === "all" ? undefined : severityFilter,
     rule_id: ruleFilter === "all" ? undefined : Number(ruleFilter),
     source_id: sourceFilter === "all" ? undefined : Number(sourceFilter),
-    q: debouncedSearchText.trim() || undefined,
-    page: alertsPage,
-    size: ALERTS_PAGE_SIZE
+    q: debouncedSearchText.trim() || undefined
   }
+  const alertParams = isItemFiltered
+    ? { ...alertBaseParams, allPages: true }
+    : { ...alertBaseParams, page: alertsPage, size: ALERTS_PAGE_SIZE }
 
   const catalog = useWatchlistsCatalog(
     "alert-rules",
@@ -428,7 +431,22 @@ export const AlertsTab: React.FC = () => {
   const alertsQuery = useWatchlistsQuery(
     "alerts",
     { watchlist_id: selectedWatchlistId, ...alertParams },
-    ({ signal }) => fetchWatchlistContentAlerts(selectedWatchlistId!, alertParams, signal),
+    ({ signal }) =>
+      isItemFiltered
+        ? fetchAllWatchlistPages(
+            (pageParams, pageSignal) =>
+              fetchWatchlistContentAlerts(
+                selectedWatchlistId!,
+                { ...alertBaseParams, ...pageParams },
+                pageSignal
+              ),
+            { signal }
+          )
+        : fetchWatchlistContentAlerts(
+            selectedWatchlistId!,
+            { ...alertBaseParams, page: alertsPage, size: ALERTS_PAGE_SIZE },
+            signal
+          ),
     { enabled: selectedWatchlistId != null }
   )
   const sourcesParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
@@ -502,12 +520,21 @@ export const AlertsTab: React.FC = () => {
   const rules = Array.isArray(rulesQuery.data?.items) ? rulesQuery.data.items : EMPTY_RULES
   const rulesTotal = Number(catalog.first.data?.total ?? rulesQuery.data?.total ?? rules.length)
   const rawAlerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
-  const alerts = useMemo(() => {
+  const filteredAlerts = useMemo(() => {
     if (alertsItemFilter == null) return rawAlerts
     return rawAlerts.filter((entry) => entry.item_id === alertsItemFilter)
   }, [alertsItemFilter, rawAlerts])
-  const alertsTotal =
-    alertsItemFilter != null ? alerts.length : Number(alertsQuery.data?.total || 0)
+  const alertsTotal = isItemFiltered
+    ? filteredAlerts.length
+    : Number(alertsQuery.data?.total || 0)
+  const effectiveAlertsPage = isItemFiltered
+    ? Math.min(alertsPage, Math.max(1, Math.ceil(Math.max(1, alertsTotal) / ALERTS_PAGE_SIZE)))
+    : alertsPage
+  const alerts = useMemo(() => {
+    if (!isItemFiltered) return filteredAlerts
+    const start = (effectiveAlertsPage - 1) * ALERTS_PAGE_SIZE
+    return filteredAlerts.slice(start, start + ALERTS_PAGE_SIZE)
+  }, [effectiveAlertsPage, filteredAlerts, isItemFiltered])
   const error = alertsQuery.isError
     ? t("watchlists:alerts.loadAlertsError", "Failed to load content alerts")
     : rulesQuery.isError
@@ -1367,10 +1394,10 @@ export const AlertsTab: React.FC = () => {
               })
             )}
           </div>
-          {alertsTotal > ALERTS_PAGE_SIZE && alertsItemFilter == null && (
+          {alertsTotal > ALERTS_PAGE_SIZE && (
             <Pagination
               className="mt-4"
-              current={alertsPage}
+              current={effectiveAlertsPage}
               pageSize={ALERTS_PAGE_SIZE}
               total={alertsTotal}
               showSizeChanger={false}
