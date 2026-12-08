@@ -902,7 +902,12 @@ def _reprocess_recording_writes(tmp_path, monkeypatch, *, provider: str, model: 
         writes.append("write")
 
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _must_not_run)
-    for name in ("clear_unvectorized_chunks", "process_unvectorized_chunks", "update_media_reprocess_state"):
+    for name in (
+        "clear_unvectorized_chunks",
+        "process_unvectorized_chunks",
+        "replace_unvectorized_chunk_snapshot",
+        "update_media_reprocess_state",
+    ):
         monkeypatch.setattr(MediaDatabase, name, _must_not_run)
     monkeypatch.setattr("fastapi.BackgroundTasks.add_task", _must_not_run)
 

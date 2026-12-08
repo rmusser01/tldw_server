@@ -1413,6 +1413,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeScoringConfigError(ValueError):
+    """A fixed, client-safe diagnostic about RAG scoring weights or the grounding threshold."""
+
+
 class RecipeLaunchConfigError(ValueError):
     """A public field-level validation message from a recipe launch contract."""
 
@@ -1437,6 +1441,10 @@ class RecipeGenerationConfigError(ValueError):
 
     def __init__(self) -> None:
         super().__init__(self.message)
+
+
+class ManuscriptAnalysisUnavailable(RuntimeError):
+    """A provider could not supply a manuscript analysis response."""
 
 
 class WritingAnnotationReviewEnqueueError(RuntimeError):

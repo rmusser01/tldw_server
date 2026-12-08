@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import mimetypes
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     InputError as MediaInputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+from tldw_Server_API.app.core.Notes.attachment_policy import note_attachment_max_bytes
 from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
     LEGACY_ATTACHMENT_META_SUFFIX,
     legacy_attachment_has_ambiguous_sidecar,
@@ -75,7 +77,7 @@ from tldw_Server_API.app.core.WebClipper.schemas import (
 
 _NOTES_ATTACHMENTS_DIRNAME = "notes_attachments"
 _MAX_VISIBLE_BODY_INLINE = 12_000
-_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+_INVALID_BASE64_CHARACTER = re.compile(r"[^A-Za-z0-9+/]")
 _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
     {
         "image/png",
@@ -97,6 +99,30 @@ _WEB_CLIPPER_CAPTURE_ROUTING_KEY = "web_clipper_capture_v1"
 _MAX_CAPTURED_AT_LENGTH = 128
 _MAX_CLIP_ID_LENGTH = 256
 WorkspaceSourceJobEnqueuer = Callable[[str, dict[str, Any]], None]
+
+
+def _attachment_bytes(attachment: WebClipperSaveRequest.AttachmentPayload, max_bytes: int) -> bytes:
+    """Check the exact payload size before decoding or allocating its UTF-8 buffer."""
+    encoded = attachment.content_base64
+    if encoded:
+        padding = int(encoded.endswith("=")) + int(encoded.endswith("=="))
+        if len(encoded) % 4 or _INVALID_BASE64_CHARACTER.search(encoded, 0, len(encoded) - padding):
+            raise InputError("Attachment content_base64 is invalid.")
+        if len(encoded) // 4 * 3 - padding > max_bytes:
+            raise InputError(f"Attachment exceeds maximum size of {max_bytes} bytes")
+        return base64.b64decode(encoded, validate=True)
+
+    text = attachment.text_content or ""
+    size = len(text)
+    # UTF-8 uses one to four bytes per scalar. Only count continuation bytes near the limit.
+    if size <= max_bytes < size * 4 and not text.isascii():
+        for codepoint in map(ord, text):
+            size += (codepoint > 0x7F) + (codepoint > 0x7FF) + (codepoint > 0xFFFF)
+            if size > max_bytes:
+                break
+    if size > max_bytes:
+        raise InputError(f"Attachment exceeds maximum size of {max_bytes} bytes")
+    return text.encode("utf-8")
 
 
 class _ClipIdCollisionError(ConflictError):
@@ -286,6 +312,7 @@ class WebClipperService:
         attachments = self._persist_attachments(
             note_id=note_id,
             attachments=[*request.attachments, *generated_attachments],
+            max_bytes=note_attachment_max_bytes(coordinator.service.settings if coordinator is not None else None),
             warnings=warnings,
         )
 
@@ -577,7 +604,11 @@ class WebClipperService:
         def digest(value: str | None) -> str | None:
             if value is None:
                 return None
-            return hashlib.sha256(value.encode("utf-8")).hexdigest()
+            # Fingerprint the original input, including rejected slots, for stable replay keys.
+            hasher = hashlib.sha256()
+            for start in range(0, len(value), 16_384):
+                hasher.update(value[start:start + 16_384].encode("utf-8"))
+            return hasher.hexdigest()
 
         workspace = request.workspace
         fields = {
@@ -932,6 +963,7 @@ class WebClipperService:
         *,
         note_id: str,
         attachments: list[WebClipperSaveRequest.AttachmentPayload],
+        max_bytes: int,
         warnings: list[str],
     ) -> list[WebClipperAttachmentRecord]:
         persisted: list[WebClipperAttachmentRecord] = []
@@ -941,7 +973,7 @@ class WebClipperService:
                 continue
             seen_slots.add(attachment.slot)
             try:
-                persisted.append(self._persist_attachment(note_id=note_id, attachment=attachment))
+                persisted.append(self._persist_attachment(note_id=note_id, attachment=attachment, max_bytes=max_bytes))
             except (CharactersRAGDBError, InputError) as exc:
                 warnings.append(f"Attachment '{attachment.slot}' could not be saved: {exc}")
         return persisted
@@ -951,8 +983,9 @@ class WebClipperService:
         *,
         note_id: str,
         attachment: WebClipperSaveRequest.AttachmentPayload,
+        max_bytes: int,
     ) -> WebClipperAttachmentRecord:
-        attachment_dir = self._get_note_attachments_dir(note_id, create=True)
+        attachment_dir = self._get_note_attachments_dir(note_id)
         safe_file_name = self._deterministic_attachment_file_name(
             slot=attachment.slot,
             file_name=attachment.file_name,
@@ -983,20 +1016,10 @@ class WebClipperService:
                 f"Allowed types: {', '.join(sorted(_ALLOWED_ATTACHMENT_MEDIA_TYPES))}."
             )
 
-        if attachment.content_base64:
-            try:
-                raw_bytes = base64.b64decode(attachment.content_base64, validate=True)
-            except (ValueError, TypeError) as exc:
-                raise InputError("Attachment content_base64 is invalid.") from exc  # noqa: TRY003
-        elif attachment.text_content is not None:
-            raw_bytes = attachment.text_content.encode("utf-8")
-        else:
-            raw_bytes = b""
-
-        if len(raw_bytes) > _MAX_ATTACHMENT_BYTES:
-            raise InputError(f"Attachment exceeds maximum size of {_MAX_ATTACHMENT_BYTES} bytes")  # noqa: TRY003
+        raw_bytes = _attachment_bytes(attachment, max_bytes)
 
         try:
+            attachment_dir.mkdir(parents=True, exist_ok=True)
             target_path.write_bytes(raw_bytes)
             uploaded_at = datetime.now(timezone.utc)
             metadata = {
@@ -1190,7 +1213,7 @@ class WebClipperService:
         return False if self.db.backend_type == BackendType.POSTGRESQL else 0
 
 
-    def _get_note_attachments_dir(self, note_id: str, *, create: bool) -> Path:
+    def _get_note_attachments_dir(self, note_id: str) -> Path:
         user_base_dir = DatabasePaths.get_user_base_directory(self.user_id)
         base_dir = (user_base_dir / _NOTES_ATTACHMENTS_DIRNAME).resolve()
         user_base_resolved = user_base_dir.resolve()
@@ -1198,8 +1221,6 @@ class WebClipperService:
             base_dir.relative_to(user_base_resolved)
         except ValueError as exc:
             raise CharactersRAGDBError("Invalid attachment storage path.") from exc  # noqa: TRY003
-        if create:
-            base_dir.mkdir(parents=True, exist_ok=True)
 
         note_dir_name = self._safe_note_attachment_dirname(note_id)
         note_dir = (base_dir / note_dir_name).resolve()
@@ -1207,8 +1228,6 @@ class WebClipperService:
             note_dir.relative_to(base_dir)
         except ValueError as exc:
             raise CharactersRAGDBError("Invalid note attachment path.") from exc  # noqa: TRY003
-        if create:
-            note_dir.mkdir(parents=True, exist_ok=True)
         return note_dir
 
     def _safe_note_attachment_dirname(self, note_id: str) -> str:
@@ -1239,7 +1258,7 @@ class WebClipperService:
         return f"{safe_slot}{suffix.lower()}"
 
     def _list_attachments(self, *, note_id: str) -> list[WebClipperAttachmentRecord]:
-        attachment_dir = self._get_note_attachments_dir(note_id, create=False)
+        attachment_dir = self._get_note_attachments_dir(note_id)
         if not attachment_dir.exists():
             return []
         attachments: list[WebClipperAttachmentRecord] = []
