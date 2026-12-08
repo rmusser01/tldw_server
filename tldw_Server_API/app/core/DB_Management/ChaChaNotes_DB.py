@@ -3283,37 +3283,14 @@ class CharactersRAGDB:
         if self.backend_type != BackendType.POSTGRESQL:
             return
 
-        backend = self.backend
-        for fts_table, source_table, columns in self._FTS_CONFIG:
-            actual_source = self._map_table_for_backend(source_table)
-            fts_column = f"{fts_table}_tsv"
-            concat_expr = " || ' ' || ".join(
-                f"coalesce({backend.escape_identifier(col)}, '')" for col in columns
+        for alias, table, columns in self._FTS_CONFIG:
+            self.backend.create_fts_table(
+                table_name=alias,
+                source_table=self._map_table_for_backend(table),
+                columns=columns,
+                connection=connection,
+                rebuild=True,
             )
-            if not concat_expr:
-                concat_expr = "''"
-
-            update_sql = (
-                f"UPDATE {backend.escape_identifier(actual_source)} "  # nosec B608
-                f"SET {backend.escape_identifier(fts_column)} = "
-                f"to_tsvector('english', {concat_expr})"
-            )
-            try:
-                backend.execute(update_sql, connection=connection)
-            except BackendDatabaseError as exc:
-                logger.warning(
-                    'Failed to refresh PostgreSQL FTS vector for {}.{}: {}',
-                    actual_source,
-                    fts_column,
-                    exc,
-                )
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-                logger.warning(
-                    'Unexpected error while refreshing PostgreSQL FTS vector for {}.{}: {}',
-                    actual_source,
-                    fts_column,
-                    exc,
-                )
 
     def rebuild_full_text_indexes(self) -> None:
         """Rebuild FTS indexes for the active backend."""
@@ -3323,14 +3300,6 @@ class CharactersRAGDB:
                 with self.transaction() as conn:
                     # The managed transaction supplies this required raw-connection capability.
                     raw_conn: RawBackendConnection = getattr(conn, "_connection")  # noqa: B009
-                    for fts_table, source_table, columns in self._FTS_CONFIG:
-                        actual_source = self._map_table_for_backend(source_table)
-                        self.backend.create_fts_table(
-                            table_name=fts_table,
-                            source_table=actual_source,
-                            columns=columns,
-                            connection=raw_conn,
-                        )
                     self.refresh_postgres_tsvectors(connection=raw_conn)
             except BackendDatabaseError as exc:
                 raise CharactersRAGDBError(f"Failed to rebuild PostgreSQL FTS structures: {exc}") from exc  # noqa: TRY003

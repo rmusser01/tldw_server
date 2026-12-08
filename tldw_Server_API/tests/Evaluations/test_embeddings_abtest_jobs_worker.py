@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import ABTEST_J
 async def test_handle_abtest_job_invokes_runner(monkeypatch):
     called = {}
 
-    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db, *, execution_id=None):
         called["db"] = db
         called["config"] = config
         called["test_id"] = test_id
@@ -52,7 +52,7 @@ async def test_handle_abtest_job_invokes_runner(monkeypatch):
 async def test_handle_abtest_job_preserves_string_owner_scope_for_bindings(monkeypatch):
     captured = {}
 
-    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db, *, execution_id=None):
         captured["db"] = db
         captured["config"] = config
         captured["test_id"] = test_id

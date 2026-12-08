@@ -23,6 +23,7 @@ from starlette.types import Receive, Scope, Send
 import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
@@ -112,35 +113,6 @@ def _verify_stream_token(
     if expected_user_id is not None and user_id != int(expected_user_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token owner mismatch")
     return user_id
-
-
-def _build_content_disposition(disposition_type: str, filename: str) -> str:
-    """
-    Build RFC 5987 compliant Content-Disposition header.
-
-    Handles both ASCII-safe fallback and UTF-8 encoded filename for
-    proper handling of international characters and special characters.
-
-    Args:
-        disposition_type: Either "inline" or "attachment"
-        filename: The original filename (may contain unicode/special chars)
-
-    Returns:
-        Properly formatted Content-Disposition header value
-    """
-    # ASCII-safe filename (fallback for older browsers)
-    ascii_filename = filename.encode('ascii', 'ignore').decode('ascii')
-    # Escape quotes in the ASCII filename
-    ascii_filename = ascii_filename.replace('"', '\\"')
-    # Remove any remaining problematic characters
-    ascii_filename = ''.join(c for c in ascii_filename if c.isprintable() and c not in '\r\n')
-    if not ascii_filename:
-        ascii_filename = "file"
-
-    # UTF-8 encoded filename for modern browsers (RFC 5987)
-    utf8_filename = quote(filename, safe='')
-
-    return f'{disposition_type}; filename="{ascii_filename}"; filename*=UTF-8\'\'{utf8_filename}'
 
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -243,6 +215,7 @@ class _OpenedFileResponse(StreamingResponse):
 async def _file_response(
     db: Any, media_id: int, file_type: str, *, head: bool = False,
     range_header: str | None = None, if_none_match: str | None = None,
+    allow_inline_media: bool = False,
 ) -> Response:
     record = db.get_media_file(media_id, file_type)
     if not record:
@@ -266,14 +239,12 @@ async def _file_response(
                 raise FileNotFoundError(path)
             mime = record.get("mime_type") or "application/octet-stream"
             filename = record.get("original_filename") or f"file_{media_id}"
-            is_inline_mime = (
-                mime == "application/pdf"
-                or mime.startswith("audio/")
-                or mime.startswith("video/")
+            is_inline_mime = mime == "application/pdf" or (
+                allow_inline_media and (mime.startswith("audio/") or mime.startswith("video/"))
             )
             disposition = "inline" if head or is_inline_mime else "attachment"
             headers = {
-                "Content-Disposition": _build_content_disposition(disposition, filename),
+                "Content-Disposition": content_disposition(disposition, filename),
                 "Cache-Control": "private, max-age=3600",
                 "Accept-Ranges": "bytes",
             }
@@ -484,13 +455,19 @@ async def stream_media_file_with_token(
         expected_file_type=file_type,
         expected_user_id=current_user_id,
     )
-    stream_response = await get_media_file(
-        media_id=media_id,
-        file_type=file_type,
+    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    if not media:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media not found or is inactive/trashed",
+        )
+    stream_response = await _file_response(
+        db,
+        media_id,
+        file_type,
         range_header=range_header,
         if_none_match=if_none_match,
-        db=db,
-        current_user=current_user,
+        allow_inline_media=True,
     )
     stream_response.headers["Cache-Control"] = "no-store"
     stream_response.headers["Pragma"] = "no-cache"
