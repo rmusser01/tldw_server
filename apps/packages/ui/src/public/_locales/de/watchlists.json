@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Die Monitor-Vorschau konnte nicht geladen werden."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Benutzerdefinierte Watchlist"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Mit einem Starterpaket beginnen"
   }
 }
