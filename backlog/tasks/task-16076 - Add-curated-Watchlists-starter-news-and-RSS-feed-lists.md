@@ -1,12 +1,15 @@
 ---
 id: TASK-16076
 title: Add curated Watchlists starter news and RSS feed lists
-status: To Do
+status: In Progress
 labels:
 - watchlists
 - onboarding
 - rss
 - ui
+references:
+- Docs/superpowers/specs/2026-12-07-watchlists-starter-lists-design.md
+- Docs/superpowers/plans/2026-12-07-watchlists-starter-lists.md
 ---
 
 ## Description
@@ -28,6 +31,7 @@ Ship a YAML-backed curated catalog of reliable public news and research RSS star
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. Governing ADRs: ADR-018, ADR-020, ADR-026. Follows existing YAML catalog (user_profile_catalog.yaml) and Watchlists REST/UI conventions without changing durable architecture rules. Spec: Docs/superpowers/specs/2026-12-07-watchlists-starter-lists-design.md
+Spec audited against live codebase (including shipped TASK-16073 & TASK-16075): added WatchlistsDatabase.list_source_urls/find_active_watchlist_by_name, shared _register_watchlist_job_schedule helper, 23rd MCP tool categories/count ripple, Step 1 wizard 2-tab inline StarterListsBrowser, 18-locale sync, typed starter_pack_applied telemetry event, and live RSS verification CLI. Implementation plan written (6 TDD tasks).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
