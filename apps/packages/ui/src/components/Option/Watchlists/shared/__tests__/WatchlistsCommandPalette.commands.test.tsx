@@ -201,6 +201,15 @@ describe("WatchlistsCommandPalette command coverage", () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it("closes the palette when pressing Escape inside the search input", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it("exposes aria-autocomplete and dynamic watchlist switch, flat-tab, and setup commands", () => {
     const onSelectWatchlist = vi.fn()
     const toggleShowAllViews = vi.fn()

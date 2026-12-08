@@ -86,6 +86,11 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
   )
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      onClose()
+      return
+    }
     if (event.key === "Enter") {
       event.preventDefault()
       execute(active)

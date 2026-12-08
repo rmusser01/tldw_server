@@ -476,7 +476,16 @@ describe("StarterListsBrowser", () => {
   it("omits Discover more with AI shortcut when onOpenDiscoveryChat is not provided", async () => {
     render(<StarterListsBrowser activeWatchlist={null} />)
 
-    fireEvent.click(await screen.findByTestId("starter-pack-card-world-news"))
+    await screen.findByTestId("starter-pack-card-world-news")
+    expect(screen.queryByTestId("starter-lists-footer-discover-ai")).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId("starter-lists-search"), {
+      target: { value: "nonexistent-topic-xyz" }
+    })
+    expect(screen.queryByTestId("starter-lists-empty-discover-ai")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }))
+
+    fireEvent.click(screen.getByTestId("starter-pack-card-world-news"))
     fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
 
     await waitFor(() => {
@@ -487,6 +496,28 @@ describe("StarterListsBrowser", () => {
       actions?: React.ReactNode
     }
     expect(noticeConfig.actions).toBeUndefined()
+  })
+
+  it("offers direct Discover more with AI handoff from both catalog footer and empty-search state", async () => {
+    const onOpenDiscoveryChat = vi.fn()
+    render(
+      <StarterListsBrowser
+        activeWatchlist={null}
+        onOpenDiscoveryChat={onOpenDiscoveryChat}
+      />
+    )
+
+    await screen.findByTestId("starter-pack-card-world-news")
+    const footerDiscoverBtn = screen.getByTestId("starter-lists-footer-discover-ai")
+    fireEvent.click(footerDiscoverBtn)
+    expect(onOpenDiscoveryChat).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByTestId("starter-lists-search"), {
+      target: { value: "quantum-biology-no-match" }
+    })
+    const emptyDiscoverBtn = screen.getByTestId("starter-lists-empty-discover-ai")
+    fireEvent.click(emptyDiscoverBtn)
+    expect(onOpenDiscoveryChat).toHaveBeenCalledTimes(2)
   })
 
   it("aborts post-apply side effects when account changes mid-request", async () => {

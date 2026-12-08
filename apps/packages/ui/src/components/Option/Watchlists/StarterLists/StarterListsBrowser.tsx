@@ -945,15 +945,31 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               "No starter lists match your filter."
             )}
           >
-            <Button
-              size="small"
-              onClick={() => {
-                setDomainFilter("all")
-                setSearchQuery("")
-              }}
-            >
-              {t("watchlists:starterLists.resetFilters", "Reset filters")}
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                size="small"
+                onClick={() => {
+                  setDomainFilter("all")
+                  setSearchQuery("")
+                }}
+              >
+                {t("watchlists:starterLists.resetFilters", "Reset filters")}
+              </Button>
+              {onOpenDiscoveryChat && (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                  onClick={onOpenDiscoveryChat}
+                  data-testid="starter-lists-empty-discover-ai"
+                >
+                  {t(
+                    "watchlists:starterLists.discoverMoreWithAi",
+                    "Discover more with AI"
+                  )}
+                </Button>
+              )}
+            </div>
           </Empty>
         </div>
       ) : (
@@ -1019,9 +1035,27 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
         </div>
       )}
 
-      {onCancel && (
-        <div className="flex justify-end pt-1">
-          <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
+      {(onOpenDiscoveryChat || onCancel) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>
+            {onOpenDiscoveryChat && (
+              <Button
+                type="link"
+                size="small"
+                icon={<Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                onClick={onOpenDiscoveryChat}
+                data-testid="starter-lists-footer-discover-ai"
+              >
+                {t(
+                  "watchlists:starterLists.discoverMoreWithAi",
+                  "Discover more with AI"
+                )}
+              </Button>
+            )}
+          </div>
+          {onCancel && (
+            <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
+          )}
         </div>
       )}
     </div>
