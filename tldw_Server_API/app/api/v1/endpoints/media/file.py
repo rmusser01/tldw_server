@@ -54,8 +54,8 @@ def _get_stream_token_secret() -> bytes:
                 getattr(auth_settings, "SINGLE_USER_API_KEY", None),
             ]
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Auth settings unavailable when resolving stream token secret: {}", type(exc).__name__)
     for configured in candidates:
         if isinstance(configured, str) and configured.strip():
             return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
@@ -446,7 +446,7 @@ async def stream_media_file_with_token(
     if_none_match: str | None = Header(None, alias="If-None-Match"),
     db: Any = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
-):
+) -> Response:
     """Stream media bytes with HTTP Range support using a verified single-resource token."""
     current_user_id = _resolve_user_id_int(current_user)
     _verify_stream_token(

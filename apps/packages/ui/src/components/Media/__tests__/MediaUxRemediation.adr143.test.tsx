@@ -2,6 +2,7 @@ import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ContentViewer } from '../ContentViewer'
+import { resolveStatusVariant } from '../ContentViewerClaimsTab'
 import {
   buildMediaFilterSearch,
   parseMediaFilterParams
@@ -268,5 +269,60 @@ describe('ADR-143 Media UX Remediation (Horizons 0-2)', () => {
     expect(parsed.favoritesOnly).toBe(true)
     expect(parsed.view).toBe('compare')
     expect(parsed.boostFields).toEqual({ title: 4, content: 1.5 })
+  })
+
+  it('maps unverified/pending/refuted claim statuses without miscoloring unverified as success', () => {
+    expect(resolveStatusVariant('unverified')).toBe('secondary')
+    expect(resolveStatusVariant('not_verified')).toBe('secondary')
+    expect(resolveStatusVariant('pending')).toBe('secondary')
+    expect(resolveStatusVariant('refuted')).toBe('danger')
+    expect(resolveStatusVariant('contradicted')).toBe('danger')
+    expect(resolveStatusVariant('false')).toBe('danger')
+    expect(resolveStatusVariant('unsupported')).toBe('danger')
+    expect(resolveStatusVariant('contested')).toBe('warning')
+    expect(resolveStatusVariant('uncertain')).toBe('warning')
+    expect(resolveStatusVariant('verified')).toBe('success')
+    expect(resolveStatusVariant('supported')).toBe('success')
+    expect(resolveStatusVariant('approved')).toBe('success')
+  })
+
+  it('blocks blank title saves and skips empty update payloads in metadata editor', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={{
+          kind: 'media',
+          id: 42,
+          title: 'Original Title',
+          raw: { safe_metadata: { doi: '10.1000/test' } },
+          meta: { type: 'pdf', author: 'Ada Lovelace' }
+        }}
+        content="Body"
+        mediaDetail={{ type: 'pdf', title: 'Original Title', author: 'Ada Lovelace' }}
+      />
+    )
+
+    // Enter edit mode
+    fireEvent.click(screen.getByTestId('media-edit-metadata-button'))
+    const titleInput = screen.getByLabelText('Title')
+    expect(titleInput).toHaveValue('Original Title')
+
+    // Clearing title to whitespace must block save and NOT send empty {} payload
+    fireEvent.change(titleInput, { target: { value: '   ' } })
+    fireEvent.click(screen.getByTestId('media-save-metadata-button'))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Title')).toBeInTheDocument()
+    })
+    expect(mocks.updateMediaItem).not.toHaveBeenCalled()
+    expect(mocks.patchMediaMetadata).not.toHaveBeenCalled()
+
+    // Restoring original title and saving with no changes must also be a clean no-op
+    fireEvent.change(titleInput, { target: { value: 'Original Title' } })
+    fireEvent.click(screen.getByTestId('media-save-metadata-button'))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Title')).not.toBeInTheDocument()
+    })
+    expect(mocks.updateMediaItem).not.toHaveBeenCalled()
+    expect(mocks.patchMediaMetadata).not.toHaveBeenCalled()
   })
 })

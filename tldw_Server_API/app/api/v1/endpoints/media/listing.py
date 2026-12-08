@@ -358,7 +358,7 @@ def _media_listing_response(
     return payload
 
 
-def _resolve_collection_media_ids(current_user: User, collection_id: int) -> list[int]:
+def resolve_collection_media_ids(current_user: User, collection_id: int) -> list[int]:
     """Resolve ordered unique saved media IDs belonging to a user-owned Media Collection."""
     user_id = getattr(current_user, "id", None)
     if user_id is None:
@@ -382,6 +382,9 @@ def _resolve_collection_media_ids(current_user: User, collection_id: int) -> lis
             seen.add(mid)
             ordered_ids.append(mid)
     return ordered_ids
+
+
+_resolve_collection_media_ids = resolve_collection_media_ids
 
 
 @router.get(
@@ -713,6 +716,12 @@ async def search_by_metadata(
         None,
         description="Optional sort override: date_desc|date_asc|title_asc|title_desc",
     ),
+    collection_id: Optional[int] = Query(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results.",
+    ),
+    current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
 ) -> dict[str, Any]:
@@ -821,14 +830,30 @@ async def search_by_metadata(
         if normalized_sort_by:
             optional_search_kwargs["sort_by"] = normalized_sort_by
 
-        rows, total = db.search_by_safe_metadata(
-            filters=normalized_filters or None,
-            match_all=(match_mode.lower() == "all"),
-            page=page,
-            per_page=per_page,
-            group_by_media=group_by_media,
-            **optional_search_kwargs,
-        )
+        if collection_id is not None:
+            collection_media_ids = resolve_collection_media_ids(current_user, collection_id)
+            if not collection_media_ids:
+                rows: list[dict[str, Any]] = []
+                total = 0
+            else:
+                optional_search_kwargs["media_ids_filter"] = collection_media_ids
+                rows, total = db.search_by_safe_metadata(
+                    filters=normalized_filters or None,
+                    match_all=(match_mode.lower() == "all"),
+                    page=page,
+                    per_page=per_page,
+                    group_by_media=group_by_media,
+                    **optional_search_kwargs,
+                )
+        else:
+            rows, total = db.search_by_safe_metadata(
+                filters=normalized_filters or None,
+                match_all=(match_mode.lower() == "all"),
+                page=page,
+                per_page=per_page,
+                group_by_media=group_by_media,
+                **optional_search_kwargs,
+            )
 
         for r in rows:
             sm = r.get("safe_metadata")

@@ -1495,6 +1495,8 @@ export function ContentViewer({
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
                           crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
+                          onError={modals.handleEmbeddedMediaError}
+                          onLoadedMetadata={modals.handleEmbeddedMediaLoadedMetadata}
                           controls
                           preload="metadata"
                           className="w-full max-h-[45vh] rounded"
@@ -1505,6 +1507,8 @@ export function ContentViewer({
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
                           crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
+                          onError={modals.handleEmbeddedMediaError}
+                          onLoadedMetadata={modals.handleEmbeddedMediaLoadedMetadata}
                           controls
                           preload="metadata"
                           className="w-full"

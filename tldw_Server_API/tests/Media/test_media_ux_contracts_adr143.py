@@ -1,6 +1,7 @@
 """Contract tests for ADR-143 Media Library UX backend endpoints."""
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,12 +13,15 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.endpoints import media_embeddings as embeddings_ep
 from tldw_Server_API.app.api.v1.endpoints.media import collections as collections_ep
 from tldw_Server_API.app.api.v1.endpoints.media import file as file_ep
 from tldw_Server_API.app.api.v1.endpoints.media import listing as listing_ep
 from tldw_Server_API.app.api.v1.endpoints.media import reading_progress as progress_ep
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import MediaDatabase
+
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
@@ -361,3 +365,228 @@ def test_server_collection_delete_and_listing_filter(media_db, collections_db, m
     del_col_res = client.delete(f"/api/v1/media/collections/{col.id}")
     assert del_col_res.status_code == 204
     assert client.get(f"/api/v1/media?collection_id={col.id}").status_code == 404
+
+
+def test_batch_reading_progress_omits_trashed_and_deleted_media(media_db):
+    m_active, _, _ = media_db.add_media_with_keywords(
+        title="Active Doc",
+        content="Active body",
+        media_type="pdf",
+        url="https://example.com/active",
+    )
+    m_trashed, _, _ = media_db.add_media_with_keywords(
+        title="Trashed Doc",
+        content="Trashed body",
+        media_type="pdf",
+        url="https://example.com/trashed",
+    )
+    m_deleted, _, _ = media_db.add_media_with_keywords(
+        title="Deleted Doc",
+        content="Deleted body",
+        media_type="pdf",
+        url="https://example.com/deleted",
+    )
+
+    app = FastAPI()
+    app.include_router(progress_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = _test_user
+    client = TestClient(app)
+
+    for mid in (m_active, m_trashed, m_deleted):
+        r_put = client.put(
+            f"/api/v1/media/{mid}/progress",
+            json={"current_page": 3, "total_pages": 10, "zoom_level": 100, "view_mode": "single"},
+        )
+        assert r_put.status_code == 200
+
+    assert media_db.mark_as_trash(m_trashed) is True
+    assert media_db.soft_delete_media(m_deleted) is True
+
+    r_batch = client.post(
+        "/api/v1/media/progress/batch",
+        json={"media_ids": [m_active, m_trashed, m_deleted]},
+    )
+    assert r_batch.status_code == 200
+    progress_map = r_batch.json()["progress"]
+    assert str(m_active) in progress_map
+    assert progress_map[str(m_active)]["percent_complete"] == 30.0
+    assert str(m_trashed) not in progress_map
+    assert str(m_deleted) not in progress_map
+
+
+def test_metadata_search_scoped_by_collection_id(media_db, collections_db, monkeypatch):
+    ids = []
+    for idx in range(1, 5):
+        mid, _, _ = media_db.add_media_with_keywords(
+            title=f"Meta Paper {idx}",
+            content=f"Meta content {idx}",
+            media_type="pdf",
+            url=f"https://example.com/meta/{idx}",
+        )
+        media_db.create_document_version(
+            media_id=mid,
+            content=f"Meta content {idx}",
+            safe_metadata=json.dumps({"journal": "Nature", "doi": f"10.1000/meta.{idx}"}),
+        )
+        ids.append(mid)
+
+    col = collections_db.create_media_collection(name="Meta Collection", kind="media")
+    for mid in ids[:3]:
+        collections_db.add_media_collection_item(
+            collection_id=col.id,
+            source_url=f"https://example.com/meta/{mid}",
+            title=f"Meta Paper {mid}",
+            media_id=mid,
+            status="completed",
+        )
+    empty_col = collections_db.create_media_collection(name="Empty Meta Collection", kind="media")
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: collections_db))
+
+    app = FastAPI()
+    app.include_router(listing_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = _test_user
+    client = TestClient(app)
+
+    # Scoped search paginates strictly across the 3 collection members (excludes ids[3])
+    p1 = client.get(
+        "/api/v1/media/metadata-search",
+        params={"field": "journal", "op": "icontains", "value": "nature", "collection_id": col.id, "page": 1, "per_page": 2},
+    )
+    assert p1.status_code == 200
+    d1 = p1.json()
+    assert len(d1["results"]) == 2
+    assert d1["pagination"]["total"] == 3
+    assert d1["pagination"]["total_pages"] == 2
+
+    p2 = client.get(
+        "/api/v1/media/metadata-search",
+        params={"field": "journal", "op": "icontains", "value": "nature", "collection_id": col.id, "page": 2, "per_page": 2},
+    )
+    assert p2.status_code == 200
+    d2 = p2.json()
+    assert len(d2["results"]) == 1
+    returned_ids = {r["media_id"] for r in d1["results"]} | {r["media_id"] for r in d2["results"]}
+    assert returned_ids == set(ids[:3])
+    assert ids[3] not in returned_ids
+
+    # Empty collection returns empty results and total=0 immediately
+    empty_res = client.get(
+        "/api/v1/media/metadata-search",
+        params={"field": "journal", "op": "icontains", "value": "nature", "collection_id": empty_col.id},
+    )
+    assert empty_res.status_code == 200
+    assert empty_res.json()["results"] == []
+    assert empty_res.json()["pagination"]["total"] == 0
+
+    # Unknown collection returns 404
+    missing_res = client.get(
+        "/api/v1/media/metadata-search",
+        params={"field": "journal", "op": "icontains", "value": "nature", "collection_id": 999999},
+    )
+    assert missing_res.status_code == 404
+
+
+def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
+    col = collections_db.create_media_collection(name="Semantic Set", kind="media")
+    collections_db.add_media_collection_item(
+        collection_id=col.id,
+        source_url="https://example.com/11",
+        title="Item 11",
+        media_id=11,
+        status="completed",
+    )
+    collections_db.add_media_collection_item(
+        collection_id=col.id,
+        source_url="https://example.com/22",
+        title="Item 22",
+        media_id=22,
+        status="completed",
+    )
+    empty_col = collections_db.create_media_collection(name="Empty Semantic Set", kind="media")
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: collections_db))
+
+    embed_mock = AsyncMock(return_value=[[0.1, 0.2, 0.3]])
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
+        embed_mock,
+    )
+    monkeypatch.setattr(embeddings_ep, "_refuse_unimplemented_provider", lambda provider: None)
+    monkeypatch.setattr(embeddings_ep, "_refuse_admin_denied_provider", lambda provider, model: None)
+    monkeypatch.setattr(
+        embeddings_ep._media_embeddings,
+        "_resolve_model_provider",
+        lambda model, provider: ("test-model", "openai"),
+    )
+
+    recorded_queries: list[dict[str, object]] = []
+
+    class FakeCollection:
+        def query(self, **kwargs):
+            recorded_queries.append(kwargs)
+            return {
+                "ids": [["chunk-11", "chunk-99"]],
+                "documents": [["Matching doc 11", "Unrelated doc 99"]],
+                "metadatas": [[{"media_id": "11", "title": "Item 11"}, {"media_id": "99", "title": "Item 99"}]],
+                "distances": [[0.12, 0.15]],
+            }
+
+    class FakeChromaManager:
+        def __init__(self, *args, **kwargs):
+            self.client = SimpleNamespace(get_collection=lambda name: FakeCollection())
+
+    monkeypatch.setattr(embeddings_ep._ChromaDB_Library, "ChromaDBManager", FakeChromaManager)
+
+    app = FastAPI()
+    app.include_router(embeddings_ep.router, prefix="/api/v1")
+    app.dependency_overrides[get_request_user] = _test_user
+    for route in app.routes:
+        if hasattr(route, "dependant"):
+            for dep in list(route.dependant.dependencies):
+                call = getattr(dep, "call", None)
+                if call is not None and call is not get_request_user:
+                    app.dependency_overrides[call] = lambda: None
+
+    client = TestClient(app)
+
+    # Empty collection returns empty immediately without calling embedding service or Chroma
+    empty_res = client.post(
+        "/api/v1/media/embeddings/search",
+        json={"query": "attention", "top_k": 10, "collection_id": empty_col.id},
+    )
+    assert empty_res.status_code == 200
+    assert empty_res.json() == {"results": [], "count": 0}
+    assert embed_mock.await_count == 0
+    assert recorded_queries == []
+
+    # Scoped search passes media_id $in filter (combined with user filters) to Chroma and filters out non-members
+    scoped_res = client.post(
+        "/api/v1/media/embeddings/search",
+        json={
+            "query": "attention",
+            "top_k": 10,
+            "collection_id": col.id,
+            "filters": {"type": "pdf"},
+        },
+    )
+    assert scoped_res.status_code == 200
+    assert len(recorded_queries) == 1
+    assert recorded_queries[0]["where"] == {
+        "$and": [
+            {"type": "pdf"},
+            {"media_id": {"$in": ["11", "22"]}},
+        ]
+    }
+    payload = scoped_res.json()
+    assert payload["count"] == 1
+    assert [r["metadata"]["media_id"] for r in payload["results"]] == ["11"]
+
+    # Non-existent collection returns 404
+    missing_res = client.post(
+        "/api/v1/media/embeddings/search",
+        json={"query": "attention", "top_k": 10, "collection_id": 999999},
+    )
+    assert missing_res.status_code == 404

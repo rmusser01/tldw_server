@@ -1057,6 +1057,110 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
   // Embedded media: prefer Range-capable stream token URL when >64 MiB; otherwise 64 MiB Blob preview
   const [embeddedMediaTooLarge, setEmbeddedMediaTooLarge] = useState(false)
   const [embeddedMediaStreamUrl, setEmbeddedMediaStreamUrl] = useState<string | null>(null)
+  const streamTokenRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const streamTokenAbortRef = useRef<AbortController | null>(null)
+  const streamTokenErrorRetriesRef = useRef(0)
+  const streamTokenRefreshingRef = useRef(false)
+  const pendingPlaybackRestoreRef = useRef<{ time: number; shouldPlay: boolean } | null>(null)
+
+  const clearStreamTokenRefreshTimer = useCallback(() => {
+    if (streamTokenRefreshTimerRef.current !== null) {
+      clearTimeout(streamTokenRefreshTimerRef.current)
+      streamTokenRefreshTimerRef.current = null
+    }
+  }, [])
+
+  const mintAndApplyStreamToken = useCallback(
+    async (
+      mediaId: string | number,
+      signal: AbortSignal,
+      options?: { preservePlayback?: boolean }
+    ): Promise<boolean> => {
+      try {
+        const tokenResp = await bgRequest<{
+          stream_url?: string
+          url?: string
+          token?: string
+          expires_in?: number
+        }>({
+          path: mediaFileTokenPath(mediaId),
+          method: 'POST',
+          abortSignal: signal
+        })
+        if (signal.aborted) return true
+        const rawStreamUrl = tokenResp?.stream_url || tokenResp?.url
+        if (typeof rawStreamUrl === 'string' && rawStreamUrl.trim().length > 0) {
+          const resolvedUrl = await resolveMediaServerUrl(rawStreamUrl)
+          if (signal.aborted) return true
+
+          if (options?.preservePlayback) {
+            const player = mediaPlayerRef.current
+            if (player) {
+              const currentTime = Number.isFinite(player.currentTime) ? player.currentTime : 0
+              const shouldPlay = !player.paused && !player.ended
+              if (currentTime > 0 || shouldPlay) {
+                pendingPlaybackRestoreRef.current = { time: currentTime, shouldPlay }
+              }
+            }
+          }
+
+          setEmbeddedMediaStreamUrl(resolvedUrl)
+          setEmbeddedMediaUrl(resolvedUrl)
+
+          // Proactively refresh before token expiry so long sessions never hit 401 on seek
+          clearStreamTokenRefreshTimer()
+          const rawTtl = Number(tokenResp?.expires_in)
+          const ttlSeconds = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 300
+          const refreshLeadSeconds =
+            ttlSeconds > 60 ? Math.min(ttlSeconds * 0.8, ttlSeconds - 30) : ttlSeconds * 0.8
+          const refreshDelayMs = Math.max(1000, Math.floor(refreshLeadSeconds * 1000))
+          streamTokenRefreshTimerRef.current = setTimeout(() => {
+            streamTokenRefreshTimerRef.current = null
+            if (signal.aborted) return
+            void mintAndApplyStreamToken(mediaId, signal, { preservePlayback: true })
+          }, refreshDelayMs)
+
+          return true
+        }
+      } catch {
+        // Stream token unavailable on server
+      }
+      return false
+    },
+    [clearStreamTokenRefreshTimer]
+  )
+
+  const handleEmbeddedMediaLoadedMetadata = useCallback(() => {
+    const pending = pendingPlaybackRestoreRef.current
+    const player = mediaPlayerRef.current
+    if (!pending || !player) return
+    pendingPlaybackRestoreRef.current = null
+    try {
+      if (pending.time > 0 && Number.isFinite(pending.time)) {
+        player.currentTime = pending.time
+      }
+      if (pending.shouldPlay && typeof player.play === 'function') {
+        void player.play()?.catch?.(() => {})
+      }
+    } catch {
+      // Ignore browser autoplay/seek restrictions
+    }
+  }, [])
+
+  const handleEmbeddedMediaError = useCallback(() => {
+    if (!selectedMediaId || !embeddedMediaStreamUrl) return
+    if (embeddedMediaUrl?.startsWith('blob:')) return
+    if (streamTokenRefreshingRef.current || streamTokenErrorRetriesRef.current >= 2) return
+    const controller = streamTokenAbortRef.current
+    if (!controller || controller.signal.aborted) return
+    streamTokenErrorRetriesRef.current += 1
+    streamTokenRefreshingRef.current = true
+    void mintAndApplyStreamToken(selectedMediaId, controller.signal, {
+      preservePlayback: true
+    }).finally(() => {
+      streamTokenRefreshingRef.current = false
+    })
+  }, [embeddedMediaStreamUrl, embeddedMediaUrl, mintAndApplyStreamToken, selectedMediaId])
 
   useEffect(() => {
     const revokeObjectUrl = () => {
@@ -1070,6 +1174,12 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       }
     }
 
+    clearStreamTokenRefreshTimer()
+    streamTokenAbortRef.current?.abort()
+    streamTokenAbortRef.current = null
+    streamTokenErrorRetriesRef.current = 0
+    streamTokenRefreshingRef.current = false
+    pendingPlaybackRestoreRef.current = null
     releaseMediaPlayer(mediaPlayerRef.current)
     setEmbeddedMediaError(null)
     setEmbeddedMediaTooLarge(false)
@@ -1080,11 +1190,13 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
 
     if (!shouldShowEmbeddedPlayer || !selectedMediaId) {
       return () => {
+        clearStreamTokenRefreshTimer()
         revokeObjectUrl()
       }
     }
 
     const controller = new AbortController()
+    streamTokenAbortRef.current = controller
     setEmbeddedMediaLoading(true)
 
     ;(async () => {
@@ -1095,31 +1207,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
           selectedMedia?.raw?.file_size ??
           0
       )
-      const tryStreamToken = async (): Promise<boolean> => {
-        try {
-          const tokenResp = await bgRequest<{
-            stream_url?: string
-            url?: string
-            token?: string
-          }>({
-            path: mediaFileTokenPath(selectedMediaId),
-            method: 'POST',
-            abortSignal: controller.signal
-          })
-          if (controller.signal.aborted) return true
-          const rawStreamUrl = tokenResp?.stream_url || tokenResp?.url
-          if (typeof rawStreamUrl === 'string' && rawStreamUrl.trim().length > 0) {
-            const resolvedUrl = await resolveMediaServerUrl(rawStreamUrl)
-            if (controller.signal.aborted) return true
-            setEmbeddedMediaStreamUrl(resolvedUrl)
-            setEmbeddedMediaUrl(resolvedUrl)
-            return true
-          }
-        } catch {
-          // Stream token unavailable on server
-        }
-        return false
-      }
+      const tryStreamToken = () => mintAndApplyStreamToken(selectedMediaId, controller.signal)
 
       try {
         // When known size exceeds the 64 MiB in-memory Blob budget, stream directly via Range token
@@ -1179,11 +1267,23 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     })()
 
     return () => {
+      clearStreamTokenRefreshTimer()
       controller.abort()
+      if (streamTokenAbortRef.current === controller) {
+        streamTokenAbortRef.current = null
+      }
+      pendingPlaybackRestoreRef.current = null
       releaseMediaPlayer(mediaPlayerRef.current)
       revokeObjectUrl()
     }
-  }, [embeddedMediaMimeType, selectedMediaId, shouldShowEmbeddedPlayer, releaseMediaPlayer])
+  }, [
+    clearStreamTokenRefreshTimer,
+    embeddedMediaMimeType,
+    mintAndApplyStreamToken,
+    releaseMediaPlayer,
+    selectedMediaId,
+    shouldShowEmbeddedPlayer
+  ])
 
   const handleDownloadOriginalFile = useCallback(async () => {
     if (!selectedMediaId || isNote) return
@@ -1213,13 +1313,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     } catch (error) {
       const tooLarge = (error as { code?: string })?.code === 'RESPONSE_TOO_LARGE'
       if (!tooLarge) {
-        // Fall through to signed stream URL if available
+        // Fall through to mint a fresh signed stream URL
       }
-    }
-    if (embeddedMediaStreamUrl && typeof window !== 'undefined') {
-      const resolvedUrl = await resolveMediaServerUrl(embeddedMediaStreamUrl)
-      window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
-      return
     }
     try {
       const tokenResp = await bgRequest<{ stream_url?: string; url?: string }>({
@@ -1240,7 +1335,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
         defaultValue: 'Could not download original file.'
       })
     )
-  }, [embeddedMediaMimeType, embeddedMediaStreamUrl, isNote, mediaDetail?.original_filename, selectedMedia?.title, selectedMediaId])
+  }, [embeddedMediaMimeType, isNote, mediaDetail?.original_filename, selectedMedia?.title, selectedMediaId])
 
   // Show diff handler
   const handleShowDiff = useCallback(
@@ -1345,6 +1440,8 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     embeddedMediaTooLarge,
     embeddedMediaMimeType,
     handleDownloadOriginalFile,
+    handleEmbeddedMediaError,
+    handleEmbeddedMediaLoadedMetadata,
     mediaPlayerRef,
     setMediaPlayerRef,
     // Developer tools
