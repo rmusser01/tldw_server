@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import shutil
 from collections.abc import Awaitable, Generator
@@ -236,8 +237,14 @@ def _check_dump_size(size: int) -> None:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="File too large")
 
 
-async def _save_staged_dump(upload: UploadFile, destination: Path) -> None:
+async def _save_staged_dump(
+    upload: UploadFile,
+    destination: Path,
+    *,
+    compute_sha256: bool = False,
+) -> str | None:
     """Validate and copy an upload before giving the response ownership."""
+    digest = hashlib.sha256() if compute_sha256 else None
     resources = contextlib.AsyncExitStack()
     try:
         try:
@@ -250,6 +257,8 @@ async def _save_staged_dump(upload: UploadFile, destination: Path) -> None:
             while chunk:
                 size += len(chunk)
                 _check_dump_size(size)
+                if digest is not None:
+                    digest.update(chunk)
                 await _settle_file_io(output.write(chunk))
                 chunk = await upload.read(8192)
         finally:
@@ -265,6 +274,7 @@ async def _save_staged_dump(upload: UploadFile, destination: Path) -> None:
     finally:
         with contextlib.suppress(Exception):
             await upload.close()
+    return digest.hexdigest() if digest is not None else None
 
 
 async def _process_mediawiki_dump(
@@ -304,7 +314,11 @@ async def _process_mediawiki_dump(
         temp_dir_path = Path(temp_dir)
         try:
             temp_file_path = temp_dir_path / sanitize_filename(dump_file.filename)
-            await _save_staged_dump(dump_file, temp_file_path)
+            staged_dump_sha256 = await _save_staged_dump(
+                dump_file,
+                temp_file_path,
+                compute_sha256=store_to_db,
+            )
             stopped = Event()
 
             def stream_ingestion_results() -> Generator[str, None, None]:
@@ -330,6 +344,7 @@ async def _process_mediawiki_dump(
                         media_writer=media_writer,
                         vector_user_id=vector_user_id,
                         checkpoint_identity_scope=checkpoint_identity_scope,
+                        staged_dump_sha256=staged_dump_sha256,
                         stop_requested=stopped.is_set,
                     )
                     close_events = getattr(events, "close", None)
