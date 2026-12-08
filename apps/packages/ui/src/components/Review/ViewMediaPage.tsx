@@ -16,12 +16,13 @@ import {
   parseMediaFilterParams
 } from "@/components/Review/mediaFilterParams"
 import {
-  isMediaOnly,
-  isNotesOnly,
-} from '@/components/Review/mediaKinds'
-import {
   hasDefaultMediaSearchFields,
 } from '@/components/Review/mediaSearchRequest'
+import { buildKnowledgeMediaScopePath } from '@/utils/knowledge-scope-handoff'
+import {
+  buildKnowledgeQaWorkspacePrefill,
+  queueResearchWorkspacePrefill
+} from '@/utils/research-workspace-prefill'
 import { useDemoMode } from '@/context/demo-mode'
 import { useAntdMessage } from '@/hooks/useAntdMessage'
 import {
@@ -116,6 +117,8 @@ const LazyMediaSectionNavigator = React.lazy(() =>
     default: module.MediaSectionNavigator
   }))
 )
+
+const LazyMediaReviewPage = React.lazy(() => import('./MediaReviewPage'))
 
 // Module-stable stand-ins for ResultsList props (WP-11 / TASK-13521): inline
 // noops and a fresh `new Set()` re-create row props on every render and defeat
@@ -332,6 +335,7 @@ const MediaPageContent: React.FC = () => {
   const ownerScope = useHomeMilestoneScope()
   const isMobile = useMobile()
   const [mobileTab, setMobileTab] = useState<1 | 2>(1)
+  const [collectionManagerOpen, setCollectionManagerOpen] = useState(false)
   const returnFocus = useRef<HTMLElement | null>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   // Memoized so the ResultsList onSelect handler below can hold a stable
@@ -359,22 +363,79 @@ const MediaPageContent: React.FC = () => {
     : 'Your account does not have permission to delete media.'
   const message = useAntdMessage()
 
+  // Hydrate initial filter & view state from URL once before first query (prevents double-fetch)
+  const initialUrlFilters = useMemo(
+    () => parseMediaFilterParams(location.search),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  )
+  const activeViewMode: 'inspector' | 'compare' =
+    parseMediaFilterParams(location.search).view === 'compare' ? 'compare' : 'inspector'
+  const setActiveViewMode = useCallback(
+    (nextView: 'inspector' | 'compare') => {
+      const nextSearch = buildMediaFilterSearch(location.search, {
+        view: nextView
+      })
+      if (nextSearch === location.search) return
+      navigate(
+        { pathname: location.pathname, search: nextSearch, hash: location.hash },
+        { replace: false }
+      )
+    },
+    [location.hash, location.pathname, location.search, navigate]
+  )
+
+  const [serverCollectionFilterId, setServerCollectionFilterId] = useState<number | null>(() => {
+    const raw = initialUrlFilters.collection
+    if (!raw) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null
+  })
+
   // --- Hooks ---
-  const search = useMediaSearch({ t, message })
+  const search = useMediaSearch({
+    t,
+    message,
+    collectionId: serverCollectionFilterId,
+    initialState: {
+      query: initialUrlFilters.q,
+      searchMode: initialUrlFilters.searchMode,
+      mediaTypes: initialUrlFilters.types,
+      keywordTokens: initialUrlFilters.keywords,
+      excludeKeywordTokens: initialUrlFilters.excludeKeywords,
+      sortBy: initialUrlFilters.sort,
+      dateRange:
+        initialUrlFilters.dateStart || initialUrlFilters.dateEnd
+          ? {
+              startDate: initialUrlFilters.dateStart || null,
+              endDate: initialUrlFilters.dateEnd || null
+            }
+          : undefined,
+      exactPhrase: initialUrlFilters.exactPhrase,
+      searchFields: initialUrlFilters.fields,
+      enableBoostFields: Boolean(
+        initialUrlFilters.boostFields &&
+          (initialUrlFilters.boostFields.title !== 2 ||
+            initialUrlFilters.boostFields.content !== 1)
+      ),
+      boostFields: initialUrlFilters.boostFields,
+      metadataFilters: initialUrlFilters.metadataFilters,
+      metadataMatchMode: initialUrlFilters.metadataMatchMode
+    }
+  })
   const { isCurrent: isMediaCurrent } = search
   const viewPrefs = useMediaViewPreferences()
 
   // Compute display results (filtered by favorites/collections)
-  // Need selection hook first for favorites/collections, but selection needs displayResults.
-  // We break the cycle by computing displayResults here using search results + selection state.
   const nav = useMediaNavigationState({
     t, message,
-    displayResults: search.results, // Will be refined below
+    displayResults: search.results,
     refetch: search.refetch
   })
 
   const selection = useMediaSelection({
     t, message, ownerScope,
+    initialCollectionId: initialUrlFilters.collection || null,
     displayResults: search.results,
     selected: nav.selected,
     setSelected: nav.setSelected,
@@ -383,6 +444,24 @@ const MediaPageContent: React.FC = () => {
     setLastFetchedId: nav.setLastFetchedId,
     refetch: search.refetch
   })
+
+  useEffect(() => {
+    if (!selection.serverCollectionsLoaded) {
+      const pendingId = selection.activeCollectionId
+      if (pendingId) {
+        const parsed = Number(pendingId)
+        if (Number.isFinite(parsed) && parsed > 0) {
+          setServerCollectionFilterId(Math.trunc(parsed))
+        }
+      }
+      return
+    }
+    setServerCollectionFilterId(selection.activeServerCollectionId)
+  }, [
+    selection.activeCollectionId,
+    selection.activeServerCollectionId,
+    selection.serverCollectionsLoaded
+  ])
 
   // Compute display results with favorites and collection filtering
   const displayResults = useMemo(() => {
@@ -395,19 +474,45 @@ const MediaPageContent: React.FC = () => {
         (entry) => entry.id === selection.activeCollectionId
       )
       if (!collection) {
+        if (!selection.serverCollectionsLoaded && serverCollectionFilterId != null) {
+          return nextResults
+        }
         return []
       }
-      const allowedIdSet = new Set(collection.itemIds.map((id) => String(id)))
-      nextResults = nextResults.filter((item) => allowedIdSet.has(mediaResultKey(item)) || allowedIdSet.has(String(item.id)))
+      // Server-backed collections are filtered truthfully across all pages on the server.
+      if (collection.source !== 'server') {
+        const allowedIdSet = new Set(collection.itemIds.map((id) => String(id)))
+        nextResults = nextResults.filter((item) => allowedIdSet.has(mediaResultKey(item)) || allowedIdSet.has(String(item.id)))
+      }
     }
     return nextResults
   }, [
     selection.activeCollectionId,
     selection.favoritesSet,
     selection.mediaCollections,
+    selection.serverCollectionsLoaded,
     search.results,
-    selection.showFavoritesOnly
+    selection.showFavoritesOnly,
+    serverCollectionFilterId
   ])
+
+  // Filtered navigation indices so Previous/Next & j/k always match visible displayResults
+  const filteredSelectedIndex = useMemo(() => {
+    if (!nav.selected) return -1
+    const targetKey = mediaResultKey(nav.selected)
+    return displayResults.findIndex((item) => mediaResultKey(item) === targetKey)
+  }, [displayResults, nav.selected])
+  const hasFilteredPrevious = filteredSelectedIndex > 0
+  const hasFilteredNext =
+    filteredSelectedIndex >= 0 && filteredSelectedIndex < displayResults.length - 1
+  const handleFilteredPrevious = useCallback(() => {
+    if (!hasFilteredPrevious) return
+    nav.setSelected(displayResults[filteredSelectedIndex - 1])
+  }, [displayResults, filteredSelectedIndex, hasFilteredPrevious, nav])
+  const handleFilteredNext = useCallback(() => {
+    if (!hasFilteredNext) return
+    nav.setSelected(displayResults[filteredSelectedIndex + 1])
+  }, [displayResults, filteredSelectedIndex, hasFilteredNext, nav])
 
   // Extended active filters (includes favorites/collection from selection)
   const hasActiveFilters = search.hasActiveFilters ||
@@ -861,7 +966,7 @@ const MediaPageContent: React.FC = () => {
     showNavigationPanel
   ])
 
-  // URL filter initialization
+  // URL filter initialization for remaining selection/pagination fields
   const hasInitializedFromUrl = useRef(false)
   const suppressUrlSync = useRef(false)
 
@@ -871,19 +976,10 @@ const MediaPageContent: React.FC = () => {
     if (!hasMediaFilterParams(location.search)) return
     const urlFilters = parseMediaFilterParams(location.search)
     suppressUrlSync.current = true
-    if (urlFilters.q) search.setQuery(urlFilters.q)
-    if (urlFilters.types?.length) search.setMediaTypes(urlFilters.types)
-    if (urlFilters.keywords?.length) search.setKeywordTokens(urlFilters.keywords)
-    if (urlFilters.excludeKeywords?.length) search.setExcludeKeywordTokens(urlFilters.excludeKeywords)
-    if (urlFilters.sort) search.setSortBy(urlFilters.sort)
-    if (urlFilters.dateStart || urlFilters.dateEnd) {
-      search.setDateRange({ startDate: urlFilters.dateStart || null, endDate: urlFilters.dateEnd || null })
-    }
-    if (urlFilters.searchMode) search.setSearchMode(urlFilters.searchMode)
-    if (urlFilters.exactPhrase) search.setExactPhrase(urlFilters.exactPhrase)
-    if (urlFilters.fields?.length) search.setSearchFields(urlFilters.fields)
     if (urlFilters.page) search.setPage(urlFilters.page)
     if (urlFilters.pageSize) search.setPageSize(urlFilters.pageSize)
+    if (urlFilters.collection) selection.setActiveCollectionId(urlFilters.collection)
+    if (urlFilters.favoritesOnly) selection.setShowFavoritesOnly(true)
     requestAnimationFrame(() => { suppressUrlSync.current = false })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -906,6 +1002,14 @@ const MediaPageContent: React.FC = () => {
         search.searchFields.length > 0 && !hasDefaultMediaSearchFields(search.searchFields)
           ? search.searchFields
           : undefined,
+      boostFields: search.enableBoostFields ? search.boostFields : undefined,
+      metadataFilters:
+        search.searchMode === 'metadata' ? search.metadataFilters : undefined,
+      metadataMatchMode:
+        search.searchMode === 'metadata' ? search.metadataMatchMode : undefined,
+      collection: selection.activeCollectionId || undefined,
+      favoritesOnly: selection.showFavoritesOnly || undefined,
+      view: activeViewMode,
       page: search.page,
       pageSize: search.pageSize
     })
@@ -915,8 +1019,11 @@ const MediaPageContent: React.FC = () => {
       { replace: true }
     )
   }, [
+    activeViewMode,
+    search.boostFields,
     search.dateRange.endDate,
     search.dateRange.startDate,
+    search.enableBoostFields,
     search.exactPhrase,
     search.excludeKeywordTokens,
     search.keywordTokens,
@@ -924,25 +1031,35 @@ const MediaPageContent: React.FC = () => {
     location.pathname,
     location.search,
     search.mediaTypes,
+    search.metadataFilters,
+    search.metadataMatchMode,
     navigate,
     search.page,
     search.pageSize,
     search.query,
     search.searchFields,
     search.searchMode,
-    search.sortBy
+    search.sortBy,
+    selection.activeCollectionId,
+    selection.showFavoritesOnly
   ])
 
   // Keyboard shortcuts
   const keyboard = useMediaKeyboardShortcuts({
-    hasNext: nav.hasNext,
-    hasPrevious: nav.hasPrevious,
+    hasNext: hasFilteredNext,
+    hasPrevious: hasFilteredPrevious,
     page: search.page,
     totalPages: search.totalPages,
     displayResults,
-    selectedIndex: nav.selectedIndex,
+    selectedIndex: filteredSelectedIndex,
     searchCollapsed: search.searchCollapsed,
     setSearchCollapsed: search.setSearchCollapsed,
+    sidebarCollapsed: viewPrefs.sidebarCollapsedValue,
+    setSidebarCollapsed: (collapsed) => {
+      void viewPrefs.setSidebarCollapsed(collapsed)
+    },
+    bulkSelectionMode: selection.bulkSelectionMode,
+    onExitBulkSelectionMode: () => selection.setBulkSelectionMode(false),
     searchInputRef: search.searchInputRef,
     setSelected: nav.setSelected,
     setPage: search.setPage
@@ -1134,7 +1251,7 @@ const MediaPageContent: React.FC = () => {
 
   const handleCreateNoteWithContent = useCallback(async (noteContent: string, title: string) => {
     try {
-      await bgRequest({
+      const created = await bgRequest<any>({
         path: '/api/v1/notes/' as any,
         method: 'POST' as any,
         headers: { 'Content-Type': 'application/json' },
@@ -1144,13 +1261,56 @@ const MediaPageContent: React.FC = () => {
           keywords: nav.selected?.keywords || []
         }
       })
+      const createdId = created?.id ?? created?.note_id ?? created?.data?.id
       message.success('Note created successfully')
-      navigate('/notes')
+      navigate(createdId != null ? `/notes?note=${encodeURIComponent(String(createdId))}` : '/notes')
     } catch (err) {
       console.error('Failed to create note:', err)
       message.error('Failed to create note')
     }
   }, [nav.selected, message, navigate])
+
+  const handleAskSelectedKnowledge = useCallback(() => {
+    if (!nav.selected || nav.selected.kind !== 'media' || !isMediaCurrent()) return
+    const numId = Number(nav.selected.id)
+    if (!Number.isSafeInteger(numId) || numId <= 0) return
+    navigate(buildKnowledgeMediaScopePath([numId]))
+  }, [isMediaCurrent, nav.selected, navigate])
+
+  const handleResearchSelectedSource = useCallback(async () => {
+    if (!nav.selected || nav.selected.kind !== 'media' || !ownerScope || !isMediaCurrent()) return
+    const numId = Number(nav.selected.id)
+    if (!Number.isSafeInteger(numId) || numId <= 0) return
+    try {
+      const payload = buildKnowledgeQaWorkspacePrefill({
+        threadId: null,
+        query: '',
+        answer: null,
+        citations: [],
+        results: [
+          {
+            metadata: {
+              media_id: numId,
+              title: nav.selected.title || `Media ${numId}`,
+              source_type: nav.selected.raw?.type ?? nav.selected.meta?.type ?? 'document'
+            }
+          }
+        ]
+      })
+      await queueResearchWorkspacePrefill(payload, ownerScope)
+      if (!isMediaCurrent()) return
+      navigate('/research-workspace')
+    } catch {
+      if (isMediaCurrent()) {
+        message.error(
+          t('review:mediaPage.researchPrepareError', {
+            defaultValue:
+              'Could not prepare these sources for Research Workspace. Please try again.'
+          })
+        )
+      }
+    }
+  }, [isMediaCurrent, message, nav.selected, navigate, ownerScope, t])
 
   const { handleOpenSelectionInMultiReview } = selection
   const handleOpenInMultiReview = useCallback(() => {
@@ -1241,9 +1401,16 @@ const MediaPageContent: React.FC = () => {
             <h1 className="mb-3 px-4 text-center text-base font-semibold text-text">
               {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Inspector' })}
             </h1>
-            <div className="mb-3 flex justify-center gap-2">
-              <button type="button" onClick={() => requestQuickIngestOpen({ source: 'manual' })} className="min-h-[44px] rounded-md border border-border px-3 text-sm">
+            <div className="mb-3 flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => requestQuickIngestOpen({ source: 'manual' })} className="min-h-[44px] rounded-md border border-primary bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primaryStrong">
                 {t('review:mediaPage.addMedia', { defaultValue: 'Add media' })}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCollectionManagerOpen(true)}
+                className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
+              >
+                {t('review:mediaPage.manageCollections', { defaultValue: 'Manage collections' })}
               </button>
               {trashNavigation}
             </div>
@@ -1279,18 +1446,89 @@ const MediaPageContent: React.FC = () => {
       </div>
     )
 
+  if (activeViewMode === 'compare') {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="media-compare-view">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2">
+          <div className="flex items-center gap-2">
+            <h1 className="m-0 text-sm font-semibold text-text">
+              {t('review:mediaPage.compareModeTitle', { defaultValue: 'Compare & Batch Review' })}
+            </h1>
+          </div>
+          <div
+            className="inline-flex items-center rounded-md border border-border bg-surface2 p-0.5"
+            role="group"
+            aria-label={t('review:mediaPage.viewModeLabel', { defaultValue: 'Media workspace view' })}
+            data-testid="media-view-mode-switch"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveViewMode('inspector')}
+              aria-pressed={false}
+              className="rounded px-2.5 py-1 text-xs font-medium text-text-muted hover:text-text"
+              data-testid="media-view-mode-inspector"
+            >
+              {t('review:mediaPage.inspectorMode', { defaultValue: 'Inspector' })}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveViewMode('compare')}
+              aria-pressed={true}
+              className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+              data-testid="media-view-mode-compare"
+            >
+              {t('review:mediaPage.compareMode', { defaultValue: 'Compare' })}
+            </button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <React.Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center text-sm text-text-muted">
+                {t('common:loading.title', { defaultValue: 'Loading...' })}
+              </div>
+            }
+          >
+            <LazyMediaReviewPage />
+          </React.Suspense>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <MediaCollectionManager key={ownerScope || 'unverified'} selection={selection} />
+      <MediaCollectionManager
+        key={ownerScope || 'unverified'}
+        selection={selection}
+        open={collectionManagerOpen}
+        onOpenChange={setCollectionManagerOpen}
+        hideTrigger
+      />
       {isEmptyLibrary && !nav.detailFetchError && !nav.detailLoading ? emptyLibraryView : (
     <div
       className="relative flex flex-col md:flex-row min-h-0 min-w-0 flex-1 overflow-hidden bg-bg"
     >
       <div className="md:hidden flex shrink-0 border-b border-border bg-surface">
-        <button type="button" onClick={backToResults} aria-pressed={mobileTab === 1} className="flex-1 min-h-[44px] text-sm">
+        <button
+          ref={backButton}
+          type="button"
+          onClick={backToResults}
+          aria-pressed={mobileTab === 1}
+          className={`flex-1 min-h-[44px] text-sm font-medium ${
+            mobileTab === 1 ? 'border-b-2 border-primary text-primaryStrong' : 'text-text-muted'
+          }`}
+        >
           {t('review:mediaPage.resultsView', { defaultValue: 'Results' })}
         </button>
-        <button type="button" onClick={showContent} aria-pressed={mobileTab === 2} className="flex-1 min-h-[44px] text-sm">
+        <button
+          type="button"
+          onClick={showContent}
+          aria-pressed={mobileTab === 2}
+          className={`flex-1 min-h-[44px] text-sm font-medium ${
+            mobileTab === 2 ? 'border-b-2 border-primary text-primaryStrong' : 'text-text-muted'
+          }`}
+        >
           {t('review:mediaPage.contentView', { defaultValue: 'Content' })}
         </button>
       </div>
@@ -1298,22 +1536,20 @@ const MediaPageContent: React.FC = () => {
       <div
         data-testid="inspector-results-view"
         hidden={isMobile && mobileTab !== 1}
-        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out ${
+        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out overflow-hidden ${
           !isMobile && viewPrefs.sidebarCollapsedValue ? 'w-0' : 'w-full md:w-[22rem] lg:w-[25rem]'
         }`}
         style={{
-          display: isMobile && mobileTab !== 1 ? 'none' : undefined,
-          overflowX: 'hidden',
-          overflowY: 'auto'
+          display: isMobile && mobileTab !== 1 ? 'none' : undefined
         }}
       >
         <div
-          className="flex h-auto min-h-full shrink-0 flex-col bg-surface"
+          className="flex h-full min-h-0 flex-1 flex-col bg-surface overflow-hidden"
           hidden={!isMobile && viewPrefs.sidebarCollapsedValue}
           aria-hidden={!isMobile && viewPrefs.sidebarCollapsedValue}>
           {selection.bulkSelectionMode ? (
             <>
-              <div className="flex flex-wrap gap-2 border-b border-border p-2">
+              <div className="flex flex-wrap gap-2 border-b border-border p-2 shrink-0">
                 <MediaKnowledgeActions
                   navigate={navigate}
                   key={selection.bulkSelectedMediaItems.map((item) => item.id).join(",")}
@@ -1336,16 +1572,20 @@ const MediaPageContent: React.FC = () => {
           ) : null}
 
           {/* Header */}
-          <div className="shrink-0 border-b border-border/80 bg-surface px-4 py-3.5">
+          <div className="shrink-0 border-b border-border/80 bg-surface px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-text text-base font-semibold">
-                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Inspector' })}
+              <h1 className="m-0 text-text text-base font-semibold">
+                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Library' })}
               </h1>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium tabular-nums text-text-muted">
                   {displayResults.length} / {search.activeTotalCount}
                 </span>
-                <button type="button" onClick={() => requestQuickIngestOpen({ source: 'manual' })} className="min-h-[44px] md:min-h-8 rounded-md border border-border px-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => requestQuickIngestOpen({ source: 'manual' })}
+                  className="inline-flex h-7 items-center rounded-md border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+                >
                   {t('review:mediaPage.addMedia', { defaultValue: 'Add media' })}
                 </button>
                 {trashNavigation}
@@ -1370,68 +1610,56 @@ const MediaPageContent: React.FC = () => {
               </div>
             </div>
 
-            <div className="mt-3 inline-flex items-center gap-1 rounded-lg border border-border bg-surface2/70 p-1">
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center rounded-md border border-border bg-surface2/70 p-0.5"
+                role="group"
+                aria-label={t('review:mediaPage.viewModeLabel', { defaultValue: 'Media workspace view' })}
+                data-testid="media-view-mode-switch"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('inspector')}
+                  aria-pressed={true}
+                  className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground"
+                  data-testid="media-view-mode-inspector"
+                >
+                  {t('review:mediaPage.inspectorMode', { defaultValue: 'Inspector' })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('compare')}
+                  aria-pressed={false}
+                  className="rounded px-2 py-0.5 text-[11px] font-medium text-text-muted hover:text-text"
+                  data-testid="media-view-mode-compare"
+                >
+                  {t('review:mediaPage.compareMode', { defaultValue: 'Compare' })}
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => search.handleKindChange('media')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                  isMediaOnly(search.kinds)
-                    ? 'bg-primary text-white'
-                    : 'text-text hover:bg-surface'
-                }`}
-                aria-pressed={isMediaOnly(search.kinds)}
-                aria-label={t('review:mediaPage.showMediaOnly', { defaultValue: 'Show media only' })}
+                onClick={() => setCollectionManagerOpen(true)}
+                className="rounded border border-border bg-surface px-2 py-1 text-xs text-text hover:bg-surface2"
               >
-                <span>
-                  {t('review:mediaPage.media', { defaultValue: 'Media' })}
-                </span>
-                <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-[10px] font-medium">
-                  {search.mediaTotal}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => search.handleKindChange('notes')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                  isNotesOnly(search.kinds)
-                    ? 'bg-primary text-white'
-                    : 'text-text hover:bg-surface'
-                } ${search.searchMode === 'metadata' ? 'opacity-50 cursor-not-allowed' : ''}`}
-                disabled={search.searchMode === 'metadata'}
-                title={
-                  search.searchMode === 'metadata'
-                    ? t('review:mediaPage.notesDisabledInMetadataMode', {
-                        defaultValue: 'Notes are unavailable in metadata mode'
-                      })
-                    : undefined
-                }
-                aria-pressed={isNotesOnly(search.kinds)}
-                aria-label={t('review:mediaPage.showNotesOnly', { defaultValue: 'Show notes only' })}
-              >
-                <span>
-                  {t('review:mediaPage.notes', { defaultValue: 'Notes' })}
-                </span>
-                <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-[10px] font-medium">
-                  {search.notesTotal}
-                </span>
+                {t('review:mediaPage.manageCollections', { defaultValue: 'Manage collections' })}
               </button>
             </div>
           </div>
 
-          <div className="max-h-[30dvh] min-h-0 shrink-0 overflow-y-auto">
+          <div className="shrink-0">
             <React.Suspense fallback={null}>
               <LazyMediaIngestJobsPanel />
             </React.Suspense>
           </div>
 
-          {/* Controls: Find Media + Jump To + Bulk Toolbar */}
+          {/* Controls: Find Media */}
           <div
             data-testid="inspector-filter-controls"
-            className="min-h-0 max-h-[25dvh] shrink-0 overflow-y-auto border-b border-border/80">
+            className="shrink-0 border-b border-border/80">
             {/* Find Media */}
-            <div className="bg-surface px-4 py-3.5 space-y-3 border-b border-border/40">
+            <div className="bg-surface px-4 py-2.5 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="px-1 py-1 text-sm font-medium text-text">
+                <span className="px-1 py-0.5 text-xs font-medium text-text">
                   {t('review:mediaPage.findMedia', { defaultValue: 'Find media' })}
                 </span>
                 <div className="flex items-center gap-1">
@@ -1456,7 +1684,7 @@ const MediaPageContent: React.FC = () => {
               {!search.searchCollapsed && (
                 <div
                 id="media-search-panel"
-                className="space-y-2.5 pb-1 pr-1"
+                className="space-y-2 pb-0.5"
                 onKeyDown={handleKeyPress}
               >
                   <SearchBar
@@ -1471,6 +1699,21 @@ const MediaPageContent: React.FC = () => {
                   keywords={search.keywordTokens}
                   excludedKeywords={search.excludeKeywordTokens}
                   showFavoritesOnly={selection.showFavoritesOnly}
+                  activeCollectionName={selection.activeCollection?.name || null}
+                  searchModeLabel={
+                    search.searchMode === 'metadata'
+                      ? t('review:mediaPage.searchModeMetadata', { defaultValue: 'Metadata' })
+                      : search.searchMode === 'semantic'
+                        ? t('review:mediaPage.searchModeSemantic', { defaultValue: 'Semantic' })
+                        : null
+                  }
+                  dateRangeLabel={
+                    search.dateRange.startDate || search.dateRange.endDate
+                      ? `${search.dateRange.startDate || '…'} – ${search.dateRange.endDate || '…'}`
+                      : null
+                  }
+                  exactPhrase={search.exactPhrase}
+                  sortLabel={search.sortBy !== 'relevance' ? search.sortBy : null}
                   activeFilterCount={activeFilterCount}
                   onRemoveMediaType={(type) => {
                     search.setMediaTypes((prev) => prev.filter((t) => t !== type))
@@ -1488,12 +1731,33 @@ const MediaPageContent: React.FC = () => {
                     selection.setShowFavoritesOnly(false)
                     search.setPage(1)
                   }}
+                  onClearCollection={() => {
+                    selection.setActiveCollectionId(null)
+                    search.setPage(1)
+                  }}
+                  onResetSearchMode={() => {
+                    search.setSearchMode('full_text')
+                    search.setPage(1)
+                  }}
+                  onClearDateRange={() => {
+                    search.setDateRange({ startDate: null, endDate: null })
+                    search.setPage(1)
+                  }}
+                  onClearExactPhrase={() => {
+                    search.setExactPhrase('')
+                    search.setPage(1)
+                  }}
+                  onClearSort={() => {
+                    search.setSortBy('relevance')
+                    search.setPage(1)
+                  }}
                   onClearAll={resetAllFilters}
                 />
                   <button
+                  type="button"
                   onClick={search.handleSearch}
                   data-testid="media-search-submit"
-                  className="w-full rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primaryStrong"
+                  className="w-full rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primaryStrong"
                 >
                     {t('review:mediaPage.search', { defaultValue: 'Search' })}
                   </button>
@@ -1644,23 +1908,15 @@ const MediaPageContent: React.FC = () => {
 
           <FeatureHint featureKey="media-inspector-batch" show={selection.bulkSelectionMode} title={t('review:mediaPage.batchHintTitle', { defaultValue: 'Review a batch' })} description={t('review:mediaPage.batchHintDescription', { defaultValue: 'Add media accepts multiple URLs or files. Select across pages, then open your saved Media selection to review it together.' })} />
 
-          {/* Results + pagination flow */}
+          {/* Results + pagination flow (single scroller in left rail) */}
           <div
-            className="flex min-h-0 flex-1 flex-col bg-surface"
+            className="flex min-h-0 flex-1 flex-col bg-surface overflow-hidden"
             data-sidebar-target-min-height={sidebarDimensions.sidebarResultsPanelMinHeightPx}
-            style={{
-              minHeight: isMobile
-                ? "min(24rem, 50dvh)"
-                : `${sidebarDimensions.sidebarResultsPanelMinHeightPx}px`
-            }}>
+          >
             <div
               className="min-h-0 flex-1 overflow-y-auto"
               data-sidebar-target-list-height={sidebarDimensions.sidebarResultsListMinHeightPx}
-              style={{
-                minHeight: isMobile
-                  ? "min(12rem, 25dvh)"
-                  : `${sidebarDimensions.sidebarResultsListMinHeightPx}px`
-              }}>
+            >
               <ResultsList
                 results={displayResults}
                 selectedId={nav.selected?.id || null}
@@ -1789,6 +2045,7 @@ const MediaPageContent: React.FC = () => {
                     results={displayResults}
                     totalCount={search.activeTotalCount}
                     storageUsage={selection.libraryStorageUsage}
+                    defaultExpanded
                   />
                 </React.Suspense>
               </div>
@@ -1822,89 +2079,54 @@ const MediaPageContent: React.FC = () => {
 
       {/* Main Content Area */}
       <div hidden={isMobile && mobileTab !== 2} style={{ display: isMobile && mobileTab !== 2 ? 'none' : undefined }} data-testid="inspector-content-view" className="flex-1 flex min-h-0 min-w-0 flex-col">
-        <button ref={backButton} type="button" onClick={backToResults} className="md:hidden shrink-0 min-h-[44px] border-b border-border text-sm">
-          {t('review:mediaPage.backToResults', { defaultValue: 'Back to results' })}
-        </button>
-        {navigationEnabled ? (
-          <div className="border-b border-border bg-surface px-3 py-2">
-            <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={viewPrefs.navigationPanelVisibleValue}
-                  onChange={(event) =>
-                    handleNavigationPanelVisibilityChange(event.target.checked)
-                  }
-                  className="h-3.5 w-3.5 rounded border-border bg-surface"
-                />
-                <span>
-                  {t('review:mediaNavigation.showPanel', {
-                    defaultValue: 'Show chapters/sections panel'
-                  })}
-                </span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={viewPrefs.includeGeneratedFallbackValue}
-                  onChange={(event) =>
-                    handleGeneratedFallbackToggle(event.target.checked)
-                  }
-                  className="h-3.5 w-3.5 rounded border-border bg-surface"
-                />
-                <span>
-                  {t('review:mediaNavigation.generatedFallback', {
-                    defaultValue: 'Allow generated fallback structure'
-                  })}
-                </span>
-              </label>
-
-              <span className="ml-auto rounded bg-surface2 px-2 py-0.5 text-[11px] text-text-subtle">
-                {navigationStatusLabel}
-              </span>
-            </div>
-          </div>
-        ) : null}
-
         <div className="flex-1 flex min-h-0 min-w-0 flex-col md:flex-row">
           {showNavigationPanel ? (
-            <React.Suspense fallback={null}>
-              <LazyMediaSectionNavigator
-                nodes={navigationNodes}
-                selectedNodeId={selectedNavigationNodeId}
-                loading={isNavigationLoading}
-                error={navigationError}
-                onRetry={() => {
-                  void refetchNavigation()
-                }}
-                onSelectNode={(node) => {
-                  setSelectedNavigationNodeId(node.id)
-                  setNavigationSelectionNonce((prev) => prev + 1)
-                  pendingSectionSelectionTelemetryRef.current = {
-                    nodeId: node.id,
-                    startedAt: Date.now(),
-                    source: 'user'
-                  }
-                  void persistNavigationSelection(node)
-                }}
-              />
-            </React.Suspense>
+            <div className="flex flex-col border-b md:border-b-0 md:border-r border-border bg-surface md:w-64 shrink-0 min-h-0">
+              <React.Suspense fallback={null}>
+                <LazyMediaSectionNavigator
+                  nodes={navigationNodes}
+                  selectedNodeId={selectedNavigationNodeId}
+                  loading={isNavigationLoading}
+                  error={navigationError}
+                  onRetry={() => {
+                    void refetchNavigation()
+                  }}
+                  onSelectNode={(node) => {
+                    setSelectedNavigationNodeId(node.id)
+                    setNavigationSelectionNonce((prev) => prev + 1)
+                    pendingSectionSelectionTelemetryRef.current = {
+                      nodeId: node.id,
+                      startedAt: Date.now(),
+                      source: 'user'
+                    }
+                    void persistNavigationSelection(node)
+                  }}
+                />
+              </React.Suspense>
+              <div className="shrink-0 border-t border-border bg-surface2/50 px-3 py-2 flex flex-col gap-1 text-[11px] text-text-muted">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={viewPrefs.includeGeneratedFallbackValue}
+                    onChange={(event) =>
+                      handleGeneratedFallbackToggle(event.target.checked)
+                    }
+                    className="h-3.5 w-3.5 rounded border-border bg-surface"
+                  />
+                  <span>
+                    {t('review:mediaNavigation.generatedFallback', {
+                      defaultValue: 'Allow generated fallback structure'
+                    })}
+                  </span>
+                </label>
+                {navigationStatusLabel ? (
+                  <span className="text-[10px] text-text-subtle">{navigationStatusLabel}</span>
+                ) : null}
+              </div>
+            </div>
           ) : null}
 
           <div className="flex-1 flex flex-col min-h-0 min-w-0">
-            <div className="flex items-center justify-end gap-2 border-b border-border bg-surface px-3 py-2">
-              <button
-                type="button"
-                onClick={handleCreateStudyPackFromMedia}
-                className="inline-flex items-center rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!nav.selected || !nav.selected?.title?.trim()}
-              >
-                {t("review:mediaPage.createStudyPack", {
-                  defaultValue: "Create study pack"
-                })}
-              </button>
-            </div>
             {staleSelectionNotice}
             {nav.detailFetchError ? (
               <div
@@ -1924,22 +2146,6 @@ const MediaPageContent: React.FC = () => {
                 </button>
               </div>
             ) : null}
-            {nav.selected?.kind === "media" && (
-              <div className="flex flex-wrap gap-2 border-b border-border p-2">
-                <MediaKnowledgeActions
-                  navigate={navigate}
-                  key={String(nav.selected.id)}
-                  items={[
-                    {
-                      id: nav.selected.id,
-                      title: nav.selected.title,
-                      type: nav.selected.raw?.type,
-                    },
-                  ]}
-                  isCurrent={isMediaCurrent}
-                />
-              </div>
-            )}
             <ContentViewer
               selectedMedia={nav.selected}
               content={nav.selectedContent}
@@ -1957,16 +2163,32 @@ const MediaPageContent: React.FC = () => {
                 )
               }}
               isDetailLoading={nav.detailLoading}
-              onPrevious={nav.handlePrevious}
-              onNext={nav.handleNext}
-              hasPrevious={nav.hasPrevious}
-              hasNext={nav.hasNext}
-              currentIndex={nav.selectedIndex >= 0 ? nav.selectedIndex : 0}
+              onPrevious={handleFilteredPrevious}
+              onNext={handleFilteredNext}
+              hasPrevious={hasFilteredPrevious}
+              hasNext={hasFilteredNext}
+              currentIndex={filteredSelectedIndex >= 0 ? filteredSelectedIndex : 0}
               totalResults={displayResults.length}
               isLibraryEmpty={isEmptyLibrary}
               onChatWithMedia={handleChatWithMedia}
               chatWithMediaDisabledReason={chatWithMediaDisabledReason}
               onChatAboutMedia={handleChatAboutMedia}
+              onAskKnowledge={nav.selected?.kind === 'media' ? handleAskSelectedKnowledge : undefined}
+              onOpenResearch={nav.selected?.kind === 'media' ? handleResearchSelectedSource : undefined}
+              onCreateStudyPack={nav.selected?.kind === 'media' ? handleCreateStudyPackFromMedia : undefined}
+              onOpenShortcuts={() => keyboard.setShortcutsOverlayOpen(true)}
+              onNavigate={(path) => navigate(path)}
+              sectionsNavigatorToggle={
+                navigationEnabled
+                  ? {
+                      open: viewPrefs.navigationPanelVisibleValue,
+                      onToggle: () =>
+                        handleNavigationPanelVisibilityChange(
+                          !viewPrefs.navigationPanelVisibleValue
+                        )
+                    }
+                  : undefined
+              }
               onGenerateFlashcardsFromContent={handleGenerateFlashcardsFromMedia}
               onRefreshMedia={handleRefreshMedia}
               onKeywordsUpdated={(mediaId, keywords) => {
