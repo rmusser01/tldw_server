@@ -45,6 +45,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     _authnz_busy_http_exception,
     check_auth_rate_limit,
+    credential_checked_at,
     get_auth_principal,
     get_db_transaction,
     get_jwt_service_dep,
@@ -744,22 +745,25 @@ async def federation_callback(
         )
     assert_account_not_locked(user)
 
-    await provisioning_service.upsert_identity_link(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-        raw_claims=claims,
-    )
-    await provisioning_service.apply_mapped_grants(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-    )
-    db_pool = await get_db_pool()
-    # Autocommit, like get_login_db_connection: the session manager writes on
-    # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
-    async with db_pool.acquire_statement_autocommit() as db:
-        try:
+    # The link write and the session insert each refuse an account read before an unlock or take-back (401)
+    # and one locked since that read (AccountSecurityLockedError, 423).
+    try:
+        await provisioning_service.upsert_identity_link(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+            raw_claims=claims,
+            credential_checked_at=credential_checked_at,
+        )
+        await provisioning_service.apply_mapped_grants(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+        )
+        db_pool = await get_db_pool()
+        # Autocommit, like get_login_db_connection: the session manager writes on
+        # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
+        async with db_pool.acquire_statement_autocommit() as db:
             return await _issue_multi_user_tokens(
                 request=request,
                 db=db,
@@ -769,11 +773,11 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
-        except StaleCredentialError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Sign-in expired. Please sign in again.",
-            ) from None
+    except StaleCredentialError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign-in expired. Please sign in again.",
+        ) from None
 
 
 def _current_user_value(user: Any, key: str, default: Any = None) -> Any:
@@ -1552,6 +1556,7 @@ class SelfVirtualKeyRequest(BaseModel):
 @router.post("/virtual-key")
 async def mint_self_virtual_key(
     body: SelfVirtualKeyRequest,
+    request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
     settings: Settings = Depends(get_settings),
 ):
@@ -1592,11 +1597,12 @@ async def mint_self_virtual_key(
         if body.not_before:
             # Store as standard JWT 'nbf' if parseable; otherwise ignore
             try:
-                from datetime import datetime
                 nbf_dt = datetime.fromisoformat(str(body.not_before).replace("Z", "+00:00"))
                 add_claims["nbf"] = int(nbf_dt.timestamp())
             except _AUTH_NONCRITICAL_EXCEPTIONS:
                 pass
+        # iat is when this request's credential was checked: a take-back completed since refuses the token.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=username,
@@ -1605,9 +1611,9 @@ async def mint_self_virtual_key(
             ttl_minutes=int(body.ttl_minutes),
             schedule_id=(str(body.schedule_id) if body.schedule_id else None),
             additional_claims=add_claims or None,
+            issued_at=issued_at,
         )
-        from datetime import datetime, timedelta
-        exp = datetime.utcnow() + timedelta(minutes=int(body.ttl_minutes))
+        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
         return {
             "token": token,
             "expires_at": exp.isoformat(),

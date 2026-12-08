@@ -73,6 +73,9 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     verify_jwt_and_fetch_user,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    credential_checked_at as credential_checked_at,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     resolve_user_id_for_request as resolve_user_id_for_request,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
