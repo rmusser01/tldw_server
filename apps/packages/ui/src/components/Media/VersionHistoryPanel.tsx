@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import { Dropdown, message, Checkbox } from 'antd'
 import type { MenuProps } from 'antd'
 import { bgRequest } from '@/services/background-proxy'
+import { mediaVersionDetailPath } from '@/services/tldw/media-paths'
 import type { AllowedPath } from '@/services/tldw/openapi-guard'
 import { useConfirmDanger } from '@/components/Common/confirm-danger'
 
@@ -482,16 +483,38 @@ export function VersionHistoryPanel({
     }
   }, [loadVersions, mediaId, onRefresh, resolveSnapshotForNewVersion, savingNewVersion, t])
 
-  // Show diff between selected and another version
-  const handleShowDiff = (v: Version) => {
+  // Show diff between selected and another version (falls back to version content when analyses are both empty)
+  const handleShowDiff = async (v: Version) => {
     if (!onShowDiff || selectedIndex < 0) return
     const selectedV = filteredVersions[selectedIndex]
     if (!selectedV) return
 
     const leftNum = getVersionNumber(selectedV)
     const rightNum = getVersionNumber(v)
-    const leftText = getVersionAnalysis(selectedV)
-    const rightText = getVersionAnalysis(v)
+    let leftText = getVersionAnalysis(selectedV)
+    let rightText = getVersionAnalysis(v)
+    let diffScopeSuffix = ''
+
+    if (!leftText.trim() && !rightText.trim() && mediaId != null && leftNum > 0 && rightNum > 0) {
+      try {
+        const [leftDetail, rightDetail] = await Promise.all([
+          bgRequest<any>({
+            path: mediaVersionDetailPath(mediaId, leftNum, true),
+            method: 'GET'
+          }),
+          bgRequest<any>({
+            path: mediaVersionDetailPath(mediaId, rightNum, true),
+            method: 'GET'
+          })
+        ])
+        leftText = String(leftDetail?.content ?? '')
+        rightText = String(rightDetail?.content ?? '')
+        diffScopeSuffix = ' (Content)'
+      } catch {
+        // Fall back to empty analysis diff if version detail fetch fails
+      }
+    }
+
     const leftMetadataEntries = getVersionMetadataEntries(selectedV)
     const rightMetadataEntries = getVersionMetadataEntries(v)
     const metadataDiff = buildMetadataDiffSummary(leftMetadataEntries, rightMetadataEntries)
@@ -504,14 +527,19 @@ export function VersionHistoryPanel({
       onShowDiff(
         leftText,
         rightText,
-        `Version ${leftNum}`,
-        `Version ${rightNum}`,
+        `Version ${leftNum}${diffScopeSuffix}`,
+        `Version ${rightNum}${diffScopeSuffix}`,
         metadataDiff
       )
       return
     }
 
-    onShowDiff(leftText, rightText, `Version ${leftNum}`, `Version ${rightNum}`)
+    onShowDiff(
+      leftText,
+      rightText,
+      `Version ${leftNum}${diffScopeSuffix}`,
+      `Version ${rightNum}${diffScopeSuffix}`
+    )
   }
 
   const getVersionMenuItems = (v: Version, idx: number): MenuProps['items'] => [
@@ -545,7 +573,9 @@ export function VersionHistoryPanel({
   return (
     <div className="rounded-lg border border-border bg-surface overflow-hidden">
       <button
+        type="button"
         onClick={() => setExpanded(v => !v)}
+        aria-expanded={expanded}
         className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors text-text"
         title={t('mediaPage.versionHistory', 'Version History')}
       >
@@ -647,69 +677,76 @@ export function VersionHistoryPanel({
                   return (
                     <div
                       key={vNum || idx}
-                      onClick={() => setSelectedIndex(globalIdx)}
-                      className={`p-2 rounded border transition-colors cursor-pointer ${
+                      className={`p-2 rounded border transition-colors ${
                         isSelected
                           ? 'border-primary bg-surface2'
                           : 'border-border hover:bg-surface2'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium text-text">
-                            v{vNum}
-                          </span>
-                          {isCurrent && (
-                            <span className="px-1.5 py-0.5 text-[10px] bg-success/10 text-success rounded">
-                              {t('mediaPage.currentVersion', 'Current')}
-                            </span>
-                          )}
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedIndex(globalIdx)}
+                          className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-text">
+                                v{vNum}
+                              </span>
+                              {isCurrent && (
+                                <span className="px-1.5 py-0.5 text-[10px] bg-success/10 text-success rounded">
+                                  {t('mediaPage.currentVersion', 'Current')}
+                                </span>
+                              )}
+                              {analysis && (
+                                <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primaryStrong rounded">
+                                  {t('mediaPage.hasAnalysis', 'Has analysis')}
+                                </span>
+                              )}
+                            </div>
+                            {timestamp && (
+                              <span className="text-[10px] text-text-subtle shrink-0">
+                                {timestamp}
+                              </span>
+                            )}
+                          </div>
                           {analysis && (
-                            <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primaryStrong rounded">
-                              {t('mediaPage.hasAnalysis', 'Has analysis')}
-                            </span>
+                            <div className="mt-1 text-xs text-text-muted line-clamp-2">
+                              {analysis.substring(0, 150)}
+                              {analysis.length > 150 && '...'}
+                            </div>
                           )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          {timestamp && (
-                            <span className="text-[10px] text-text-subtle">
-                              {timestamp}
-                            </span>
+                          {metadataEntries.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {metadataEntries.map((entry) => (
+                                <span
+                                  key={entry.key}
+                                  className="px-1.5 py-0.5 text-[10px] bg-surface2 border border-border rounded text-text-muted"
+                                  title={`${entry.label}: ${entry.value}`}
+                                >
+                                  {entry.label}: {entry.value}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          <Dropdown
-                            menu={{ items: getVersionMenuItems(v, globalIdx) }}
-                            trigger={['click']}
-                            placement="bottomRight"
+                        </button>
+                        <Dropdown
+                          menu={{ items: getVersionMenuItems(v, globalIdx) }}
+                          trigger={['click']}
+                          placement="bottomRight"
+                        >
+                          <button
+                            type="button"
+                            className="p-1 text-text-subtle hover:text-text shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            aria-label={t('mediaPage.actionsLabel', 'Actions')}
+                            title={t('mediaPage.actionsLabel', 'Actions')}
                           >
-                            <button
-                              onClick={e => e.stopPropagation()}
-                              className="p-1 text-text-subtle hover:text-text"
-                              title={t('mediaPage.actionsLabel', 'Actions')}
-                            >
-                              <MoreHorizontal className="w-3.5 h-3.5" />
-                            </button>
-                          </Dropdown>
-                        </div>
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                        </Dropdown>
                       </div>
-                      {analysis && (
-                        <div className="mt-1 text-xs text-text-muted line-clamp-2">
-                          {analysis.substring(0, 150)}
-                          {analysis.length > 150 && '...'}
-                        </div>
-                      )}
-                      {metadataEntries.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {metadataEntries.map((entry) => (
-                            <span
-                              key={entry.key}
-                              className="px-1.5 py-0.5 text-[10px] bg-surface2 border border-border rounded text-text-muted"
-                              title={`${entry.label}: ${entry.value}`}
-                            >
-                              {entry.label}: {entry.value}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   )
                 })}
@@ -723,17 +760,21 @@ export function VersionHistoryPanel({
                   </span>
                   <div className="flex items-center gap-1">
                     <button
+                      type="button"
                       onClick={() => setPage(p => Math.max(1, p - 1))}
                       disabled={page <= 1}
                       className="p-1 text-text-muted hover:bg-surface2 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+                      aria-label={t('mediaPage.previousPage', 'Previous page')}
                       title={t('mediaPage.previousPage', 'Previous page')}
                     >
                       <ChevronLeft className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={() => setPage(p => Math.min(totalPages, p + 1))}
                       disabled={page >= totalPages}
                       className="p-1 text-text-muted hover:bg-surface2 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+                      aria-label={t('mediaPage.nextPage', 'Next page')}
                       title={t('mediaPage.nextPage', 'Next page')}
                     >
                       <ChevronRight className="w-4 h-4" />
