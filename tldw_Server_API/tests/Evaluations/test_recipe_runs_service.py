@@ -1237,3 +1237,11 @@ def test_recipe_service_get_run_rejects_other_users_run(tmp_path) -> None:
 
     with pytest.raises(RecipeRunNotFoundError):
         current_user_service.get_run(record.run_id)
+
+
+def test_unowned_service_cannot_capture_a_different_owners_dataset(tmp_path):
+    db, _, owner = _service(tmp_path)
+    dataset_id = db.create_dataset("private", _inline_dataset(), created_by=owner)
+    service = RecipeRunsService(db=db)
+    with pytest.raises(ValueError, match="not found"):
+        service.create_run("summarization_quality", dataset_id=dataset_id, run_config=_run_config())

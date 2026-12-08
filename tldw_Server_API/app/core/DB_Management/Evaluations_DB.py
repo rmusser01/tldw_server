@@ -2866,7 +2866,9 @@ class EvaluationsDatabase:
         )
         metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
-        metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
+        metadata_update, metadata_params = self._recipe_metadata_replacement(
+            metadata_payload, (("inline_dataset", "array"),)
+        )
         update_sql = """
             UPDATE evaluation_recipe_runs
             SET
