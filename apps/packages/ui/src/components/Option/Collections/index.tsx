@@ -109,21 +109,21 @@ export const CollectionsPlaygroundPage: React.FC = () => {
 
   return (
     <WorkspaceConnectionGate
-      featureName={t("collections:title", "Collections")}
+      featureName={t("collections:title", "Reading List")}
       setupDescription={t(
         "collections:setupRequiredDescription",
-        "Collections depends on your connected tldw server for reading items, templates, and digest schedules."
+        "Reading List depends on your connected tldw server for saved articles, highlights, templates, and digest schedules."
       )}
       authDescription={t(
         "collections:authRequiredDescription",
-        "Open Settings to add or repair your tldw server credentials, then come back to Collections."
+        "Open Settings to add or repair your tldw server credentials, then come back to Reading List."
       )}
       maxWidthClassName="max-w-6xl"
     >
       <PageShell className="py-6" maxWidthClassName="max-w-6xl">
         <div className="mb-6">
           <h1 data-testid="collections-heading" className="text-2xl font-semibold text-text">
-            {t("collections:title", "Collections")}
+            {t("collections:title", "Reading List")}
           </h1>
           <p className="mt-1 text-sm text-text-muted">
             {t(

@@ -6,6 +6,8 @@ import pytest
 from mcp_unified.lsp import LspRuntimeConfig, LspToolError
 from mcp_unified.lsp.jsonrpc import LspJsonRpcClient
 
+pytestmark = pytest.mark.unit
+
 FAKE_SERVER = Path(__file__).parent / "fixtures" / "fake_lsp_stdio_server.py"
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from pathlib import Path
@@ -10,12 +11,15 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
+from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseLockError
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
-from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, reset_settings
+from tldw_Server_API.tests.AuthNZ_SQLite._second_connection_guard import holds_write_transaction
 
 pytest_plugins = ["pytester"]
 
@@ -40,10 +44,13 @@ async def sqlite_pool(tmp_path, monkeypatch, fresh_services) -> DatabasePool:
 
 @pytest.mark.asyncio
 async def test_guard_records_the_three_forms(sqlite_pool, second_connection_writes) -> None:
-    """Each form waits out the busy timeout and fails, and each is recorded; the holder's own work is not."""
+    """Each form fails and is recorded (``execute()`` and ``acquire()`` after the busy timeout, a second
+    ``pool.transaction()`` at once); the holder's own work is not."""
     pool = sqlite_pool
     await pool.execute(_delete("no-transaction-held"))
+    assert holds_write_transaction() is False
     async with pool.transaction() as conn:
+        assert holds_write_transaction() is True
         await conn.execute(_delete("holder-statement"))
         async with conn.transaction():
             await conn.execute(_delete("holder-join"))
@@ -93,6 +100,105 @@ async def test_guard_records_a_write_inside_a_route(sqlite_pool, second_connecti
     assert answers == [{"outcome": "ok"}, {"outcome": "locked"}]
     assert [hit.statement for hit in second_connection_writes] == [_delete("route-second")]
     assert second_connection_writes[0].holder[0].endswith("get_db_transaction")
+
+
+async def _insert_attempt(pool: DatabasePool, identifier: str) -> None:
+    async with pool.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO failed_attempts (identifier, attempt_type, window_start) VALUES (?, 'login', CURRENT_TIMESTAMP)",
+            identifier,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_second_write_transaction_in_the_holding_task_fails_at_once(
+    sqlite_pool, tmp_path, monkeypatch, second_connection_writes
+) -> None:
+    """The holding task's own second write transaction on the file can never get the lock: refused at once, one
+    error line naming the caller. A transaction on another file, a snapshot and a task spawned meanwhile go on; on
+    another file held by a real competing writer, ``BEGIN IMMEDIATE`` still fails with ``DatabaseLockError``."""
+    pool = sqlite_pool
+    other = DatabasePool(
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=f"sqlite:///{tmp_path / 'other.db'}", JWT_SECRET_KEY="x" * 32)
+    )
+    await other.initialize()  # here, not inside the held transaction, where its writes would be recorded
+    original_configure = database.configure_sqlite_connection_async
+
+    async def short_busy_timeout(conn):
+        await original_configure(conn, busy_timeout_ms=50)
+
+    errors: list[str] = []
+    sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR")
+    try:
+        async with pool.transaction():
+            async with other.transaction() as conn:  # another file shares no lock; first, so its end is seen too
+                await conn.execute("SELECT 1")
+            held = database._HOLDER.get()
+            competitor = sqlite3.connect(other.db_path)
+            try:
+                competitor.execute("BEGIN IMMEDIATE")
+                with monkeypatch.context() as patch, pytest.raises(DatabaseLockError):
+                    patch.setattr(database, "configure_sqlite_connection_async", short_busy_timeout)
+                    async with other.transaction():
+                        pass
+            finally:
+                competitor.rollback()
+                competitor.close()
+            assert held is not None
+            assert database._HOLDER.get() is held  # the failed BEGIN IMMEDIATE set no holder and reset none
+            with pytest.raises(DatabaseLockError):
+                async with pool.transaction():
+                    pass
+            async with pool.transaction(read_only=True) as snapshot:
+                await snapshot.execute("SELECT 1")
+            spawned = asyncio.create_task(_insert_attempt(pool, "spawned"))
+            await asyncio.sleep(0)  # the task enters pool.transaction() while this one holds the lock
+        assert database._HOLDER.get() is None
+        await spawned
+    finally:
+        logger.remove(sink)
+        await other.close()
+
+    assert len(errors) == 1
+    assert "second write transaction" in errors[0]
+    assert "test_a_second_write_transaction_in_the_holding_task_fails_at_once" in errors[0]
+    assert await pool.fetchval("SELECT COUNT(*) FROM failed_attempts WHERE identifier = ?", "spawned") == 1
+    # The guard records every second pool.transaction() whatever the file: other file twice, refused, spawned.
+    assert [hit.statement for hit in second_connection_writes] == ["BEGIN IMMEDIATE (a second pool.transaction)"] * 4
+
+
+@pytest.mark.asyncio
+async def test_nested_cross_file_holder_chain_and_private_memory_skip(
+    sqlite_pool, tmp_path, second_connection_writes
+) -> None:
+    """Re-entering an outer file through a nested transaction on another file still fails at once; plain ``:memory:``
+    (``_sqlite_uri=False``) connections are independent databases and are not refused."""
+    pool = sqlite_pool
+    other = DatabasePool(
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=f"sqlite:///{tmp_path / 'other_chain.db'}", JWT_SECRET_KEY="x" * 32)
+    )
+    private_mem = DatabasePool(
+        Settings(AUTH_MODE="multi_user", DATABASE_URL="sqlite:///:memory:", JWT_SECRET_KEY="x" * 32)
+    )
+    await other.initialize()
+    private_mem._initialized = True
+    private_mem.db_path = ":memory:"
+    private_mem._sqlite_uri = False
+    try:
+        async with pool.transaction():
+            async with other.transaction():
+                with pytest.raises(DatabaseLockError):
+                    async with pool.transaction():
+                        pass
+        async with private_mem.transaction() as outer_mem:
+            assert database._HOLDER.get() is None
+            await outer_mem.execute("SELECT 1")
+            async with private_mem.transaction() as inner_mem:
+                await inner_mem.execute("SELECT 1")
+        assert database._HOLDER.get() is None
+    finally:
+        await other.close()
+        await private_mem.close()
 
 
 _INNER_CONFTEST = """

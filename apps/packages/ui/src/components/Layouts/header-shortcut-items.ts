@@ -289,17 +289,17 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
       },
       {
         id: "multi-item-review",
-        to: "/media-multi",
+        to: "/media?view=compare",
         icon: LayoutGrid,
         labelKey: "option:header.libraryView",
-        labelDefault: "Multi-Item Review"
+        labelDefault: "Compare & Batch Review"
       },
       {
         id: "collections",
         to: "/collections",
         icon: Library,
         labelKey: "option:header.modeCollections",
-        labelDefault: "Collections"
+        labelDefault: "Reading List"
       },
       {
         id: "watchlists",

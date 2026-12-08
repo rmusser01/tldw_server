@@ -579,15 +579,15 @@ class TestErrorHandling:
 
         call_count = {"count": 0}
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (provider, model_id, config, metadata, dimensions)
             call_count["count"] += 1
             if call_count["count"] == 1:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="expired oauth access token")
             return [[0.1, 0.2, 0.3] for _ in texts]
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
@@ -627,12 +627,12 @@ class TestErrorHandling:
                 auth_source="oauth",
             )
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (texts, provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (texts, provider, model_id, config, metadata, dimensions)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="oauth auth failure")
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
