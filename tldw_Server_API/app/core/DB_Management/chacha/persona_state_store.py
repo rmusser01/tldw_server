@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
@@ -32,8 +33,6 @@ from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -4361,6 +4360,17 @@ class PersonaStateStore:
                 conn.execute(prepared_insert, prepared_params or ())
                 inserted += 1
             return inserted
+
+    @contextmanager
+    def live_control_transaction(self, user_id: str) -> Iterator[None]:
+        """Serialize an owner's Live decisions across connections, including first creation."""
+        with self.transaction() as conn:
+            # SQLite's transaction already reserves the writer before its first read.
+            if self.backend_type == BackendType.POSTGRESQL:
+                digest = hashlib.sha256(f"persona-live-control\0{user_id}".encode()).digest()
+                keys = tuple(int.from_bytes(digest[i:i + 4], "big", signed=True) for i in (0, 4))
+                conn.execute("SELECT pg_advisory_xact_lock(?, ?)", keys).fetchone()
+            yield
 
     def create_persona_session(self, session_data: dict[str, Any]) -> str:
         persona_id = str(session_data.get("persona_id") or "").strip()
