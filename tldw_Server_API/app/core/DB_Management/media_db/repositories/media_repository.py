@@ -189,6 +189,7 @@ class MediaRepository:
         visibility: str | None = None,
         owner_user_id: int | None = None,
         deduplicate_content: bool = True,
+        initial_version_uuid: str | None = None,
         touch_existing: bool = True,
     ) -> tuple[int | None, str | None, str]:
         """Add or update media while the legacy API migrates behind repository seams.
@@ -869,6 +870,7 @@ class MediaRepository:
                     prompt=prompt,
                     analysis_content=analysis_content,
                     safe_metadata=safe_metadata,
+                    **({"version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
                 )
                 _persist_chunks(conn, media_id)
 
