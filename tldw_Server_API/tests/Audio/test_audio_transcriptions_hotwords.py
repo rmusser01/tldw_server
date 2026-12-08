@@ -157,15 +157,10 @@ def _setup_stubbed_audio_app(
 
     reset_settings()
 
-    from types import SimpleNamespace
-
     import tldw_Server_API.app.api.v1.endpoints.audio.audio as audio_ep
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter as stt_adapter
-    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-        get_auth_principal,
-        get_db_transaction,
-    )
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
     from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
@@ -191,9 +186,6 @@ def _setup_stubbed_audio_app(
             org_ids=[],
             team_ids=[],
         )
-
-    async def _fake_get_db_transaction():
-        yield SimpleNamespace()
 
     async def _allow_job(*_args, **_kwargs):
         return True, None
@@ -247,7 +239,6 @@ def _setup_stubbed_audio_app(
     app = FastAPI()
     app.dependency_overrides[get_request_user] = _fake_get_request_user
     app.dependency_overrides[get_auth_principal] = _fake_get_auth_principal
-    app.dependency_overrides[get_db_transaction] = _fake_get_db_transaction
     app.dependency_overrides[get_billing_org_id] = lambda: None
     app.include_router(audio_router, prefix="/api/v1/audio")
     return app, captured
@@ -1107,7 +1098,6 @@ async def test_create_translation_sanitizes_usage_log_failure(monkeypatch):
         temperature=0.0,
         current_user=object(),
         principal=object(),
-        db=object(),
         usage_log=_FailingUsageLog(),
         billing_org_id=None,
     )
