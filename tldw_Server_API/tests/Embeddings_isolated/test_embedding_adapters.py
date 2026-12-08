@@ -555,6 +555,25 @@ def test_upstream_error_becomes_an_http_exception_without_a_private_context(monk
     assert caught.value.__context__ is None
 
 
+def test_adapter_chat_api_error_becomes_a_detached_http_exception(monkeypatch, endpoint):
+    bad = ChatBadRequestError(provider="mlx", message=f"unloaded {SECRET_BODY}")
+    adapter = _mlx(_raise(bad))
+    monkeypatch.setattr(REGISTRY_GETTER, lambda: types.SimpleNamespace(get_adapter=lambda _name: adapter))
+    with pytest.raises(HTTPException) as caught:
+        _run(
+            endpoint.create_embeddings_with_circuit_breaker(
+                ["a"],
+                provider="mlx",
+                model_id="mlx-community/test-embed",
+                config={"model_name_or_path": "mlx-community/test-embed"},
+            )
+        )
+    assert caught.value.status_code == 400
+    assert caught.value.detail == "MLX embeddings request rejected"
+    assert SECRET_BODY not in str(caught.value.detail)
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
+
+
 @pytest.fixture
 def _token_counter(monkeypatch):
     class _Enc:
@@ -567,17 +586,6 @@ def _token_counter(monkeypatch):
     monkeypatch.setattr("tiktoken.encoding_for_model", lambda *a, **k: _Enc())
     yield
     get_tokenizer.cache_clear()
-
-
-def _cohere_credentials(execution):
-    return execution.ResolvedByokCredentials(
-        provider="cohere",
-        api_key="cohere-key",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
 
 
 def test_the_endpoint_ignores_the_retired_adapters_flag(monkeypatch, _token_counter):
