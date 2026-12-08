@@ -14,6 +14,9 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
+from tldw_Server_API.tests.AuthNZ.integration.test_admin_step_up_token_postgres import (  # noqa: F401 - fixture
+    two_user_client,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable and take_back_stores_in_tmp are fixtures
     lock_user,
     lockable,
@@ -22,6 +25,10 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
     unlock_user,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_impersonation_token_minted_before_a_take_back_completed_is_refused,
+    test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,

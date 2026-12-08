@@ -45,6 +45,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     _authnz_busy_http_exception,
     check_auth_rate_limit,
+    credential_checked_at,
     get_auth_principal,
     get_db_transaction,
     get_jwt_service_dep,
@@ -1552,6 +1553,7 @@ class SelfVirtualKeyRequest(BaseModel):
 @router.post("/virtual-key")
 async def mint_self_virtual_key(
     body: SelfVirtualKeyRequest,
+    request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
     settings: Settings = Depends(get_settings),
 ):
@@ -1592,11 +1594,12 @@ async def mint_self_virtual_key(
         if body.not_before:
             # Store as standard JWT 'nbf' if parseable; otherwise ignore
             try:
-                from datetime import datetime
                 nbf_dt = datetime.fromisoformat(str(body.not_before).replace("Z", "+00:00"))
                 add_claims["nbf"] = int(nbf_dt.timestamp())
             except _AUTH_NONCRITICAL_EXCEPTIONS:
                 pass
+        # iat is when this request's credential was checked: a take-back completed since refuses the token.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=username,
@@ -1605,9 +1608,9 @@ async def mint_self_virtual_key(
             ttl_minutes=int(body.ttl_minutes),
             schedule_id=(str(body.schedule_id) if body.schedule_id else None),
             additional_claims=add_claims or None,
+            issued_at=issued_at,
         )
-        from datetime import datetime, timedelta
-        exp = datetime.utcnow() + timedelta(minutes=int(body.ttl_minutes))
+        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
         return {
             "token": token,
             "expires_at": exp.isoformat(),
