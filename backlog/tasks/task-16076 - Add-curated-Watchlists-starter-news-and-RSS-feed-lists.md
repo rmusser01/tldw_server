@@ -1,7 +1,7 @@
 ---
 id: TASK-16076
 title: Add curated Watchlists starter news and RSS feed lists
-status: In Progress
+status: Done
 labels:
 - watchlists
 - onboarding
@@ -20,11 +20,11 @@ Ship a YAML-backed curated catalog of reliable public news and research RSS star
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ship validated watchlist_starter_lists.yaml with 7 core news and research packs verified against fetch_rss_feed, plus dynamic mtime-cached loader supporting WATCHLISTS_STARTER_LISTS_FILE, extends_default merge, and size/count bounds
-- [ ] #2 Add GET /api/v1/watchlists/starter-lists (zero DNS/HTTP I/O, normalized already_subscribed and already_in_watchlist flags) and POST /api/v1/watchlists/starter-lists/{pack_id}/apply with strict pre-mutation validation, non-clobbering duplicate merge, and SetupWizard-parity optional starter monitor
-- [ ] #3 Add StarterListsBrowser (embedded inline in WatchlistSetupWizard with zero stacked modals) and StarterListsModal (accessible from Feeds empty state extraActions, Feeds toolbar, and Command Palette) with account-switch guard and onboarding telemetry
-- [ ] #4 Add opt-in Helper_Scripts/verify_watchlist_starter_lists.py maintainer link-rot checker and document WATCHLISTS_STARTER_LISTS_FILE in Docs/Operations/Env_Vars.md
-- [ ] #5 Add backend catalog/API unit tests, env-vars ratchet verification, and frontend Vitest tests covering filtering, checkbox defaults, target modes, monitor toggle, and terminology contracts
+- [x] #1 Ship validated watchlist_starter_lists.yaml with 7 core news and research packs verified against fetch_rss_feed, plus dynamic mtime-cached loader supporting WATCHLISTS_STARTER_LISTS_FILE, extends_default merge, and size/count bounds
+- [x] #2 Add GET /api/v1/watchlists/starter-lists (zero DNS/HTTP I/O, normalized already_subscribed and already_in_watchlist flags) and POST /api/v1/watchlists/starter-lists/{pack_id}/apply with strict pre-mutation validation, non-clobbering duplicate merge, and SetupWizard-parity optional starter monitor
+- [x] #3 Add StarterListsBrowser (embedded inline in WatchlistSetupWizard with zero stacked modals) and StarterListsModal (accessible from Feeds empty state extraActions, Feeds toolbar, and Command Palette) with account-switch guard and onboarding telemetry
+- [x] #4 Add opt-in Helper_Scripts/verify_watchlist_starter_lists.py maintainer link-rot checker and document WATCHLISTS_STARTER_LISTS_FILE in Docs/Operations/Env_Vars.md
+- [x] #5 Add backend catalog/API unit tests, env-vars ratchet verification, and frontend Vitest tests covering filtering, checkbox defaults, target modes, monitor toggle, and terminology contracts
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,6 +37,7 @@ Spec audited against live codebase (including shipped TASK-16073 & TASK-16075): 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented curated Watchlists starter news and RSS feed lists: shipped 7-pack / 44 live-verified public RSS YAML catalog (watchlist_starter_lists.yaml), mtime-cached Pydantic v2 loader (starter_lists.py) with config_sections/watchlists.py WATCHLISTS_STARTER_LISTS_FILE override + extends_default merge, live verifier CLI (Helper_Scripts/verify_watchlist_starter_lists.py), WatchlistsDatabase list_source_urls/find_active_watchlist_by_name + starter_pack_applied telemetry acceptance, GET /starter-lists & POST /starter-lists/{pack_id}/apply endpoints with shared _register_watchlist_job_schedule, 23rd MCP tool watchlists.starter_lists.list, reusable StarterListsBrowser + lazy StarterListsModal, inline WatchlistSetupWizard starter-pack mode, SourcesTab/Command Palette/WatchlistsPlaygroundPage entry points, and full 18+21 locale sync. Verified with 107+ backend tests, 230+ frontend tests, Bandit -ll (0 issues), live 44/44 feed verification, and lint ratchets.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
