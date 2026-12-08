@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 # Restore immediately: the overrides above exist only to influence the import-time
 # side effects of the imports in this block. Under pytest-xdist every worker
@@ -1215,14 +1216,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
         else:
             monkeypatch.setenv(flag, native_flag)
     native_client = MagicMock(side_effect=AssertionError("Unexpected native HTTP dispatch"))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        native_client,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-        native_client,
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
     credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
