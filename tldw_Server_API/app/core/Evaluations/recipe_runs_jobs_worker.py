@@ -657,7 +657,9 @@ def _execute_embeddings_recipe_run(
         db_path=db_path,
         backend=backend,
     ) as media_db:
-        asyncio.run(run_abtest_full(db, config, test_id, resolved_user_id, media_db))
+        asyncio.run(run_abtest_full(
+            db, config, test_id, resolved_user_id, media_db, execution_id=f"recipe:{record.run_id}"
+        ))
     candidate_results = _collect_embeddings_candidate_results(
         db=db,
         test_id=test_id,
