@@ -52,7 +52,8 @@ def test_run_embeddings_abtest_synchronous_success(evals_client, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as ab
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         return None
 
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _fake_run_abtest_full)
@@ -108,7 +109,8 @@ def test_run_embeddings_abtest_treats_testing_y_as_synchronous(evals_client, mon
 
     calls = {"run": 0}
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         calls["run"] += 1
         return None
 

@@ -116,36 +116,19 @@ export const JobsTab: React.FC = () => {
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
   const fetchWatchlistsQuery = useFetchWatchlistsQuery()
   const trimmedSearch = jobsSearch.trim()
+  const activeFilterParam =
+    jobsStatusFilter === "active" ? true : jobsStatusFilter === "inactive" ? false : undefined
   const jobsParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
     ...(trimmedSearch ? { q: trimmedSearch } : {}),
+    ...(activeFilterParam !== undefined ? { active: activeFilterParam } : {}),
     page: jobsPage,
     size: jobsPageSize
   }
   const jobsQuery = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal))
-  const fetchedJobs = jobsQuery.data?.items ?? EMPTY_JOBS
-  const jobs = useMemo(() => {
-    let list = fetchedJobs
-    if (jobsStatusFilter === "active") {
-      list = list.filter((job) => job.active)
-    } else if (jobsStatusFilter === "inactive") {
-      list = list.filter((job) => !job.active)
-    }
-    if (trimmedSearch) {
-      const needle = trimmedSearch.toLowerCase()
-      list = list.filter(
-        (job) =>
-          job.name.toLowerCase().includes(needle) ||
-          (job.description || "").toLowerCase().includes(needle)
-      )
-    }
-    return list
-  }, [fetchedJobs, jobsStatusFilter, trimmedSearch])
+  const jobs = jobsQuery.data?.items ?? EMPTY_JOBS
   const jobsLoading = jobsQuery.isFetching
-  const jobsTotal =
-    jobsStatusFilter !== "all"
-      ? jobs.length
-      : (jobsQuery.data?.total ?? jobs.length)
+  const jobsTotal = jobsQuery.data?.total ?? jobs.length
   const jobsLoadError = jobsQuery.error
     ? mapWatchlistsError(jobsQuery.error, {
         t,

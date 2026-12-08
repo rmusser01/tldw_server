@@ -2,6 +2,7 @@
 
 import asyncio
 import secrets
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -57,7 +58,6 @@ async def source_pool(request, pg_restricted_backend, monkeypatch):
 @pytest_asyncio.fixture
 async def seeded_source(source_pool, tmp_path):
     async with source_pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
         return await create_source(
             db,
             user_id=341,
@@ -110,15 +110,16 @@ async def test_warm_status_read_does_not_block_source_sync_writer(source_pool, s
 
 
 async def test_cold_schema_and_missing_index_use_normal_ddl(source_pool, pg_restricted_backend):
-    async with source_pool.transaction() as db:
-        assert not await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Cold catalogs cannot enter the read-only fast path.
-        await ensure_ingestion_sources_schema(db)
-        assert await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Normal cold setup installs every required relation.
+    async with source_pool.acquire() as db:
+        assert await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Pool bootstrap creates a cold catalog.
     pg_restricted_backend.execute("DROP INDEX idx_ingestion_sources_scheduler")
-    async with source_pool.transaction() as db:
-        assert not await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- A partial catalog must run its normal upgrade.
-        await ensure_ingestion_sources_schema(db)
-        assert await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Missing indexes are restored.
+    restarted = DatabasePool(source_pool.settings)
+    try:
+        await restarted.initialize()
+        async with restarted.acquire() as db:
+            assert await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Pool bootstrap repairs missing indexes.
+    finally:
+        await restarted.close()
 
 
 async def test_legacy_presence_upgrade_preserves_complete_existing_rows(
@@ -136,9 +137,13 @@ async def test_legacy_presence_upgrade_preserves_complete_existing_rows(
         )
         before = await list_source_items(db, source_id=seeded_source["id"], include_absent=True)
     pg_restricted_backend.execute("ALTER TABLE ingestion_source_items DROP COLUMN present_in_source")
-    async with source_pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
-        after = await list_source_items(db, source_id=seeded_source["id"], include_absent=True)
+    restarted = DatabasePool(source_pool.settings)
+    try:
+        await restarted.initialize()
+        async with restarted.acquire() as db:
+            after = await list_source_items(db, source_id=seeded_source["id"], include_absent=True)
+    finally:
+        await restarted.close()
     assert after == before  # nosec B101 -- Upgrade restores presence without losing any existing item field.
 
 
@@ -179,3 +184,70 @@ async def test_relation_names_alone_do_not_qualify_catalog(source_pool, seeded_s
         pg_restricted_backend.execute("CREATE VIEW ingestion_source_artifacts AS SELECT 1 AS id")
     async with source_pool.transaction() as db:
         assert not await postgres_source_schema_is_ready(_service_connection(db))  # nosec B101 -- Wrong relation kinds or index parents cannot skip schema setup.
+
+
+@pytest_asyncio.fixture
+async def warm_postgres_env(source_pool, seeded_source, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+
+    jobs_db_path = tmp_path / "jobs.sqlite"
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(jobs_db_path))
+    monkeypatch.setattr(app_services(), "db_pool", source_pool)
+    monkeypatch.setattr(database, "get_settings", lambda: source_pool.settings)
+
+    source_id = seeded_source["id"]
+    async with source_pool.transaction() as conn:
+        await start_source_sync_job(conn, source_id=source_id, job_id="already-running")
+
+    statements: list[str] = []
+    guard = database._GuardedAsyncpgConnection._guard
+
+    def trace(conn, query, *, operation):
+        statements.append(" ".join(query.upper().split()))
+        return guard(conn, query, operation=operation)
+
+    monkeypatch.setattr(database._GuardedAsyncpgConnection, "_guard", trace)
+    return SimpleNamespace(
+        source_id=source_id,
+        user=SimpleNamespace(id=341),
+        jobs=JobManager(db_path=jobs_db_path),
+        statements=statements,
+    )
+
+
+async def test_warm_source_endpoints_and_worker_skip_postgres_catalog(warm_postgres_env):
+    from tldw_Server_API.app.api.v1.endpoints import ingestion_sources as endpoints
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs as source_jobs
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    env = warm_postgres_env
+    user = env.user
+    source_id = env.source_id
+
+    for _ in range(2):
+        assert (await endpoints.get_ingestion_source(source_id, user))["id"] == source_id  # nosec B101 -- Test assertion.
+        assert (await endpoints.list_ingestion_sources(user))[0]["id"] == source_id  # nosec B101 -- Test assertion.
+        assert await endpoints.list_ingestion_source_items(source_id, user) == []  # nosec B101 -- Test assertion.
+        triggered = await endpoints.trigger_ingestion_source_sync(source_id, user)
+        assert isinstance(triggered["job_id"], int) and triggered["job_id"] > 0  # nosec B101 -- Test assertion.
+        acquired = env.jobs.acquire_next_job(
+            domain=source_jobs.DOMAIN,
+            queue=source_jobs.ingestion_sources_queue(),
+            lease_seconds=60,
+            worker_id="worker",
+        )
+        assert acquired is not None and acquired["id"] == triggered["job_id"]  # nosec B101 -- Test assertion.
+        await worker._process_sync_job(
+            env.jobs, acquired["id"], acquired["lease_id"], "worker", source_id, user.id
+        )
+        failed = env.jobs.get_job(acquired["id"])
+        assert failed is not None and failed["status"] == "failed"  # nosec B101 -- Test assertion.
+        assert "Active sync job already exists" in str(failed.get("error_message") or "")  # nosec B101 -- Test assertion.
+    assert any("UPDATE INGESTION_SOURCE_STATE" in stmt for stmt in env.statements)  # nosec B101 -- Test assertion.
+    assert not [  # nosec B101 -- Test assertion.
+        stmt for stmt in env.statements
+        if stmt.startswith(("CREATE ", "ALTER ", "DROP ")) or "PG_CATALOG." in stmt or "INFORMATION_SCHEMA." in stmt
+    ]

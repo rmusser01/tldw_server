@@ -8,6 +8,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.account_lock import assert_identity_write_allowed
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     AnchorOwnership,
@@ -219,19 +220,38 @@ class FederationProvisioningService:
         user_id: int,
         mapped_claims: dict[str, Any],
         raw_claims: dict[str, Any],
+        credential_checked_at: int | None = None,
     ) -> dict[str, Any]:
+        """Link the subject to the user, under the identity-write guard (TASK-15685 #12).
+
+        ``AccountSecurityLockedError`` when the account is locked; ``StaleCredentialError`` when an unlock or
+        take-back completed after ``credential_checked_at`` (whole seconds, taken before the account was read).
+        """
         links_repo = FederatedIdentityRepo(db_pool=self.db_pool)
         await links_repo.ensure_tables()
-        return await links_repo.upsert_identity(
-            identity_provider_id=int(provider["id"]),
-            external_subject=str(mapped_claims.get("subject") or "").strip(),
-            user_id=int(user_id),
-            external_username=(str(mapped_claims.get("username")).strip() if mapped_claims.get("username") else None),
-            external_email=(str(mapped_claims.get("email")).strip().lower() if mapped_claims.get("email") else None),
-            last_claims_hash=_claims_hash(raw_claims),
-            last_seen_at=datetime.now(timezone.utc),
-            status="active",
-        )
+        # the guard and the link on one connection: a take-back waits for it or refuses it
+        async with self.db_pool.transaction() as conn:
+            await assert_identity_write_allowed(
+                conn,
+                int(user_id),
+                is_postgres=getattr(self.db_pool, "pool", None) is not None,
+                token_iat=credential_checked_at,
+            )
+            return await links_repo.upsert_identity(
+                identity_provider_id=int(provider["id"]),
+                external_subject=str(mapped_claims.get("subject") or "").strip(),
+                user_id=int(user_id),
+                external_username=(
+                    str(mapped_claims.get("username")).strip() if mapped_claims.get("username") else None
+                ),
+                external_email=(
+                    str(mapped_claims.get("email")).strip().lower() if mapped_claims.get("email") else None
+                ),
+                last_claims_hash=_claims_hash(raw_claims),
+                last_seen_at=datetime.now(timezone.utc),
+                status="active",
+                conn=conn,
+            )
 
     async def _resolve_desired_grants(
         self,
