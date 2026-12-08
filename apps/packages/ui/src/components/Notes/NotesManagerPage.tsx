@@ -3323,7 +3323,16 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             list.setListViewMode('list')
             return ed.handleSelectNote(noteId)
           }}
-          onRefreshNotes={() => list.refetch()}
+          onRefreshNotes={async (mutatedNoteId) => {
+            await list.refetch()
+            if (
+              ed.selectedId != null &&
+              !ed.isDirty &&
+              (mutatedNoteId == null || String(mutatedNoteId) === String(ed.selectedId))
+            ) {
+              await ed.loadDetail(ed.selectedId)
+            }
+          }}
           onBackToNotes={() => {
             list.setListViewMode('list')
             listKeyboard.focusEditorSoon()

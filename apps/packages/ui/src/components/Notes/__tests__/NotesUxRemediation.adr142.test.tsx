@@ -401,4 +401,58 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(useNotesDockStore.getState().activeNoteId).toBeNull()
     localStorage.clear()
   })
+
+  it("notifies onRefreshNotes with the mutated note id after Tasks workspace toggle and create", async () => {
+    const onRefreshNotes = vi.fn()
+    mockBgRequest.mockImplementation(async (req: { path: string; method?: string }) => {
+      if (req.path.startsWith("/api/v1/notes/tasks/status")) {
+        return { tasks: [] }
+      }
+      if (req.path.startsWith("/api/v1/notes/note-7/tasks") && req.method === "POST") {
+        return { id: "t-2", note_id: "note-7", text: "Follow up", status: "open", version: 1 }
+      }
+      if (req.path === "/api/v1/notes/note-7" && req.method === "GET") {
+        return { id: "note-7", title: "Alpha", version: 6 }
+      }
+      return {
+        tasks: [
+          {
+            id: "t-1",
+            note_id: "note-7",
+            text: "Ship fix",
+            status: "open",
+            projection_status: "live",
+            version: 1,
+            note: { id: "note-7", title: "Alpha", version: 5 },
+          },
+        ],
+        reconciliation: { status: "clean" },
+      }
+    })
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-7", title: "Alpha", version: 5 }]}
+        selectedNoteId="note-7"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+        onRefreshNotes={onRefreshNotes}
+      />
+    )
+
+    const toggleCheckbox = await screen.findByTestId("notes-task-checkbox-t-1")
+    fireEvent.click(toggleCheckbox)
+    await waitFor(() => {
+      expect(onRefreshNotes).toHaveBeenCalledWith("note-7")
+    })
+
+    const createInput = screen.getByTestId("notes-tasks-create-input")
+    fireEvent.change(createInput, { target: { value: "Follow up" } })
+    fireEvent.submit(screen.getByTestId("notes-tasks-create-form"))
+    await waitFor(() => {
+      expect(onRefreshNotes).toHaveBeenCalledTimes(2)
+      expect(onRefreshNotes).toHaveBeenLastCalledWith("note-7")
+    })
+  })
 })

@@ -29,7 +29,7 @@ export interface NotesTasksWorkspaceProps {
   selectedNoteId: string | number | null
   onSelectNote: (noteId: string) => void | Promise<unknown>
   onBackToNotes: () => void
-  onRefreshNotes?: () => void | Promise<unknown>
+  onRefreshNotes?: (mutatedNoteId?: string | number | null) => void | Promise<unknown>
 }
 
 export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
@@ -94,14 +94,14 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const tasks = tasksQuery.data?.tasks ?? []
   const drifts = driftsQuery.data?.drifts ?? []
 
-  const refreshTasks = async () => {
+  const refreshTasks = async (mutatedNoteId?: string | number | null) => {
     await queryClient.invalidateQueries({ queryKey: ["notes-global-tasks"] })
     if (driftNoteId) {
       await queryClient.invalidateQueries({ queryKey: ["notes-task-drifts", driftNoteId] })
     }
     if (onRefreshNotes) {
       try {
-        await onRefreshNotes()
+        await onRefreshNotes(mutatedNoteId)
       } catch {
         // Best-effort refresh of parent notes metadata.
       }
@@ -144,7 +144,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       setNewTaskDueDate("")
       setNewTaskPriority("")
       setNewTaskEstimate("")
-      await refreshTasks()
+      await refreshTasks(newTaskNoteId)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -167,7 +167,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
           expected_note_version: task.note?.version ?? null,
         },
       ])
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -195,7 +195,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         },
       })
       setEditingTaskId(null)
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -216,7 +216,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_note_version: recordOnly ? null : (task.note?.version ?? null),
         ...(recordOnly ? { record_only: true } : {}),
       })
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -264,7 +264,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_task_version: task.version,
         expected_note_version: noteVersion,
       })
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -279,7 +279,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     setActionError(null)
     try {
       await reconcileNoteTasks(noteId)
-      await refreshTasks()
+      await refreshTasks(noteId)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -304,7 +304,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_task_head_cursor: drift.task_head_cursor ?? null,
         expected_task_head_hash: drift.task_head_hash ?? null,
       })
-      await refreshTasks()
+      await refreshTasks(drift.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
