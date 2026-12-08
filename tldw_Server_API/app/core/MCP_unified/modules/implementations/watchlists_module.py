@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping
 import contextlib
 import json
 import math
-import os
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -20,6 +19,7 @@ from typing import Any, TypeVar
 from loguru import logger
 
 from ....config import load_comprehensive_config
+from ....config_sections.database import content_db_backend_env
 from ....DB_Management.backends.base import (
     BackendType,
     DatabaseConfig,
@@ -1195,7 +1195,7 @@ class WatchlistsModule(BaseModule):
 
     @staticmethod
     def _is_postgres_content_backend() -> bool:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
+        backend_mode_env = (content_db_backend_env() or "").strip().lower()
         if backend_mode_env in {"postgres", "postgresql"}:
             return True
         if backend_mode_env in {"sqlite", "sqlite3"}:

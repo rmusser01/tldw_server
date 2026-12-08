@@ -2857,7 +2857,7 @@ async def _build_source_preview_response(
     last_modified: str | None = None,
 ) -> PreviewResponse:
     try:
-        return await _core_build_source_preview(
+        result = await _core_build_source_preview(
             source_id=source_id,
             source_url=source_url,
             source_type=source_type,
@@ -2869,6 +2869,21 @@ async def _build_source_preview_response(
         )
     except (_SourceValidationError, _SourcePreviewError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PreviewResponse(
+        feed_title=result.feed_title,
+        items=[PreviewItem.model_validate(item.model_dump()) for item in result.items],
+        total=result.total,
+        pagination=build_offset_pagination_meta(
+            limit=limit,
+            offset=0,
+            total=result.total,
+            count=result.total,
+            has_more=False,
+        ),
+        ingestable=result.ingestable,
+        filtered=result.filtered,
+        diagnostics=result.diagnostics,
+    )
 
 
 @router.post("/sources/test", response_model=PreviewResponse, summary="Test draft source and preview items")

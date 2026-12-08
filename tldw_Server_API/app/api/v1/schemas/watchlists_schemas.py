@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
@@ -765,22 +766,6 @@ class PreviewItem(BaseModel):
     matched_filter_id: int | None = None
     matched_filter_type: FilterType | None = None
     flagged: bool = False
-
-
-class SourcePreviewDiagnostics(BaseModel):
-    fetch_mode: str | None = None
-    fetch_status: int | None = None
-    fetch_error: str | None = None
-    selector_errors: list[str] = Field(default_factory=list)
-    selector_warnings: list[str] = Field(default_factory=list)
-    no_match_warnings: list[str] = Field(default_factory=list)
-    non_unique_warnings: list[str] = Field(default_factory=list)
-    fragile_selector_warnings: list[str] = Field(default_factory=list)
-    dedupe_preview_key: str | None = None
-    suggested_feed_urls: list[str] = Field(
-        default_factory=list,
-        description="Feeds the tested web page advertises, when the URL is a page rather than a feed",
-    )
 
 
 class PreviewResponse(BaseModel):
