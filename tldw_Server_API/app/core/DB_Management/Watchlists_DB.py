@@ -1863,6 +1863,26 @@ class WatchlistsDatabase:
             raise KeyError("watchlist_not_found")
         return WatchlistRow(**row)
 
+    def find_active_watchlist_by_name(self, name: str) -> WatchlistRow | None:
+        """Return the earliest non-deleted watchlist owned by this user matching trimmed ``name``."""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return None
+        row = self.backend.execute(
+            """
+            SELECT id, user_id, name, description, objective, domain, status, priority,
+                   tags_json, archived_at, deleted_at, restore_expires_at, created_at, updated_at
+            FROM watchlists
+            WHERE user_id = ? AND deleted_at IS NULL AND name = ?
+            ORDER BY id ASC
+            LIMIT 1
+            """,
+            (self.user_id, clean_name),
+        ).first
+        if not row:
+            return None
+        return WatchlistRow(**row)
+
     def list_watchlists(
         self,
         *,
@@ -2526,6 +2546,22 @@ class WatchlistsDatabase:
             out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out, total
 
+    def list_source_urls(self, watchlist_id: int | None = None) -> list[str]:
+        """Return all source URLs owned by this user, optionally scoped to ``watchlist_id``."""
+        where = ["user_id = ?"]
+        params: list[Any] = [self.user_id]
+        if watchlist_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id AND ws.watchlist_id = ?)"
+            )
+            params.append(int(watchlist_id))
+        where_sql = " AND ".join(where)
+        rows = self.backend.execute(
+            f"SELECT url FROM sources WHERE {where_sql} ORDER BY id ASC",  # nosec B608
+            tuple(params),
+        ).rows
+        return [str(r["url"]) for r in rows if r.get("url")]
+
     def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
         if not patch:
             return self.get_source(source_id)
@@ -3043,10 +3079,13 @@ class WatchlistsDatabase:
     def update_group(self, group_id: int, patch: dict[str, Any]) -> GroupRow:
         fields = []
         params: list[Any] = []
-        for key in ("name", "description", "parent_group_id"):
+        for key in ("name", "description"):
             if key in patch and patch[key] is not None:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
+        if "parent_group_id" in patch:
+            fields.append("parent_group_id = ?")
+            params.append(patch["parent_group_id"])
         if fields:
             params.extend([group_id, self.user_id])
             self.backend.execute(
@@ -6532,6 +6571,7 @@ class WatchlistsDatabase:
         "guided_tour_completed",
         "guided_tour_dismissed",
         "guided_tour_resumed",
+        "starter_pack_applied",
     }
 
     @staticmethod

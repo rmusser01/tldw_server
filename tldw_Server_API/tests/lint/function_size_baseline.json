@@ -410,9 +410,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository:MediaRepository.add_media_with_keywords": {
-    "lines": 712,
-    "params": 20,
-    "reason": "TASK-15721.2082 adds touch_existing=False to MediaRepository.add_media_with_keywords so replayable MediaWiki imports avoid synthetic duplicate-touch writes"
+    "lines": 714,
+    "params": 21,
+    "reason": "TASK-15721.2082 adds touch_existing=False to avoid synthetic duplicate-touch writes; TASK-15721.1259 accepts initial_version_uuid for idempotent connector replay"
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
     "lines": 517,
