@@ -5,9 +5,11 @@ Embeddings A/B test endpoints extracted from evaluations_unified.
 import contextlib
 import json
 import os
+import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi.encoders import jsonable_encoder
 from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, TokenScopeGuard, User
 
@@ -224,13 +226,15 @@ async def run_embeddings_abtest(
         testing = False
 
     if testing:
+        execution_id = f"sync:{idempotency_key or uuid.uuid4().hex}"
+        score_run = _embeddings_abtest_service.abtest_result_prefix(execution_id)
         logger.info(f"A/B test running synchronously in TESTING mode: {test_id}")
         with contextlib.suppress(_EMB_ABTEST_NONCRITICAL_EXCEPTIONS):
             db.set_abtest_status(
                 test_id,
                 'running',
                 stats_json={"progress": {"phase": 0.01}},
-                created_by=identity.created_by,
+                created_by=identity.created_by, score_run=score_run, admit_run=True,
             )
         _audit_adapter.log_run_started(
             user_id=identity.user_scope,
@@ -240,7 +244,9 @@ async def run_embeddings_abtest(
         )
         run_error: Optional[Exception] = None
         try:
-            await _embeddings_abtest_service.run_abtest_full(db, cfg, test_id, identity.user_scope, media_db)
+            await _embeddings_abtest_service.run_abtest_full(
+                db, cfg, test_id, identity.user_scope, media_db, execution_id=execution_id,
+            )
         except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS as _e:
             run_error = _e
             with contextlib.suppress(_EMB_ABTEST_NONCRITICAL_EXCEPTIONS):
@@ -256,7 +262,7 @@ async def run_embeddings_abtest(
                     test_id,
                     'failed',
                     stats_json={"error": str(run_error)},
-                    created_by=identity.created_by,
+                    created_by=identity.created_by, score_run=score_run,
                 )
             return EmbeddingsABTestStatusResponse(test_id=test_id, status='failed', progress={"phase": 0.0})
         return EmbeddingsABTestStatusResponse(test_id=test_id, status='completed', progress={"phase": 1.0})
@@ -285,6 +291,10 @@ async def run_embeddings_abtest(
                 'running',
                 stats_json={"progress": {"phase": 0.01}, "job_id": job_ref},
                 created_by=identity.created_by,
+                admit_run=True,
+                score_run=(
+                    _embeddings_abtest_service.abtest_result_prefix(f"job:{job_ref}") if job_ref is not None else None
+                ),
             )
         _audit_adapter.log_run_started(
             user_id=identity.user_scope,
@@ -318,26 +328,18 @@ async def get_embeddings_abtest_status(
     if not row:
         raise HTTPException(status_code=404, detail="abtest not found")
     status_val = normalize_run_status(row.get('status'))
-    aggregates = {}
-    try:
-        stats_json = json.loads(row.get('stats_json') or '{}')
-        aggregates = stats_json.get('aggregates') or {}
-    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
-        aggregates = {}
+    aggregates = _parse_abtest_stats(row).get('aggregates') or {}
     arms_rows = svc.db.get_abtest_arms(test_id, created_by=identity.created_by)
     arms = []
     for ar in arms_rows:
         metrics = aggregates.get(ar['arm_id']) or {}
         doc_counts = {}
         try:
-            s = ar.get('stats_json')
-            if s:
-                sj = json.loads(s)
-                if isinstance(sj, dict):
-                    if 'doc_count' in sj:
-                        doc_counts['docs'] = int(sj.get('doc_count') or 0)
-                    if 'chunk_count' in sj:
-                        doc_counts['chunks'] = int(sj.get('chunk_count') or 0)
+            stats = _parse_abtest_stats(ar)
+            if 'doc_count' in stats:
+                doc_counts['docs'] = int(stats.get('doc_count') or 0)
+            if 'chunk_count' in stats:
+                doc_counts['chunks'] = int(stats.get('chunk_count') or 0)
         except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
             doc_counts = {}
         arms.append(ArmSummary(
@@ -400,12 +402,7 @@ async def get_embeddings_abtest_results(
     if not row:
         raise HTTPException(status_code=404, detail="abtest not found")
     status_val = normalize_run_status(row.get('status'))
-    aggregates = {}
-    try:
-        stats_json = json.loads(row.get('stats_json') or '{}')
-        aggregates = stats_json.get('aggregates') or {}
-    except _EMB_ABTEST_NONCRITICAL_EXCEPTIONS:
-        aggregates = {}
+    aggregates = _parse_abtest_stats(row).get('aggregates') or {}
     arms_rows = svc.db.get_abtest_arms(test_id, created_by=identity.created_by)
     arms = []
     for ar in arms_rows:
@@ -443,7 +440,7 @@ async def get_embeddings_abtest_results(
                 ranked_metadatas=_parse_json(r.get("ranked_metadatas"), None),
                 ranked_documents=_parse_json(r.get("ranked_documents"), None),
                 rerank_scores=_parse_float_list(r.get("rerank_scores")),
-                created_at=r.get("created_at"),
+                created_at=jsonable_encoder(r.get("created_at")),
             )
         )
     return EmbeddingsABTestResultsResponse(
