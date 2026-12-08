@@ -1739,6 +1739,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
@@ -3544,6 +3545,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
@@ -5156,6 +5158,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
@@ -6672,6 +6675,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
@@ -8179,6 +8183,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
