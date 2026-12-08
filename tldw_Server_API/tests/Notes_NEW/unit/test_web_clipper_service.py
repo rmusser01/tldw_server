@@ -10,23 +10,27 @@ from pathlib import Path
 from threading import Barrier
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import (
     WebClipperEnrichmentPayload,
     WebClipperSaveRequest,
 )
+from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Notes.attachment_policy import note_attachment_max_bytes
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
-from tldw_Server_API.app.core.WebClipper import service as web_clipper_service_module
 from tldw_Server_API.app.core.WebClipper.schemas import MAX_CAPTURE_METADATA_JSON_CHARS
-from tldw_Server_API.app.core.WebClipper.service import WebClipperService
+from tldw_Server_API.app.core.WebClipper.service import WebClipperService, _attachment_bytes
 
 pytestmark = pytest.mark.unit
 
@@ -821,9 +825,15 @@ def test_save_clip_returns_failed_when_canonical_note_cannot_be_created(clipper_
     assert clipper_db.get_note_clipper_document_by_clip_id("clip-123") is None
 
 
-def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db, monkeypatch: pytest.MonkeyPatch):
+def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
     service = WebClipperService(db=clipper_db, user_id=1)
-    monkeypatch.setattr(web_clipper_service_module, "_MAX_ATTACHMENT_BYTES", 16)
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", 16)
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("over-limit attachment reached the Base64 decoder")
+
+    monkeypatch.setattr(base64, "b64decode", unexpected_decode)
 
     request = _save_request(destination_mode="note", clip_id="clip-oversized")
     request.attachments = [
@@ -841,6 +851,30 @@ def test_save_clip_rejects_oversized_attachment_payloads_as_warnings(clipper_db,
     assert result.status == "saved_with_warnings"
     assert status.status == "saved_with_warnings"
     assert status.attachments == []
+    assert not (tmp_path / "notes_attachments").exists()
+
+
+@given(content=st.one_of(st.binary(max_size=40), st.text(max_size=40)), limit=st.integers(1, 40))
+def test_clip_attachment_limit_counts_bytes(content: bytes | str, limit: int):
+    if isinstance(content, bytes):
+        attachment = WebClipperSaveRequest.AttachmentPayload(
+            slot="binary", media_type="image/png", content_base64=base64.b64encode(content).decode("ascii"),
+        )
+        expected = content
+    else:
+        attachment = WebClipperSaveRequest.AttachmentPayload(slot="text", media_type="text/plain", text_content=content)
+        expected = content.encode("utf-8")
+    if len(expected) <= limit:
+        assert _attachment_bytes(attachment, limit) == expected
+    else:
+        with pytest.raises(InputError, match="exceeds maximum size"):
+            _attachment_bytes(attachment, limit)
+
+
+@pytest.mark.parametrize("setting", [None, "invalid", "0", "-1"])
+def test_missing_or_invalid_attachment_limit_uses_25_mib(monkeypatch: pytest.MonkeyPatch, setting):
+    monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", setting)
+    assert note_attachment_max_bytes() == 25 * 1024 * 1024
 
 
 def _capture_request(*, text: str = "  accepted café article  ", clip_id: str = "11111111-1111-4111-8111-111111111111"):
