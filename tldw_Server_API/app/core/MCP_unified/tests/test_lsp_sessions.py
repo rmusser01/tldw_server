@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from mcp_unified.lsp import LspRuntimeConfig
 from mcp_unified.lsp.sessions import LspSessionManager
 
@@ -47,11 +48,17 @@ async def test_session_manager_stop_all_is_exception_safe(tmp_path: Path):
     await manager.get_session("ruff", workspace_root=tmp_path)
     await manager.get_session("pylsp", workspace_root=tmp_path)
 
-    errors = await manager.stop_all()
+    warnings: list[str] = []
+    sink_id = logger.add(lambda message: warnings.append(str(message)), level="WARNING")
+    try:
+        errors = await manager.stop_all()
+    finally:
+        logger.remove(sink_id)
 
     assert manager.active_session_count == 0
     assert errors["ruff"] == "RuntimeError"
     assert backends["pylsp"].closed is True
+    assert any("backend_id=ruff" in line for line in warnings)
 
 
 async def test_session_manager_evicts_idle_sessions(tmp_path: Path):
