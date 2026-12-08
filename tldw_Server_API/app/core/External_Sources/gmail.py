@@ -9,6 +9,38 @@ from tldw_Server_API.app.core.http_client import afetch
 from .connector_base import BaseConnector
 
 
+def merge_gmail_history_item(items: dict[str, dict[str, Any]], change: dict[str, Any]) -> None:
+    """Fold one ordered history change or page into the final state for its message."""
+    message_id = str(change.get("id") or "").strip()
+    if not message_id:
+        return
+    item = items.setdefault(
+        message_id,
+        {
+            "id": message_id,
+            "threadId": None,
+            "historyId": None,
+            "message_added": False,
+            "message_deleted": False,
+            "labels_added": [],
+            "labels_removed": [],
+        },
+    )
+    item["threadId"] = item["threadId"] or change.get("threadId")
+    item["historyId"] = change.get("historyId") or item["historyId"]
+    if change.get("message_deleted"):
+        item.update(message_deleted=True, message_added=False, labels_added=[], labels_removed=[])
+    if item["message_deleted"]:
+        return
+    item["message_added"] = item["message_added"] or bool(change.get("message_added"))
+    added = set(change.get("labels_added") or ())
+    removed = set(change.get("labels_removed") or ())
+    # A record has no ordering between its two label lists. Across records the newest operation wins.
+    added, removed = added - removed, removed - added
+    item["labels_added"] = sorted((set(item["labels_added"]) - removed) | added)
+    item["labels_removed"] = sorted((set(item["labels_removed"]) - added) | removed)
+
+
 class GmailConnector(BaseConnector):
     name = "gmail"
 
@@ -266,7 +298,6 @@ class GmailConnector(BaseConnector):
 
         history_rows = data.get("history") or []
         items_by_id: dict[str, dict[str, Any]] = {}
-        ordered_ids: list[str] = []
         max_history_id: str | None = None
 
         def _merge_history_id(current: str | None, candidate: Any) -> str | None:
@@ -280,138 +311,53 @@ class GmailConnector(BaseConnector):
             except (TypeError, ValueError):
                 return text if text >= current else current
 
-        def _ensure_item(message_id: str, thread_id: Any) -> dict[str, Any]:
-            existing = items_by_id.get(message_id)
-            if existing is not None:
-                if existing.get("threadId") is None and thread_id is not None:
-                    existing["threadId"] = thread_id
-                return existing
-
-            created = {
-                "id": message_id,
-                "threadId": thread_id,
-                "historyId": None,
-                "message_added": False,
-                "message_deleted": False,
-                "labels_added": set(),
-                "labels_removed": set(),
-            }
-            items_by_id[message_id] = created
-            ordered_ids.append(message_id)
-            return created
-
-        def _coerce_label_ids(raw_value: Any) -> list[str]:
-            if not isinstance(raw_value, list):
-                return []
-            out: list[str] = []
-            for label in raw_value:
-                text = str(label or "").strip()
-                if text:
-                    out.append(text)
-            return out
-
         for row in history_rows:
             if not isinstance(row, dict):
                 continue
             row_history_id = str(row.get("id") or row.get("historyId") or "").strip() or None
             max_history_id = _merge_history_id(max_history_id, row_history_id)
-
-            for change in row.get("messagesAdded") or []:
-                if not isinstance(change, dict):
+            # Gmail repeats typed changes in the generic messages list of the same record.
+            typed_ids: set[str] = set()
+            record_changes: dict[str, dict[str, Any]] = {}
+            for field in ("messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved", "messages"):
+                changes = row.get(field)
+                if not isinstance(changes, list):
                     continue
-                message = change.get("message")
-                if not isinstance(message, dict):
-                    continue
-                message_id = str(message.get("id") or "").strip()
-                if not message_id:
-                    continue
-                item = _ensure_item(message_id, message.get("threadId"))
-                item["message_added"] = True
-                item["historyId"] = _merge_history_id(item.get("historyId"), row_history_id)
-
-            for change in row.get("messagesDeleted") or []:
-                if not isinstance(change, dict):
-                    continue
-                message = change.get("message")
-                if not isinstance(message, dict):
-                    continue
-                message_id = str(message.get("id") or "").strip()
-                if not message_id:
-                    continue
-                item = _ensure_item(message_id, message.get("threadId"))
-                item["message_deleted"] = True
-                item["historyId"] = _merge_history_id(item.get("historyId"), row_history_id)
-
-            for change in row.get("labelsAdded") or []:
-                if not isinstance(change, dict):
-                    continue
-                message = change.get("message")
-                if not isinstance(message, dict):
-                    continue
-                message_id = str(message.get("id") or "").strip()
-                if not message_id:
-                    continue
-                item = _ensure_item(message_id, message.get("threadId"))
-                item["historyId"] = _merge_history_id(item.get("historyId"), row_history_id)
-                for label_id in _coerce_label_ids(change.get("labelIds")):
-                    item["labels_added"].add(label_id)
-
-            for change in row.get("labelsRemoved") or []:
-                if not isinstance(change, dict):
-                    continue
-                message = change.get("message")
-                if not isinstance(message, dict):
-                    continue
-                message_id = str(message.get("id") or "").strip()
-                if not message_id:
-                    continue
-                item = _ensure_item(message_id, message.get("threadId"))
-                item["historyId"] = _merge_history_id(item.get("historyId"), row_history_id)
-                for label_id in _coerce_label_ids(change.get("labelIds")):
-                    item["labels_removed"].add(label_id)
-
-            # Fallback: some payloads contain only `messages`.
-            row_messages = row.get("messages")
-            if isinstance(row_messages, list):
-                for message in row_messages:
+                for change in changes:
+                    if not isinstance(change, dict):
+                        continue
+                    message = change if field == "messages" else change.get("message")
                     if not isinstance(message, dict):
                         continue
                     message_id = str(message.get("id") or "").strip()
-                    if not message_id:
+                    if not message_id or (field == "messages" and message_id in typed_ids):
                         continue
-                    item = _ensure_item(message_id, message.get("threadId"))
-                    item["historyId"] = _merge_history_id(item.get("historyId"), row_history_id)
-                    # Unknown change type; force message fetch for reconciliation.
-                    item["message_added"] = True
+                    if field != "messages":
+                        typed_ids.add(message_id)
+                    item = record_changes.setdefault(
+                        message_id,
+                        {
+                            "id": message_id,
+                            "threadId": message.get("threadId"),
+                            "historyId": row_history_id,
+                            "message_added": False,
+                            "message_deleted": False,
+                            "labels_added": set(),
+                            "labels_removed": set(),
+                        },
+                    )
+                    if field in {"messagesAdded", "messages"}:
+                        item["message_added"] = True
+                    elif field == "messagesDeleted":
+                        item["message_deleted"] = True
+                    elif isinstance(change.get("labelIds"), list):
+                        labels = item["labels_added" if field == "labelsAdded" else "labels_removed"]
+                        labels.update(str(label).strip() for label in change["labelIds"] if str(label or "").strip())
 
-        items: list[dict[str, Any]] = []
-        for message_id in ordered_ids:
-            item = items_by_id[message_id]
-            labels_added = {
-                str(label).strip()
-                for label in (item.get("labels_added") or set())
-                if str(label).strip()
-            }
-            labels_removed = {
-                str(label).strip()
-                for label in (item.get("labels_removed") or set())
-                if str(label).strip()
-            }
-            # Net out contradictory operations in the same history window.
-            net_added = sorted(label for label in labels_added if label not in labels_removed)
-            net_removed = sorted(label for label in labels_removed if label not in labels_added)
-            items.append(
-                {
-                    "id": item["id"],
-                    "threadId": item.get("threadId"),
-                    "historyId": item.get("historyId"),
-                    "message_added": bool(item.get("message_added")),
-                    "message_deleted": bool(item.get("message_deleted")),
-                    "labels_added": net_added,
-                    "labels_removed": net_removed,
-                }
-            )
+            for item in record_changes.values():
+                merge_gmail_history_item(items_by_id, item)
 
+        items = list(items_by_id.values())
         latest_history_id = _merge_history_id(max_history_id, data.get("historyId"))
         return items, data.get("nextPageToken"), latest_history_id
 
