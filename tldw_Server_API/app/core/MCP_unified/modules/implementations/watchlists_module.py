@@ -60,6 +60,11 @@ from ....Watchlists.source_validation import (
     validate_http_url,
     validate_source_settings,
 )
+from ....Watchlists.starter_lists import (
+    StarterListsUnavailableError,
+    filter_and_annotate_starter_packs,
+    load_starter_lists_catalog,
+)
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
 
@@ -612,6 +617,21 @@ class WatchlistsModule(BaseModule):
                     },
                 )
             )
+        tools.append(
+            _make_tool(
+                name="watchlists.starter_lists.list",
+                description="List curated starter feed packs with user subscription and watchlist annotations.",
+                properties={
+                    "domain": {
+                        "type": "string",
+                        "enum": ["general", "news", "cti_osint", "sports", "culture", "creator"],
+                    },
+                    "q": {"type": ["string", "null"], "maxLength": 200},
+                    "watchlist_id": {"type": ["integer", "null"], "minimum": 1},
+                },
+                metadata=dict(read_meta),
+            )
+        )
         return tools
 
     @staticmethod
@@ -1042,6 +1062,15 @@ class WatchlistsModule(BaseModule):
         if "queued_for_briefing" in arguments:
             _validate_bool(arguments["queued_for_briefing"], "queued_for_briefing")
 
+    def _validate_starter_lists_list(self, arguments: dict[str, Any]) -> None:
+        _check_allowed_keys(arguments, frozenset({"domain", "q", "watchlist_id"}))
+        if arguments.get("domain") is not None:
+            _validate_enum(arguments["domain"], "domain", _VALID_WATCHLIST_DOMAINS)
+        if arguments.get("q") is not None:
+            _validate_optional_str(arguments["q"], "q", max_len=200)
+        if arguments.get("watchlist_id") is not None:
+            _validate_positive_int(arguments["watchlist_id"], "watchlist_id")
+
     def _validators(self) -> dict[str, Callable[[dict[str, Any]], None]]:
         return {
             "watchlists.list": self._validate_watchlists_list,
@@ -1058,6 +1087,7 @@ class WatchlistsModule(BaseModule):
             "watchlists.sources.delete": self._validate_sources_delete,
             "watchlists.sources.restore": self._validate_sources_restore,
             "watchlists.sources.test": self._validate_sources_test,
+            "watchlists.starter_lists.list": self._validate_starter_lists_list,
             "watchlists.groups.list": self._validate_groups_list,
             "watchlists.groups.create": self._validate_groups_create,
             "watchlists.groups.update": self._validate_groups_update,
@@ -1096,6 +1126,7 @@ class WatchlistsModule(BaseModule):
             "watchlists.sources.delete": self._delete_source,
             "watchlists.sources.restore": self._restore_source,
             "watchlists.sources.test": self._test_source,
+            "watchlists.starter_lists.list": self._list_starter_lists,
             "watchlists.groups.list": self._list_groups,
             "watchlists.groups.create": self._create_group,
             "watchlists.groups.update": self._update_group,
@@ -2264,6 +2295,41 @@ class WatchlistsModule(BaseModule):
     # ------------------------------------------------------------------
     # Scraped Items handlers
     # ------------------------------------------------------------------
+
+    async def _list_starter_lists(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
+        domain = args.get("domain")
+        raw_q = args.get("q")
+        q = str(raw_q).strip() or None if isinstance(raw_q, str) else None
+        watchlist_id = (
+            int(args["watchlist_id"]) if args.get("watchlist_id") is not None else None
+        )
+
+        def _op(db: WatchlistsDatabase) -> dict[str, Any]:
+            try:
+                catalog = load_starter_lists_catalog()
+            except StarterListsUnavailableError:
+                raise ValueError("starter_lists_unavailable") from None
+
+            watchlist_urls: list[str] | tuple[str, ...] = ()
+            if watchlist_id is not None:
+                db.get_watchlist(watchlist_id)
+                watchlist_urls = db.list_source_urls(watchlist_id=watchlist_id)
+
+            all_user_urls = db.list_source_urls()
+            packs = filter_and_annotate_starter_packs(
+                catalog,
+                domain=domain,
+                q=q,
+                all_user_urls=all_user_urls,
+                watchlist_urls=watchlist_urls,
+            )
+            return {
+                "schema_version": catalog.schema_version,
+                "packs": packs,
+                "total": len(packs),
+            }
+
+        return await asyncio.to_thread(self._run_db_sync, context, _op)
 
     async def _list_items(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
         watchlist_id = (

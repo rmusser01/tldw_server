@@ -23,6 +23,7 @@ watchlists.list: read
 watchlists.get: read
 watchlists.sources.list: read
 watchlists.sources.get: read
+watchlists.starter_lists.list: read
 watchlists.groups.list: read
 watchlists.tags.list: read
 watchlists.items.list: read
