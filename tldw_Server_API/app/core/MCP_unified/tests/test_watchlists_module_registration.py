@@ -84,7 +84,8 @@ async def test_mcp_tool_categories_maps_all_watchlists_tools() -> None:
 
     module = WatchlistsModule(ModuleConfig(name="watchlists"))
     tools = await module.get_tools()
-    assert len(tools) == 22  # nosec B101
+    assert len(tools) == 23  # nosec B101
+    assert "watchlists.starter_lists.list" in {t["name"] for t in tools}  # nosec B101
 
     for tool in tools:
         tool_name = tool["name"]
@@ -142,7 +143,8 @@ async def test_tool_executor_discovers_and_executes_watchlists_tools(
             t["name"]
             for t in await WatchlistsModule(ModuleConfig(name="watchlists")).get_tools()
         }
-        assert len(discovered) == 22  # nosec B101
+        assert len(discovered) == 23  # nosec B101
+        assert "watchlists.starter_lists.list" in expected_names  # nosec B101
         assert {t["name"] for t in discovered} == expected_names  # nosec B101
         assert all(t.get("canExecute") is True for t in discovered)  # nosec B101
 

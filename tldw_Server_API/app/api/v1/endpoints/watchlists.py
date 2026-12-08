@@ -66,7 +66,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, TemplateValidationError
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.Personalization.companion_activity import (
@@ -116,6 +116,7 @@ from tldw_Server_API.app.core.Watchlists.source_preview import (
 )
 from tldw_Server_API.app.core.Watchlists.source_validation import (
     SourceValidationError as _SourceValidationError,
+    create_or_attach_source_non_clobbering as _create_or_attach_source_non_clobbering,
     ensure_forum_enabled as _core_ensure_forum_enabled,
     ensure_youtube_feed_url as _core_ensure_youtube_feed_url,
     forum_default_top_n as _core_forum_default_top_n,
@@ -123,6 +124,13 @@ from tldw_Server_API.app.core.Watchlists.source_validation import (
     is_youtube_feed_url as _core_is_youtube_feed_url,
     is_youtube_url as _core_is_youtube_url,
     normalize_youtube_feed_url as _core_normalize_youtube_feed_url,
+)
+from tldw_Server_API.app.core.Watchlists.starter_lists import (
+    StarterListsUnavailableError as _StarterListsUnavailableError,
+    filter_and_annotate_starter_packs as _filter_and_annotate_starter_packs,
+    get_starter_pack_by_id as _get_starter_pack_by_id,
+    load_starter_lists_catalog as _load_starter_lists_catalog,
+    normalize_starter_url as _normalize_starter_url,
 )
 from tldw_Server_API.app.core.Watchlists.stories import group_stories
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
@@ -229,8 +237,12 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     SourcesListResponse,
     SourceTestRequest,
     SourceUpdateRequest,
+    StarterListApplyRequest,
+    StarterListApplyResponse,
+    StarterListsResponse,
     Tag,
     TagsListResponse,
+    WatchlistDomain,
     WatchlistContentAlert,
     WatchlistContentAlertList,
     WatchlistContentAlertRule,
@@ -767,6 +779,101 @@ def _source_response_from_row(
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
+
+
+def _job_response_from_row(row: Any, *, wf_schedule_id: str | None = None) -> Job:
+    output_prefs = _normalize_output_prefs(getattr(row, "output_prefs_json", None))
+    ingest_prefs = output_prefs.get("ingest") if isinstance(output_prefs, dict) else None
+    return Job(
+        id=row.id,
+        name=row.name,
+        description=row.description,
+        watchlist_id=getattr(row, "watchlist_id", None),
+        scope=(json.loads(row.scope_json or "{}")),
+        schedule_expr=row.schedule_expr,
+        timezone=row.schedule_timezone,
+        active=bool(row.active),
+        max_concurrency=row.max_concurrency,
+        per_host_delay_ms=row.per_host_delay_ms,
+        retry_policy=(json.loads(row.retry_policy_json or "{}")),
+        output_prefs=output_prefs,
+        ingest_prefs=ingest_prefs,
+        job_filters=_normalize_filters_payload(getattr(row, "job_filters_json", None)),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        last_run_at=row.last_run_at,
+        next_run_at=row.next_run_at,
+        wf_schedule_id=wf_schedule_id,
+    )
+
+
+def _register_watchlist_job_schedule(
+    db: WatchlistsDatabase,
+    row: JobRow,
+    current_user: User,
+) -> JobRow:
+    """Compute next_run_at and register a WorkflowSchedule (with DB fallback) for a job."""
+    try:
+        next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
+        if next_run:
+            db.set_job_history(row.id, next_run_at=next_run)
+            row = db.get_job(row.id)
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        pass
+    if not row.schedule_expr:
+        return row
+    try:
+        from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+
+        svc = get_workflows_scheduler()
+        sid = svc.create(
+            tenant_id=str(getattr(current_user, "tenant_id", "default")),
+            user_id=str(current_user.id),
+            workflow_id=None,
+            name=f"watchlist:{row.id}:{row.name}",
+            cron=row.schedule_expr,
+            timezone=_normalize_tz(row.schedule_timezone) or "UTC",
+            inputs={"watchlist_job_id": row.id},
+            run_mode="async",
+            validation_mode="block",
+            enabled=bool(row.active),
+            concurrency_mode="queue",
+            misfire_grace_sec=300,
+            coalesce=True,
+        )
+        db.set_job_schedule_id(row.id, sid)
+        row = db.get_job(row.id)
+    except Exception as e:
+        logger.debug(f"Watchlists: schedule registration via service failed, falling back: {e}")
+        # Fallback: create a persisted schedule row directly so admin can inspect linkage
+        try:
+            from uuid import uuid4
+
+            sid = uuid4().hex
+            from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+
+            wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
+            wfdb.create_schedule(
+                id=sid,
+                tenant_id=str(getattr(current_user, "tenant_id", "default")),
+                user_id=str(current_user.id),
+                workflow_id=None,
+                name=f"watchlist:{row.id}:{row.name}",
+                cron=row.schedule_expr,
+                timezone=_normalize_tz(row.schedule_timezone) or "UTC",
+                inputs={"watchlist_job_id": row.id},
+                run_mode="async",
+                validation_mode="block",
+                enabled=bool(row.active),
+                concurrency_mode="queue",
+                misfire_grace_sec=300,
+                coalesce=True,
+            )
+            db.set_job_schedule_id(row.id, sid)
+            row = db.get_job(row.id)
+        except Exception as _e:
+            logger.debug(f"Watchlists: schedule DB fallback failed: {_e}")
+    return row
 
 
 @router.get(
@@ -3247,6 +3354,207 @@ async def get_watchlist_settings(
     }
 
 
+_STARTER_SCHEDULE_CRON: dict[str, str | None] = {
+    "daily": "0 8 * * *",
+    "weekdays": "0 8 * * MON-FRI",
+    "hourly": "0 * * * *",
+    "none": None,
+}
+
+
+@router.get(
+    "/starter-lists",
+    response_model=StarterListsResponse,
+    summary="List curated Watchlists starter feed packs",
+    dependencies=[Depends(rbac_rate_limit("watchlists.read"))],
+)
+async def list_starter_lists(
+    domain: WatchlistDomain | None = Query(None),
+    q: str | None = Query(None),
+    watchlist_id: int | None = Query(None, ge=1),
+    current_user: User = Depends(get_request_user),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> StarterListsResponse:
+    _ = current_user
+    try:
+        catalog = _load_starter_lists_catalog()
+    except _StarterListsUnavailableError:
+        raise HTTPException(status_code=503, detail="starter_lists_unavailable") from None
+
+    watchlist_urls: list[str] | tuple[str, ...] = ()
+    if watchlist_id is not None:
+        _ensure_watchlist_exists(db, watchlist_id)
+        watchlist_urls = db.list_source_urls(watchlist_id=watchlist_id)
+
+    all_user_urls = db.list_source_urls()
+    packs = _filter_and_annotate_starter_packs(
+        catalog,
+        domain=domain,
+        q=q,
+        all_user_urls=all_user_urls,
+        watchlist_urls=watchlist_urls,
+    )
+    return StarterListsResponse(
+        schema_version=catalog.schema_version,
+        packs=packs,  # type: ignore[arg-type]
+        total=len(packs),
+    )
+
+
+@router.post(
+    "/starter-lists/{pack_id}/apply",
+    response_model=StarterListApplyResponse,
+    summary="Apply a curated starter pack to a new or existing Watchlist",
+    dependencies=[Depends(rbac_rate_limit("watchlists.create"))],
+)
+async def apply_starter_list(
+    pack_id: str = Path(..., min_length=1, max_length=128),
+    payload: StarterListApplyRequest = Body(default_factory=StarterListApplyRequest),
+    current_user: User = Depends(get_request_user),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> StarterListApplyResponse:
+    # 1. Strict pre-mutation validation (all checks before any DB write)
+    try:
+        catalog = _load_starter_lists_catalog()
+    except _StarterListsUnavailableError:
+        raise HTTPException(status_code=503, detail="starter_lists_unavailable") from None
+
+    pack = _get_starter_pack_by_id(catalog, pack_id)
+    if pack is None:
+        raise HTTPException(status_code=404, detail="starter_pack_not_found")
+
+    if (
+        payload.target_watchlist_id is not None
+        and payload.watchlist_name is not None
+        and payload.watchlist_name.strip()
+    ):
+        raise HTTPException(status_code=400, detail="ambiguous_target_watchlist")
+
+    if payload.target_watchlist_id is None and payload.watchlist_name is not None and not payload.watchlist_name.strip():
+        raise HTTPException(status_code=400, detail="invalid_watchlist_name")
+
+    if payload.target_watchlist_id is not None:
+        _ensure_watchlist_exists(db, payload.target_watchlist_id)
+
+    pack_feeds_by_norm = {_normalize_starter_url(feed.url): feed for feed in pack.feeds}
+    if payload.selected_urls is None:
+        selected_feeds = list(pack.feeds)
+    else:
+        if not payload.selected_urls:
+            raise HTTPException(status_code=400, detail="no_feeds_selected")
+        selected_feeds = []
+        seen_norms: set[str] = set()
+        for raw_url in payload.selected_urls:
+            try:
+                norm_url = _normalize_starter_url(raw_url)
+            except _SourceValidationError:
+                raise HTTPException(status_code=400, detail="starter_feed_not_in_pack") from None
+            matched_feed = pack_feeds_by_norm.get(norm_url)
+            if matched_feed is None:
+                raise HTTPException(status_code=400, detail="starter_feed_not_in_pack")
+            if norm_url not in seen_norms:
+                seen_norms.add(norm_url)
+                selected_feeds.append(matched_feed)
+
+    cron_expr: str | None = None
+    tz = "UTC"
+    if payload.create_monitor:
+        effective_preset = payload.schedule_preset or pack.recommended_schedule
+        if effective_preset not in _STARTER_SCHEDULE_CRON:
+            raise HTTPException(status_code=400, detail="invalid_schedule_preset")
+        cron_expr = _STARTER_SCHEDULE_CRON[effective_preset]
+        tz = (payload.timezone or "UTC").strip()
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise HTTPException(status_code=400, detail="invalid_timezone") from None
+
+    # 2. Resolve or create target watchlist
+    if payload.target_watchlist_id is not None:
+        watchlist_row = db.get_watchlist(payload.target_watchlist_id)
+        created_watchlist = False
+    else:
+        desired_name = (payload.watchlist_name or pack.name).strip()
+        existing_wl = (
+            db.find_active_watchlist_by_name(desired_name)
+            if payload.reuse_existing_watchlist_by_name
+            else None
+        )
+        if existing_wl is not None:
+            watchlist_row = existing_wl
+            created_watchlist = False
+        else:
+            objective_text = (
+                payload.objective.strip()
+                if payload.objective is not None and payload.objective.strip()
+                else pack.default_objective
+            ) or None
+            watchlist_row = db.create_watchlist(
+                name=desired_name,
+                description=pack.description,
+                objective=objective_text,
+                domain=pack.domain,
+                status="active",
+                priority=payload.priority or "medium",
+                tags=list(pack.tags),
+            )
+            created_watchlist = True
+
+    # 3. Create or attach selected sources non-clobberingly
+    sources_created = 0
+    sources_existing = 0
+    applied_rows: list[Any] = []
+    for feed in selected_feeds:
+        row, was_created = _create_or_attach_source_non_clobbering(
+            db,
+            name=feed.name,
+            url=feed.url,
+            source_type=feed.source_type,
+            active=True,
+            settings_json=None,
+            tags=list(feed.tags),
+            group_ids=None,
+            watchlist_id=int(watchlist_row.id),
+        )
+        applied_rows.append(row)
+        if was_created:
+            sources_created += 1
+            try:
+                record_watchlist_source_created(user_id=current_user.id, source=row)
+            except Exception as exc:
+                logger.debug("starter list source telemetry skipped: {}", type(exc).__name__)
+        else:
+            sources_existing += 1
+
+    # 4. Optionally create monitor job + register schedule
+    monitor_job: Job | None = None
+    if payload.create_monitor:
+        job_row = db.create_job(
+            name=f"{watchlist_row.name} monitor",
+            description=pack.description,
+            scope_json=json.dumps({"sources": [int(r.id) for r in applied_rows]}),
+            schedule_expr=cron_expr,
+            schedule_timezone=tz,
+            active=True,
+            max_concurrency=None,
+            per_host_delay_ms=None,
+            retry_policy_json="{}",
+            output_prefs_json="{}",
+            watchlist_id=int(watchlist_row.id),
+        )
+        job_row = _register_watchlist_job_schedule(db, job_row, current_user)
+        monitor_job = _job_response_from_row(job_row)
+
+    return StarterListApplyResponse(
+        watchlist=_watchlist_response_from_row(watchlist_row),
+        created_watchlist=created_watchlist,
+        sources_created=sources_created,
+        sources_existing=sources_existing,
+        sources=[_source_response_from_row(db, row) for row in applied_rows],
+        monitor_job=monitor_job,
+    )
+
+
 @router.post(
     "/telemetry/onboarding",
     response_model=WatchlistOnboardingTelemetryIngestResponse,
@@ -3493,91 +3801,8 @@ async def create_job(
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"create_job failed: {e}")
         raise HTTPException(status_code=400, detail="job_create_failed") from e
-    # Compute and persist next_run_at; register with workflows scheduler
-    try:
-        next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
-        if next_run:
-            db.set_job_history(row.id, next_run_at=next_run)
-            row = db.get_job(row.id)
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        pass
-    # Register schedule with workflows scheduler for persistence/rehydration
-    try:
-        if row.schedule_expr:
-            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
-
-            svc = get_workflows_scheduler()
-            sid = svc.create(
-                tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                user_id=str(current_user.id),
-                workflow_id=None,
-                name=f"watchlist:{row.id}:{row.name}",
-                cron=row.schedule_expr,
-                timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                inputs={"watchlist_job_id": row.id},
-                run_mode="async",
-                validation_mode="block",
-                enabled=bool(row.active),
-                concurrency_mode="queue",
-                misfire_grace_sec=300,
-                coalesce=True,
-            )
-            db.set_job_schedule_id(row.id, sid)
-            row = db.get_job(row.id)
-    except Exception as e:
-        logger.debug(f"Watchlists: schedule registration via service failed, falling back: {e}")
-        # Fallback: create a persisted schedule row directly so admin can inspect linkage
-        try:
-            if row.schedule_expr:
-                from uuid import uuid4
-
-                sid = uuid4().hex
-                from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-
-                wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
-                wfdb.create_schedule(
-                    id=sid,
-                    tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                    user_id=str(current_user.id),
-                    workflow_id=None,
-                    name=f"watchlist:{row.id}:{row.name}",
-                    cron=row.schedule_expr,
-                    timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                    inputs={"watchlist_job_id": row.id},
-                    run_mode="async",
-                    validation_mode="block",
-                    enabled=bool(row.active),
-                    concurrency_mode="queue",
-                    misfire_grace_sec=300,
-                    coalesce=True,
-                )
-                db.set_job_schedule_id(row.id, sid)
-                row = db.get_job(row.id)
-        except Exception as _e:
-            logger.debug(f"Watchlists: schedule DB fallback failed: {_e}")
-
-    output_prefs = _normalize_output_prefs(getattr(row, "output_prefs_json", None))
-    ingest_prefs = output_prefs.get("ingest") if isinstance(output_prefs, dict) else None
-    return Job(
-        id=row.id,
-        name=row.name,
-        description=row.description,
-        watchlist_id=getattr(row, "watchlist_id", None),
-        scope=(json.loads(row.scope_json or "{}")),
-        schedule_expr=row.schedule_expr,
-        timezone=row.schedule_timezone,
-        active=bool(row.active),
-        max_concurrency=row.max_concurrency,
-        per_host_delay_ms=row.per_host_delay_ms,
-        retry_policy=(json.loads(row.retry_policy_json or "{}")),
-        output_prefs=output_prefs,
-        ingest_prefs=ingest_prefs,
-        job_filters=_normalize_filters_payload(getattr(row, "job_filters_json", None)),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        last_run_at=row.last_run_at,
-        next_run_at=row.next_run_at,
-    )
+    row = _register_watchlist_job_schedule(db, row, current_user)
+    return _job_response_from_row(row)
 
 
 @router.post(

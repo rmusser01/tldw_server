@@ -51,6 +51,7 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
         "watchlists.sources.list",
         "watchlists.sources.get",
         "watchlists.sources.test",
+        "watchlists.starter_lists.list",
         "watchlists.groups.list",
         "watchlists.tags.list",
         "watchlists.items.list",
@@ -71,7 +72,7 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
         "watchlists.groups.delete",
         "watchlists.items.update",
     }
-    assert len(tools) == 22
+    assert len(tools) == 23
     assert set(by_name) == expected_read | expected_write
 
     for name in expected_read:
@@ -98,7 +99,7 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
         ModuleConfig(name="watchlists", settings={"allow_network_preview": False})
     )
     disabled_tools = await disabled_mod.get_tools()
-    assert len(disabled_tools) == 21
+    assert len(disabled_tools) == 22
     assert "watchlists.sources.test" not in {t["name"] for t in disabled_tools}
 
     await mod.on_shutdown()
@@ -1517,4 +1518,110 @@ async def test_sources_create_bulk_isolates_malformed_scrape_rules_typeerror(
     assert bulk2["failed_count"] == 1
     assert bulk2["results"][0]["error"] == "invalid_source_configuration"
     assert bulk2["results"][1]["created"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_watchlists_starter_lists_tool_filters_annotates_and_isolates_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    from tldw_Server_API.app.core.Watchlists.starter_lists import (
+        STARTER_LISTS_ENV_VAR,
+        clear_starter_lists_cache,
+    )
+
+    def _fail_network(*_args: object, **_kwargs: object) -> None:  # pragma: no cover
+        raise AssertionError("watchlists.starter_lists.list must not perform network or DNS I/O")
+
+    monkeypatch.setattr(socket, "socket", _fail_network)
+    monkeypatch.setattr(socket, "create_connection", _fail_network)
+    monkeypatch.delenv(STARTER_LISTS_ENV_VAR, raising=False)
+    clear_starter_lists_cache()
+
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx1 = _ctx(tmp_path, "1", db_name="shared_starter.db")
+    ctx2 = _ctx(tmp_path, "2", db_name="shared_starter.db")
+
+    # Auth & validation guards
+    with pytest.raises(ValueError, match="numeric user_id"):
+        await mod.execute_tool("watchlists.starter_lists.list", {}, _ctx(tmp_path, user_id="bad"))
+    with pytest.raises(ValueError, match="domain"):
+        mod.validate_tool_arguments("watchlists.starter_lists.list", {"domain": "invalid"})
+    with pytest.raises(ValueError, match="q"):
+        mod.validate_tool_arguments("watchlists.starter_lists.list", {"q": "x" * 201})
+    with pytest.raises(ValueError, match="watchlist_id"):
+        mod.validate_tool_arguments("watchlists.starter_lists.list", {"watchlist_id": 0})
+    with pytest.raises(ValueError, match="unknown arguments"):
+        mod.validate_tool_arguments("watchlists.starter_lists.list", {"extra": True})
+
+    wl_a = await mod.execute_tool("watchlists.create", {"name": "WL A"}, ctx1)
+    wl_b = await mod.execute_tool("watchlists.create", {"name": "WL B"}, ctx1)
+
+    await mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "BBC World Variant",
+            "url": "HTTPS://FEEDS.BBCI.CO.UK:443/news/world/rss.xml/",
+            "source_type": "rss",
+            "watchlist_id": wl_a["id"],
+        },
+        ctx1,
+    )
+    await mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "Guardian Variant",
+            "url": "https://www.theguardian.com/world/rss/",
+            "source_type": "rss",
+            "watchlist_id": wl_b["id"],
+        },
+        ctx1,
+    )
+
+    # Filter by domain + query + watchlist_id
+    res_world = await mod.execute_tool(
+        "watchlists.starter_lists.list",
+        {"domain": "news", "q": "world", "watchlist_id": wl_a["id"]},
+        ctx1,
+    )
+    assert res_world["schema_version"] == 1
+    assert res_world["total"] >= 1
+    world_pack = next(p for p in res_world["packs"] if p["id"] == "world-news")
+    assert world_pack["subscribed_count"] == 2
+    assert world_pack["in_watchlist_count"] == 1
+    bbc = next(f for f in world_pack["feeds"] if "feeds.bbci.co.uk" in f["url"])
+    guardian = next(f for f in world_pack["feeds"] if "theguardian.com" in f["url"])
+    npr = next(f for f in world_pack["feeds"] if "feeds.npr.org" in f["url"])
+    assert bbc["already_subscribed"] is True
+    assert bbc["already_in_watchlist"] is True
+    assert guardian["already_subscribed"] is True
+    assert guardian["already_in_watchlist"] is False
+    assert npr["already_subscribed"] is False
+    assert npr["already_in_watchlist"] is False
+
+    # Missing watchlist_id -> watchlist_not_found
+    with pytest.raises(ValueError, match="watchlist_not_found"):
+        await mod.execute_tool("watchlists.starter_lists.list", {"watchlist_id": 999999}, ctx1)
+
+    # Cross-user isolation: ctx2 cannot scope by ctx1's watchlist_id and sees 0 subscribed feeds
+    with pytest.raises(ValueError, match="watchlist_not_found"):
+        await mod.execute_tool(
+            "watchlists.starter_lists.list", {"watchlist_id": wl_a["id"]}, ctx2
+        )
+    res_u2 = await mod.execute_tool("watchlists.starter_lists.list", {"domain": "cti_osint"}, ctx2)
+    assert [p["id"] for p in res_u2["packs"]] == ["cybersecurity-osint"]
+    assert res_u2["packs"][0]["subscribed_count"] == 0
+    assert res_u2["packs"][0]["in_watchlist_count"] == 0
+
+    # Malformed override YAML -> starter_lists_unavailable
+    broken = tmp_path / "broken_mcp_starter.yaml"
+    broken.write_text("schema_version: [bad\n", encoding="utf-8")
+    monkeypatch.setenv(STARTER_LISTS_ENV_VAR, str(broken))
+    clear_starter_lists_cache()
+    with pytest.raises(ValueError, match="starter_lists_unavailable"):
+        await mod.execute_tool("watchlists.starter_lists.list", {}, ctx1)
+    clear_starter_lists_cache()
+
 
