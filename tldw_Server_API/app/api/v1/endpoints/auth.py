@@ -745,22 +745,25 @@ async def federation_callback(
         )
     assert_account_not_locked(user)
 
-    await provisioning_service.upsert_identity_link(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-        raw_claims=claims,
-    )
-    await provisioning_service.apply_mapped_grants(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-    )
-    db_pool = await get_db_pool()
-    # Autocommit, like get_login_db_connection: the session manager writes on
-    # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
-    async with db_pool.acquire_statement_autocommit() as db:
-        try:
+    # The link write and the session insert each refuse an account read before an unlock or take-back (401)
+    # and one locked since that read (AccountSecurityLockedError, 423).
+    try:
+        await provisioning_service.upsert_identity_link(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+            raw_claims=claims,
+            credential_checked_at=credential_checked_at,
+        )
+        await provisioning_service.apply_mapped_grants(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+        )
+        db_pool = await get_db_pool()
+        # Autocommit, like get_login_db_connection: the session manager writes on
+        # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
+        async with db_pool.acquire_statement_autocommit() as db:
             return await _issue_multi_user_tokens(
                 request=request,
                 db=db,
@@ -770,11 +773,11 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
-        except StaleCredentialError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Sign-in expired. Please sign in again.",
-            ) from None
+    except StaleCredentialError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign-in expired. Please sign in again.",
+        ) from None
 
 
 def _current_user_value(user: Any, key: str, default: Any = None) -> Any:

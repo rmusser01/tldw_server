@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import (
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_change import EmailChangeRefused, authorize_own_email_change
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, TransactionError
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 from tldw_Server_API.app.core.AuthNZ.migrations import migration_109_add_account_lock_columns
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, hash_password
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
@@ -219,13 +220,17 @@ async def _unsuspended_active_keys(db) -> list[int]:
     return [int(row["id"]) for row in rows]
 
 
-async def _link_identity(db, subject: str) -> int:
+async def _identity_provider(db, subject: str) -> dict:
     providers = IdentityProviderRepo(db.pool)
     await providers.ensure_tables()
-    provider = await providers.create_provider(
+    return await providers.create_provider(
         slug=f"idp-{subject}", provider_type="oidc", owner_scope_type="global", owner_scope_id=None, enabled=True,
         issuer=f"https://{subject}.example.com", claim_mapping={}, provisioning_policy={},
     )
+
+
+async def _link_identity(db, subject: str) -> int:
+    provider = await _identity_provider(db, subject)
     links = FederatedIdentityRepo(db.pool)
     await links.ensure_tables()
     link = await links.upsert_identity(identity_provider_id=provider["id"], external_subject=subject, user_id=db.user_id)
@@ -521,6 +526,27 @@ async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(loc
     # A sign-in that read the account in the take-back's valid_after second: no wall clock involved.
     await _capped_session(lock_db, "after", checked_at=int(valid_after.timestamp()))
     assert await _live_session_count(lock_db) == 1
+
+
+async def test_sso_link_write_checked_before_a_take_back_is_refused_after_it(lock_db) -> None:
+    """An SSO callback that read the account before a take-back cannot link afterwards (TASK-15685 #12)."""
+    uid = lock_db.user_id
+    provider = await _identity_provider(lock_db, "sso")
+    service = FederationProvisioningService(db_pool=lock_db.pool)
+    await _move_email(lock_db, NEW)
+    checked = int(time.time())  # the callback reads the account
+    await service.upsert_identity_link(
+        provider=provider, user_id=uid, mapped_claims={"subject": "before"}, raw_claims={},
+        credential_checked_at=checked,
+    )
+    assert [link["external_subject"] for link in await _identity_links(lock_db)] == ["before"]
+    assert await clear_lock(uid, take_back=OLD) is not None
+    with pytest.raises(StaleCredentialError):
+        await service.upsert_identity_link(
+            provider=provider, user_id=uid, mapped_claims={"subject": "after"}, raw_claims={},
+            credential_checked_at=checked,
+        )
+    assert await _identity_links(lock_db) == []
 
 
 async def test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second(

@@ -57,6 +57,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
     test_sign_in_rehash_writes_while_the_hash_is_unchanged,
+    test_sso_link_write_checked_before_a_take_back_is_refused_after_it,
     test_take_back_after_a_chain_of_email_changes_counts_from_the_first,
     test_take_back_clears_mfa,
     test_take_back_fails_closed_when_mfa_cannot_be_cleared,
