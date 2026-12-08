@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "보고서 목표에서 시작",
         "description": "먼저 브리핑 목표를 정의한 다음 피드와 템플릿을 연결합니다."
-      }
+      },
+      "custom": "사용자 지정 관심 목록",
+      "starterPack": "스타터 팩에서 시작"
     },
     "boundaries": {
       "alerts": "콘텐츠 일치 알림은 나중에 설정합니다. 이 설정에서는 관심 목록과 초기 수집 범위를 정의합니다."
@@ -1014,7 +1016,8 @@
       "openAlerts": "알림 열기",
       "exportRuns": "활동 CSV 내보내기",
       "exportSources": "피드 OPML 내보내기",
-      "discoverFeeds": "AI로 피드 찾기"
+      "discoverFeeds": "AI로 피드 찾기",
+      "browseStarterLists": "스타터 피드 목록 찾아보기"
     },
     "keyHint": "이 페이지에서 . 키를 누르면 명령이 열립니다.",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "검증된 항목 모두 추가 ({{count}})",
     "discoveredFeedsLabel": "테스트할 발견된 피드",
     "testAndAdd": "테스트 후 추가"
+  },
+  "starterLists": {
+    "toolbarButton": "스타터 목록",
+    "emptyStateButton": "스타터 목록 찾아보기",
+    "modalTitle": "스타터 피드 목록",
+    "loading": "스타터 피드 목록 불러오는 중...",
+    "errorContext": "스타터 피드 목록",
+    "emptyCatalog": "사용 가능한 스타터 피드 목록이 없습니다.",
+    "noMatchingPacks": "필터와 일치하는 스타터 목록이 없습니다.",
+    "resetFilters": "필터 초기화",
+    "searchPlaceholder": "스타터 목록 또는 피드 검색...",
+    "searchLabel": "스타터 목록 검색",
+    "domains": {
+      "filterLabel": "도메인별 필터",
+      "all": "전체",
+      "news": "뉴스",
+      "general": "일반",
+      "ctiOsint": "CTI / OSINT(위협 정보)"
+    },
+    "feedCount_one": "피드 {{count}}개",
+    "feedCount_other": "피드 {{count}}개",
+    "alreadyAddedCount": "{{count}}개 이미 추가됨",
+    "backToLists": "스타터 목록으로 돌아가기",
+    "targetMode": {
+      "label": "대상 위치",
+      "createNew": "새 관심 목록 만들기",
+      "addToCurrent": "현재 관심 목록에 추가 ({{name}})"
+    },
+    "watchlistNameLabel": "관심 목록 이름",
+    "watchlistNamePlaceholder": "관심 목록 이름 입력",
+    "scheduleStarterMonitor": "스타터 모니터 예약",
+    "schedulePresetLabel": "모니터 일정",
+    "schedule": {
+      "daily": "매일 (08:00)",
+      "weekdays": "평일 (월–금 08:00)",
+      "hourly": "매시간",
+      "none": "수동 전용 (일정 없음)"
+    },
+    "timezoneLabel": "시간대",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "이 팩의 피드",
+    "selectAll": "모두 선택",
+    "deselectAll": "선택 해제",
+    "selectedCount": "{{total}}개 중 {{selected}}개 선택됨",
+    "inThisWatchlist": "이 관심 목록에 포함됨",
+    "inAnotherWatchlist": "다른 관심 목록에 포함됨",
+    "paywallFree": "유료 장벽 없음",
+    "allFeedsAlreadyAdded": "이 팩의 모든 피드가 이미 이 관심 목록에 있습니다",
+    "applyCreate": "관심 목록 만들기 및 피드 추가",
+    "applyAddToCurrent": "현재 관심 목록에 추가",
+    "applyOperation": "스타터 목록 적용",
+    "appliedCreatedTitle": "{{name}} 생성됨",
+    "appliedUpdatedTitle": "{{name}} 업데이트됨",
+    "appliedSummary_one": "{{name}}에 피드 {{count}}개를 추가했습니다.",
+    "appliedSummary_other": "{{name}}에 피드 {{count}}개를 추가했습니다.",
+    "appliedSummaryWithExisting_one": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
+    "appliedSummaryWithExisting_other": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
+    "discoverMoreWithAi": "AI로 더 찾기"
   }
 }

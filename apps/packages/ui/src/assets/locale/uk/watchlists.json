@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Почати з мети звіту",
         "description": "Спершу визначте мету зведення, а потім під’єднайте стрічки й шаблони."
-      }
+      },
+      "custom": "Власний список спостереження",
+      "starterPack": "Почати зі стартового пакета"
     },
     "boundaries": {
       "alerts": "Сповіщення про збіг вмісту налаштовуються пізніше. Тут визначаються список спостереження та початкове охоплення збирання."
@@ -1028,7 +1030,8 @@
       "openAlerts": "Відкрити «Сповіщення»",
       "exportRuns": "Експорт активності в CSV",
       "exportSources": "Експорт стрічок в OPML",
-      "discoverFeeds": "Знайти стрічки за допомогою ШІ"
+      "discoverFeeds": "Знайти стрічки за допомогою ШІ",
+      "browseStarterLists": "Переглянути стартові списки стрічок"
     },
     "keyHint": "Натисніть . на цій сторінці, щоб відкрити команди.",
     "categories": {
@@ -3290,5 +3293,69 @@
     "addAllVerified": "Додати всі перевірені ({{count}})",
     "discoveredFeedsLabel": "Знайдені стрічки для перевірки",
     "testAndAdd": "Перевірити й додати"
+  },
+  "starterLists": {
+    "toolbarButton": "Стартові списки",
+    "emptyStateButton": "Переглянути стартові списки",
+    "modalTitle": "Стартові списки стрічок",
+    "loading": "Завантаження стартових списків стрічок...",
+    "errorContext": "стартові списки стрічок",
+    "emptyCatalog": "Стартові списки стрічок недоступні.",
+    "noMatchingPacks": "Жоден стартовий список не відповідає фільтру.",
+    "resetFilters": "Скинути фільтри",
+    "searchPlaceholder": "Пошук стартових списків або стрічок...",
+    "searchLabel": "Пошук стартових списків",
+    "domains": {
+      "filterLabel": "Фільтр за областю",
+      "all": "Усі",
+      "news": "Новини",
+      "general": "Загальний",
+      "ctiOsint": "Кіберрозвідка (CTI / OSINT)"
+    },
+    "feedCount_one": "{{count}} стрічка",
+    "feedCount_few": "{{count}} стрічки",
+    "feedCount_many": "{{count}} стрічок",
+    "feedCount_other": "{{count}} стрічки",
+    "alreadyAddedCount": "вже додано: {{count}}",
+    "backToLists": "Назад до стартових списків",
+    "targetMode": {
+      "label": "Призначення",
+      "createNew": "Створити новий список спостереження",
+      "addToCurrent": "Додати до поточного списку ({{name}})"
+    },
+    "watchlistNameLabel": "Назва списку спостереження",
+    "watchlistNamePlaceholder": "Введіть назву списку спостереження",
+    "scheduleStarterMonitor": "Запланувати стартовий монітор",
+    "schedulePresetLabel": "Розклад монітора",
+    "schedule": {
+      "daily": "Щодня (08:00)",
+      "weekdays": "У будні (пн-пт 08:00)",
+      "hourly": "Щогодини",
+      "none": "Лише вручну (без розкладу)"
+    },
+    "timezoneLabel": "Часовий пояс",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Стрічки в цьому пакеті",
+    "selectAll": "Вибрати все",
+    "deselectAll": "Зняти вибір",
+    "selectedCount": "Вибрано {{selected}} із {{total}}",
+    "inThisWatchlist": "У цьому списку",
+    "inAnotherWatchlist": "В іншому списку",
+    "paywallFree": "Без платного доступу",
+    "allFeedsAlreadyAdded": "Усі стрічки цього пакета вже є в цьому списку",
+    "applyCreate": "Створити список і додати стрічки",
+    "applyAddToCurrent": "Додати до поточного списку",
+    "applyOperation": "застосувати стартовий список",
+    "appliedCreatedTitle": "Створено {{name}}",
+    "appliedUpdatedTitle": "Оновлено {{name}}",
+    "appliedSummary_one": "Додано {{count}} стрічку до {{name}}.",
+    "appliedSummary_few": "Додано {{count}} стрічки до {{name}}.",
+    "appliedSummary_many": "Додано {{count}} стрічок до {{name}}.",
+    "appliedSummary_other": "Додано {{count}} стрічок до {{name}}.",
+    "appliedSummaryWithExisting_one": "Додано {{count}} нову стрічку ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_few": "Додано {{count}} нові стрічки ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_many": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_other": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
+    "discoverMoreWithAi": "Знайти більше з ШІ"
   }
 }

@@ -9,6 +9,7 @@ import {
   triggerWatchlistRun
 } from "@/services/watchlists"
 import type {
+  StarterListApplyResponse,
   WatchlistContainer,
   WatchlistCreate,
   WatchlistJob,
@@ -17,6 +18,7 @@ import type {
   WatchlistSourceCreate,
   WatchlistSourceUpdate
 } from "@/types/watchlists"
+import { StarterListsBrowser } from "../StarterLists/StarterListsBrowser"
 import {
   PipelineWizard,
   type PipelineWizardTestOptions
@@ -102,6 +104,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   const { t } = useTranslation("watchlists")
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
   const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues(initialPreset, initialIncludeAudio))
+  const [wizardStartView, setWizardStartView] = useState<"custom" | "starter_pack">("custom")
   const [pipelineDraft, setPipelineDraft] = useState<Partial<PipelineWizardDraft>>()
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -112,6 +115,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   useEffect(() => {
     if (!open) return
     setValues(initialValues(initialPreset, initialIncludeAudio))
+    setWizardStartView("custom")
     watchlistRef.current = null
     setPipelineDraft(undefined)
     setError(null)
@@ -119,6 +123,18 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     sourceBindingRef.current = null
     jobRef.current = null
   }, [initialIncludeAudio, initialPreset, open])
+
+  const handleStarterPackApplied = useCallback(
+    (response: StarterListApplyResponse) => {
+      onComplete({
+        destination: response.monitor_job ? "jobs" : "sources",
+        watchlist: response.watchlist,
+        sourceIds: response.sources.map((s) => s.id),
+        ...(response.monitor_job ? { job: response.monitor_job } : {})
+      })
+    },
+    [onComplete]
+  )
 
   const updateValue = <Key extends keyof WatchlistSetupValues>(
     key: Key,
@@ -300,70 +316,109 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       title={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
       onCancel={onCancel}
       destroyOnHidden
-      width={640}
-      footer={[
-        <Button key="cancel" className="min-h-11" onClick={onCancel}>
-          {t("common:cancel", "Cancel")}
-        </Button>,
-        <Button
-          key="create-only"
-          type={initialImportOpml ? "primary" : "default"}
-          className="min-h-11"
-          onClick={() => void createWithoutBriefing()}
-          loading={busy}
-        >
-          {initialImportOpml
-            ? t("watchlists:overview.firstRun.importFeeds", "Import feeds")
-            : t("watchlists:setupWizard.actions.createOnly", "Create without a briefing")}
-        </Button>,
-        !initialImportOpml ? (
-          <Button key="continue" type="primary" className="min-h-11" onClick={continueToSources}>
-            {t("watchlists:setupWizard.actions.continue", "Continue to feeds")}
-          </Button>
-        ) : null
-      ]}
+      width={wizardStartView === "starter_pack" ? 760 : 640}
+      footer={
+        wizardStartView === "starter_pack"
+          ? null
+          : [
+              <Button key="cancel" className="min-h-11" onClick={onCancel}>
+                {t("common:cancel", "Cancel")}
+              </Button>,
+              <Button
+                key="create-only"
+                type={initialImportOpml ? "primary" : "default"}
+                className="min-h-11"
+                onClick={() => void createWithoutBriefing()}
+                loading={busy}
+              >
+                {initialImportOpml
+                  ? t("watchlists:overview.firstRun.importFeeds", "Import feeds")
+                  : t("watchlists:setupWizard.actions.createOnly", "Create without a briefing")}
+              </Button>,
+              !initialImportOpml ? (
+                <Button key="continue" type="primary" className="min-h-11" onClick={continueToSources}>
+                  {t("watchlists:setupWizard.actions.continue", "Continue to feeds")}
+                </Button>
+              ) : null
+            ]
+      }
     >
       <div className="space-y-4">
-        {error && <Alert title={error} variant="error" />}
-        <p className="text-sm text-text-muted">
-          {t("watchlists:setupWizard.containerHelp", "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate.")}
-        </p>
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
-          {t("watchlists:setupWizard.fields.name", "Watchlist name")}
-        </label>
-        <Input
-          id="watchlist-setup-name"
-          aria-label={t("watchlists:setupWizard.fields.name", "Watchlist name")}
-          value={values.name}
-          onChange={(event) => updateValue("name", event.target.value)}
-        />
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-preset">
-          {t("watchlists:setupWizard.sections.preset", "Domain preset")}
-        </label>
-        <Select
-          id="watchlist-setup-preset"
-          aria-label={t("watchlists:setupWizard.sections.preset", "Domain preset")}
-          className="w-full"
-          value={values.preset}
-          options={[
-            { value: "general", label: t("watchlists:setupWizard.presets.general.label", "General") },
-            { value: "news", label: t("watchlists:setupWizard.presets.news.label", "News") },
-            { value: "cti_osint", label: t("watchlists:setupWizard.presets.cti_osint.label", "CTI / OSINT") },
-            { value: "blank", label: t("watchlists:setupWizard.presets.blank.label", "Blank") }
-          ]}
-          onChange={(value) => updateValue("preset", value as WatchlistSetupPreset)}
-        />
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-objective">
-          {t("watchlists:setupWizard.fields.objective", "Objective")}
-        </label>
-        <Input.TextArea
-          id="watchlist-setup-objective"
-          aria-label={t("watchlists:setupWizard.fields.objective", "Objective")}
-          value={values.objective}
-          placeholder={preset.objectivePlaceholder}
-          rows={3}
-          onChange={(event) => updateValue("objective", event.target.value)}
-        />
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
+          data-testid="setup-wizard-start-mode"
+        >
+          <Button
+            type={wizardStartView === "custom" ? "primary" : "default"}
+            aria-pressed={wizardStartView === "custom"}
+            onClick={() => setWizardStartView("custom")}
+            data-testid="setup-wizard-mode-custom"
+          >
+            {t("watchlists:setupWizard.startModes.custom", "Custom Watchlist")}
+          </Button>
+          <Button
+            type={wizardStartView === "starter_pack" ? "primary" : "default"}
+            aria-pressed={wizardStartView === "starter_pack"}
+            onClick={() => setWizardStartView("starter_pack")}
+            data-testid="setup-wizard-mode-starter-pack"
+          >
+            {t("watchlists:setupWizard.startModes.starterPack", "Start from a Starter Pack")}
+          </Button>
+        </div>
+        {wizardStartView === "starter_pack" ? (
+          <StarterListsBrowser
+            activeWatchlist={null}
+            defaultTargetMode="create"
+            allowCurrentWatchlistTarget={false}
+            onCancel={onCancel}
+            onApplied={handleStarterPackApplied}
+          />
+        ) : (
+          <>
+            {error && <Alert title={error} variant="error" />}
+            <p className="text-sm text-text-muted">
+              {t("watchlists:setupWizard.containerHelp", "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate.")}
+            </p>
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
+              {t("watchlists:setupWizard.fields.name", "Watchlist name")}
+            </label>
+            <Input
+              id="watchlist-setup-name"
+              aria-label={t("watchlists:setupWizard.fields.name", "Watchlist name")}
+              value={values.name}
+              onChange={(event) => updateValue("name", event.target.value)}
+            />
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-preset">
+              {t("watchlists:setupWizard.sections.preset", "Domain preset")}
+            </label>
+            <Select
+              id="watchlist-setup-preset"
+              aria-label={t("watchlists:setupWizard.sections.preset", "Domain preset")}
+              className="w-full"
+              value={values.preset}
+              options={[
+                { value: "general", label: t("watchlists:setupWizard.presets.general.label", "General") },
+                { value: "news", label: t("watchlists:setupWizard.presets.news.label", "News") },
+                { value: "cti_osint", label: t("watchlists:setupWizard.presets.cti_osint.label", "CTI / OSINT") },
+                { value: "blank", label: t("watchlists:setupWizard.presets.blank.label", "Blank") }
+              ]}
+              onChange={(value) => updateValue("preset", value as WatchlistSetupPreset)}
+            />
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-objective">
+              {t("watchlists:setupWizard.fields.objective", "Objective")}
+            </label>
+            <Input.TextArea
+              id="watchlist-setup-objective"
+              aria-label={t("watchlists:setupWizard.fields.objective", "Objective")}
+              value={values.objective}
+              placeholder={preset.objectivePlaceholder}
+              rows={3}
+              onChange={(event) => updateValue("objective", event.target.value)}
+            />
+          </>
+        )}
       </div>
     </Modal>
   )

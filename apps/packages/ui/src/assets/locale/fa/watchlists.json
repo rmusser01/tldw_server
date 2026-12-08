@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "شروع از هدف گزارش",
         "description": "ابتدا هدف گزارش را تعریف کنید، سپس خوراک‌ها و الگوها را متصل کنید."
-      }
+      },
+      "custom": "فهرست پایش سفارشی",
+      "starterPack": "شروع از یک بستهٔ آماده"
     },
     "boundaries": {
       "alerts": "هشدارهای تطبیق محتوا بعداً تنظیم می‌شوند. این راه‌اندازی فهرست پایش و دامنهٔ اولیهٔ گردآوری آن را مشخص می‌کند."
@@ -1014,7 +1016,8 @@
       "openAlerts": "باز کردن هشدارها",
       "exportRuns": "برون‌بری فعالیت به CSV",
       "exportSources": "برون‌بری خوراک‌ها به OPML",
-      "discoverFeeds": "کشف خوراک‌ها با هوش مصنوعی"
+      "discoverFeeds": "کشف خوراک‌ها با هوش مصنوعی",
+      "browseStarterLists": "مرور فهرست‌های آمادهٔ خوراک"
     },
     "keyHint": "برای باز کردن فرمان‌ها، در این صفحه . را فشار دهید.",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "افزودن همه موارد تاییدشده ({{count}})",
     "discoveredFeedsLabel": "خوراک‌های کشف‌شده برای آزمایش",
     "testAndAdd": "آزمایش و افزودن"
+  },
+  "starterLists": {
+    "toolbarButton": "فهرست‌های آماده",
+    "emptyStateButton": "مرور فهرست‌های آماده",
+    "modalTitle": "فهرست‌های آمادهٔ خوراک",
+    "loading": "در حال بارگذاری فهرست‌های آمادهٔ خوراک...",
+    "errorContext": "فهرست‌های آمادهٔ خوراک",
+    "emptyCatalog": "هیچ فهرست آمادهٔ خوراکی در دسترس نیست.",
+    "noMatchingPacks": "هیچ فهرست آماده‌ای با فیلتر شما هم‌خوانی ندارد.",
+    "resetFilters": "بازنشانی فیلترها",
+    "searchPlaceholder": "جستجو در فهرست‌های آماده یا خوراک‌ها...",
+    "searchLabel": "جستجوی فهرست‌های آماده",
+    "domains": {
+      "filterLabel": "فیلتر بر اساس حوزه",
+      "all": "همه",
+      "news": "اخبار",
+      "general": "عمومی",
+      "ctiOsint": "تهدید سایبری / OSINT"
+    },
+    "feedCount_one": "{{count}} خوراک",
+    "feedCount_other": "{{count}} خوراک",
+    "alreadyAddedCount": "{{count}} مورد از پیش افزوده شده",
+    "backToLists": "بازگشت به فهرست‌های آماده",
+    "targetMode": {
+      "label": "مقصد هدف",
+      "createNew": "ایجاد فهرست پایش جدید",
+      "addToCurrent": "افزودن به فهرست پایش فعلی ({{name}})"
+    },
+    "watchlistNameLabel": "نام فهرست پایش",
+    "watchlistNamePlaceholder": "نام فهرست پایش را وارد کنید",
+    "scheduleStarterMonitor": "زمان‌بندی پایشگر آماده",
+    "schedulePresetLabel": "زمان‌بندی پایشگر",
+    "schedule": {
+      "daily": "روزانه (08:00)",
+      "weekdays": "روزهای کاری (دوشنبه تا جمعه 08:00)",
+      "hourly": "ساعتی",
+      "none": "فقط دستی (بدون زمان‌بندی)"
+    },
+    "timezoneLabel": "منطقهٔ زمانی",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "خوراک‌های این بسته",
+    "selectAll": "انتخاب همه",
+    "deselectAll": "لغو انتخاب همه",
+    "selectedCount": "{{selected}} از {{total}} انتخاب شده",
+    "inThisWatchlist": "در این فهرست پایش",
+    "inAnotherWatchlist": "در فهرست پایش دیگر",
+    "paywallFree": "رایگان بدون دیوار پرداخت",
+    "allFeedsAlreadyAdded": "همهٔ خوراک‌های این بسته از پیش در این فهرست پایش هستند",
+    "applyCreate": "ایجاد فهرست پایش و افزودن خوراک‌ها",
+    "applyAddToCurrent": "افزودن به فهرست پایش فعلی",
+    "applyOperation": "اعمال فهرست آماده",
+    "appliedCreatedTitle": "{{name}} ایجاد شد",
+    "appliedUpdatedTitle": "{{name}} به‌روزرسانی شد",
+    "appliedSummary_one": "{{count}} خوراک به {{name}} افزوده شد.",
+    "appliedSummary_other": "{{count}} خوراک به {{name}} افزوده شد.",
+    "appliedSummaryWithExisting_one": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
+    "appliedSummaryWithExisting_other": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
+    "discoverMoreWithAi": "کشف موارد بیشتر با هوش مصنوعی"
   }
 }

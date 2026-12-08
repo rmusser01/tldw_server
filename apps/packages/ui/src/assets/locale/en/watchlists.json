@@ -175,7 +175,9 @@
       "report_goal": {
         "label": "Start from report goal",
         "description": "Define the briefing goal first, then connect feeds and templates."
-      }
+      },
+      "custom": "Custom Watchlist",
+      "starterPack": "Start from a Starter Pack"
     },
     "boundaries": {
       "alerts": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
@@ -1019,7 +1021,8 @@
       "openAlerts": "Open Alerts",
       "exportRuns": "Export activity CSV",
       "exportSources": "Export feeds OPML",
-      "discoverFeeds": "Discover feeds with AI"
+      "discoverFeeds": "Discover feeds with AI",
+      "browseStarterLists": "Browse starter feed lists"
     },
     "keyHint": "Press . on this page to open commands.",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "Add all verified ({{count}})",
     "discoveredFeedsLabel": "Discovered feeds to test",
     "testAndAdd": "Test & Add"
+  },
+  "starterLists": {
+    "toolbarButton": "Starter Lists",
+    "emptyStateButton": "Browse starter lists",
+    "modalTitle": "Starter Feed Lists",
+    "loading": "Loading starter feed lists...",
+    "errorContext": "starter feed lists",
+    "emptyCatalog": "No starter feed lists are available.",
+    "noMatchingPacks": "No starter lists match your filter.",
+    "resetFilters": "Reset filters",
+    "searchPlaceholder": "Search starter lists or feeds...",
+    "searchLabel": "Search starter lists",
+    "domains": {
+      "filterLabel": "Filter by domain",
+      "all": "All",
+      "news": "News",
+      "general": "General",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeds",
+    "alreadyAddedCount": "{{count}} already added",
+    "backToLists": "Back to starter lists",
+    "targetMode": {
+      "label": "Target destination",
+      "createNew": "Create new Watchlist",
+      "addToCurrent": "Add to current Watchlist ({{name}})"
+    },
+    "watchlistNameLabel": "Watchlist name",
+    "watchlistNamePlaceholder": "Enter a Watchlist name",
+    "scheduleStarterMonitor": "Schedule starter monitor",
+    "schedulePresetLabel": "Monitor schedule",
+    "schedule": {
+      "daily": "Daily (08:00)",
+      "weekdays": "Weekdays (Mon-Fri 08:00)",
+      "hourly": "Hourly",
+      "none": "Manual only (no schedule)"
+    },
+    "timezoneLabel": "Timezone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds in this pack",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "selectedCount": "{{selected}} of {{total}} selected",
+    "inThisWatchlist": "In this watchlist",
+    "inAnotherWatchlist": "In another watchlist",
+    "paywallFree": "Paywall-free",
+    "allFeedsAlreadyAdded": "All feeds in this pack are already in this watchlist",
+    "applyCreate": "Create Watchlist & add feeds",
+    "applyAddToCurrent": "Add to current Watchlist",
+    "applyOperation": "apply starter list",
+    "appliedCreatedTitle": "Created {{name}}",
+    "appliedUpdatedTitle": "Updated {{name}}",
+    "appliedSummary_one": "Added {{count}} feed to {{name}}.",
+    "appliedSummary_other": "Added {{count}} feeds to {{name}}.",
+    "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
+    "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
+    "discoverMoreWithAi": "Discover more with AI"
   }
 }

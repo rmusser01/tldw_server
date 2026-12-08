@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "البدء من هدف التقرير",
         "description": "حدد هدف الموجز أولاً، ثم صِل الخلاصات والقوالب."
-      }
+      },
+      "custom": "قائمة مراقبة مخصصة",
+      "starterPack": "البدء من حزمة مبدئية"
     },
     "boundaries": {
       "alerts": "تأتي تنبيهات مطابقة المحتوى لاحقاً. يحدد هذا الإعداد قائمة المراقبة ونطاق الجمع الأولي لها."
@@ -1042,7 +1044,8 @@
       "openAlerts": "فتح «التنبيهات»",
       "exportRuns": "تصدير النشاط بصيغة CSV",
       "exportSources": "تصدير الخلاصات بصيغة OPML",
-      "discoverFeeds": "اكتشاف الخلاصات بالذكاء الاصطناعي"
+      "discoverFeeds": "اكتشاف الخلاصات بالذكاء الاصطناعي",
+      "browseStarterLists": "تصفح قوائم الخلاصات المبدئية"
     },
     "keyHint": "اضغط . في هذه الصفحة لفتح الأوامر.",
     "categories": {
@@ -3426,5 +3429,75 @@
     "addAllVerified": "إضافة كل الخلاصات المتحقق منها ({{count}})",
     "discoveredFeedsLabel": "الخلاصات المكتشفة للاختبار",
     "testAndAdd": "اختبار وإضافة"
+  },
+  "starterLists": {
+    "toolbarButton": "القوائم المبدئية",
+    "emptyStateButton": "تصفح القوائم المبدئية",
+    "modalTitle": "قوائم الخلاصات المبدئية",
+    "loading": "جارٍ تحميل قوائم الخلاصات المبدئية...",
+    "errorContext": "قوائم الخلاصات المبدئية",
+    "emptyCatalog": "لا تتوفر قوائم خلاصات مبدئية.",
+    "noMatchingPacks": "لا توجد قوائم مبدئية تطابق عامل التصفية.",
+    "resetFilters": "إعادة تعيين عوامل التصفية",
+    "searchPlaceholder": "ابحث في القوائم المبدئية أو الخلاصات...",
+    "searchLabel": "البحث في القوائم المبدئية",
+    "domains": {
+      "filterLabel": "تصفية حسب المجال",
+      "all": "الكل",
+      "news": "الأخبار",
+      "general": "عام",
+      "ctiOsint": "استخبارات التهديدات / OSINT"
+    },
+    "feedCount_zero": "{{count}} خلاصات",
+    "feedCount_one": "خلاصة واحدة ({{count}})",
+    "feedCount_two": "خلاصتان ({{count}})",
+    "feedCount_few": "{{count}} خلاصات",
+    "feedCount_many": "{{count}} خلاصة",
+    "feedCount_other": "{{count}} خلاصة",
+    "alreadyAddedCount": "{{count}} مضافة بالفعل",
+    "backToLists": "العودة إلى القوائم المبدئية",
+    "targetMode": {
+      "label": "الوجهة المستهدفة",
+      "createNew": "إنشاء قائمة مراقبة جديدة",
+      "addToCurrent": "الإضافة إلى قائمة المراقبة الحالية ({{name}})"
+    },
+    "watchlistNameLabel": "اسم قائمة المراقبة",
+    "watchlistNamePlaceholder": "أدخل اسم قائمة المراقبة",
+    "scheduleStarterMonitor": "جدولة مراقب مبدئي",
+    "schedulePresetLabel": "جدول المراقب",
+    "schedule": {
+      "daily": "يومياً (08:00)",
+      "weekdays": "أيام العمل (الإثنين-الجمعة 08:00)",
+      "hourly": "كل ساعة",
+      "none": "يدوي فقط (بدون جدول)"
+    },
+    "timezoneLabel": "المنطقة الزمنية",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "الخلاصات في هذه الحزمة",
+    "selectAll": "تحديد الكل",
+    "deselectAll": "إلغاء تحديد الكل",
+    "selectedCount": "تم تحديد {{selected}} من أصل {{total}}",
+    "inThisWatchlist": "في قائمة المراقبة هذه",
+    "inAnotherWatchlist": "في قائمة مراقبة أخرى",
+    "paywallFree": "مجانية بدون اشتراك مدفوع",
+    "allFeedsAlreadyAdded": "جميع الخلاصات في هذه الحزمة مضافة بالفعل إلى قائمة المراقبة هذه",
+    "applyCreate": "إنشاء قائمة مراقبة وإضافة الخلاصات",
+    "applyAddToCurrent": "الإضافة إلى قائمة المراقبة الحالية",
+    "applyOperation": "تطبيق القائمة المبدئية",
+    "appliedCreatedTitle": "تم إنشاء {{name}}",
+    "appliedUpdatedTitle": "تم تحديث {{name}}",
+    "appliedSummary_zero": "لم تُضف أي خلاصة ({{count}}) إلى {{name}}.",
+    "appliedSummary_one": "تمت إضافة خلاصة واحدة ({{count}}) إلى {{name}}.",
+    "appliedSummary_two": "تمت إضافة خلاصتين ({{count}}) إلى {{name}}.",
+    "appliedSummary_few": "تمت إضافة {{count}} خلاصات إلى {{name}}.",
+    "appliedSummary_many": "تمت إضافة {{count}} خلاصة إلى {{name}}.",
+    "appliedSummary_other": "تمت إضافة {{count}} خلاصة إلى {{name}}.",
+    "appliedSummaryWithExisting_zero": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_one": "تمت إضافة خلاصة واحدة جديدة ({{count}}) ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_two": "تمت إضافة خلاصتين جديدتين ({{count}}) ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_few": "تمت إضافة {{count}} خلاصات جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_many": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_other": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "discoverMoreWithAi": "اكتشف المزيد بالذكاء الاصطناعي"
   }
 }

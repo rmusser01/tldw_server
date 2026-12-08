@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "从报告目标开始",
         "description": "先定义简报目标，再连接订阅源和模板。"
-      }
+      },
+      "custom": "自定义监视列表",
+      "starterPack": "从入门包开始"
     },
     "boundaries": {
       "alerts": "内容匹配提醒将在之后配置。此设置定义监视列表及其初始收集范围。"
@@ -1014,7 +1016,8 @@
       "openAlerts": "打开提醒",
       "exportRuns": "导出活动 CSV",
       "exportSources": "导出订阅源 OPML",
-      "discoverFeeds": "使用 AI 发现订阅源"
+      "discoverFeeds": "使用 AI 发现订阅源",
+      "browseStarterLists": "浏览入门订阅源列表"
     },
     "keyHint": "在此页面按 . 可打开命令。",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "添加所有已验证项 ({{count}})",
     "discoveredFeedsLabel": "待测试的已发现订阅源",
     "testAndAdd": "测试并添加"
+  },
+  "starterLists": {
+    "toolbarButton": "入门列表",
+    "emptyStateButton": "浏览入门列表",
+    "modalTitle": "入门订阅源列表",
+    "loading": "正在加载入门订阅源列表...",
+    "errorContext": "入门订阅源列表",
+    "emptyCatalog": "暂无可用的入门订阅源列表。",
+    "noMatchingPacks": "没有符合筛选条件的入门列表。",
+    "resetFilters": "重置筛选条件",
+    "searchPlaceholder": "搜索入门列表或订阅源...",
+    "searchLabel": "搜索入门列表",
+    "domains": {
+      "filterLabel": "按领域筛选",
+      "all": "全部",
+      "news": "新闻",
+      "general": "常规",
+      "ctiOsint": "威胁情报 / 开源情报"
+    },
+    "feedCount_one": "{{count}} 个订阅源",
+    "feedCount_other": "{{count}} 个订阅源",
+    "alreadyAddedCount": "已添加 {{count}} 个",
+    "backToLists": "返回入门列表",
+    "targetMode": {
+      "label": "目标位置",
+      "createNew": "创建新监视列表",
+      "addToCurrent": "添加到当前监视列表 ({{name}})"
+    },
+    "watchlistNameLabel": "监视列表名称",
+    "watchlistNamePlaceholder": "输入监视列表名称",
+    "scheduleStarterMonitor": "安排入门监视器",
+    "schedulePresetLabel": "监视器计划",
+    "schedule": {
+      "daily": "每天 (08:00)",
+      "weekdays": "工作日 (周一至周五 08:00)",
+      "hourly": "每小时",
+      "none": "仅手动（无计划）"
+    },
+    "timezoneLabel": "时区",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "此包中的订阅源",
+    "selectAll": "全选",
+    "deselectAll": "取消全选",
+    "selectedCount": "已选择 {{selected}} / {{total}}",
+    "inThisWatchlist": "在此监视列表中",
+    "inAnotherWatchlist": "在其他监视列表中",
+    "paywallFree": "免费无付费墙",
+    "allFeedsAlreadyAdded": "此包中的所有订阅源均已在此监视列表中",
+    "applyCreate": "创建监视列表并添加订阅源",
+    "applyAddToCurrent": "添加到当前监视列表",
+    "applyOperation": "应用入门列表",
+    "appliedCreatedTitle": "已创建 {{name}}",
+    "appliedUpdatedTitle": "已更新 {{name}}",
+    "appliedSummary_one": "已向 {{name}} 添加 {{count}} 个订阅源。",
+    "appliedSummary_other": "已向 {{name}} 添加 {{count}} 个订阅源。",
+    "appliedSummaryWithExisting_one": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
+    "appliedSummaryWithExisting_other": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
+    "discoverMoreWithAi": "使用 AI 发现更多"
   }
 }

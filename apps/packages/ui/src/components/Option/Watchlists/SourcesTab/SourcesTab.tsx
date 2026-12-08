@@ -16,6 +16,7 @@ import {
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Circle,
   Copy,
@@ -175,6 +176,7 @@ export const SourcesTab: React.FC = () => {
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
   const closeSourceForm = useWatchlistsStore((s) => s.closeSourceForm)
   const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
+  const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
 
   // Local state
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string | null>(
@@ -1681,6 +1683,13 @@ export const SourcesTab: React.FC = () => {
             </Button>
           </Tooltip>
           <Button
+            icon={<BookOpen className="h-4 w-4" />}
+            onClick={openStarterLists}
+            data-testid="watchlists-sources-starter-lists"
+          >
+            {t("watchlists:starterLists.toolbarButton", "Starter Lists")}
+          </Button>
+          <Button
             icon={<Sparkles className="h-4 w-4" />}
             onClick={openDiscoveryChat}
             data-testid="watchlists-sources-discover-ai"
@@ -1821,6 +1830,14 @@ export const SourcesTab: React.FC = () => {
                   onClick={handleOpenNewSourceForm}
                 >
                   {t("watchlists:sources.addSource", "Add Source")}
+                </Button>
+                <Button
+                  size="large"
+                  icon={<BookOpen className="h-4 w-4" />}
+                  onClick={openStarterLists}
+                  data-testid="watchlists-sources-empty-starter-lists"
+                >
+                  {t("watchlists:starterLists.emptyStateButton", "Browse starter lists")}
                 </Button>
                 <Button
                   size="large"

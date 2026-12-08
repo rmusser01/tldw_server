@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Começar pelo objetivo do relatório",
         "description": "Defina primeiro o objetivo do briefing e depois conecte feeds e modelos."
-      }
+      },
+      "custom": "Lista de monitoramento personalizada",
+      "starterPack": "Começar de um pacote inicial"
     },
     "boundaries": {
       "alerts": "Os alertas por correspondência de conteúdo vêm depois. Esta configuração define a lista de monitoramento e o escopo inicial de coleta."
@@ -1017,7 +1019,8 @@
       "openAlerts": "Abrir Alertas",
       "exportRuns": "Exportar atividade em CSV",
       "exportSources": "Exportar feeds em OPML",
-      "discoverFeeds": "Descobrir feeds com IA"
+      "discoverFeeds": "Descobrir feeds com IA",
+      "browseStarterLists": "Explorar listas iniciais de feeds"
     },
     "keyHint": "Pressione . nesta página para abrir os comandos.",
     "categories": {
@@ -3157,5 +3160,63 @@
     "addAllVerified": "Adicionar todos os verificados ({{count}})",
     "discoveredFeedsLabel": "Feeds descobertos para testar",
     "testAndAdd": "Testar e adicionar"
+  },
+  "starterLists": {
+    "toolbarButton": "Listas iniciais",
+    "emptyStateButton": "Explorar listas iniciais",
+    "modalTitle": "Listas iniciais de feeds",
+    "loading": "Carregando listas iniciais de feeds...",
+    "errorContext": "listas iniciais de feeds",
+    "emptyCatalog": "Nenhuma lista inicial de feeds está disponível.",
+    "noMatchingPacks": "Nenhuma lista inicial corresponde ao seu filtro.",
+    "resetFilters": "Redefinir filtros",
+    "searchPlaceholder": "Buscar listas iniciais ou feeds...",
+    "searchLabel": "Buscar listas iniciais",
+    "domains": {
+      "filterLabel": "Filtrar por domínio",
+      "all": "Todos",
+      "news": "Notícias",
+      "general": "Geral",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeds",
+    "alreadyAddedCount": "{{count}} já adicionados",
+    "backToLists": "Voltar às listas iniciais",
+    "targetMode": {
+      "label": "Destino",
+      "createNew": "Criar nova lista de monitoramento",
+      "addToCurrent": "Adicionar à lista atual ({{name}})"
+    },
+    "watchlistNameLabel": "Nome da lista de monitoramento",
+    "watchlistNamePlaceholder": "Digite um nome para a lista",
+    "scheduleStarterMonitor": "Agendar monitor inicial",
+    "schedulePresetLabel": "Agendamento do monitor",
+    "schedule": {
+      "daily": "Diariamente (08:00)",
+      "weekdays": "Dias úteis (seg-sex 08:00)",
+      "hourly": "A cada hora",
+      "none": "Somente manual (sem agendamento)"
+    },
+    "timezoneLabel": "Fuso horário",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds neste pacote",
+    "selectAll": "Selecionar tudo",
+    "deselectAll": "Desmarcar tudo",
+    "selectedCount": "{{selected}} de {{total}} selecionados",
+    "inThisWatchlist": "Nesta lista de monitoramento",
+    "inAnotherWatchlist": "Em outra lista de monitoramento",
+    "paywallFree": "Sem paywall",
+    "allFeedsAlreadyAdded": "Todos os feeds deste pacote já estão nesta lista",
+    "applyCreate": "Criar lista e adicionar feeds",
+    "applyAddToCurrent": "Adicionar à lista atual",
+    "applyOperation": "aplicar lista inicial",
+    "appliedCreatedTitle": "{{name}} criada",
+    "appliedUpdatedTitle": "{{name}} atualizada",
+    "appliedSummary_one": "{{count}} feed adicionado a {{name}}.",
+    "appliedSummary_other": "{{count}} feeds adicionados a {{name}}.",
+    "appliedSummaryWithExisting_one": "{{count}} novo feed adicionado ({{existing}} já acompanhados) a {{name}}.",
+    "appliedSummaryWithExisting_other": "{{count}} novos feeds adicionados ({{existing}} já acompanhados) a {{name}}.",
+    "discoverMoreWithAi": "Descobrir mais com IA"
   }
 }

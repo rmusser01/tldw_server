@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Начать с цели отчёта",
         "description": "Сначала задайте цель сводки, затем подключите ленты и шаблоны."
-      }
+      },
+      "custom": "Настраиваемый список наблюдения",
+      "starterPack": "Начать со стартового набора"
     },
     "boundaries": {
       "alerts": "Оповещения о совпадениях содержимого настраиваются позже. Здесь определяется список наблюдения и начальный охват сбора."
@@ -1028,7 +1030,8 @@
       "openAlerts": "Открыть «Оповещения»",
       "exportRuns": "Экспорт активности в CSV",
       "exportSources": "Экспорт лент в OPML",
-      "discoverFeeds": "Найти ленты с помощью ИИ"
+      "discoverFeeds": "Найти ленты с помощью ИИ",
+      "browseStarterLists": "Просмотреть стартовые списки лент"
     },
     "keyHint": "Нажмите . на этой странице, чтобы открыть команды.",
     "categories": {
@@ -3290,5 +3293,69 @@
     "addAllVerified": "Добавить все проверенные ({{count}})",
     "discoveredFeedsLabel": "Найденные ленты для проверки",
     "testAndAdd": "Проверить и добавить"
+  },
+  "starterLists": {
+    "toolbarButton": "Стартовые списки",
+    "emptyStateButton": "Просмотреть стартовые списки",
+    "modalTitle": "Стартовые списки лент",
+    "loading": "Загрузка стартовых списков лент...",
+    "errorContext": "стартовые списки лент",
+    "emptyCatalog": "Стартовые списки лент недоступны.",
+    "noMatchingPacks": "Нет стартовых списков, подходящих под фильтр.",
+    "resetFilters": "Сбросить фильтры",
+    "searchPlaceholder": "Поиск по стартовым спискам или лентам...",
+    "searchLabel": "Поиск по стартовым спискам",
+    "domains": {
+      "filterLabel": "Фильтр по области",
+      "all": "Все",
+      "news": "Новости",
+      "general": "Общий",
+      "ctiOsint": "Киберразведка (CTI / OSINT)"
+    },
+    "feedCount_one": "{{count}} лента",
+    "feedCount_few": "{{count}} ленты",
+    "feedCount_many": "{{count}} лент",
+    "feedCount_other": "{{count}} ленты",
+    "alreadyAddedCount": "уже добавлено: {{count}}",
+    "backToLists": "Назад к стартовым спискам",
+    "targetMode": {
+      "label": "Назначение",
+      "createNew": "Создать новый список наблюдения",
+      "addToCurrent": "Добавить в текущий список ({{name}})"
+    },
+    "watchlistNameLabel": "Название списка наблюдения",
+    "watchlistNamePlaceholder": "Введите название списка наблюдения",
+    "scheduleStarterMonitor": "Запланировать стартовый монитор",
+    "schedulePresetLabel": "Расписание монитора",
+    "schedule": {
+      "daily": "Ежедневно (08:00)",
+      "weekdays": "По будням (пн-пт 08:00)",
+      "hourly": "Ежечасно",
+      "none": "Только вручную (без расписания)"
+    },
+    "timezoneLabel": "Часовой пояс",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Ленты в этом наборе",
+    "selectAll": "Выбрать все",
+    "deselectAll": "Снять выбор",
+    "selectedCount": "Выбрано {{selected}} из {{total}}",
+    "inThisWatchlist": "В этом списке",
+    "inAnotherWatchlist": "В другом списке",
+    "paywallFree": "Без платного доступа",
+    "allFeedsAlreadyAdded": "Все ленты из этого набора уже добавлены в этот список",
+    "applyCreate": "Создать список и добавить ленты",
+    "applyAddToCurrent": "Добавить в текущий список",
+    "applyOperation": "применить стартовый список",
+    "appliedCreatedTitle": "Создан список «{{name}}»",
+    "appliedUpdatedTitle": "Обновлён список «{{name}}»",
+    "appliedSummary_one": "В список «{{name}}» добавлена {{count}} лента.",
+    "appliedSummary_few": "В список «{{name}}» добавлены {{count}} ленты.",
+    "appliedSummary_many": "В список «{{name}}» добавлено {{count}} лент.",
+    "appliedSummary_other": "В список «{{name}}» добавлено {{count}} лент.",
+    "appliedSummaryWithExisting_one": "В список «{{name}}» добавлена {{count}} новая лента (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_few": "В список «{{name}}» добавлены {{count}} новые ленты (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_many": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_other": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
+    "discoverMoreWithAi": "Найти больше с ИИ"
   }
 }

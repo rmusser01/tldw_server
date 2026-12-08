@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Börja med rapportmål",
         "description": "Definiera först briefingens mål och anslut sedan flöden och mallar."
-      }
+      },
+      "custom": "Anpassad bevakningslista",
+      "starterPack": "Börja från ett startpaket"
     },
     "boundaries": {
       "alerts": "Aviseringar om innehållsträffar kommer senare. Den här konfigurationen definierar bevakningslistan och dess första insamlingsomfång."
@@ -1014,7 +1016,8 @@
       "openAlerts": "Öppna Aviseringar",
       "exportRuns": "Exportera aktivitet som CSV",
       "exportSources": "Exportera flöden som OPML",
-      "discoverFeeds": "Upptäck flöden med AI"
+      "discoverFeeds": "Upptäck flöden med AI",
+      "browseStarterLists": "Bläddra bland startlistor för flöden"
     },
     "keyHint": "Tryck på . på den här sidan för att öppna kommandon.",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "Lägg till alla verifierade ({{count}})",
     "discoveredFeedsLabel": "Upptäckta flöden att testa",
     "testAndAdd": "Testa och lägg till"
+  },
+  "starterLists": {
+    "toolbarButton": "Startlistor",
+    "emptyStateButton": "Bläddra bland startlistor",
+    "modalTitle": "Startlistor för flöden",
+    "loading": "Läser in startlistor för flöden...",
+    "errorContext": "startlistor för flöden",
+    "emptyCatalog": "Inga startlistor för flöden är tillgängliga.",
+    "noMatchingPacks": "Inga startlistor matchar ditt filter.",
+    "resetFilters": "Återställ filter",
+    "searchPlaceholder": "Sök i startlistor eller flöden...",
+    "searchLabel": "Sök i startlistor",
+    "domains": {
+      "filterLabel": "Filtrera efter domän",
+      "all": "Alla",
+      "news": "Nyheter",
+      "general": "Allmänt",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} flöde",
+    "feedCount_other": "{{count}} flöden",
+    "alreadyAddedCount": "{{count}} redan tillagda",
+    "backToLists": "Tillbaka till startlistor",
+    "targetMode": {
+      "label": "Målplats",
+      "createNew": "Skapa ny bevakningslista",
+      "addToCurrent": "Lägg till i aktuell bevakningslista ({{name}})"
+    },
+    "watchlistNameLabel": "Namn på bevakningslista",
+    "watchlistNamePlaceholder": "Ange ett namn på bevakningslistan",
+    "scheduleStarterMonitor": "Schemalägg startbevakare",
+    "schedulePresetLabel": "Bevakningsschema",
+    "schedule": {
+      "daily": "Dagligen (08:00)",
+      "weekdays": "Vardagar (mån-fre 08:00)",
+      "hourly": "Varje timme",
+      "none": "Endast manuellt (inget schema)"
+    },
+    "timezoneLabel": "Tidszon",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Flöden i det här paketet",
+    "selectAll": "Markera alla",
+    "deselectAll": "Avmarkera alla",
+    "selectedCount": "{{selected}} av {{total}} markerade",
+    "inThisWatchlist": "I den här bevakningslistan",
+    "inAnotherWatchlist": "I en annan bevakningslista",
+    "paywallFree": "Utan betalvägg",
+    "allFeedsAlreadyAdded": "Alla flöden i det här paketet finns redan i den här bevakningslistan",
+    "applyCreate": "Skapa bevakningslista och lägg till flöden",
+    "applyAddToCurrent": "Lägg till i aktuell bevakningslista",
+    "applyOperation": "tillämpa startlista",
+    "appliedCreatedTitle": "Skapade {{name}}",
+    "appliedUpdatedTitle": "Uppdaterade {{name}}",
+    "appliedSummary_one": "Lade till {{count}} flöde i {{name}}.",
+    "appliedSummary_other": "Lade till {{count}} flöden i {{name}}.",
+    "appliedSummaryWithExisting_one": "Lade till {{count}} nytt flöde ({{existing}} bevakas redan) i {{name}}.",
+    "appliedSummaryWithExisting_other": "Lade till {{count}} nya flöden ({{existing}} bevakas redan) i {{name}}.",
+    "discoverMoreWithAi": "Upptäck mer med AI"
   }
 }

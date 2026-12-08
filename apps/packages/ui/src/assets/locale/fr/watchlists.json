@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Commencer par l’objectif du rapport",
         "description": "Définissez d’abord l’objectif du briefing, puis reliez les flux et les modèles."
-      }
+      },
+      "custom": "Liste de veille personnalisée",
+      "starterPack": "Commencer avec un pack de démarrage"
     },
     "boundaries": {
       "alerts": "Les alertes de correspondance de contenu viennent plus tard. Cette configuration définit la liste de veille et son périmètre de collecte initial."
@@ -1017,7 +1019,8 @@
       "openAlerts": "Ouvrir Alertes",
       "exportRuns": "Exporter l’activité en CSV",
       "exportSources": "Exporter les flux en OPML",
-      "discoverFeeds": "Découvrir des flux avec l'IA"
+      "discoverFeeds": "Découvrir des flux avec l'IA",
+      "browseStarterLists": "Parcourir les listes de flux de démarrage"
     },
     "keyHint": "Appuyez sur . sur cette page pour ouvrir les commandes.",
     "categories": {
@@ -3157,5 +3160,63 @@
     "addAllVerified": "Tout ajouter ({{count}} vérifiés)",
     "discoveredFeedsLabel": "Flux découverts à tester",
     "testAndAdd": "Tester et ajouter"
+  },
+  "starterLists": {
+    "toolbarButton": "Listes de démarrage",
+    "emptyStateButton": "Parcourir les listes de démarrage",
+    "modalTitle": "Listes de flux de démarrage",
+    "loading": "Chargement des listes de flux de démarrage...",
+    "errorContext": "listes de flux de démarrage",
+    "emptyCatalog": "Aucune liste de flux de démarrage disponible.",
+    "noMatchingPacks": "Aucune liste de démarrage ne correspond à votre filtre.",
+    "resetFilters": "Réinitialiser les filtres",
+    "searchPlaceholder": "Rechercher des listes de démarrage ou des flux...",
+    "searchLabel": "Rechercher des listes de démarrage",
+    "domains": {
+      "filterLabel": "Filtrer par domaine",
+      "all": "Tout",
+      "news": "Actualités",
+      "general": "Général",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} flux",
+    "feedCount_other": "{{count}} flux",
+    "alreadyAddedCount": "{{count}} déjà ajoutés",
+    "backToLists": "Retour aux listes de démarrage",
+    "targetMode": {
+      "label": "Destination cible",
+      "createNew": "Créer une nouvelle liste de veille",
+      "addToCurrent": "Ajouter à la liste de veille actuelle ({{name}})"
+    },
+    "watchlistNameLabel": "Nom de la liste de veille",
+    "watchlistNamePlaceholder": "Saisir un nom de liste de veille",
+    "scheduleStarterMonitor": "Planifier un moniteur de démarrage",
+    "schedulePresetLabel": "Planification du moniteur",
+    "schedule": {
+      "daily": "Quotidien (08:00)",
+      "weekdays": "Jours ouvrés (lun-ven 08:00)",
+      "hourly": "Toutes les heures",
+      "none": "Manuel uniquement (sans planification)"
+    },
+    "timezoneLabel": "Fuseau horaire",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Flux dans ce pack",
+    "selectAll": "Tout sélectionner",
+    "deselectAll": "Tout désélectionner",
+    "selectedCount": "{{selected}} sur {{total}} sélectionnés",
+    "inThisWatchlist": "Dans cette liste de veille",
+    "inAnotherWatchlist": "Dans une autre liste de veille",
+    "paywallFree": "Sans paywall",
+    "allFeedsAlreadyAdded": "Tous les flux de ce pack sont déjà dans cette liste de veille",
+    "applyCreate": "Créer la liste et ajouter les flux",
+    "applyAddToCurrent": "Ajouter à la liste actuelle",
+    "applyOperation": "appliquer la liste de démarrage",
+    "appliedCreatedTitle": "{{name}} créée",
+    "appliedUpdatedTitle": "{{name}} mise à jour",
+    "appliedSummary_one": "{{count}} flux ajouté à {{name}}.",
+    "appliedSummary_other": "{{count}} flux ajoutés à {{name}}.",
+    "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
+    "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
+    "discoverMoreWithAi": "Découvrir plus avec l'IA"
   }
 }

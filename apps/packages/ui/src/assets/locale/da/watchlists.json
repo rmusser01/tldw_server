@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Start med rapportmålet",
         "description": "Definer først briefingens mål, og forbind derefter feeds og skabeloner."
-      }
+      },
+      "custom": "Brugerdefineret overvågningsliste",
+      "starterPack": "Start fra en startpakke"
     },
     "boundaries": {
       "alerts": "Advarsler om indholdsmatch kommer senere. Denne opsætning definerer overvågningslisten og dens første indsamlingsomfang."
@@ -1014,7 +1016,8 @@
       "openAlerts": "Åbn Advarsler",
       "exportRuns": "Eksportér aktivitet som CSV",
       "exportSources": "Eksportér feeds som OPML",
-      "discoverFeeds": "Opdag feeds med AI"
+      "discoverFeeds": "Opdag feeds med AI",
+      "browseStarterLists": "Gennemse startfeedlister"
     },
     "keyHint": "Tryk på . på denne side for at åbne kommandoer.",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "Tilføj alle bekræftede ({{count}})",
     "discoveredFeedsLabel": "Opdagede feeds til test",
     "testAndAdd": "Test og tilføj"
+  },
+  "starterLists": {
+    "toolbarButton": "Startlister",
+    "emptyStateButton": "Gennemse startlister",
+    "modalTitle": "Startfeedlister",
+    "loading": "Indlæser startfeedlister...",
+    "errorContext": "startfeedlister",
+    "emptyCatalog": "Ingen startfeedlister er tilgængelige.",
+    "noMatchingPacks": "Ingen startlister matcher dit filter.",
+    "resetFilters": "Nulstil filtre",
+    "searchPlaceholder": "Søg i startlister eller feeds...",
+    "searchLabel": "Søg i startlister",
+    "domains": {
+      "filterLabel": "Filtrér efter domæne",
+      "all": "Alle",
+      "news": "Nyheder",
+      "general": "Generelt",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeds",
+    "alreadyAddedCount": "{{count}} allerede tilføjet",
+    "backToLists": "Tilbage til startlister",
+    "targetMode": {
+      "label": "Destinationsmål",
+      "createNew": "Opret ny overvågningsliste",
+      "addToCurrent": "Føj til aktuel overvågningsliste ({{name}})"
+    },
+    "watchlistNameLabel": "Navn på overvågningsliste",
+    "watchlistNamePlaceholder": "Indtast et navn til overvågningslisten",
+    "scheduleStarterMonitor": "Planlæg startovervågning",
+    "schedulePresetLabel": "Overvågningsplan",
+    "schedule": {
+      "daily": "Dagligt (08:00)",
+      "weekdays": "Hverdage (man-fre 08:00)",
+      "hourly": "Hver time",
+      "none": "Kun manuelt (ingen tidsplan)"
+    },
+    "timezoneLabel": "Tidszone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds i denne pakke",
+    "selectAll": "Vælg alle",
+    "deselectAll": "Fravælg alle",
+    "selectedCount": "{{selected}} af {{total}} valgt",
+    "inThisWatchlist": "I denne overvågningsliste",
+    "inAnotherWatchlist": "I en anden overvågningsliste",
+    "paywallFree": "Uden betalingsmur",
+    "allFeedsAlreadyAdded": "Alle feeds i denne pakke er allerede i denne overvågningsliste",
+    "applyCreate": "Opret overvågningsliste og tilføj feeds",
+    "applyAddToCurrent": "Føj til aktuel overvågningsliste",
+    "applyOperation": "anvend startliste",
+    "appliedCreatedTitle": "Oprettede {{name}}",
+    "appliedUpdatedTitle": "Opdaterede {{name}}",
+    "appliedSummary_one": "Tilføjede {{count}} feed til {{name}}.",
+    "appliedSummary_other": "Tilføjede {{count}} feeds til {{name}}.",
+    "appliedSummaryWithExisting_one": "Tilføjede {{count}} nyt feed ({{existing}} allerede sporet) til {{name}}.",
+    "appliedSummaryWithExisting_other": "Tilføjede {{count}} nye feeds ({{existing}} allerede sporet) til {{name}}.",
+    "discoverMoreWithAi": "Opdag mere med AI"
   }
 }

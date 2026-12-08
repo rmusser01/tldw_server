@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { Input, Modal } from "antd"
 import {
   BellRing,
+  BookOpen,
   CalendarClock,
   Columns3,
   Download,
@@ -185,6 +186,7 @@ export const useWatchlistsCommands = (actions: {
   toggleShowAllViews?: () => void
   openBriefingSetup?: () => void
   openDiscoveryChat?: () => void
+  openStarterLists?: () => void
 }): CommandPaletteCommand[] => {
   const { t } = useTranslation(["watchlists"])
 
@@ -287,6 +289,18 @@ export const useWatchlistsCommands = (actions: {
               category: "action" as const,
               keywords: ["ai", "discover", "find", "rss", "feeds", "chat", "assistant"],
               onExecute: actions.openDiscoveryChat
+            }
+          ]
+        : []),
+      ...(actions.openStarterLists
+        ? [
+            {
+              id: "action-browse-starter-lists",
+              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter feed lists"),
+              icon: <BookOpen className="h-4 w-4" />,
+              category: "action" as const,
+              keywords: ["starter", "curated", "packs", "news", "rss", "feeds", "onboarding"],
+              onExecute: actions.openStarterLists
             }
           ]
         : []),

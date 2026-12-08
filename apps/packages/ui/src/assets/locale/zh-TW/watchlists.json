@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "從報告目標開始",
         "description": "先定義簡報目標，再連接訂閱來源和範本。"
-      }
+      },
+      "custom": "自訂監視清單",
+      "starterPack": "從入門套件開始"
     },
     "boundaries": {
       "alerts": "內容比對提醒將於之後設定。此設定定義監視清單及其初始收集範圍。"
@@ -1014,7 +1016,8 @@
       "openAlerts": "開啟提醒",
       "exportRuns": "匯出活動 CSV",
       "exportSources": "匯出訂閱來源 OPML",
-      "discoverFeeds": "使用 AI 探索訂閱來源"
+      "discoverFeeds": "使用 AI 探索訂閱來源",
+      "browseStarterLists": "瀏覽入門訂閱來源清單"
     },
     "keyHint": "在此頁面按 . 可開啟指令。",
     "categories": {
@@ -3154,5 +3157,63 @@
     "addAllVerified": "新增所有已驗證項目 ({{count}})",
     "discoveredFeedsLabel": "待測試的已探索訂閱來源",
     "testAndAdd": "測試並新增"
+  },
+  "starterLists": {
+    "toolbarButton": "入門清單",
+    "emptyStateButton": "瀏覽入門清單",
+    "modalTitle": "入門訂閱來源清單",
+    "loading": "正在載入入門訂閱來源清單...",
+    "errorContext": "入門訂閱來源清單",
+    "emptyCatalog": "目前沒有可用的入門訂閱來源清單。",
+    "noMatchingPacks": "沒有符合篩選條件的入門清單。",
+    "resetFilters": "重設篩選條件",
+    "searchPlaceholder": "搜尋入門清單或訂閱來源...",
+    "searchLabel": "搜尋入門清單",
+    "domains": {
+      "filterLabel": "依領域篩選",
+      "all": "全部",
+      "news": "新聞",
+      "general": "一般",
+      "ctiOsint": "威脅情資 / 開源情資"
+    },
+    "feedCount_one": "{{count}} 個訂閱來源",
+    "feedCount_other": "{{count}} 個訂閱來源",
+    "alreadyAddedCount": "已新增 {{count}} 個",
+    "backToLists": "返回入門清單",
+    "targetMode": {
+      "label": "目標位置",
+      "createNew": "建立新監視清單",
+      "addToCurrent": "新增至目前監視清單 ({{name}})"
+    },
+    "watchlistNameLabel": "監視清單名稱",
+    "watchlistNamePlaceholder": "輸入監視清單名稱",
+    "scheduleStarterMonitor": "排程入門監視器",
+    "schedulePresetLabel": "監視器排程",
+    "schedule": {
+      "daily": "每天 (08:00)",
+      "weekdays": "工作日 (週一至週五 08:00)",
+      "hourly": "每小時",
+      "none": "僅手動（無排程）"
+    },
+    "timezoneLabel": "時區",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "此套件中的訂閱來源",
+    "selectAll": "全選",
+    "deselectAll": "取消全選",
+    "selectedCount": "已選擇 {{selected}} / {{total}}",
+    "inThisWatchlist": "在此監視清單中",
+    "inAnotherWatchlist": "在其他監視清單中",
+    "paywallFree": "免費無付費牆",
+    "allFeedsAlreadyAdded": "此套件中的所有訂閱來源皆已在此監視清單中",
+    "applyCreate": "建立監視清單並新增訂閱來源",
+    "applyAddToCurrent": "新增至目前監視清單",
+    "applyOperation": "套用入門清單",
+    "appliedCreatedTitle": "已建立 {{name}}",
+    "appliedUpdatedTitle": "已更新 {{name}}",
+    "appliedSummary_one": "已將 {{count}} 個訂閱來源新增至 {{name}}。",
+    "appliedSummary_other": "已將 {{count}} 個訂閱來源新增至 {{name}}。",
+    "appliedSummaryWithExisting_one": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
+    "appliedSummaryWithExisting_other": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
+    "discoverMoreWithAi": "使用 AI 探索更多"
   }
 }

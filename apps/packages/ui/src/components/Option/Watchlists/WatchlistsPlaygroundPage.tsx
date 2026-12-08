@@ -161,6 +161,11 @@ const WatchlistsDiscoveryChatDrawer = React.lazy(() =>
     default: module.WatchlistsDiscoveryChatDrawer
   }))
 )
+const StarterListsModal = React.lazy(() =>
+  import("./StarterLists/StarterListsModal").then((module) => ({
+    default: module.StarterListsModal
+  }))
+)
 
 /** Primary 5 cadence-aligned tabs in the progressive disclosure layout (ADR-141). */
 const PROGRESSIVE_PRIMARY_TABS = ["overview", "items", "alerts", "outputs", "sources"] as const
@@ -366,6 +371,9 @@ const WatchlistsPage: React.FC = () => {
   const discoveryChatOpen = useWatchlistsStore((s) => s.discoveryChatOpen)
   const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
   const closeDiscoveryChat = useWatchlistsStore((s) => s.closeDiscoveryChat)
+  const starterListsOpen = useWatchlistsStore((s) => s.starterListsOpen)
+  const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
+  const closeStarterLists = useWatchlistsStore((s) => s.closeStarterLists)
   const startTutorial = useTutorialStore((s) => s.startTutorial)
   const runStatusRef = useRef<Map<number, string>>(new Map())
   const notifiedRunStatesRef = useRef<Set<string>>(new Set())
@@ -390,6 +398,12 @@ const WatchlistsPage: React.FC = () => {
       setHasOpenedDiscoveryChat(true)
     }
   }, [discoveryChatOpen])
+  const [hasOpenedStarterLists, setHasOpenedStarterLists] = React.useState(false)
+  useEffect(() => {
+    if (starterListsOpen) {
+      setHasOpenedStarterLists(true)
+    }
+  }, [starterListsOpen])
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const [moreActionsOpen, setMoreActionsOpen] = React.useState(false)
   const [healthPopoverOpen, setHealthPopoverOpen] = React.useState(false)
@@ -1000,7 +1014,8 @@ const WatchlistsPage: React.FC = () => {
     onSelectWatchlist: selectWatchlist,
     toggleShowAllViews,
     openBriefingSetup: selectedWatchlist ? openBriefingSetupFromPalette : undefined,
-    openDiscoveryChat
+    openDiscoveryChat,
+    openStarterLists
   }), [
     navigateToTab,
     openSourceForm,
@@ -1015,7 +1030,8 @@ const WatchlistsPage: React.FC = () => {
     toggleShowAllViews,
     selectedWatchlist,
     openBriefingSetupFromPalette,
-    openDiscoveryChat
+    openDiscoveryChat,
+    openStarterLists
   ])
   const commandPaletteCommands = useWatchlistsCommands(commandPaletteActions)
 
@@ -1812,6 +1828,10 @@ const WatchlistsPage: React.FC = () => {
       unreadUpdatesCount
     ]
   )
+  const activeStarterWatchlist =
+    !showingAll && selectedWatchlist
+      ? { id: selectedWatchlist.id, name: selectedWatchlist.name }
+      : null
   const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null) && !showingAll
   const renderWatchlistContainerShell = (): React.ReactNode => {
     if (catalog.first.isLoading || (selectionPending && !selectionError)) {
@@ -2526,6 +2546,25 @@ const WatchlistsPage: React.FC = () => {
             onClose={closeDiscoveryChat}
             selectedWatchlistId={showingAll ? null : selectedWatchlistId}
             watchlists={switcherWatchlists}
+          />
+        </Suspense>
+      )}
+
+      {(hasOpenedStarterLists || starterListsOpen) && (
+        <Suspense fallback={null}>
+          <StarterListsModal
+            open={starterListsOpen}
+            onClose={closeStarterLists}
+            activeWatchlist={activeStarterWatchlist}
+            onOpenDiscoveryChat={openDiscoveryChat}
+            onApplied={(response) => {
+              if (response.created_watchlist && response.watchlist?.id != null) {
+                cacheWatchlist(response.watchlist)
+                if (activeTab === "all") {
+                  setActiveTab("overview")
+                }
+              }
+            }}
           />
         </Suspense>
       )}
