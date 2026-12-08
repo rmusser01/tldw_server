@@ -7,7 +7,7 @@ import base64
 import contextlib
 import tempfile
 import wave
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -130,32 +130,37 @@ class IndexTTS2Adapter(TTSAdapter):
             )
 
         try:
-            self._status = ProviderStatus.INITIALIZING
             async with hold_tts_engine(tts_model_load_lock(self.provider_key, str(self.model_dir))) as run:
+                if self._initialized:
+                    return True
+                self._status = ProviderStatus.INITIALIZING
                 engine = await run(self._create_engine)
-            self._engine = engine
-            try:
-                from ..tts_resource_manager import get_resource_manager
-                resource_manager = await get_resource_manager()
-                await self._register_managed_model(
-                    resource_manager,
-                    provider=self.provider_name.lower(),
-                    model_instance=engine,
-                    cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
-                    model_key=str(self.model_dir),
-                )
-            except Exception as registration_error:
-                logger.debug(
-                    "IndexTTS provider registration failed; continuing; exception_type={}",
-                    _safe_exception_label(registration_error),
-                )
+                self._capabilities = await self.get_capabilities()
+                manager = None
+                try:
+                    from ..tts_resource_manager import get_resource_manager
+                    manager = await get_resource_manager()
+                except Exception as registration_error:
+                    self._log_registration_failure(registration_error)
+                self._engine = engine
+                self._status = ProviderStatus.AVAILABLE
+                self._initialized = True
 
-            # Cache capabilities for later use
-            self._capabilities = await self.get_capabilities()
-            self._initialized = True
-            self._status = ProviderStatus.AVAILABLE
-            logger.info("IndexTTS2 adapter initialized (device={})", self.device or "auto")
-            return True
+            # Other registrations' cleanup can re-enter the adapter or evict our engine.
+            if manager is not None:
+                try:
+                    await self._register_managed_model(
+                        manager,
+                        provider=self.provider_name.lower(),
+                        model_instance=engine,
+                        cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
+                        model_key=str(self.model_dir),
+                    )
+                except Exception as registration_error:
+                    self._log_registration_failure(registration_error)
+            if self._initialized:
+                logger.info("IndexTTS2 adapter initialized (device={})", self.device or "auto")
+            return self._initialized
 
         except TTSModelNotFoundError:
             self._status = ProviderStatus.ERROR
@@ -177,6 +182,13 @@ class IndexTTS2Adapter(TTSAdapter):
 
     async def _cleanup_resources(self) -> None:
         self._engine = None
+
+    @staticmethod
+    def _log_registration_failure(exc: Exception) -> None:
+        logger.debug(
+            "IndexTTS provider registration failed; continuing; exception_type={}",
+            _safe_exception_label(exc),
+        )
 
     def _create_engine(self):
         """Instantiate the IndexTTS2 engine (runs in executor)."""
@@ -237,7 +249,9 @@ class IndexTTS2Adapter(TTSAdapter):
     # ---------------------------------------------------------------------------------
     async def generate(self, request: TTSRequest) -> TTSResponse:
         """Generate audio using IndexTTS2 (streaming or non-streaming)."""
-        if not await self.ensure_initialized():
+        # Pin the selected model before preparing inputs or returning a deferred stream.
+        engine = self._engine if await self.ensure_initialized() else None
+        if engine is None:
             raise TTSProviderNotConfiguredError(
                 "IndexTTS2 adapter not initialized",
                 provider=self.provider_name,
@@ -264,7 +278,7 @@ class IndexTTS2Adapter(TTSAdapter):
             }
 
             if request.stream:
-                stream = self._stream_audio_index_tts(request, extras)
+                stream = self._stream_audio_index_tts(engine.infer, request, extras)
                 return TTSResponse(
                     audio_stream=stream,
                     format=request.format,
@@ -276,7 +290,7 @@ class IndexTTS2Adapter(TTSAdapter):
                     metadata=metadata,
                 )
 
-            result = await asyncio.to_thread(self._infer_once, request, extras)
+            result = await asyncio.to_thread(self._infer_once, engine.infer, request, extras)
 
             audio_bytes, duration, sample_rate = await self._normalize_audio(
                 result,
@@ -346,17 +360,26 @@ class IndexTTS2Adapter(TTSAdapter):
         return self._write_reference(directory / "emotion.wav", emo_bytes)
 
     def _infer_with_references(
-        self, request: TTSRequest, extras: dict[str, Any], directory: Path,
+        self,
+        infer: Callable[..., Any],
+        request: TTSRequest,
+        extras: dict[str, Any],
+        directory: Path,
     ) -> Any:
         speaker = self._write_reference(directory / "speaker.wav", request.voice_reference)
         emotion = self._prepare_emotion_reference(extras, directory)
         infer_kwargs, generation_kwargs = self._build_infer_kwargs(extras, emotion, stream=request.stream)
-        return self._engine.infer(speaker, request.text, None, **infer_kwargs, **generation_kwargs)
+        return infer(speaker, request.text, None, **infer_kwargs, **generation_kwargs)
 
-    def _infer_once(self, request: TTSRequest, extras: dict[str, Any]) -> bytes | tuple[Any, Any]:
+    def _infer_once(
+        self,
+        infer: Callable[..., Any],
+        request: TTSRequest,
+        extras: dict[str, Any],
+    ) -> bytes | tuple[Any, Any]:
         # The engine thread owns the files even if its awaiting request is cancelled.
         with tempfile.TemporaryDirectory() as directory:
-            result = self._infer_with_references(request, extras, Path(directory))
+            result = self._infer_with_references(infer, request, extras, Path(directory))
             if isinstance(result, str):
                 # The engine may put its returned WAV beside the temporary speaker file.
                 return Path(result).read_bytes()
@@ -364,12 +387,20 @@ class IndexTTS2Adapter(TTSAdapter):
                 raise TTSGenerationError("IndexTTS2 returned an unexpected audio payload", provider=self.provider_name)
             return result
 
-    def _infer_chunks(self, request: TTSRequest, extras: dict[str, Any]) -> Generator[Any, None, None]:
+    def _infer_chunks(
+        self,
+        infer: Callable[..., Any],
+        request: TTSRequest,
+        extras: dict[str, Any],
+    ) -> Generator[Any, None, None]:
         with tempfile.TemporaryDirectory() as directory:
-            yield from self._infer_with_references(request, extras, Path(directory))
+            yield from self._infer_with_references(infer, request, extras, Path(directory))
 
     async def _stream_audio_index_tts(
-        self, request: TTSRequest, extras: dict[str, Any],
+        self,
+        infer: Callable[..., Any],
+        request: TTSRequest,
+        extras: dict[str, Any],
     ) -> AsyncGenerator[bytes, None]:
         """Acquire stream resources on first pull and retain the inputs through the final engine read."""
         stream_sample_rate = self.output_sample_rate or self.STREAM_SAMPLE_RATE
@@ -380,7 +411,7 @@ class IndexTTS2Adapter(TTSAdapter):
             format=request.format.value, sample_rate=stream_sample_rate, channels=1,
         )
         normalizer = AudioNormalizer()
-        chunks = self._infer_chunks(request, extras)
+        chunks = self._infer_chunks(infer, request, extras)
         loop = asyncio.get_running_loop()
         sentinel = object()
         pending = None

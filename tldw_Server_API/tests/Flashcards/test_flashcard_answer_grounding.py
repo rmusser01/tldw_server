@@ -91,7 +91,13 @@ def test_verifier_reads_support_beyond_the_start_of_a_long_source(monkeypatch, q
         if passage not in prompt:
             return '{"label":"nei","confidence":0.98}'
         assert claim == f"Question: {question}\nAnswer: 24 herons."  # nosec B101
-        return json.dumps({"label": label, "confidence": 0.95})
+        return json.dumps(
+            {
+                "label": label,
+                "confidence": 0.95,
+                "evidence": [{"doc_id": "survey", "snippet": passage}],
+            }
+        )
 
     result = asyncio.run(
         verify_generated_artifact_against_sources(

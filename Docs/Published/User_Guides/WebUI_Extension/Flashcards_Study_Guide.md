@@ -1,6 +1,6 @@
 # Flashcards Study Guide
 
-_Last updated: 2026-11-17_
+_Last updated: 2026-12-02_
 
 This guide explains the Flashcards flow in `Study`, `Manage`, `Create & Import`, `Templates`, and `Scheduler`, including extension selected-text capture, scheduling basics, queue states, cloze syntax, and import/export formats.
 
@@ -14,6 +14,8 @@ How to add images:
 - The uploaded image is stored as a managed flashcard asset.
 - The text field keeps a lightweight markdown reference instead of raw image bytes.
 - Previews and read views resolve that reference through an authenticated image fetch.
+
+A managed image belongs to one card. You can use it in several fields on that card. To move it to another card, remove every reference from the first card and save before adding the image reference to the second.
 
 Why the 8 KB field limit did not increase:
 

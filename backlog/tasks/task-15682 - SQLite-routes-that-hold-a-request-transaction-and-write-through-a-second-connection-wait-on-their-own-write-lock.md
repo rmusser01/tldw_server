@@ -2,7 +2,7 @@
 id: TASK-15682
 title: 'SQLite: routes that hold a request transaction and write through a second
   connection wait on their own write lock'
-status: In Progress
+status: Done
 labels:
 - authnz
 ---
@@ -15,10 +15,10 @@ A route that takes Depends(get_db_transaction) holds SQLite's write lock (BEGIN 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every route that takes get_db_transaction and writes through a second connection is listed, with the write it makes
+- [x] #1 Every route that takes get_db_transaction and writes through a second connection is listed, with the write it makes
 - [x] #2 The admin step-up token is consumed on SQLite, proven by a test that replays it
 - [x] #3 revoke_all_user_tokens tells its caller when the revoke failed
-- [ ] #4 Each listed route is fixed, or its write moved after the commit, with a SQLite test that fails on the old behaviour
+- [x] #4 Each listed route is fixed, or its write moved after the commit, with a SQLite test that fails on the old behaviour
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -42,19 +42,30 @@ A. A write on a second connection while a transaction is held:
 B. The write lock held across a network call (read): forgot-password (the reset mail, and resend_unlock_link for a locked account); magic-link/request, resend-verification, admin/reauth/request (the mail); connectors authorize, callback, browse and source creation (the provider's API). PR 2b.
 C. Seen and not on the list: list_secrets_for_manager (org_provider_secrets_repo.py:679) takes the write lock (BEGIN IMMEDIATE) to list secrets; PR 2b may make it a read-only transaction. Since dev 1e8841d06a, admin_registration's create_registration_code takes Depends(get_db_transaction, scope="function"), which ends the transaction before the response: a model for the routes that only read.
 Follow-ups found by reading on the way: TASK-16070, TASK-16071, TASK-16072.
+PR 2b (criteria 1 and 4, 2026-12-07): every row of the route list is fixed or named in a follow-up. Pattern 1 (no request transaction: get_login_db_connection, or no connection), pattern 3 (after the commit); no route needed conn=.
+- A5 POST /audio/transcriptions and /translations take no connection (the STT policy is read through the pool). Test: tests/AuthNZ_SQLite/test_transcription_write_lock_sqlite.py; PostgreSQL: tests/Audio/test_transcription_postgres_runtime.py.
+- A6 POST /invites/redeem takes get_login_db_connection. Test: tests/AuthNZ_SQLite/test_invite_redeem_sqlite.py.
+- B1 forgot-password sends the reset mail and the unlock mail after the commit (defer_until_after_commit); B2 magic-link request, resend-verification and the admin reauth request take get_login_db_connection. Test: tests/AuthNZ_SQLite/test_auth_mail_write_lock_sqlite.py (the stubbed send asks the guard's holds_write_transaction()).
+- A7, A8, B3: eleven connectors routes, the two email source routes and get_org_policy_from_principal take get_login_db_connection; import_source takes no connection; the two admin policy routes keep the request transaction. Tests: tests/AuthNZ_SQLite/test_connector_routes_write_lock_sqlite.py; tests/AuthNZ_Unit/test_route_dependency_order.py walks every route the app serves under pytest, plus the connectors and audio routers it does not mount (not the workflows, scheduler and persona routers) so none opens the request transaction before authenticating.
+- Ruling 9: on SQLite a second pool.transaction() opened by the task that holds a write transaction on the same file fails at once with DatabaseLockError and one error line naming the caller. Tests: tests/AuthNZ_SQLite/test_second_connection_guard_sqlite.py; tests/AuthNZ_Unit/test_auth_refresh_sqlite_connection_scope.py keeps a real competing writer.
+- The sign-in lockout test for TASK-16024: tests/AuthNZ_SQLite/test_identity_write_limits_sqlite.py::test_sign_in_locks_after_five_wrong_passwords.
+- PostgreSQL: the new route tests also run on PostgreSQL by import, tests/AuthNZ/integration/test_second_connection_routes_postgres.py.
+- Not changed: A9 (legacy schema only); list_secrets_for_manager (its write transaction is deliberate, FOR UPDATE on PostgreSQL). Follow-ups: TASK-16076 (PostgreSQL deadlock between two administrators), TASK-16126 (the connectors table check writes on every call), TASK-16127 (a Resource Governor daily cap on the auth routes is not enforced on SQLite).
+Security scan: ruff S rules on the 7 changed application files, no new finding; Bandit is not installed locally (the CI security gate runs it).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Two pull requests. 2a (#4414): the admin step-up token is used once on SQLite (recorded on the caller's connection), the password reset and its sign-out are one transaction, and an autouse guard in tests/AuthNZ_SQLite fails any test that writes on a second connection while its task holds a pool write transaction. 2b: the routes of the route list stop holding the request transaction (or send their mail after the commit), a test walks the routes served under pytest, plus the connectors and audio routers, so none opens the request transaction before authenticating, and on SQLite a second pool.transaction() in the holding task fails at once with one error line instead of after the busy timeout. ADR 104, section "SQLite: one writer per request", records the rule, what changed and what remains (TASK-16076, TASK-16126, TASK-16127).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
