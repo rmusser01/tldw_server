@@ -189,6 +189,7 @@ class AuthnzGeneratedFilesRepo:
         is_transient: bool = False,
         expires_at: datetime | None = None,
         retention_policy: str = RETENTION_POLICY_USER_DEFAULT,
+        file_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Create a new generated file record.
@@ -215,7 +216,7 @@ class AuthnzGeneratedFilesRepo:
         Returns:
             Created file record as dict
         """
-        file_uuid = str(uuid_module.uuid4())
+        file_uuid = file_uuid or str(uuid_module.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
         tags_json = json.dumps(tags) if tags else None
 
