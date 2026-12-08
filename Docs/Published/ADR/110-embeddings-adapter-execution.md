@@ -12,7 +12,7 @@ The default embeddings path runs every provider through the `EmbeddingsProviderR
 
 HTTP adapters (google, cohere, remote huggingface) call `core.http_client.afetch`, so egress policy applies. Engine adapters (openai, keyless huggingface, onnx, local_api) call `request["run_engine"]`, which the embeddings runtime injects, so `core.LLM_Calls` does not import `core.Embeddings`.
 
-On the embeddings endpoint the synchronous `embed` path runs only behind `LLM_EMBEDDINGS_ADAPTERS_ENABLED`. Adapters with no synchronous path (cohere, onnx, local_api) set `supports_sync_embed = False` and are skipped there. Notes semantic indexing (`core/Notes_Graph/semantic_embeddings.py`) calls `embed` directly, with no flag; that caller is outside this decision.
+On the embeddings endpoint the synchronous `embed` path runs only behind `LLM_EMBEDDINGS_ADAPTERS_ENABLED`. Adapters with no synchronous path (cohere, onnx, local_api) set `supports_sync_embed = False` and are skipped there. Notes semantic indexing (`core/Notes_Graph/semantic_embeddings.py`) calls `embed` directly, with no flag; that caller is outside this decision, but every adapter's `embed` posts through `http_client.fetch`, so the egress policy applies there too (TASK-13950.220).
 
 Providers that are known but have no execution path (voyage, mistral) and `mlx` on `POST /embeddings` are refused with 400 and a single message. Cache, request batching, circuit breaker, provider fallback and vector validation stay in `core/Embeddings/provider_runtime.py`. A malformed reply is validated outside the breaker and counts as a breaker success, as before.
 
