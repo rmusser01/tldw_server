@@ -35,6 +35,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite im
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
+    test_a_reset_token_read_unused_by_two_redemptions_is_applied_once,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_a_take_back_cancelled_during_its_wait_stays_unlocked,
     test_blocked_owner_ids_lists_locked_and_deactivated_users,
@@ -727,18 +728,22 @@ def _verifies(password: str, password_hash: str) -> bool:
     return PasswordService().verify_password(password, password_hash)[0]
 
 
-async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int) -> None:
-    """Return once the identity-write guard's ``FOR NO KEY UPDATE`` waits on a lock ``blocker_pid`` holds.
+async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int, count: int = 1) -> None:
+    """Return once ``count`` requests wait in the identity-write guard's ``FOR NO KEY UPDATE``.
 
     ``watcher`` is in autocommit: inside one transaction PostgreSQL keeps its first ``pg_stat_activity``
     snapshot. Only the guard's statement counts: a poller's advisory lock, or DDL on ``users`` waiting on the
-    blocker's table lock, would end the wait before the request reached the guard.
+    blocker's table lock, would end the wait before the request reached the guard. The first request waits on
+    the blocker, and each later one waits on the request ahead of it (a tuple lock), so only the first lists
+    the blocker: any waiter counts. ``datname`` keeps it to this test's database, because the Docker cluster is
+    shared.
     """
     for _ in range(200):  # 10 s
         if await watcher.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) "
-            "AND query LIKE '%FOR NO KEY UPDATE%')",
+            "SELECT count(*) >= $2 FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1 "
+            "AND cardinality(pg_blocking_pids(pid)) > 0 AND query LIKE '%FOR NO KEY UPDATE%'",
             blocker_pid,
+            count,
         ):
             return
         await asyncio.sleep(0.05)
@@ -858,3 +863,45 @@ async def test_identity_write_reads_the_credential_only_after_the_lock_guard_pg(
     else:
         assert (response.status_code, response.json()) == (400, {"detail": "Invalid or expired reset token"})
         assert _verifies(OWNER_PASSWORD, stored_hash)
+
+
+@pytest.mark.asyncio
+async def test_two_redemptions_of_one_reset_token_at_once_apply_once_pg(isolated_test_environment) -> None:
+    """Both requests read the token unused, then wait on the user's row. Once it is released, the first spends the
+    token and the second finds it spent and writes nothing (TASK-15685). Without the compare-and-set both answered 200.
+    """
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    client, db_name = isolated_test_environment
+    email = "reset-race@example.com"
+    user_id = client.portal.call(_app_owner, "reset-race", email)
+    token = client.portal.call(_stored_reset_token, user_id, email)
+
+    pg = get_pg_env()
+    dsn = {"host": pg.host, "port": int(pg.port), "user": pg.user, "password": pg.password, "database": db_name}
+    blocker, watcher = await asyncpg.connect(**dsn), await asyncpg.connect(**dsn)
+    sent = []
+    try:
+        tx = blocker.transaction()
+        await tx.start()
+        await blocker.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
+        sent = [
+            (p, asyncio.create_task(asyncio.to_thread(client.post, RESET, json={"token": token, "new_password": p})))
+            for p in (NEW_PASSWORD, "Other-Str0ng-Pass!2026")
+        ]
+        await _until_blocked_by(watcher, blocker.get_server_pid(), count=2)
+        await tx.commit()
+    finally:
+        await blocker.close()  # rolls back an open transaction, which releases the waiting requests
+        await watcher.close()
+        if sent:  # never leave a request's thread using the client during teardown
+            await asyncio.wait({task for _p, task in sent}, timeout=30)
+    answers = [(p, task.result().status_code, task.result().json()) for p, task in sent]
+
+    assert sorted((s, b) for _p, s, b in answers) == [
+        (200, {"message": "Password has been reset successfully"}),
+        (400, {"detail": "This reset token has already been used"}),
+    ]
+    winner = next(p for p, s, _b in answers if s == 200)
+    assert _verifies(winner, client.portal.call(_stored_identity, user_id)[1])
+    assert client.portal.call(_reset_token_used_at, user_id) is not None
