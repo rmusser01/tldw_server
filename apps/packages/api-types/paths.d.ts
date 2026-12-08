@@ -1997,6 +1997,8 @@ export type ApiPath =
   | "/api/v1/watchlists/sources/{source_id}/restore"
   | "/api/v1/watchlists/sources/{source_id}/seen"
   | "/api/v1/watchlists/sources/{source_id}/test"
+  | "/api/v1/watchlists/starter-lists"
+  | "/api/v1/watchlists/starter-lists/{pack_id}/apply"
   | "/api/v1/watchlists/tags"
   | "/api/v1/watchlists/telemetry/ia-experiment"
   | "/api/v1/watchlists/telemetry/ia-experiment/summary"
