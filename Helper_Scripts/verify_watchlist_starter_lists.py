@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -186,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.concurrency < 1:
         print("Error: --concurrency must be >= 1", file=sys.stderr)
         return 2
-    if args.timeout <= 0:
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
         print("Error: --timeout must be > 0", file=sys.stderr)
         return 2
 

@@ -556,4 +556,49 @@ describe("StarterListsBrowser", () => {
       true
     )
   })
+
+  it("handles prototype-property icon keys safely and disables detail controls while applying", async () => {
+    const prototypeIconCatalog: StarterListsResponse = {
+      schema_version: 1,
+      packs: [{ ...PACK_NEWS, icon: "toString" }],
+      total: 1
+    }
+    mocks.fetchWatchlistStarterLists.mockResolvedValueOnce(prototypeIconCatalog)
+
+    let resolveApply!: (value: StarterListApplyResponse) => void
+    mocks.applyWatchlistStarterList.mockReturnValueOnce(
+      new Promise<StarterListApplyResponse>((resolve) => {
+        resolveApply = resolve
+      })
+    )
+
+    render(
+      <StarterListsBrowser activeWatchlist={{ id: 7, name: "Daily Briefing" }} />
+    )
+
+    fireEvent.click(await screen.findByTestId("starter-pack-card-world-news"))
+    fireEvent.click(screen.getByTestId("starter-pack-target-create"))
+
+    expect(screen.getByLabelText("Watchlist name")).toHaveAttribute("id")
+    expect(screen.getByLabelText("Timezone")).toHaveAttribute("id")
+
+    fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("starter-pack-back")).toBeDisabled()
+      expect(screen.getByTestId("starter-pack-watchlist-name")).toBeDisabled()
+      expect(screen.getByTestId("starter-pack-create-monitor")).toBeDisabled()
+      expect(screen.getByTestId("starter-pack-timezone")).toBeDisabled()
+      expect(screen.getByTestId("starter-pack-deselect-all")).toBeDisabled()
+      expect(screen.getByTestId("starter-feed-checkbox-0")).toBeDisabled()
+    })
+
+    await act(async () => {
+      resolveApply(makeApplyResponse())
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId("starter-pack-back")).not.toBeDisabled()
+    })
+  })
 })

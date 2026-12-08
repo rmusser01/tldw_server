@@ -77,7 +77,12 @@ const PACK_ICON_MAP: Record<string, LucideIcon> = {
 }
 
 const renderPackIcon = (iconKey: string): React.ReactNode => {
-  const IconComponent = PACK_ICON_MAP[iconKey] ?? Rss
+  const IconComponent = Object.prototype.hasOwnProperty.call(
+    PACK_ICON_MAP,
+    iconKey
+  )
+    ? PACK_ICON_MAP[iconKey]
+    : Rss
   return <IconComponent className="h-4 w-4 shrink-0 text-primary" aria-hidden />
 }
 
@@ -169,6 +174,9 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
   const [selectedUrls, setSelectedUrls] = useState<string[]>([])
   const [applying, setApplying] = useState<boolean>(false)
   const [applyError, setApplyError] = useState<string | null>(null)
+  const watchlistNameId = React.useId()
+  const schedulePresetId = React.useId()
+  const timezoneId = React.useId()
 
   const initializedContextRef = useRef<{
     packId: string
@@ -531,6 +539,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               type="link"
               size="small"
               icon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden />}
+              disabled={applying}
               onClick={closePackDetail}
               className="px-0 h-auto"
               data-testid="starter-pack-back"
@@ -554,6 +563,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
             <Radio.Group
               optionType="button"
               buttonStyle="solid"
+              disabled={applying}
               value={effectiveTargetMode}
               onChange={(event) =>
                 handleTargetModeChange(event.target.value as "create" | "current")
@@ -585,7 +595,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           <div className="space-y-3 rounded-lg border border-border bg-surface2/40 p-3">
             <div className="space-y-1">
               <label
-                htmlFor="starter-pack-watchlist-name-input"
+                htmlFor={watchlistNameId}
                 className="block text-xs font-medium text-text"
               >
                 {t(
@@ -594,7 +604,8 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                 )}
               </label>
               <Input
-                id="starter-pack-watchlist-name-input"
+                id={watchlistNameId}
+                disabled={applying}
                 value={watchlistName}
                 onChange={(event) => {
                   setWatchlistName(event.target.value)
@@ -617,6 +628,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               </span>
               <Switch
                 checked={createMonitor}
+                disabled={applying}
                 onChange={(checked) => setCreateMonitor(checked)}
                 aria-label={t(
                   "watchlists:starterLists.scheduleStarterMonitor",
@@ -630,7 +642,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label
-                    htmlFor="starter-pack-schedule-preset-select"
+                    htmlFor={schedulePresetId}
                     className="block text-xs text-text-muted"
                   >
                     {t(
@@ -639,7 +651,8 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                     )}
                   </label>
                   <Select
-                    id="starter-pack-schedule-preset-select"
+                    id={schedulePresetId}
+                    disabled={applying}
                     className="w-full"
                     value={schedulePreset}
                     onChange={(nextValue) =>
@@ -684,13 +697,14 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label
-                    htmlFor="starter-pack-timezone-input"
+                    htmlFor={timezoneId}
                     className="block text-xs text-text-muted"
                   >
                     {t("watchlists:starterLists.timezoneLabel", "Timezone")}
                   </label>
                   <Input
-                    id="starter-pack-timezone-input"
+                    id={timezoneId}
+                    disabled={applying}
                     value={timezone}
                     onChange={(event) => setTimezone(event.target.value)}
                     placeholder={t(
@@ -735,7 +749,9 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
             <div className="flex items-center gap-1.5">
               <Button
                 size="small"
-                disabled={selectedUrls.length === selectedPack.feeds.length}
+                disabled={
+                  applying || selectedUrls.length === selectedPack.feeds.length
+                }
                 onClick={handleSelectAll}
                 data-testid="starter-pack-select-all"
               >
@@ -743,7 +759,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               </Button>
               <Button
                 size="small"
-                disabled={selectedUrls.length === 0}
+                disabled={applying || selectedUrls.length === 0}
                 onClick={handleDeselectAll}
                 data-testid="starter-pack-deselect-all"
               >
@@ -765,6 +781,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Checkbox
                       checked={isChecked}
+                      disabled={applying}
                       onChange={(event) =>
                         toggleFeedUrl(feed.url, event.target.checked)
                       }

@@ -666,11 +666,13 @@ const WatchlistsPage: React.FC = () => {
         window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
       }, 0)
     }
-    notification.success({
-      message: t("watchlists:containers.created", "Watchlist created"),
-      placement: "bottomRight",
-      duration: 5
-    })
+    if (!result.suppressCreatedNotification) {
+      notification.success({
+        message: t("watchlists:containers.created", "Watchlist created"),
+        placement: "bottomRight",
+        duration: 5
+      })
+    }
   }, [cacheWatchlist, invalidate, isCurrentAccount, notification, setActiveTab, t])
 
   const toggleShowAllViews = useCallback(() => {

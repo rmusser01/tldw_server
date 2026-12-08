@@ -627,6 +627,9 @@ def test_verifier_cli_reports_and_exits_based_on_feed_results(
     assert verifier.main(["--file", str(catalog_file), "--pack", "does-not-exist"]) == 2
     assert verifier.main(["--file", str(tmp_path / "missing.yaml")]) == 2
     assert verifier.main(["--concurrency", "0"]) == 2
+    assert verifier.main(["--timeout", "0"]) == 2
+    assert verifier.main(["--timeout", "nan"]) == 2
+    assert verifier.main(["--timeout", "inf"]) == 2
     capsys.readouterr()
 
 

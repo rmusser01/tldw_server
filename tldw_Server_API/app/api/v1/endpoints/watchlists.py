@@ -3433,8 +3433,12 @@ async def apply_starter_list(
     if payload.target_watchlist_id is None and payload.watchlist_name is not None and not payload.watchlist_name.strip():
         raise HTTPException(status_code=400, detail="invalid_watchlist_name")
 
+    target_watchlist_row: Any | None = None
     if payload.target_watchlist_id is not None:
-        _ensure_watchlist_exists(db, payload.target_watchlist_id)
+        try:
+            target_watchlist_row = db.get_watchlist(int(payload.target_watchlist_id))
+        except KeyError:
+            raise HTTPException(status_code=404, detail="watchlist_not_found") from None
 
     pack_feeds_by_norm = {_normalize_starter_url(feed.url): feed for feed in pack.feeds}
     if payload.selected_urls is None:
@@ -3470,8 +3474,8 @@ async def apply_starter_list(
             raise HTTPException(status_code=400, detail="invalid_timezone") from None
 
     # 2. Resolve or create target watchlist
-    if payload.target_watchlist_id is not None:
-        watchlist_row = db.get_watchlist(payload.target_watchlist_id)
+    if target_watchlist_row is not None:
+        watchlist_row = target_watchlist_row
         created_watchlist = False
     else:
         desired_name = (payload.watchlist_name or pack.name).strip()
@@ -3521,7 +3525,7 @@ async def apply_starter_list(
             sources_created += 1
             try:
                 record_watchlist_source_created(user_id=current_user.id, source=row)
-            except Exception as exc:
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("starter list source telemetry skipped: {}", type(exc).__name__)
         else:
             sources_existing += 1

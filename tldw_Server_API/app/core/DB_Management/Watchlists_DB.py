@@ -6571,6 +6571,7 @@ class WatchlistsDatabase:
         "guided_tour_completed",
         "guided_tour_dismissed",
         "guided_tour_resumed",
+        "starter_pack_applied",
     }
 
     @staticmethod

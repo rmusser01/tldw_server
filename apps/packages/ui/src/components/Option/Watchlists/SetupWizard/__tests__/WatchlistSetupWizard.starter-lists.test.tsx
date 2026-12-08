@@ -266,7 +266,8 @@ describe("WatchlistSetupWizard starter lists inline mode", () => {
         destination: "jobs",
         watchlist: responseWithMonitor.watchlist,
         sourceIds: [101, 102],
-        job: responseWithMonitor.monitor_job
+        job: responseWithMonitor.monitor_job,
+        suppressCreatedNotification: true
       })
     })
   })
@@ -287,7 +288,8 @@ describe("WatchlistSetupWizard starter lists inline mode", () => {
       expect(props.onComplete).toHaveBeenCalledWith({
         destination: "sources",
         watchlist: responseWithoutMonitor.watchlist,
-        sourceIds: [101, 102]
+        sourceIds: [101, 102],
+        suppressCreatedNotification: true
       })
     })
     const completedResult = props.onComplete.mock.calls[0][0] as Record<

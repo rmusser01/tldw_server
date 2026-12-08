@@ -507,3 +507,58 @@ def test_apply_starter_list_pre_mutation_validation_leaves_zero_partial_rows(
     assert resp_503.status_code == 503
     assert resp_503.json()["detail"] == "starter_lists_unavailable"
     assert _db_counts(db) == baseline
+
+
+def test_onboarding_telemetry_accepts_starter_pack_applied_event(
+    client_with_mutable_user,
+) -> None:
+    client, _user_state, _ = client_with_mutable_user
+    db = WatchlistsDatabase.for_user(555)
+
+    details = {
+        "packId": "world-news",
+        "createdWatchlist": True,
+        "sourcesCreated": 3,
+        "createMonitor": True,
+    }
+    db_result = db.record_onboarding_event(
+        session_id="sess-starter-pack-db",
+        event_type="starter_pack_applied",
+        event_at="2026-12-08T01:00:00Z",
+        details=details,
+    )
+    assert db_result == {"accepted": True, "code": None}
+
+    rows = db.backend.execute(
+        """
+        SELECT session_id, event_type, details_json
+        FROM watchlist_onboarding_events
+        WHERE user_id = ? AND session_id = ?
+        """,
+        (db.user_id, "sess-starter-pack-db"),
+    ).rows
+    assert len(rows) == 1
+    assert rows[0]["event_type"] == "starter_pack_applied"
+    assert json.loads(rows[0]["details_json"]) == details
+
+    api_resp = client.post(
+        "/api/v1/watchlists/telemetry/onboarding",
+        json={
+            "session_id": "sess-starter-pack-api",
+            "event_type": "starter_pack_applied",
+            "event_at": "2026-12-08T01:05:00Z",
+            "details": {
+                "packId": "tech-ai",
+                "createdWatchlist": False,
+                "sourcesCreated": 2,
+                "createMonitor": False,
+            },
+        },
+    )
+    assert api_resp.status_code == 200, api_resp.text
+    assert api_resp.json() == {"accepted": True, "code": None}
+
+    summary_resp = client.get("/api/v1/watchlists/telemetry/onboarding/summary")
+    assert summary_resp.status_code == 200, summary_resp.text
+    assert summary_resp.json()["counters"]["starter_pack_applied"] == 2
+
