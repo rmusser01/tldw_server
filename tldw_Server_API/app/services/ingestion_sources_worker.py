@@ -34,7 +34,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
 )
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     create_source_snapshot,
-    ensure_ingestion_sources_schema,
     finish_source_sync_job,
     get_source_artifact_by_id,
     get_source_by_id,
@@ -654,7 +653,6 @@ async def _process_sync_job(
     pool = await get_db_pool()
 
     async with pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
         source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
         if not source:
             if snapshot_id is not None:
@@ -756,8 +754,7 @@ async def _process_sync_job(
 
 async def _recover_archive_uploads(pool, after_id: int) -> int:
     """Retry committed handoffs even for sources without a recurring sync schedule."""
-    async with pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
+    async with pool.acquire() as db:
         rows = await pending_archive_uploads(db, after_id=after_id)
     for row in rows:
         try:

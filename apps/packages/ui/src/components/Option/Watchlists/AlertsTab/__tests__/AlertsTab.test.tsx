@@ -552,16 +552,23 @@ describe("AlertsTab", () => {
     })
   })
 
-  it("consumes alertsItemFilter context from store with a clearable chip", async () => {
-    const otherAlert = { ...alert, id: 100, item_id: 999, title: "Other item alert" }
+  it("passes alertsItemFilter as server item_id param, preserves server pagination, and provides a clearable chip", async () => {
     mocks.alertsItemFilter = 501
-    mocks.fetchAlerts.mockResolvedValue({ items: [alert, otherAlert], total: 2 })
+    mocks.fetchAlerts.mockResolvedValue({ items: [alert], total: 65 })
 
     render(<AlertsTab />)
 
     expect(await screen.findByText("Filtered by Item #501")).toBeInTheDocument()
     expect(screen.getByText("CVE-2026-9999 active exploitation observed")).toBeInTheDocument()
-    expect(screen.queryByText("Other item alert")).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(mocks.fetchAlerts).toHaveBeenCalledWith(
+        42,
+        expect.objectContaining({ item_id: 501, page: 1 }),
+        expect.any(AbortSignal)
+      )
+    })
+    // Pagination remains visible and reflects true server total even when filtering by item_id.
+    expect(screen.getByText("65 alerts")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-alerts-clear-item-filter"))
     expect(mocks.setAlertsItemFilter).toHaveBeenCalledWith(null)

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
-import sqlite3
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any
@@ -10,6 +8,8 @@ from typing import Any
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     ensure_postgres_source_item_presence,
+    ingestion_source_schema_statements,
+    migrate_sqlite_ingestion_sources,
     postgres_source_schema_is_ready,
     update_ingestion_source_record,
 )
@@ -22,8 +22,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.models import (
     SOURCE_POLICIES,
     SOURCE_TYPES,
 )
-
-_SQLITE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class _PostgresReadCursor:
@@ -185,215 +183,14 @@ def normalize_source_payload(data: dict[str, Any]) -> dict[str, Any]:
 
 @_with_service_connection
 async def ensure_ingestion_sources_schema(db) -> None:
-    if db.backend == "postgres" and await postgres_source_schema_is_ready(db):
-        await ensure_postgres_source_item_presence(db)
-        return
-
-    sqlite_schema_script = """
-        CREATE TABLE IF NOT EXISTS ingestion_sources (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            source_type TEXT NOT NULL,
-            sink_type TEXT NOT NULL,
-            policy TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            schedule_enabled INTEGER NOT NULL DEFAULT 0,
-            schedule_config_json TEXT NOT NULL DEFAULT '{}',
-            config_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_state (
-            source_id INTEGER PRIMARY KEY,
-            active_job_id TEXT,
-            last_successful_snapshot_id INTEGER,
-            last_sync_started_at TEXT,
-            last_sync_completed_at TEXT,
-            last_sync_status TEXT,
-            last_error TEXT,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_snapshots (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            snapshot_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            summary_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            normalized_relative_path TEXT NOT NULL,
-            content_hash TEXT,
-            sync_status TEXT NOT NULL DEFAULT 'pending',
-            binding_json TEXT NOT NULL DEFAULT '{}',
-            present_in_source INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(source_id, normalized_relative_path),
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_item_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            item_path TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_artifacts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            snapshot_id INTEGER,
-            artifact_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            storage_path TEXT,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE,
-            FOREIGN KEY(snapshot_id) REFERENCES ingestion_source_snapshots(id) ON DELETE SET NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_user_id
-            ON ingestion_sources(user_id, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_scheduler
-            ON ingestion_sources(enabled, schedule_enabled, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_state_active_job
-            ON ingestion_source_state(active_job_id, source_id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_snapshots_source_status_id
-            ON ingestion_source_snapshots(source_id, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_artifacts_source_kind_status
-            ON ingestion_source_artifacts(source_id, artifact_kind, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_item_events_source_item
-            ON ingestion_item_events(source_id, item_path, id DESC);
-        """
-    postgres_schema_script = """
-        CREATE TABLE IF NOT EXISTS ingestion_sources (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            source_type TEXT NOT NULL,
-            sink_type TEXT NOT NULL,
-            policy TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            schedule_enabled INTEGER NOT NULL DEFAULT 0,
-            schedule_config_json TEXT NOT NULL DEFAULT '{}',
-            config_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_state (
-            source_id INTEGER PRIMARY KEY,
-            active_job_id TEXT,
-            last_successful_snapshot_id INTEGER,
-            last_sync_started_at TEXT,
-            last_sync_completed_at TEXT,
-            last_sync_status TEXT,
-            last_error TEXT,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_snapshots (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            snapshot_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            summary_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_items (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            normalized_relative_path TEXT NOT NULL,
-            content_hash TEXT,
-            sync_status TEXT NOT NULL DEFAULT 'pending',
-            binding_json TEXT NOT NULL DEFAULT '{}',
-            present_in_source INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(source_id, normalized_relative_path),
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_item_events (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            item_path TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_artifacts (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            snapshot_id INTEGER,
-            artifact_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            storage_path TEXT,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE,
-            FOREIGN KEY(snapshot_id) REFERENCES ingestion_source_snapshots(id) ON DELETE SET NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_user_id
-            ON ingestion_sources(user_id, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_scheduler
-            ON ingestion_sources(enabled, schedule_enabled, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_state_active_job
-            ON ingestion_source_state(active_job_id, source_id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_snapshots_source_status_id
-            ON ingestion_source_snapshots(source_id, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_artifacts_source_kind_status
-            ON ingestion_source_artifacts(source_id, artifact_kind, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_item_events_source_item
-            ON ingestion_item_events(source_id, item_path, id DESC);
-        """
-    schema_script = (
-        postgres_schema_script if db.backend == "postgres" else sqlite_schema_script
-    )
-    statement_lines: list[str] = []
-    for line in schema_script.splitlines():
-        statement_lines.append(line)
-        statement = "\n".join(statement_lines).strip()
-        if statement and sqlite3.complete_statement(statement):
-            await db.execute(statement)
-            statement_lines.clear()
-    if any(line.strip() for line in statement_lines):
-        raise IngestionSourceSchemaError(
-            "Incomplete ingestion sources schema statement"
-        )
+    """Explicitly bootstrap a standalone source store outside the serving paths."""
     if db.backend == "sqlite":
-        await _ensure_sqlite_column(
-            db,
-            table_name="ingestion_source_items",
-            column_name="present_in_source",
-            column_sql="INTEGER NOT NULL DEFAULT 1",
-        )
-    else:
-        await ensure_postgres_source_item_presence(db)
+        await migrate_sqlite_ingestion_sources(db)
+        return
+    if not await postgres_source_schema_is_ready(db):
+        for statement in ingestion_source_schema_statements(postgres=True):
+            await db.execute(statement)
+    await ensure_postgres_source_item_presence(db)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -403,34 +200,6 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
     if callable(keys):
         return {key: row[key] for key in row.keys()}
     return dict(row)
-
-
-def _validate_sqlite_identifier(identifier: str) -> str:
-    normalized = str(identifier or "").strip()
-    if not _SQLITE_IDENTIFIER_PATTERN.fullmatch(normalized):
-        raise IngestionSourceValidationError(f"Received unsafe SQL identifier: {identifier!r}")
-    return normalized
-
-
-async def _ensure_sqlite_column(
-    db,
-    *,
-    table_name: str,
-    column_name: str,
-    column_sql: str,
-) -> None:
-    validated_table_name = _validate_sqlite_identifier(table_name)
-    validated_column_name = _validate_sqlite_identifier(column_name)
-    try:
-        pragma_cur = await db.execute(f"PRAGMA table_info({validated_table_name})")
-        columns = {row["name"] for row in await pragma_cur.fetchall()}
-    except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
-        return
-    if validated_column_name in columns:
-        return
-    await db.execute(
-        f"ALTER TABLE {validated_table_name} ADD COLUMN {validated_column_name} {column_sql}"
-    )
 
 
 @_with_service_connection

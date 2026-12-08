@@ -171,3 +171,20 @@ async def test_the_email_change_cap_lifts_after_a_day(two_user_client):
     assert [change.json()["email"] for change in changes] == ["one@example.com", "two@example.com"]
     assert third.json()["email"] == "three@example.com"
     assert _stored_email(ctx, alice) == "three@example.com"
+
+
+# The sign-in lockout stands on the same counter (MAX_LOGIN_ATTEMPTS 5, LOCKOUT_DURATION_MINUTES 15).
+
+
+async def test_sign_in_locks_after_five_wrong_passwords(two_user_client):
+    """On SQLite the counter now counts, so the fifth wrong password locks alice's sign-in, also for the right one."""
+    ctx = two_user_client
+
+    def sign_in(password: str):
+        return ctx.client.post("/api/v1/auth/login", data={"username": "alice", "password": password})
+
+    wrong = [sign_in(WRONG).status_code for _ in range(5)]
+    right = sign_in(ctx.password)
+    assert wrong == [401, 401, 401, 401, 429]
+    assert right.status_code == 429 and "Too many failed login attempts" in right.json()["detail"]
+    assert login(ctx.client, "bob", ctx.password)["access_token"]

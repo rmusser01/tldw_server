@@ -668,6 +668,10 @@ def _prepare_flashcard_update(
         except InvalidClozeFront as exc:
             raise _invalid_cloze_error() from exc
 
+    asset_fields = ("front", "back", "extra", "notes")
+    if any(field in data and data[field] != current.get(field) for field in asset_fields):
+        refs = _collect_flashcard_asset_refs_by_field({field: data.get(field, current.get(field)) for field in asset_fields})
+        _validate_flashcard_asset_refs(refs, db, card_uuid=card_uuid)
     return data, expected_version, tags
 
 
@@ -732,28 +736,6 @@ def _validate_flashcard_asset_refs(
                 "message": "; ".join(problems),
             },
         )
-
-
-def _reconcile_flashcard_assets_or_500(card_uuid: str, db: CharactersRAGDB) -> None:
-    card = db.flashcard_store.get_flashcard(card_uuid)
-    if not card:
-        raise HTTPException(status_code=404, detail="Flashcard not found")
-    try:
-        db.flashcard_store.reconcile_flashcard_asset_refs(
-            card_uuid,
-            front=card.get("front"),
-            back=card.get("back"),
-            extra=card.get("extra"),
-            notes=card.get("notes"),
-        )
-    except (ConflictError, InputError) as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "Invalid flashcard asset reference",
-                "message": str(exc),
-            },
-        ) from exc
 
 
 def _require_flashcards_admin(principal: AuthPrincipal) -> None:
@@ -1110,13 +1092,8 @@ def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get
         card = db.flashcard_store.get_flashcard(card_uuid)
         if not card:
             raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
-        if refs_by_field:
-            _reconcile_flashcard_assets_or_500(card_uuid, db)
-            card = db.flashcard_store.get_flashcard(card_uuid)
-            if not card:
-                raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
         return card
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create flashcard") from exc
 
 
@@ -1174,7 +1151,6 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
                     db.flashcard_store.set_flashcard_tags(u, tags)
                 except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as _e:
                     logger.warning(f"Failed to link tags for {u}: {_e}")
-            _reconcile_flashcard_assets_or_500(u, db)
         # Fetch created cards precisely by uuid (order-preserving)
         try:
             items = db.flashcard_store.get_flashcards_by_uuids(uuids)
@@ -1188,7 +1164,7 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
                 if c:
                     card_dicts.append(c)
         return {"items": card_dicts, "count": len(card_dicts)}
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to create flashcards") from exc
 
 
@@ -1205,16 +1181,6 @@ def update_flashcards_bulk(
                     **item.model_dump(exclude={"uuid"}, exclude_unset=True)
                 )
                 data, expected_version, tags = _prepare_flashcard_update(item.uuid, update_payload, db)
-                current = db.flashcard_store.get_flashcard(item.uuid)
-                if not current:
-                    raise HTTPException(status_code=404, detail="Flashcard not found")
-                refs_by_field = _collect_flashcard_asset_refs_by_field(
-                    {
-                        key: data.get(key) if key in data else current.get(key)
-                        for key in ("front", "back", "extra", "notes")
-                    }
-                )
-                _validate_flashcard_asset_refs(refs_by_field, db, card_uuid=item.uuid)
                 try:
                     ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
                 except InvalidClozeFront as exc:
@@ -1238,18 +1204,6 @@ def update_flashcards_bulk(
                         )
                     )
                     continue
-                if refs_by_field:
-                    _reconcile_flashcard_assets_or_500(item.uuid, db)
-                    card = db.flashcard_store.get_flashcard(item.uuid)
-                    if not card:
-                        results.append(
-                            FlashcardBulkUpdateResult(
-                                uuid=item.uuid,
-                                status="not_found",
-                                error=_coerce_bulk_update_error("not_found", "Flashcard not found"),
-                            )
-                        )
-                        continue
                 results.append(
                     FlashcardBulkUpdateResult(
                         uuid=item.uuid,
@@ -1273,6 +1227,10 @@ def update_flashcards_bulk(
                         error=_coerce_bulk_update_error(code, exc.detail),
                     )
                 )
+            except InputError as exc:
+                results.append(FlashcardBulkUpdateResult(
+                    uuid=item.uuid, status="validation_error", error=_coerce_bulk_update_error("validation_error", str(exc)),
+                ))
             except ConflictError as exc:
                 results.append(
                     FlashcardBulkUpdateResult(
@@ -1416,21 +1374,9 @@ def get_flashcard(card_uuid: str, db: CharactersRAGDB = Depends(get_chacha_db_fo
 def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
         data, expected_version, tags = _prepare_flashcard_update(card_uuid, payload, db)
-        current = db.flashcard_store.get_flashcard(card_uuid)
-        if not current:
-            raise HTTPException(status_code=404, detail="Flashcard not found")
-        refs_by_field = _collect_flashcard_asset_refs_by_field(
-            {
-                key: data.get(key) if key in data else current.get(key)
-                for key in ("front", "back", "extra", "notes")
-            }
-        )
-        _validate_flashcard_asset_refs(refs_by_field, db, card_uuid=card_uuid)
         ok = db.flashcard_store.update_flashcard(card_uuid, data, expected_version, tags=tags)
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
-        if refs_by_field:
-            _reconcile_flashcard_assets_or_500(card_uuid, db)
         card = db.flashcard_store.get_flashcard(card_uuid)
         if not card:
             raise HTTPException(status_code=404, detail="Flashcard not found")
@@ -1439,7 +1385,7 @@ def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAG
         raise _invalid_cloze_error() from exc
     except ConflictError as e:
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update flashcard") from exc
 
 
@@ -1745,7 +1691,7 @@ def import_flashcards(
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to import flashcards") from exc
     except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"TSV import failed: {e}")
@@ -1810,7 +1756,7 @@ async def import_flashcards_json(
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to import flashcards") from exc
     except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"JSON import failed: {e}")
@@ -1930,8 +1876,6 @@ def import_flashcards_apkg(
                 "queue_state": row["queue_state"],
             }
             uuid = db.flashcard_store.add_flashcard(data)
-            if _collect_flashcard_asset_refs_by_field(data):
-                _reconcile_flashcard_assets_or_500(uuid, db)
             if tags_list:
                 db.flashcard_store.set_flashcard_tags(uuid, tags_list)
             created.append({"uuid": uuid, "deck_id": deck_id})
@@ -1941,7 +1885,7 @@ def import_flashcards_apkg(
         raise HTTPException(status_code=400, detail=str(e)) from e
     except HTTPException:
         raise
-    except CharactersRAGDBError as exc:
+    except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to import flashcards") from exc
     except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"APKG import failed: {e}")

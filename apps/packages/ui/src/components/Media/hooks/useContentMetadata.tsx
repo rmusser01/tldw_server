@@ -158,6 +158,9 @@ export interface UseContentMetadataDeps {
   onChatWithMedia?: () => void
   chatWithMediaDisabledReason?: string
   onChatAboutMedia?: () => void
+  onAskKnowledge?: () => void
+  onOpenResearch?: () => void
+  onCreateStudyPack?: () => void
   onGenerateFlashcardsFromContent?: (payload: {
     text: string
     sourceId?: string
@@ -181,6 +184,9 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
     onChatWithMedia,
     chatWithMediaDisabledReason,
     onChatAboutMedia,
+    onAskKnowledge,
+    onOpenResearch,
+    onCreateStudyPack,
     onGenerateFlashcardsFromContent,
     onCreateNoteWithContent,
     onOpenInMultiReview,
@@ -391,7 +397,7 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
 
   // Actions dropdown menu items
   const actionMenuItems: MenuProps['items'] = useMemo(() => [
-    ...(!isNote && (onChatWithMedia || onChatAboutMedia) ? [{
+    ...(!isNote && (onChatWithMedia || onChatAboutMedia || onAskKnowledge || onOpenResearch) ? [{
       key: 'group-use',
       type: 'group' as const,
       label: t('review:mediaPage.menuGroupUse', { defaultValue: 'Use' }),
@@ -409,10 +415,22 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
           label: chatAboutClarifiedLabel,
           icon: <MessageSquare className="w-4 h-4" />,
           onClick: onChatAboutMedia
+        }] : []),
+        ...(onAskKnowledge ? [{
+          key: 'ask-knowledge',
+          label: t('review:mediaPage.askThisItem', { defaultValue: 'Ask this item (Knowledge QA)' }),
+          icon: <Sparkles className="w-4 h-4" />,
+          onClick: onAskKnowledge
+        }] : []),
+        ...(onOpenResearch ? [{
+          key: 'open-research',
+          label: t('review:mediaPage.openInResearch', { defaultValue: 'Research with this source' }),
+          icon: <ExternalLink className="w-4 h-4" />,
+          onClick: onOpenResearch
         }] : [])
       ]
     }] : []),
-    ...(!isNote && (onCreateNoteWithContent || onGenerateFlashcardsFromContent)
+    ...(!isNote && (onCreateNoteWithContent || onGenerateFlashcardsFromContent || onCreateStudyPack)
       ? [
       { type: 'divider' as const },
       {
@@ -455,6 +473,18 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
                       }
                     ]
                   : [])
+              ]
+            : []),
+          ...(onCreateStudyPack
+            ? [
+                {
+                  key: 'create-study-pack',
+                  label: t('review:mediaPage.createStudyPack', {
+                    defaultValue: 'Create study pack'
+                  }),
+                  icon: <Sparkles className="w-4 h-4" />,
+                  onClick: onCreateStudyPack
+                }
               ]
             : []),
           ...(onGenerateFlashcardsFromContent && content.trim().length > 0
@@ -553,6 +583,9 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
     onChatWithMedia,
     chatWithMediaDisabledReason,
     onChatAboutMedia,
+    onAskKnowledge,
+    onOpenResearch,
+    onCreateStudyPack,
     onCreateNoteWithContent,
     onGenerateFlashcardsFromContent,
     onOpenInMultiReview,
