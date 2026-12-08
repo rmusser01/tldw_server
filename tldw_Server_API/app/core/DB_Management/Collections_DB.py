@@ -4569,7 +4569,17 @@ class CollectionsDatabase:
         """Delete a single item reference from a user-owned media collection."""
         item = self.get_media_collection_item(item_id)
         if item.collection_id != int(collection_id):
-            raise KeyError("media_collection_item_not_found")
+            logger.warning(
+                "Refused deleting media collection item due to collection mismatch: "
+                "item_id={} requested_collection_id={} actual_collection_id={} user_id={}",
+                int(item_id),
+                int(collection_id),
+                item.collection_id,
+                self.user_id,
+            )
+            raise KeyError(
+                f"media_collection_item_not_found (collection_id={int(collection_id)}, item_id={int(item_id)})"
+            )
         self.backend.execute(
             "DELETE FROM media_collection_items WHERE id = ? AND collection_id = ? AND user_id = ?",
             (int(item_id), int(collection_id), self.user_id),

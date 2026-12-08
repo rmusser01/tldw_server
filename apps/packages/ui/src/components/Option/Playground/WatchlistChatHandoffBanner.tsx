@@ -25,6 +25,11 @@ const getWatchlistHandoffDedupeKey = (
   if (typeof payload.createdAt === "number") {
     return { key: `ts:${payload.createdAt}`, transient: false }
   }
+  if (payload.kind === "discovery") {
+    const urlsSig = (payload.verifiedUrls ?? []).join(",")
+    const sig = `discovery:${payload.watchlistName || ""}:${payload.sessionTitle || ""}:${payload.customPrompt.slice(0, 120)}:${urlsSig}`
+    return { key: `sig:${sig}`, transient: true }
+  }
   const sig = payload.articles
     .map(
       (article) =>
@@ -90,23 +95,31 @@ export const useWatchlistChatHandoff = ({
         setFileRetrievalEnabled(true)
       }
 
-      const firstArticle = payload.articles[0]
-      const fallbackTitle =
-        firstArticle?.sourceType === "output"
-          ? t("playground:watchlistHandoff.untitledReport", "Untitled report")
-          : t("playground:watchlistHandoff.untitledArticle", "Untitled article")
-      const baseTitle = firstArticle?.title || fallbackTitle
-      const contextTitle =
-        payload.articles.length > 1
-          ? t(
-              "playground:watchlistHandoff.multipleItems",
-              "{{title}} (+{{count}} more)",
-              {
-                title: baseTitle,
-                count: payload.articles.length - 1
-              }
-            )
-          : baseTitle
+      let contextTitle: string
+      if (payload.kind === "discovery") {
+        contextTitle =
+          payload.sessionTitle ||
+          payload.watchlistName ||
+          t("playground:watchlistHandoff.discoveryTitle", "Watchlists discovery")
+      } else {
+        const firstArticle = payload.articles[0]
+        const fallbackTitle =
+          firstArticle?.sourceType === "output"
+            ? t("playground:watchlistHandoff.untitledReport", "Untitled report")
+            : t("playground:watchlistHandoff.untitledArticle", "Untitled article")
+        const baseTitle = firstArticle?.title || fallbackTitle
+        contextTitle =
+          payload.articles.length > 1
+            ? t(
+                "playground:watchlistHandoff.multipleItems",
+                "{{title}} (+{{count}} more)",
+                {
+                  title: baseTitle,
+                  count: payload.articles.length - 1
+                }
+              )
+            : baseTitle
+      }
       setWatchlistHandoffContext({
         title: contextTitle,
         returnPath:
