@@ -30,6 +30,7 @@ def search_by_safe_metadata(
     date_start: str | None = None,
     date_end: str | None = None,
     sort_by: str | None = None,
+    media_ids_filter: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Search by fields inside safe metadata and identifier projections."""
     try:
@@ -37,10 +38,21 @@ def search_by_safe_metadata(
         clauses: list[str] = [
             "dv.deleted = 0",
             "m.deleted = 0",
+            "m.is_trash = 0",
             "m.system_operation_id IS NULL",
         ]
         params: list[Any] = []
         join_ident = False
+
+        if media_ids_filter is not None:
+            clean_media_ids = sorted(
+                {int(mid) for mid in media_ids_filter if isinstance(mid, int) and mid > 0}
+            )
+            if not clean_media_ids:
+                return [], 0
+            media_id_placeholders = ",".join("?" * len(clean_media_ids))
+            clauses.append(f"m.id IN ({media_id_placeholders})")
+            params.extend(clean_media_ids)
 
         id_fields = {"doi", "pmid", "pmcid", "arxiv_id", "s2_paper_id"}
         ops_sql = {

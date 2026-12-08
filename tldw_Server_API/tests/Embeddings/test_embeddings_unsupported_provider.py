@@ -72,7 +72,6 @@ def test_unsupported_provider_returns_400(client, provider):
 
 @pytest.mark.unit
 def test_orchestrator_unsupported_provider_returns_400(client, monkeypatch):
-    monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
     app.dependency_overrides[get_request_user] = _override_user(admin=False)
     r = client.post(
         "/api/v1/embeddings",
