@@ -1112,3 +1112,20 @@ class MeetingsDatabase:
                 ),
             )
             return int(cursor.rowcount or 0) > 0
+
+    def fail_unfinished_integration_dispatches(self, *, last_error: str, user_id: int | str | None = None) -> int:
+        """Fail the user's queued, retrying and processing (leased or lapsed) dispatches.
+
+        A live lease's late settle is then ignored.
+        """
+        resolved_user_id = self._resolve_user_id(user_id)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE meeting_integration_dispatch
+                SET status = 'failed', next_attempt_at = NULL, last_error = ?, updated_at = ?
+                WHERE user_id = ? AND status IN ('queued', 'retrying', 'processing')
+                """,
+                (last_error, self._utcnow_iso(), resolved_user_id),
+            )
+            return int(cursor.rowcount or 0)
