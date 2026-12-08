@@ -67,6 +67,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Collections serializes schema setup the first time each migration-capable worker opens a database. Allow one extra PostgreSQL connection per starting migration worker for its advisory lock. Subsequent adapters in the same process reuse the schema result. In a split-role deployment, run initialization with the migration role before starting DML-only workers.
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.
   - FTS: SQLite FTS5 with translator; Postgres FTS/ranking via backend support.
+  - PostgreSQL provisioning checks the vector column, GIN index and maintenance trigger. Healthy mappings retain the same trigger and existing row versions. When indexed columns change, the owner installs the new trigger before backfilling historical vectors. An explicit ChaCha or Claims rebuild refreshes each indexed source row once.
 - Error Handling & Security:
   - Custom `DatabaseError`/`ConflictError`/`InputError` in content DBs; exceptions surface as HTTP errors in endpoints.
   - Parameterized queries throughout; strict path handling in `db_path_utils`; row-level scope (`scope_context`) feeds RLS.

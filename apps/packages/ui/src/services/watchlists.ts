@@ -228,6 +228,7 @@ export interface FetchContentAlertsParams {
   severity?: WatchlistContentAlertSeverity
   rule_id?: number
   source_id?: number
+  item_id?: number
   q?: string
   page?: number
   size?: number
@@ -556,6 +557,7 @@ export const fetchWatchlistTags = async (
 export interface FetchJobsParams {
   q?: string
   watchlist_id?: number
+  active?: boolean
   page?: number
   size?: number
 }
@@ -1104,6 +1106,7 @@ export interface FetchOutputsParams {
   job_id?: number
   run_id?: number
   watchlist_id?: number
+  delivery_status?: string
   page?: number
   size?: number
 }

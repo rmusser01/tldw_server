@@ -1328,6 +1328,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -1651,6 +1652,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -3129,6 +3131,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -3454,6 +3457,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -4739,6 +4743,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -5064,6 +5069,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -6253,6 +6259,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -6578,6 +6585,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -7758,6 +7766,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -8083,6 +8092,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py

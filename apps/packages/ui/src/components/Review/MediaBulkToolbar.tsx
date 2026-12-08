@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Modal } from 'antd'
 import { useNavigate } from 'react-router-dom'
-import { CheckSquare, Download, Tags, Trash2, X } from 'lucide-react'
+import { CheckSquare, Cpu, Download, RefreshCw, Tags, Trash2, X } from 'lucide-react'
 import type { TFunction } from 'i18next'
 
 import type { MediaResultItem } from '@/components/Media/types'
@@ -21,6 +21,8 @@ interface MediaBulkToolbarSelection {
   bulkExportFormat: 'json' | 'markdown' | 'text'
   setBulkExportFormat: (value: 'json' | 'markdown' | 'text') => void
   handleBulkExport: () => void
+  handleBulkGenerateEmbeddings?: () => Promise<void> | void
+  handleBulkReprocess?: () => Promise<void> | void
   handleSelectAllVisibleItems: () => void
   handleClearBulkSelection: () => void
 }
@@ -200,6 +202,30 @@ export function MediaBulkToolbar({ selection, t, deleteDisabledReason }: MediaBu
           <Download className="h-3.5 w-3.5" />
           {t('review:mediaPage.bulkExport', { defaultValue: 'Export' })}
         </button>
+        {selection.handleBulkGenerateEmbeddings ? (
+          <button
+            type="button"
+            onClick={() => void selection.handleBulkGenerateEmbeddings?.()}
+            disabled={!selection.bulkSelectedItems.some((item) => item.kind === 'media')}
+            className="inline-flex min-h-[44px] md:min-h-8 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-text hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
+            data-testid="media-bulk-embed"
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            {t('review:mediaPage.bulkGenerateEmbeddings', { defaultValue: 'Generate embeddings' })}
+          </button>
+        ) : null}
+        {selection.handleBulkReprocess ? (
+          <button
+            type="button"
+            onClick={() => void selection.handleBulkReprocess?.()}
+            disabled={!selection.bulkSelectedItems.some((item) => item.kind === 'media')}
+            className="inline-flex min-h-[44px] md:min-h-8 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-text hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
+            data-testid="media-bulk-reprocess"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {t('review:mediaPage.bulkReprocess', { defaultValue: 'Reprocess' })}
+          </button>
+        ) : null}
       </div>
       </details>
       <Modal

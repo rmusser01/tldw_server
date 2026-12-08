@@ -75,7 +75,6 @@ async def test_http_file_size_limit_exceeded(monkeypatch):
             response_format="json",
             current_user=SimpleNamespace(id=1),
             principal=AuthPrincipal(kind="user", user_id=1),
-            db=None,
             billing_org_id=None,
         )
 
@@ -96,7 +95,6 @@ async def test_http_concurrent_jobs_cap(monkeypatch):
             response_format="json",
             current_user=SimpleNamespace(id=1),
             principal=AuthPrincipal(kind="user", user_id=1),
-            db=None,
             billing_org_id=None,
         )
 
