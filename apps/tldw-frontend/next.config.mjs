@@ -5,6 +5,7 @@ import { validateNetworkingConfig } from './scripts/validate-networking-config.m
 /** @type {import('next').NextConfig} */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const antdPath = path.resolve(__dirname, 'node_modules/antd');
 const paTesseractPath = path.resolve(__dirname, 'node_modules/pa-tesseract.js');
 const repoWorkspaceRoot = path.resolve(__dirname, '../..');
 const backendRuntimeWatchIgnoreRoots = [
@@ -205,6 +206,7 @@ const nextConfig = {
       '@': '../packages/ui/src',
       '~': '../packages/ui/src',
       '@web': '.',
+      'antd': './node_modules/antd',
       'pa-tesseract.js': './node_modules/pa-tesseract.js',
       'react-router-dom': './extension/shims/react-router-dom.tsx',
       '@plasmohq/storage': './extension/shims/plasmo-storage.ts',
@@ -227,6 +229,7 @@ const nextConfig = {
     config.resolve.alias['@'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['~'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['@web'] = path.resolve(__dirname, '.');
+    config.resolve.alias['antd'] = antdPath;
     config.resolve.alias['pa-tesseract.js'] = paTesseractPath;
     config.resolve.alias['react-router-dom'] = path.resolve(
       __dirname,
