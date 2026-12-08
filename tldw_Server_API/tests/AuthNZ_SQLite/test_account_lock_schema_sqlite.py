@@ -682,8 +682,9 @@ async def test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_t
     lock_db, monkeypatch
 ) -> None:
     """The session rows are revoked before the unlock completes: a failure raises with the account locked. The
-    cache and the blacklist stay best effort, so an unlock without a session manager, as at the console reset (the
-    recovery path, which may run without the server's session key file), still completes (TASK-15685 #16)."""
+    rows go through the repo and the cache and the blacklist stay best effort, so an unlock without a session
+    manager, as at the console reset (the recovery path, which may run without the server's session key file),
+    still revokes the rows and completes (TASK-15685 #16)."""
     uid = lock_db.user_id
     await _move_email(lock_db, NEW)
     await set_lock(uid)
@@ -707,8 +708,12 @@ async def test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_t
         raise RuntimeError("no key file")
 
     monkeypatch.setattr(session_manager, "get_session_manager", _no_key_file)
+    session_id = await _session(lock_db, "c")
     assert isinstance(await clear_lock(uid), datetime)
     assert (await _row(lock_db))["security_locked_at"] is None
+    assert await _live_session_count(lock_db) == 0
+    stored = await lock_db.pool.fetchone("SELECT is_revoked, revoke_reason FROM sessions WHERE id = ?", session_id)
+    assert (bool(stored["is_revoked"]), stored["revoke_reason"]) == (True, "account_restored")
 
 
 # Two-factor authentication and the take-back (TASK-15680; owner decision of 2026-11-29): the authenticator may
