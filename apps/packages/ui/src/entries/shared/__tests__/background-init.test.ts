@@ -554,4 +554,137 @@ describe("background clipper rollout guard", () => {
       expect.objectContaining({ id: "save-to-clipper-pa" })
     )
   })
+
+  it("re-syncs and restores the clipper menu on same-URL recovery after startup failure", async () => {
+    mocks.getServerCapabilities.mockRejectedValueOnce(new Error("server offline"))
+
+    await initBackground({
+      storage: storage as never,
+      contextMenuId: { webui: "open-web-ui-pa", sidePanel: "open-side-panel-pa" },
+      saveToClipperMenuId: "save-to-clipper-pa",
+      saveToCompanionMenuId: "save-to-companion-pa",
+      saveToNotesMenuId: "save-to-notes-pa",
+      narrateSelectionMenuId: "narrate-selection-pa",
+      transcribeMenuId: {
+        transcribe: "transcribe-media-pa",
+        transcribeAndSummarize: "transcribe-and-summarize-media-pa"
+      },
+      warmModels,
+      capabilities: {
+        sendToTldw: false,
+        processLocal: false,
+        transcribe: false,
+        openApiCheck: false
+      },
+      onActionIconClickChange: vi.fn(),
+      onContextMenuClickChange: vi.fn()
+    })
+    await flushPromises()
+
+    expect(mocks.contextMenusCreate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: "save-to-clipper-pa" })
+    )
+
+    mocks.contextMenusCreate.mockClear()
+    mocks.contextMenusRemove.mockClear()
+    mocks.getServerCapabilities.mockClear()
+    mocks.getServerCapabilities.mockResolvedValueOnce({
+      hasWebClipper: true,
+      specSource: "authoritative"
+    })
+
+    // Server comes back at the same URL without changing serverUrl.
+    watchHandlers.tldwConfig?.({
+      oldValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user" },
+      newValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user" }
+    })
+    await flushPromises()
+
+    expect(mocks.getServerCapabilities).toHaveBeenCalledTimes(1)
+    expect(mocks.getServerCapabilities).toHaveBeenCalledWith({ forceRefresh: true })
+    expect(mocks.contextMenusCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "save-to-clipper-pa" })
+    )
+
+    // Once restored, routine same-URL config writes remain a no-op.
+    mocks.contextMenusCreate.mockClear()
+    mocks.getServerCapabilities.mockClear()
+    watchHandlers.tldwConfig?.({
+      oldValue: { serverUrl: "http://127.0.0.1:8000", apiKey: "k1" },
+      newValue: { serverUrl: "http://127.0.0.1:8000", apiKey: "k2" }
+    })
+    await flushPromises()
+
+    expect(mocks.getServerCapabilities).not.toHaveBeenCalled()
+    expect(mocks.contextMenusCreate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: "save-to-clipper-pa" })
+    )
+  })
+
+  it("re-syncs the clipper menu on same-URL auth update after fallback or disabled startup", async () => {
+    mocks.getServerCapabilities.mockResolvedValueOnce({
+      hasWebClipper: false,
+      specSource: "fallback"
+    })
+
+    await initBackground({
+      storage: storage as never,
+      contextMenuId: { webui: "open-web-ui-pa", sidePanel: "open-side-panel-pa" },
+      saveToClipperMenuId: "save-to-clipper-pa",
+      saveToCompanionMenuId: "save-to-companion-pa",
+      saveToNotesMenuId: "save-to-notes-pa",
+      narrateSelectionMenuId: "narrate-selection-pa",
+      transcribeMenuId: {
+        transcribe: "transcribe-media-pa",
+        transcribeAndSummarize: "transcribe-and-summarize-media-pa"
+      },
+      warmModels,
+      capabilities: {
+        sendToTldw: false,
+        processLocal: false,
+        transcribe: false,
+        openApiCheck: false
+      },
+      onActionIconClickChange: vi.fn(),
+      onContextMenuClickChange: vi.fn()
+    })
+    await flushPromises()
+
+    expect(mocks.contextMenusCreate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: "save-to-clipper-pa" })
+    )
+
+    mocks.getServerCapabilities.mockClear()
+    mocks.getServerCapabilities.mockResolvedValueOnce({
+      hasWebClipper: false,
+      specSource: "authoritative"
+    })
+
+    // First same-URL recovery resolves authoritatively as disabled (e.g. before credentials are added).
+    watchHandlers.tldwConfig?.({
+      oldValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user" },
+      newValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user" }
+    })
+    await flushPromises()
+    expect(mocks.getServerCapabilities).toHaveBeenCalledTimes(1)
+
+    mocks.getServerCapabilities.mockClear()
+    mocks.getServerCapabilities.mockResolvedValueOnce({
+      hasWebClipper: true,
+      specSource: "authoritative"
+    })
+
+    // Updating credentials at the same URL retries and restores the clipper menu.
+    watchHandlers.tldwConfig?.({
+      oldValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user", apiKey: "" },
+      newValue: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user", apiKey: "valid-key" }
+    })
+    await flushPromises()
+
+    expect(mocks.getServerCapabilities).toHaveBeenCalledTimes(1)
+    expect(mocks.getServerCapabilities).toHaveBeenCalledWith({ forceRefresh: true })
+    expect(mocks.contextMenusCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "save-to-clipper-pa" })
+    )
+  })
 })

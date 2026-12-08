@@ -42,6 +42,12 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.file_export_handoffs import (
+    FILE_EXPORT_DISCOVERY_PREDICATE,
+    FILE_EXPORT_HANDOFF_PG_ACCESS,
+    FILE_EXPORT_HANDOFF_SCHEMA,
+    FILE_EXPORT_OWNER_QUERY,
+)
 from tldw_Server_API.app.core.DB_Management.presentation_render_removals import (
     ensure_render_removals,
     render_removals_ready,
@@ -72,7 +78,7 @@ from .backends.factory import (
     release_managed_backend,
 )
 from .backends.pg_rls_policies import (
-    QUICK_INGEST_PLAN_OWNER,
+    COLLECTIONS_LEDGER_OWNER,
     QUICK_INGEST_PLAN_TABLES,
     build_quick_ingest_plan_rls_sql,
 )
@@ -99,6 +105,75 @@ class FileExportRef:
 
 
 _DEFAULT_EXPORT_RECOVERY_TTL_SECONDS = 900
+_OUTPUT_DELIVERY_ISSUE_STATUSES = frozenset({"failed", "error", "partial", "warning"})
+
+
+def _escape_output_like_literal(value: str) -> str:
+    """Escape SQL LIKE metacharacters using backslash as the escape char."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _normalize_output_delivery_status_targets(delivery_status: str | None) -> frozenset[str] | None:
+    """Normalize a delivery_status filter string into target lowercase status values."""
+    if delivery_status is None:
+        return None
+    targets: set[str] = set()
+    for raw_status in str(delivery_status).split(","):
+        status_name = raw_status.strip().lower()
+        if not status_name:
+            continue
+        if status_name == "issues":
+            targets.update(_OUTPUT_DELIVERY_ISSUE_STATUSES)
+        else:
+            targets.add(status_name)
+    return frozenset(targets) if targets else None
+
+
+def _output_metadata_matches_delivery_status(
+    metadata_json: str | None,
+    target_statuses: frozenset[str],
+    *,
+    expected_origin: str | None = None,
+    expected_presentation_id: str | None = None,
+) -> bool:
+    """Return True when output metadata_json contains a delivery matching target_statuses."""
+    if not metadata_json:
+        return False
+    try:
+        metadata = json.loads(metadata_json)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(metadata, dict):
+        return False
+    if expected_origin and metadata.get("origin") != expected_origin:
+        return False
+    if expected_presentation_id and metadata.get("presentation_id") != expected_presentation_id:
+        return False
+
+    deliveries = metadata.get("deliveries")
+    entries: list[Any]
+    if isinstance(deliveries, list):
+        entries = deliveries
+    elif isinstance(deliveries, dict):
+        entries = list(deliveries.values())
+    else:
+        return False
+
+    for entry in entries:
+        if isinstance(entry, str):
+            status_val = entry.strip().lower()
+            if status_val and status_val in target_statuses:
+                return True
+        elif isinstance(entry, dict):
+            raw_status = entry.get("status")
+            status_val = (
+                str(raw_status).strip().lower()
+                if isinstance(raw_status, str) and raw_status.strip()
+                else "unknown"
+            )
+            if status_val in target_statuses:
+                return True
+    return False
 
 
 _COLLECTIONS_NONCRITICAL_EXCEPTIONS = (
@@ -729,6 +804,7 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "reminder_tasks",
     "file_artifacts",
     "file_artifact_export_cleanup",
+    "file_export_handoffs",
     "audio_studio_idempotency_keys",
     "quick_ingest_plans",
     "quick_ingest_plan_sources",
@@ -748,6 +824,7 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
         "id user_id name type format body description is_default created_at updated_at metadata_json",
@@ -894,7 +971,13 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "saved_searches": ("id user_id name query_json sort created_at updated_at", "id"),
     "content_item_note_links": ("user_id item_id note_id created_at", "user_id item_id note_id"),
 }
-_POSTGRES_COLLECTIONS_UNIQUE_KEYS = {"quick_ingest_plan_attempts": ["user_id item_id retry_count"], "quick_ingest_plan_sources": ["user_id item_id"], "collection_tags": ["user_id name"], "content_item_tags": ["item_id tag_id"]}
+_POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
+    "file_export_handoffs": ["user_id request_key", "file_id"],
+    "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
+    "quick_ingest_plan_sources": ["user_id item_id"],
+    "collection_tags": ["user_id name"],
+    "content_item_tags": ["item_id tag_id"],
+}
 _POSTGRES_COLLECTIONS_UNIQUE_INDEXES = {
     "ux_output_templates_user_name": ("output_templates", "user_id name", None),
     "ux_reminder_task_runs_slot": ("reminder_task_runs", "task_id run_slot_key", None),
@@ -958,11 +1041,48 @@ def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any =
         row["relname"] for row in rows
         if row["enforced"] and row["polname"] == "quick_ingest_owner" and row["polcmd"] == "*"
         and row["polpermissive"] and row["public_role"]
-        and _postgres_predicate_matches(row["read_predicate"], QUICK_INGEST_PLAN_OWNER)
-        and _postgres_predicate_matches(row["write_predicate"], QUICK_INGEST_PLAN_OWNER)
+        and _postgres_predicate_matches(row["read_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and _postgres_predicate_matches(row["write_predicate"], COLLECTIONS_LEDGER_OWNER)
     }
     if len(rows) != len(QUICK_INGEST_PLAN_TABLES) or protected != set(QUICK_INGEST_PLAN_TABLES):
         raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+
+
+def _validate_file_export_access(backend: DatabaseBackend, connection: Any = None) -> None:
+    """Admit owner DML and only the migration role's read-only worker projection."""
+    policies = backend.execute(
+        """
+        SELECT p.polname, p.polcmd, p.polpermissive, p.polroles = ARRAY[0::oid] AS public_role,
+               p.polroles = ARRAY[f.proowner] AS definer_only,
+               pg_get_expr(p.polqual, t.oid) AS read_predicate,
+               pg_get_expr(p.polwithcheck, t.oid) AS write_predicate
+        FROM pg_catalog.pg_class t JOIN pg_catalog.pg_policy p ON p.polrelid = t.oid
+        JOIN pg_catalog.pg_proc f ON f.oid = to_regprocedure('public.file_export_pending_owners()')
+        WHERE t.oid = to_regclass('public.file_export_handoffs')
+          AND t.relrowsecurity AND t.relforcerowsecurity
+          AND f.prosecdef AND f.proretset AND f.prorettype = 'text'::regtype AND f.provolatile = 's'
+          AND f.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname='sql') AND f.prosrc = ?
+          AND f.proconfig = ARRAY['search_path=pg_catalog, pg_temp', 'application_name=tldw_file_export_discovery']
+          AND pg_has_role(f.proowner, t.relowner, 'USAGE')
+          AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(f.proacl, acldefault('f',f.proowner)))
+                          WHERE grantee = 0 AND privilege_type = 'EXECUTE')
+          AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) privilege
+                          WHERE NOT has_table_privilege(current_user, t.oid, privilege))
+        """,
+        (FILE_EXPORT_OWNER_QUERY,),
+        connection=connection,
+    ).rows
+    by_name = {row["polname"]: row for row in policies}
+    owner, discovery = by_name.get("file_export_owner"), by_name.get("file_export_discovery")
+    if not (
+        len(policies) == 2 and owner and discovery
+        and owner["polcmd"] == "*" and owner["public_role"] and owner["polpermissive"]
+        and _postgres_predicate_matches(owner["read_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and _postgres_predicate_matches(owner["write_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and discovery["polcmd"] == "r" and discovery["definer_only"] and discovery["polpermissive"]
+        and _postgres_predicate_matches(discovery["read_predicate"], FILE_EXPORT_DISCOVERY_PREDICATE)
+    ):
+        raise DatabaseError("Collections PostgreSQL file export access requires owner migration")
 
 
 READING_IMPORT_RECEIPT_DDL = """
@@ -1447,6 +1567,7 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
             "has_column_privilege(current_user,format('%I.%I',table_schema,table_name),column_name,'SELECT') "
@@ -2812,7 +2933,13 @@ class CollectionsDatabase:
             );
             """
         try:
-            self.backend.create_tables(ddl)
+            backend = self.backend
+            if backend.backend_type == BackendType.POSTGRESQL:
+                with backend.transaction() as conn:
+                    backend.create_tables(ddl + FILE_EXPORT_HANDOFF_SCHEMA + FILE_EXPORT_HANDOFF_PG_ACCESS, connection=conn)
+                    _validate_file_export_access(backend, connection=conn)
+            else:
+                backend.create_tables(ddl + FILE_EXPORT_HANDOFF_SCHEMA)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as e:
             logger.bind(error_type=type(e).__name__[:80]).error("Collections schema init failed")
             raise
@@ -4438,6 +4565,17 @@ class CollectionsDatabase:
         )
         return True
 
+    def delete_media_collection_item(self, collection_id: int, item_id: int) -> bool:
+        """Delete a single item reference from a user-owned media collection."""
+        item = self.get_media_collection_item(item_id)
+        if item.collection_id != int(collection_id):
+            raise KeyError("media_collection_item_not_found")
+        self.backend.execute(
+            "DELETE FROM media_collection_items WHERE id = ? AND collection_id = ? AND user_id = ?",
+            (int(item_id), int(collection_id), self.user_id),
+        )
+        return True
+
     def _next_media_collection_ordinal(self, collection_id: int, connection: Any = None) -> int:
         row = self.backend.execute(
             """
@@ -5978,6 +6116,7 @@ class CollectionsDatabase:
         workspace_tag: str | None = None,
         metadata_origin: str | None = None,
         metadata_presentation_id: str | None = None,
+        delivery_status: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
         connection: Any = None,
@@ -6011,22 +6150,104 @@ class CollectionsDatabase:
         if workspace_tag:
             where.append("workspace_tag = ?")
             params.append(workspace_tag)
+        origin_expected: str | None = None
         if metadata_origin:
             origin = str(metadata_origin).strip()
             if origin:
+                origin_expected = origin
                 where.append("(metadata_json LIKE ? OR metadata_json LIKE ?)")
                 params.extend([
                     f'%\"origin\":\"{origin}\"%',
                     f'%\"origin\": \"{origin}\"%',
                 ])
+        presentation_expected: str | None = None
         if metadata_presentation_id:
             presentation_id = str(metadata_presentation_id).strip()
             if presentation_id:
+                presentation_expected = presentation_id
                 where.append("(metadata_json LIKE ? OR metadata_json LIKE ?)")
                 params.extend([
                     f'%\"presentation_id\":\"{presentation_id}\"%',
                     f'%\"presentation_id\": \"{presentation_id}\"%',
                 ])
+
+        target_delivery_statuses = _normalize_output_delivery_status_targets(delivery_status)
+        if target_delivery_statuses is not None:
+            where.append("metadata_json IS NOT NULL")
+            where.append("LOWER(metadata_json) LIKE ?")
+            params.append('%"deliveries"%')
+            if "unknown" not in target_delivery_statuses:
+                status_clauses: list[str] = []
+                for status_token in sorted(target_delivery_statuses):
+                    status_clauses.append("LOWER(metadata_json) LIKE ? ESCAPE '\\'")
+                    params.append(f"%{_escape_output_like_literal(status_token)}%")
+                where.append(f"({' OR '.join(status_clauses)})")
+
+            matched_total = 0
+            page_ids: list[int] = []
+            last_created_at: str | None = None
+            last_id: int | None = None
+            batch_size = 500
+            safe_offset = max(0, int(offset))
+            safe_limit = max(0, int(limit))
+
+            while True:
+                batch_where = list(where)
+                batch_params = list(params)
+                if last_created_at is not None and last_id is not None:
+                    batch_where.append("(created_at < ? OR (created_at = ? AND id < ?))")
+                    batch_params.extend([last_created_at, last_created_at, last_id])
+                batch_sql = (
+                    "SELECT id, created_at, metadata_json FROM outputs "  # nosec B608
+                    f"WHERE {' AND '.join(batch_where)} "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?"
+                )
+                batch_rows = self.backend.execute(
+                    batch_sql,
+                    tuple(batch_params + [batch_size]),
+                    connection=connection,
+                ).rows
+                if not batch_rows:
+                    break
+                for row in batch_rows:
+                    if _output_metadata_matches_delivery_status(
+                        row.get("metadata_json"),
+                        target_delivery_statuses,
+                        expected_origin=origin_expected,
+                        expected_presentation_id=presentation_expected,
+                    ):
+                        if safe_offset <= matched_total < safe_offset + safe_limit:
+                            page_ids.append(int(row["id"]))
+                        matched_total += 1
+                last_row = batch_rows[-1]
+                last_created_at = str(last_row["created_at"])
+                last_id = int(last_row["id"])
+                if len(batch_rows) < batch_size:
+                    break
+
+            if not page_ids:
+                return [], matched_total
+
+            rows_by_id: dict[int, CollectionsDatabase.OutputArtifactRow] = {}
+            chunk_size = 500
+            for idx in range(0, len(page_ids), chunk_size):
+                chunk_ids = page_ids[idx : idx + chunk_size]
+                placeholders = ", ".join(["?"] * len(chunk_ids))
+                sq = (
+                    "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
+                    f"FROM outputs WHERE user_id = ? AND id IN ({placeholders})"
+                )
+                chunk_rows = self.backend.execute(
+                    sq,
+                    tuple([self.user_id] + chunk_ids),
+                    connection=connection,
+                ).rows
+                for row in chunk_rows:
+                    artifact = CollectionsDatabase.OutputArtifactRow(**row)
+                    rows_by_id[int(artifact.id)] = artifact
+            ordered = [rows_by_id[row_id] for row_id in page_ids if row_id in rows_by_id]
+            return ordered, matched_total
+
         where_sql = " AND ".join(where)
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
@@ -9077,6 +9298,7 @@ class CollectionsDatabase:
         export_consumed_at: str | None = None,
         metadata_json: str | None = None,
         retention_until: str | None = None,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.FileArtifactRow:
         """Create a file artifact record and return the stored row."""
         now = _utcnow_iso()
@@ -9109,20 +9331,31 @@ class CollectionsDatabase:
             now,
             retention_until,
         )
-        with self.transaction() as conn:
+        if connection is not None:
             if resolved_storage_path:
                 self.backend.execute(
                     "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
                     (self.user_id, resolved_storage_path),
-                    connection=conn,
+                    connection=connection,
                 )
-            res = self._execute_insert(q, params, connection=conn)
+            res = self._execute_insert(q, params, connection=connection)
+        else:
+            with self.transaction() as conn:
+                if resolved_storage_path:
+                    self.backend.execute(
+                        "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                        (self.user_id, resolved_storage_path),
+                        connection=conn,
+                    )
+                res = self._execute_insert(q, params, connection=conn)
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise DatabaseError("Failed to create file artifact")
-        return self.get_file_artifact(new_id)
+        return self.get_file_artifact(new_id, connection=connection)
 
-    def get_file_artifact(self, file_id: int, include_deleted: bool = False) -> CollectionsDatabase.FileArtifactRow:
+    def get_file_artifact(
+        self, file_id: int, include_deleted: bool = False, *, connection: Any | None = None,
+    ) -> CollectionsDatabase.FileArtifactRow:
         """Fetch a file artifact by id."""
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
@@ -9130,7 +9363,7 @@ class CollectionsDatabase:
             "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, export_generation, metadata_json, created_at, updated_at, retention_until "
             f"FROM file_artifacts WHERE {cond}"
         )
-        row = self.backend.execute(q, (file_id, self.user_id)).first
+        row = self.backend.execute(q, (file_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("file_artifact_not_found")
         return CollectionsDatabase.FileArtifactRow(**row)

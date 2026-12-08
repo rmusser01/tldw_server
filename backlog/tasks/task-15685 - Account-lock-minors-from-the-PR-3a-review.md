@@ -1,7 +1,7 @@
 ---
 id: TASK-15685
 title: 'Account lock: minors from the PR 3a review'
-status: To Do
+status: In Progress
 labels:
 - authnz
 - security
@@ -21,18 +21,18 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 - [ ] #2 Registration, and magic-link auto-registration, refuse an address another account released in the last 7 days, without telling an anonymous caller why
 - [ ] #3 find_locked_user_by_previous_email no longer scans the users table on every anonymous magic-link request (index on both backends, or a cheaper lookup)
 - [ ] #4 No lock-mail audit event is written when no mail was sent, or the event says so in a way the security page can show
-- [ ] #5 An org key and a team key owned by a locked account are each refused, proven by a test per key kind
-- [ ] #6 A chat actor id made of non-ASCII digits is not read as a user id (locked_actor_error uses an ASCII check), proven by a test
-- [ ] #7 A take-back counts its look-back from the earliest email change inside the window, not the latest, or ADR 104 says why not
+- [x] #5 An org key and a team key owned by a locked account are each refused, proven by a test per key kind
+- [x] #6 A chat actor id made of non-ASCII digits is not read as a user id (locked_actor_error uses an ASCII check), proven by a test
+- [x] #7 A take-back counts its look-back from the earliest email change inside the window, not the latest, or ADR 104 says why not
 - [x] #8 A cancelled request cannot re-lock a take-back that already won its compare-and-set (the wait for credentials_valid_after moves out of the guarded block)
-- [ ] #9 The take-back hashes its replacement password before it deletes the SSO links, so the hashing time is not added to the window between the delete and the compare-and-set
-- [ ] #10 The MFA sign-in test for a locked account fails when the route's own lock check is removed (assert the challenge is not consumed or the code is never verified)
-- [ ] #11 A token without a session row (a virtual key or an impersonation token) minted after a take-back completed, by a request that passed its lock check before the take-back wrote its fresh lock, is refused when used, proven by a test
-- [ ] #12 An SSO callback that resolved the account before a take-back swept its SSO links cannot write an identity link after that sweep (guard the write with the lock rule, or write the link only after the session insert), proven by a test
+- [x] #9 The take-back hashes its replacement password before it deletes the SSO links, so the hashing time is not added to the window between the delete and the compare-and-set
+- [x] #10 The MFA sign-in test for a locked account fails when the route's own lock check is removed (assert the challenge is not consumed or the code is never verified)
+- [x] #11 A token without a session row (a virtual key or an impersonation token) minted after a take-back completed, by a request that passed its lock check before the take-back wrote its fresh lock, is refused when used, proven by a test
+- [x] #12 An SSO callback that resolved the account before a take-back swept its SSO links cannot write an identity link after that sweep (guard the write with the lock rule, or write the link only after the session insert), proven by a test
 - [x] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
 - [ ] #14 On PostgreSQL a password-reset token is redeemed at most once: two concurrent redemptions cannot both apply (today used_at is read before the identity-write guard and the update is unconditional)
 - [ ] #15 The serving catalog refuses a password_reset_tokens table whose timestamp columns are not timestamptz
-- [ ] #16 A failed session revoke during a lock, unlock or take-back leaves no working session: the operation fails closed, or a session row created before credentials_valid_after is refused when its token is used
+- [x] #16 A failed session revoke during a lock, unlock or take-back leaves no working session: the operation fails closed, or a session row created before credentials_valid_after is refused when its token is used
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -55,6 +55,18 @@ get_authnz_migrations is at its function-size ceiling (443 of 443) after migrati
 2026-11-28, from the clean review of PR #3703: (R5) is fixed there, the cancelled take-back test now patches the wait helper itself. The new criterion above is that review's minor 3: _revoke_sessions logs and swallows a failed revoke, and nothing compares a session's creation time with credentials_valid_after (ADR 104 Known limits lists it).
 From the same review: the login logs 'Updated password hash' even when the rehash's compare-and-set matched no row; update_user_password_hash should return whether it wrote, and the log should say 'rehash skipped: the hash changed' otherwise. The login function is 6 lines from its size ceiling (448 of 454).
 From the same review, optional: magic-link verify could wait (up to one second) for the stored credentials_valid_after to begin before it mints, as clear_lock does, so a magic-link sign-in made in an unlock's second no longer returns tokens that are refused.
+Part a (criteria 5, 6, 7, 9, 10, 11, 12, 16), branch feat/account-lock-15685a. Part b (criteria 2, 3, 4, 14, 15) is the next PR; this task stays In Progress until it lands.
+#7, Ruling 1 (decided): both _UPDATE_EMAIL statements keep email_changed_at while previous_email is kept (CASE WHEN previous_email IS NOT NULL AND email_changed_at > now - 7 days THEN email_changed_at ELSE CURRENT_TIMESTAMP END), so the take-back's look-back counts from the chain's first change. Rejected: a first-change column (schema change; get_authnz_migrations at its size ceiling); ADR only. Cost if wrong: every 7-day window read from the column (take-back link and lock mail to the previous address, find_locked_user_by_previous_email, email_recently_released, auth_service) ends 7 days after the chain's first change; a user's own second change no longer extends it.
+#9: the take-back hashes its replacement password before it deletes the SSO links (the sweep and the window's key suspension still run before the hash); a hash that fails removes no SSO link.
+#16, Ruling 2 (option b): _clear_once revokes the session rows through AuthnzSessionsRepo.revoke_all_sessions_for_user(reason=account_restored) and lets a failure raise, then _revoke_sessions best effort for cache and blacklist; no session manager is built, so the console reset works without the session key file. lock_account keeps swallowing. ADR 104's old known limit (a failed revoke leaving a working session) is closed. Cost if wrong: while the session rows cannot be written an unlock fails: admin unlock 500, an unlock link 500 and spent, reset_admin_password prints that the lock could not be cleared.
+#11: verify_jwt_and_fetch_user and authenticate_api_key_user stamp request.state.credential_checked_at before the account read; credential_checked_at(request) returns it as an aware UTC datetime; the self virtual-key, workflows virtual-key and impersonation mints pass it as issued_at, so a token minted by a request checked before a completed take-back is refused by the iat rule.
+#12, Ruling 3: FederationProvisioningService.upsert_identity_link(credential_checked_at=) runs assert_identity_write_allowed and upsert_identity(conn=conn) in one transaction (ensure_tables outside); federation_callback answers 401 for a stale credential and 423 for a lock at the link write. Cost if wrong: an SSO callback holds the SQLite write lock (on PostgreSQL the users row) for the link write, and on PostgreSQL its pre-read takes a second pool connection while the link transaction holds one (matters only under pool exhaustion).
+#5: an org key and a team key of a locked owner are each refused (parametrized test, both backends). Mutation: dropping 'owner_locked_at is not None or' at api_key_manager.py:912 fails it at test_account_lock_api_keys_sqlite.py:134 with assert (200 == 401) on SQLite and PostgreSQL.
+#6: locked_actor_error reads an actor id only when it is ASCII digits (isascii() and isdigit()). Red on the old code: '٧٨' gave assert [78] == [] and '²' raised ValueError at policy.py:339.
+#10: test_mfa_sign_in_of_an_account_locked_after_the_password_step_is_423 fails when mfa_login's own assert_account_not_locked block is deleted: assert ['459140'] == [] at test_account_lock_enforcement_sqlite.py:204 (the second factor was verified before the session insert answered 423).
+Every new test also runs on PostgreSQL by import into tests/AuthNZ/integration/test_account_lock_postgres.py. Runs: whole directories at 205382fb75 (rebased onto dev b2fcc9e867): AuthNZ_SQLite 860 passed 3 failed, AuthNZ_Unit 1788 passed, AuthNZ_Federation 71, AuthNZ 3560 passed 1 failed, Admin 1168 passed 4 failed, Workflows 2202, UserProfile 565, Discord 39, Slack 27, Docs 213 passed 1 failed, lint 608 passed 19 failed; the 28 failing ids give the same 27 failed and 1 passed with this branch's files put back to dev. After the final-review fix wave: schema module 76, enforcement module 30, the PostgreSQL module whole 77 (none skipped), the workflows unit file 4, docs refresh 34.
+Follow-up filed: the API-key half of the in-flight limit (ADR 104 known limit), out of scope by the plan's Bound: TASK-16135.
+Definition of Done: Bandit is not installed locally; ruff's S rules report nothing new on the changed application files, and the security gate runs Bandit. Known skips: none in the changed modules; the whole-directory failures are dev's (same ids at dev).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -65,9 +77,9 @@ From the same review, optional: magic-link verify could wait (up to one second) 
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

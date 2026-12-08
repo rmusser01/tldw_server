@@ -41,6 +41,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
     User,
+    credential_checked_at,
     get_request_user,
     require_expected_user,
 )
@@ -1611,6 +1612,7 @@ class VirtualKeyRequest(BaseModel):
 )
 async def workflows_virtual_key(
     body: VirtualKeyRequest,
+    request: Request,
     current_user: User = Depends(get_request_user),
 ):
     # Admin-only in multi-user; not applicable in single-user
@@ -1637,10 +1639,12 @@ async def workflows_virtual_key(
 
     # Build a minimal access token with custom TTL and scope claims
     try:
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, timezone
         svc = JWTService(settings)
         role_claims = _normalize_claim_values(getattr(current_user, "roles", []))
         token_role = role_claims[0] if role_claims else ("admin" if _is_workflows_admin_user(current_user) else "user")
+        # iat is when this request's credential was checked: a take-back completed since refuses the token.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=str(getattr(current_user, "username", "user")),
@@ -1648,8 +1652,9 @@ async def workflows_virtual_key(
             scope=str(body.scope or "workflows"),
             ttl_minutes=int(body.ttl_minutes),
             schedule_id=(str(body.schedule_id) if body.schedule_id else None),
+            issued_at=issued_at,
         )
-        exp = datetime.utcnow() + timedelta(minutes=int(body.ttl_minutes))
+        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.exception("Failed to mint workflows virtual key")
         raise HTTPException(status_code=500, detail="Failed to mint token") from e
