@@ -155,21 +155,57 @@ describe('ContentViewer stage 14 document intelligence', () => {
       )
     })
 
+    // Only the active tab (outline) is fetched on expand; POST /insights is NEVER auto-fired
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/api/v1/media/777/outline', method: 'GET' })
     )
+    expect(mocks.bgRequest).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/api/v1/media/777/insights', method: 'POST' })
+    )
+
+    // Insights tab requires explicit user action to POST /insights
+    fireEvent.click(screen.getByTestId('media-intelligence-tab-insights'))
+    expect(mocks.bgRequest).not.toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/api/v1/media/777/insights', method: 'POST' })
+    )
+    fireEvent.click(screen.getByTestId('media-intelligence-generate-insights'))
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-insight-item')).toHaveTextContent(
+        'Insight content'
+      )
+    })
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/api/v1/media/777/insights', method: 'POST' })
     )
+
+    // References tab fetches lazily without forced external enrichment until requested
+    fireEvent.click(screen.getByTestId('media-intelligence-tab-references'))
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-reference-item')).toHaveTextContent(
+        'Paper A'
+      )
+    })
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: '/api/v1/media/777/references?enrich=true&limit=25',
+        path: '/api/v1/media/777/references?enrich=false&limit=25',
         method: 'GET'
       })
     )
+
+    fireEvent.click(screen.getByTestId('media-intelligence-tab-figures'))
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-figure-item')).toHaveTextContent('Figure 1')
+    })
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/api/v1/media/777/figures?min_size=50', method: 'GET' })
     )
+
+    fireEvent.click(screen.getByTestId('media-intelligence-tab-annotations'))
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-annotation-item')).toHaveTextContent(
+        'Highlighted text'
+      )
+    })
     expect(mocks.bgRequest).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/api/v1/media/777/annotations', method: 'GET' })
     )
@@ -213,14 +249,20 @@ describe('ContentViewer stage 14 document intelligence', () => {
     })
 
     fireEvent.click(screen.getByTestId('media-intelligence-tab-insights'))
-    expect(screen.getByTestId('media-intelligence-empty')).toHaveTextContent(
-      'No insights available for this item.'
-    )
+    expect(screen.getByTestId('media-intelligence-insights-prompt')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('media-intelligence-generate-insights'))
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-empty')).toHaveTextContent(
+        'No insights available for this item.'
+      )
+    })
 
     fireEvent.click(screen.getByTestId('media-intelligence-tab-references'))
-    expect(screen.getByTestId('media-intelligence-empty')).toHaveTextContent(
-      'No references available for this item.'
-    )
+    await waitFor(() => {
+      expect(screen.getByTestId('media-intelligence-empty')).toHaveTextContent(
+        'No references available for this item.'
+      )
+    })
   })
 
   it('keeps other tabs usable when one tab fails and supports retry', async () => {

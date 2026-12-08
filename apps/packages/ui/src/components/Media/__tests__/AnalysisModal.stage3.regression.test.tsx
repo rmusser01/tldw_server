@@ -195,7 +195,7 @@ describe('AnalysisModal stage 3 regression coverage', () => {
       />,
     )
     expect(screen.getByRole('button', { name: 'Summary' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Key claims' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Key takeaways' }))
     expect(screen.queryByLabelText('System Prompt')).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Save prompt defaults' }),

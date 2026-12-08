@@ -50,6 +50,7 @@ def _bootstrap_run_with_artifact(
     tmpdir: Path,
     *,
     mime_type: str = "application/octet-stream",
+    filename: str = "sample.bin",
 ):
     run_id = f"run-range-{uuid4()}"
     tenant = "default"
@@ -57,7 +58,7 @@ def _bootstrap_run_with_artifact(
     user_id = "1"
     db.create_run(run_id=run_id, tenant_id=tenant, user_id=user_id, inputs={})
     # Create a small file
-    afile = tmpdir / "sample.bin"
+    afile = tmpdir / filename
     data = b"0123456789abcdefghijklmnopqrstuvwxyz"
     afile.write_bytes(data)
     db.add_artifact(
@@ -173,3 +174,19 @@ def test_artifact_download_blocks_outside_scope(monkeypatch, tmp_path, client_an
     art_id = r.json()[0]["artifact_id"]
     resp = client.get(f"/api/v1/workflows/artifacts/{art_id}/download")
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_workflow_download_uses_unicode_basename(tmp_path, client_and_db, partial):
+    from urllib.parse import quote
+
+    client, db = client_and_db
+    name = "星 a.bin"
+    run_id = _bootstrap_run_with_artifact(db, tmp_path, filename=name, mime_type="audio/mpeg")
+    artifact_id = db.list_artifacts_for_run(run_id)[0]["artifact_id"]
+    headers = {"Range": "bytes=0-1"} if partial else {}
+    response = client.get(f"/api/v1/workflows/artifacts/{artifact_id}/download", headers=headers)
+    assert response.status_code == (206 if partial else 200)
+    assert response.content == (b"01" if partial else b"0123456789abcdefghijklmnopqrstuvwxyz")
+    encoded = quote(name, safe="")
+    assert response.headers["content-disposition"] == f"""attachment; filename="download"; filename*=UTF-8''{encoded}"""

@@ -15,7 +15,7 @@ import contextlib
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Protocol
 
@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_daemon_with_timeout,
     await_owned_worker,
 )
-from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim, align_claim_span
+from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import ClaimsAnalyzeCallable
 from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
     ClaimsBudgetExhaustedError,
@@ -302,6 +302,15 @@ _CLAIMS_VERIFY_RESPONSE_SCHEMA: dict[str, Any] = {
         "label": {"type": "string"},
         "confidence": {"type": "number"},
         "rationale": {"type": "string"},
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"doc_id": {"type": "string"}, "snippet": {"type": "string"}},
+                "required": ["doc_id", "snippet"],
+                "additionalProperties": False,
+            },
+        },
     },
     "required": ["label"],
     "additionalProperties": True,
@@ -530,30 +539,28 @@ def _first_n_snippets(docs: list[Document], n: int = 3, snippet_len: int = 480) 
 
 
 def _find_offsets(doc_text: str, claim_text: str, snippet: str) -> tuple[int, int]:
-    """Best-effort exact offsets into the full document.
+    """Anchor the verified excerpt (or a literal claim) in original character offsets.
 
-    Strategy:
-    1) Exact match on claim_text/snippet
-    2) Normalized match (case/whitespace)
-    3) Anchored window match for long text
-    4) Fallback to (0, min(len(doc_text), len(snippet)))
+    Fuzzy alignment locates extracted propositions in the answer. Hard source
+    citations require exact text. Only the display ellipsis on a truncated
+    retrieval excerpt may be omitted.
     """
     if not isinstance(doc_text, str) or not doc_text:
         return (0, 0)
-    ct = (claim_text or "").strip()
-    snip = (snippet or "").strip()
-    if snip.endswith("..."):
-        snip = snip[:-3]
-    if snip.endswith("…"):
-        snip = snip[:-1]
-
-    span = align_claim_span(doc_text, ct, mode="fuzzy", threshold=0.6)
-    if span is None and snip:
-        span = align_claim_span(doc_text, snip, mode="fuzzy", threshold=0.6)
-    if span is not None:
-        return span
-
-    return (0, min(len(doc_text), max(len(ct), len(snip))))
+    claim = (claim_text or "").strip()
+    excerpt = (snippet or "").strip()
+    if excerpt:
+        start = doc_text.find(excerpt)
+        if start < 0:
+            excerpt = excerpt.removesuffix("...").removesuffix("…").rstrip()
+            start = doc_text.find(excerpt)
+        if excerpt and start >= 0:
+            local = excerpt.find(claim) if claim else -1
+            if local >= 0:
+                return start + local, start + local + len(claim)
+            return start, start + len(excerpt)
+    start = doc_text.find(claim) if claim else -1
+    return (start, start + len(claim)) if start >= 0 else (0, 0)
 
 
 def _source_citation(full: str, claim: str, evidence: Evidence) -> list[dict[str, Any]]:
@@ -1125,8 +1132,13 @@ class HybridClaimVerifier:
             rationale="Budget exhausted",
         )
 
-    @staticmethod
-    def _parse_judge_payload(text: str, *, parse_mode: str) -> tuple[str, float, Any]:
+    @classmethod
+    def _parse_judge_payload(
+        cls,
+        text: str,
+        *,
+        parse_mode: str,
+    ) -> tuple[str, float, Any, dict[str, list[str]] | None]:
         data = parse_claims_llm_output(text, parse_mode=parse_mode, strip_think_tags=True)
         if not isinstance(data, dict):
             raise ClaimsOutputSchemaError("Verifier response must be a JSON object.")
@@ -1142,7 +1154,147 @@ class HybridClaimVerifier:
             raise ClaimsOutputSchemaError("Invalid verifier confidence.") from exc
         if not 0.0 <= score <= 1.0:
             raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
-        return lab, score, data.get("rationale")
+        return lab, score, data.get("rationale"), cls._extract_cited_passages(data)
+
+    async def _verify_with_nli(
+        self,
+        claim: Claim,
+        claim_text: str,
+        evidence_snips: list[Evidence],
+        doc_map: dict[str, str],
+        *,
+        conf_threshold: float,
+        mode: str,
+    ) -> ClaimVerification | None:
+        nli = await self._get_nli()
+        nli_decision: tuple[str, float, int] | None = None
+        if nli is not None:
+            try:
+                decisions = []
+                best_tuple = ("nei", 0.0, -1)
+                for i, ev in enumerate(evidence_snips):
+                    scores = self._nli_score_batch(
+                        await asyncio.to_thread(nli, {"text": ev.snippet, "text_pair": claim_text})
+                    )
+                    if scores:
+                        lab, sc = self._nli_best_label(scores[0])
+                        decisions.append((lab, sc, i))
+                # A confident neutral verdict on an unrelated document cannot
+                # outweigh a decisive verdict on a different source.
+                directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
+                best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
+                if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
+                    nli_status = (
+                        VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
+                    )
+                    cit = []
+                    for label, score, index in decisions:
+                        if label == best_tuple[0] and score >= conf_threshold:
+                            ev = evidence_snips[index]
+                            cit.extend(_source_citation(doc_map.get(ev.doc_id, ""), claim_text, ev))
+                    best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
+                    match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
+                    return ClaimVerification(
+                        claim=claim,
+                        status=nli_status,
+                        confidence=best_tuple[1],
+                        evidence=evidence_snips,
+                        citations=cit,
+                        rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
+                        match_level=match_lvl,
+                        source_authority=_highest_evidence_authority(evidence_snips),
+                    )
+                nli_decision = best_tuple if best_tuple[2] >= 0 else None
+            except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
+                if mode == "hybrid":
+                    logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
+                else:
+                    logger.warning(f"NLI verification failed under nli mode: {e}")
+
+        neutral = nli_decision is not None and nli_decision[0] == "nei" and nli_decision[1] >= conf_threshold
+        if mode == "nli" or neutral:
+            if neutral:
+                reason = "NLI found insufficient evidence"
+            elif nli_decision is None:
+                reason = "NLI judgment unavailable"
+            else:
+                reason = "NLI below confidence threshold"
+            return ClaimVerification(
+                claim=claim,
+                status=VerificationStatus.UNVERIFIED,
+                confidence=float(nli_decision[1]) if nli_decision is not None else 0.0,
+                evidence=evidence_snips,
+                citations=[],
+                source_authority=_highest_evidence_authority(evidence_snips),
+                rationale=reason,
+            )
+        return None
+
+    @staticmethod
+    def _extract_cited_passages(data: dict[str, Any]) -> dict[str, list[str]] | None:
+        if "evidence" not in data:
+            return None
+        cited_passages: dict[str, list[str]] = {}
+        supplied = data.get("evidence")
+        if isinstance(supplied, list):
+            for item in supplied:
+                if (
+                    isinstance(item, dict)
+                    and isinstance(item.get("doc_id"), str)
+                    and isinstance(item.get("snippet"), str)
+                ):
+                    cited_passages.setdefault(item["doc_id"], []).append(item["snippet"].strip())
+        return cited_passages
+
+    @staticmethod
+    def _build_adjudicated_citations(
+        status: VerificationStatus,
+        label: str | None,
+        claim_text: str,
+        evidence_snips: list[Evidence],
+        doc_map: dict[str, str],
+        cited_passages: dict[str, list[str]] | None,
+    ) -> list[dict[str, Any]]:
+        citations: list[dict[str, Any]] = []
+        if status not in {
+            VerificationStatus.VERIFIED,
+            VerificationStatus.REFUTED,
+            VerificationStatus.MISQUOTED,
+            VerificationStatus.NUMERICAL_ERROR,
+        }:
+            return citations
+        polarity_matches = (
+            (status == VerificationStatus.VERIFIED and label == "supported")
+            or (
+                status
+                in {
+                    VerificationStatus.REFUTED,
+                    VerificationStatus.MISQUOTED,
+                    VerificationStatus.NUMERICAL_ERROR,
+                }
+                and label == "refuted"
+            )
+        )
+        for index, ev in enumerate(evidence_snips):
+            full = doc_map.get(ev.doc_id, "")
+            explicit = next(
+                (
+                    quote
+                    for quote in (cited_passages or {}).get(ev.doc_id, [])
+                    if quote and quote in ev.snippet and quote in full
+                ),
+                None,
+            )
+            if explicit and polarity_matches:
+                ev = replace(ev, snippet=explicit)
+                evidence_snips[index] = ev
+                citations.extend(_source_citation(full, claim_text, ev))
+            elif cited_passages is None and (
+                label is None or (claim_text and claim_text in ev.snippet)
+            ):
+                target = claim_text if (claim_text and claim_text in ev.snippet) else ev.snippet
+                citations.extend(_source_citation(full, target, replace(ev, snippet=target)))
+        return citations
 
     async def verify(
         self,
@@ -1200,80 +1352,28 @@ class HybridClaimVerifier:
             return ClaimVerification(claim=claim, status=status, confidence=confidence, rationale=reason)
 
         # NLI verification path (optional depending on mode)
-        nli = None
         if mode in ("hybrid", "nli"):
-            nli = await self._get_nli()
-            nli_decision: tuple[str, float, int] | None = None
-            if nli is not None:
-                try:
-                    decisions = []
-                    best_tuple = ("nei", 0.0, -1)
-                    for i, ev in enumerate(evidence_snips):
-                        scores = self._nli_score_batch(
-                            await asyncio.to_thread(nli, {"text": ev.snippet, "text_pair": claim_text})
-                        )
-                        if scores:
-                            lab, sc = self._nli_best_label(scores[0])
-                            decisions.append((lab, sc, i))
-                    # A confident neutral verdict on an unrelated document cannot
-                    # outweigh a decisive verdict on a different source.
-                    directional = [d for d in decisions if d[0] in {"supported", "refuted"} and d[1] >= conf_threshold]
-                    best_tuple = max(directional or decisions, key=lambda d: d[1], default=best_tuple)
-                    if best_tuple[0] in {"supported", "refuted"} and best_tuple[1] >= conf_threshold:
-                        nli_status = (
-                            VerificationStatus.VERIFIED if best_tuple[0] == "supported" else VerificationStatus.REFUTED
-                        )
-                        cit = []
-                        for label, score, index in decisions:
-                            if label == best_tuple[0] and score >= conf_threshold:
-                                ev = evidence_snips[index]
-                                cit.extend(_source_citation(_doc_map.get(ev.doc_id, ""), claim_text, ev))
-                        # Classify match level
-                        best_ev_text = evidence_snips[best_tuple[2]].snippet if best_tuple[2] >= 0 else ""
-                        match_lvl, _ = classify_match_confidence(claim_text, best_ev_text, best_tuple[1])
-                        max_auth = _highest_evidence_authority(evidence_snips)
-                        return ClaimVerification(
-                            claim=claim,
-                            status=nli_status,
-                            confidence=best_tuple[1],
-                            evidence=evidence_snips,
-                            citations=cit,
-                            rationale=f"NLI-{best_tuple[0]} {best_tuple[1]:.2f}",
-                            match_level=match_lvl,
-                            source_authority=max_auth,
-                        )
-                    else:
-                        nli_decision = best_tuple if best_tuple[2] >= 0 else None
-                except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS as e:
-                    if mode == "hybrid":
-                        logger.warning(f"NLI verification failed; falling back to LLM judge: {e}")
-                    else:
-                        logger.warning(f"NLI verification failed under nli mode: {e}")
-
-            neutral = nli_decision is not None and nli_decision[0] == "nei" and nli_decision[1] >= conf_threshold
-            if mode == "nli" or neutral:
-                if neutral:
-                    reason = "NLI found insufficient evidence"
-                elif nli_decision is None:
-                    reason = "NLI judgment unavailable"
-                else:
-                    reason = "NLI below confidence threshold"
-                return ClaimVerification(
-                    claim=claim,
-                    status=VerificationStatus.UNVERIFIED,
-                    confidence=nli_decision[1] if nli_decision is not None else 0.0,
-                    evidence=evidence_snips,
-                    source_authority=_highest_evidence_authority(evidence_snips),
-                    rationale=reason,
-                )
+            nli_result = await self._verify_with_nli(
+                claim,
+                claim_text,
+                evidence_snips,
+                _doc_map,
+                conf_threshold=conf_threshold,
+                mode=mode,
+            )
+            if nli_result is not None:
+                return nli_result
 
         system = "You are a precise fact-checking judge. Output strict JSON only."
         judge_prompt = (
             "Given the EVIDENCE snippets and a CLAIM, decide if the claim is Supported, Refuted, or NotEnoughInfo. "
-            "Return JSON as {\"label\": \"supported|refuted|nei\", \"confidence\": float, \"rationale\": str}.\n\n"
+            "For a supported or refuted verdict, identify each contributing document and copy the exact passage. "
+            "Return JSON as {\"label\": \"supported|refuted|nei\", \"confidence\": float, \"rationale\": str, "
+            '"evidence": [{"doc_id": str, "snippet": str}]}.\n\n'
             f"CLAIM: {claim_text}\n\nEVIDENCE:\n{evidence_text}"
         )
         label = "nei"
+        cited_passages: dict[str, list[str]] | None = None
         confidence = 0.5
         rationale = None
         provider, model_override, temperature = _resolve_claims_llm_config()
@@ -1356,7 +1456,7 @@ class HybridClaimVerifier:
                 await usage.record()
                 raise
             await usage.record()
-            lab, score, rationale = self._parse_judge_payload(text, parse_mode=parse_mode)
+            lab, score, rationale, cited_passages = self._parse_judge_payload(text, parse_mode=parse_mode)
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1459,12 +1559,14 @@ class HybridClaimVerifier:
         )
 
         # Construct citations for traceability (doc IDs with snippet offsets)
-        citations: list[dict[str, Any]] = []
-        if status in {VerificationStatus.VERIFIED, VerificationStatus.REFUTED, VerificationStatus.MISQUOTED, VerificationStatus.NUMERICAL_ERROR}:
-            for ev in evidence_snips:
-                full = _doc_map.get(ev.doc_id, "")
-                s, e = _find_offsets(full, claim_text, ev.snippet)
-                citations.append({"doc_id": ev.doc_id, "start": int(s), "end": int(e)})
+        citations = self._build_adjudicated_citations(
+            status,
+            label,
+            claim_text,
+            evidence_snips,
+            _doc_map,
+            cited_passages,
+        )
 
         # Classify match level
         best_ev_text = evidence_snips[0].snippet if evidence_snips else ""
