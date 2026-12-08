@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.take_back_sweep import SweepReport, sweep_account, write_take_back_notice
@@ -89,8 +90,9 @@ UNLOCK_PURPOSE = "account_unlock"  # the magic-link ``purpose`` claim of an unlo
 
 _TAKE_BACK_ATTEMPTS = 3
 
-# Side effects that must never fail a lock or an unlock: session revocation, lock mail, audit. The take-back's
-# SSO-link cleanup is not one: it fails the take-back, with the account locked.
+# Side effects that must never fail a lock or an unlock: lock mail, audit, and the session manager's revoke (for an
+# unlock only the cache and the blacklist: it revokes the session rows itself first). Not side effects, so they fail
+# an unlock or a take-back with the account locked: the session rows' revoke and the take-back's SSO-link cleanup.
 _ACCOUNT_LOCK_NONCRITICAL_EXCEPTIONS = (
     UserRegistrationException,  # SessionError from revoke_all_user_sessions; AuthNZ DatabaseError/TransactionError
     ServiceInitializationError,  # the audit service failed to start, timed out or is shutting down
@@ -201,7 +203,11 @@ def _whole_second(value: datetime) -> datetime:
 async def _revoke_sessions(
     user_id: int, *, reason: str = ACCOUNT_RESTORED_REVOKE_REASON, revoked_by: int | None = None
 ) -> None:
-    """Sign every session out; a failure is logged and the caller goes on (the lock or the iat rule covers the tokens)."""
+    """Sign every session out through the session manager, best effort: a failure is logged and the caller goes on.
+
+    For a lock it is the only revoke (the lock covers the tokens). An unlock has revoked the rows before it, so here
+    it clears the cache and blacklists the tokens (the iat rule covers them too).
+    """
     from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 
     try:
@@ -289,7 +295,12 @@ async def _clear_once(
     now = datetime.now(timezone.utc)
     keys = AuthnzApiKeysRepo(db_pool=users.db_pool)
     await keys.suspend_keys_created_since(user_id=user_id, since=since, now=now)  # 3.
-    await _revoke_sessions(user_id)  # 4.
+    # 4. The session rows are the authority: a failure raises with the account locked. They are revoked here, not
+    #    through the session manager, so the console reset (the recovery path) needs no session key file.
+    await AuthnzSessionsRepo(users.db_pool).revoke_all_sessions_for_user(
+        user_id=user_id, reason=ACCOUNT_RESTORED_REVOKE_REASON
+    )
+    await _revoke_sessions(user_id)  # the cache and the token blacklist, best effort
     if take_back is not None:  # 5.
         if sweep is not None:  # the automations first: a cancellation here leaves the account locked
             await sweep_account(user_id, since=since, report=sweep)
@@ -331,8 +342,9 @@ async def clear_lock(
     lock first, or a take-back that lost its compare-and-set on every attempt (it leaves the account locked).
     Raises ``TakeBackUnavailableError`` when the address cannot be restored: before any write when another
     account holds it, otherwise from step 5 with the account left locked. Any other error of a take-back step
-    propagates, also with the account left locked. An error or cancellation while it waits for that second
-    propagates with the account unlocked, as the completed unlock or take-back left it.
+    propagates, also with the account left locked; so does a failure to revoke the session rows, for an unlock
+    or a take-back (the session cache and the token blacklist are best effort). An error or cancellation while it
+    waits for that second propagates with the account unlocked, as the completed unlock or take-back left it.
     """
     user_id = int(user_id)
     users = await AuthnzUsersRepo.from_pool()

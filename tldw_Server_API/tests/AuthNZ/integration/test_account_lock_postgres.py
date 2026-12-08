@@ -66,6 +66,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
     test_take_back_whose_password_hash_fails_leaves_the_sso_links,
     test_two_unlocks_of_one_lock_only_one_wins,
+    test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_the_account_locked,
     test_unlock_is_seen_after_the_next_read,
     test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,

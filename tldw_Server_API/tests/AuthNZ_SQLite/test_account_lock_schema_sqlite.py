@@ -17,7 +17,7 @@ import pytest
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
-from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, migrations
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, migrations, session_manager
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import blocked_owner_ids, blocked_owner_keys, owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     AccountSecurityLockedError,
@@ -34,7 +34,7 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_change import EmailChangeRefused, authorize_own_email_change
-from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, TransactionError
 from tldw_Server_API.app.core.AuthNZ.migrations import migration_109_add_account_lock_columns
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, hash_password
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
@@ -676,6 +676,39 @@ async def test_take_back_whose_password_hash_fails_leaves_the_sso_links(lock_db,
     assert [found["id"] for found in await _identity_links(lock_db)] == [link]
     assert row["security_locked_at"] is not None
     assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+
+async def test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_the_account_locked(
+    lock_db, monkeypatch
+) -> None:
+    """The session rows are revoked before the unlock completes: a failure raises with the account locked. The
+    cache and the blacklist stay best effort, so an unlock without a session manager, as at the console reset (the
+    recovery path, which may run without the server's session key file), still completes (TASK-15685 #16)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    await set_lock(uid)
+
+    async def _revoke_fails(self, **_kwargs) -> int:
+        raise DatabaseError("revoke failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AuthnzSessionsRepo, "revoke_all_sessions_for_user", _revoke_fails)
+        with pytest.raises(DatabaseError):
+            await clear_lock(uid)
+        row = await _row(lock_db)
+        assert row["security_locked_at"] is not None and row["credentials_valid_after"] is None
+        with pytest.raises(DatabaseError):
+            await clear_lock(uid, take_back=OLD)
+        row = await _row(lock_db)
+        assert row["security_locked_at"] is not None
+        assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+    async def _no_key_file():
+        raise RuntimeError("no key file")
+
+    monkeypatch.setattr(session_manager, "get_session_manager", _no_key_file)
+    assert isinstance(await clear_lock(uid), datetime)
+    assert (await _row(lock_db))["security_locked_at"] is None
 
 
 # Two-factor authentication and the take-back (TASK-15680; owner decision of 2026-11-29): the authenticator may
