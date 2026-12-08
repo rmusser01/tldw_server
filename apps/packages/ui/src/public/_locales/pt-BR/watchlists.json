@@ -7039,5 +7039,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Não foi possível carregar a pré-visualização do monitor."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Lista de monitoramento personalizada"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Começar de um pacote inicial"
   }
 }

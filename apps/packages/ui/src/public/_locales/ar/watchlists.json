@@ -7834,5 +7834,11 @@
   },
   "jobs_preview_loadError": {
     "message": "تعذر تحميل معاينة المراقب."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "قائمة مراقبة مخصصة"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "البدء من حزمة مبدئية"
   }
 }

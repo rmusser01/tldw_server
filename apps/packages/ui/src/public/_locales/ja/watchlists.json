@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "モニターのプレビューを読み込めませんでした。"
+  },
+  "setupWizard_startModes_custom": {
+    "message": "カスタム ウォッチリスト"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "スターターパックから始める"
   }
 }

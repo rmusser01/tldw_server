@@ -29,10 +29,12 @@ vi.mock("antd", () => {
 
 const HookProbe = ({
   onCommands,
-  openDiscoveryChat
+  openDiscoveryChat,
+  openStarterLists
 }: {
   onCommands: (commands: CommandPaletteCommand[]) => void
   openDiscoveryChat?: () => void
+  openStarterLists?: () => void
 }) => {
   const commands = useWatchlistsCommands({
     setActiveTab: vi.fn(),
@@ -44,7 +46,8 @@ const HookProbe = ({
     createWatchlist: vi.fn(),
     exportSources: vi.fn(),
     exportRuns: vi.fn(),
-    ...(openDiscoveryChat ? { openDiscoveryChat } : {})
+    ...(openDiscoveryChat ? { openDiscoveryChat } : {}),
+    ...(openStarterLists ? { openStarterLists } : {})
   })
   React.useEffect(() => {
     onCommands(commands)
@@ -105,6 +108,48 @@ describe("WatchlistsCommandPalette command coverage", () => {
     fireEvent.keyDown(input, { key: "Enter" })
 
     expect(openDiscoveryChat).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("registers action-browse-starter-lists when openStarterLists is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openStarterLists = vi.fn()
+    render(
+      <HookProbe
+        openStarterLists={openStarterLists}
+        onCommands={(value) => {
+          commands = value
+        }}
+      />
+    )
+
+    const starterListsCmd = commands.find(
+      (command) => command.id === "action-browse-starter-lists"
+    )
+    expect(starterListsCmd).toBeDefined()
+    expect(starterListsCmd?.label).toBe("Browse starter feed lists")
+    expect(starterListsCmd?.category).toBe("action")
+    expect(starterListsCmd?.keywords).toEqual(
+      expect.arrayContaining([
+        "starter",
+        "curated",
+        "packs",
+        "news",
+        "rss",
+        "feeds",
+        "onboarding"
+      ])
+    )
+
+    const onClose = vi.fn()
+    render(
+      <WatchlistsCommandPalette open onClose={onClose} commands={commands} />
+    )
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "starter" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openStarterLists).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 

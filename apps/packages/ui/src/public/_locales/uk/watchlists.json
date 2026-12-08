@@ -7432,5 +7432,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Не вдалося завантажити попередній перегляд монітора."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Власний список спостереження"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Почати зі стартового пакета"
   }
 }

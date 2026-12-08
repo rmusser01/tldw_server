@@ -158,6 +158,11 @@ const WatchlistsDiscoveryChatDrawer = React.lazy(() =>
     default: module.WatchlistsDiscoveryChatDrawer
   }))
 )
+const StarterListsModal = React.lazy(() =>
+  import("./StarterLists/StarterListsModal").then((module) => ({
+    default: module.StarterListsModal
+  }))
+)
 
 /** Primary tabs in the progressive disclosure layout */
 const PROGRESSIVE_PRIMARY_TABS = ["overview", "sources", "alerts", "items", "outputs"] as const
@@ -397,6 +402,9 @@ const WatchlistsPage: React.FC = () => {
   const discoveryChatOpen = useWatchlistsStore((s) => s.discoveryChatOpen)
   const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
   const closeDiscoveryChat = useWatchlistsStore((s) => s.closeDiscoveryChat)
+  const starterListsOpen = useWatchlistsStore((s) => s.starterListsOpen)
+  const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
+  const closeStarterLists = useWatchlistsStore((s) => s.closeStarterLists)
   const activeTutorialId = useTutorialStore((s) => s.activeTutorialId)
   const startTutorial = useTutorialStore((s) => s.startTutorial)
   const watchlistsBasicsTutorialActive = activeTutorialId === TUTORIAL_ID
@@ -427,6 +435,12 @@ const WatchlistsPage: React.FC = () => {
       setHasOpenedDiscoveryChat(true)
     }
   }, [discoveryChatOpen])
+  const [hasOpenedStarterLists, setHasOpenedStarterLists] = React.useState(false)
+  useEffect(() => {
+    if (starterListsOpen) {
+      setHasOpenedStarterLists(true)
+    }
+  }, [starterListsOpen])
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const pendingHelpActionRef = useRef<(() => void) | null>(null)
   const [setupWizardOpen, setSetupWizardOpen] = React.useState(false)
@@ -1049,7 +1063,8 @@ const WatchlistsPage: React.FC = () => {
     createWatchlist: () => setSetupWizardOpen(true),
     exportSources: exportSourcesFromPalette,
     exportRuns: exportRunsFromPalette,
-    openDiscoveryChat
+    openDiscoveryChat,
+    openStarterLists
   }), [
     navigateToTab,
     openSourceForm,
@@ -1058,7 +1073,8 @@ const WatchlistsPage: React.FC = () => {
     startTour,
     exportSourcesFromPalette,
     exportRunsFromPalette,
-    openDiscoveryChat
+    openDiscoveryChat,
+    openStarterLists
   ])
   const commandPaletteCommands = useWatchlistsCommands(commandPaletteActions)
 
@@ -1815,6 +1831,10 @@ const WatchlistsPage: React.FC = () => {
     [overviewBadges.outputs, overviewBadges.runs, overviewBadges.sources, t]
   )
   const showingAll = activeTab === "all" && firstItems.length > 0
+  const activeStarterWatchlist =
+    !showingAll && selectedWatchlist
+      ? { id: selectedWatchlist.id, name: selectedWatchlist.name }
+      : null
   const switcherWatchlists = selectedWatchlist && !watchlists.some(item => item.id === selectedWatchlist.id)
     ? [selectedWatchlist, ...watchlists]
     : watchlists
@@ -2292,6 +2312,25 @@ const WatchlistsPage: React.FC = () => {
             onClose={closeDiscoveryChat}
             selectedWatchlistId={showingAll ? null : selectedWatchlistId}
             watchlists={switcherWatchlists}
+          />
+        </Suspense>
+      )}
+
+      {(hasOpenedStarterLists || starterListsOpen) && (
+        <Suspense fallback={null}>
+          <StarterListsModal
+            open={starterListsOpen}
+            onClose={closeStarterLists}
+            activeWatchlist={activeStarterWatchlist}
+            onOpenDiscoveryChat={openDiscoveryChat}
+            onApplied={(response) => {
+              if (response.created_watchlist && response.watchlist?.id != null) {
+                cacheWatchlist(response.watchlist)
+                if (activeTab === "all") {
+                  setActiveTab("overview")
+                }
+              }
+            }}
           />
         </Suspense>
       )}

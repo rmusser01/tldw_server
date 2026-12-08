@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "پیش‌نمایش پایشگر بارگیری نشد."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "فهرست پایش سفارشی"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "شروع از یک بستهٔ آماده"
   }
 }

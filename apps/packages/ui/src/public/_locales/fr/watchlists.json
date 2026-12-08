@@ -7039,5 +7039,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Impossible de charger l’aperçu du moniteur."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Liste de veille personnalisée"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Commencer avec un pack de démarrage"
   }
 }

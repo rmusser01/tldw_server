@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "无法加载监视器预览。"
+  },
+  "setupWizard_startModes_custom": {
+    "message": "自定义监视列表"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "从入门包开始"
   }
 }

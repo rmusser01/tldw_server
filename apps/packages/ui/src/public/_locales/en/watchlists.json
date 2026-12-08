@@ -7153,5 +7153,11 @@
   },
   "sources_seen_resetSuccess_other": {
     "message": "Cleared {{count}} seen items"
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Custom Watchlist"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Start from a Starter Pack"
   }
 }

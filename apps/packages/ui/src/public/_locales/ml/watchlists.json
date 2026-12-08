@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "മോണിറ്റർ പ്രിവ്യൂ ലോഡ് ചെയ്യാനായില്ല."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "ഇഷ്ടാനുസൃത നിരീക്ഷണപ്പട്ടിക"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "ഒരു സ്റ്റാർട്ടർ പാക്കിൽ നിന്ന് തുടങ്ങുക"
   }
 }

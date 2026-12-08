@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Forhåndsvisningen af overvågningen kunne ikke indlæses."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Brugerdefineret overvågningsliste"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Start fra en startpakke"
   }
 }
