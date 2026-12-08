@@ -28,6 +28,9 @@ from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, 
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_api_keys_sqlite import (  # noqa: F401 - collected here
     test_org_and_team_key_of_a_locked_owner_is_invalid,
 )
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_endpoint_sqlite import (  # noqa: F401 - collected here
+    test_lock_holds_when_mail_fails,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
     test_impersonation_token_minted_before_a_take_back_completed_is_refused,
     test_registration_and_magic_link_refuse_an_address_another_account_just_released,
