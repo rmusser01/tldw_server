@@ -49,6 +49,7 @@ export interface WatchlistSetupCompleteResult {
   watchlist: WatchlistContainer
   sourceIds: number[]
   job?: WatchlistJob
+  suppressCreatedNotification?: boolean
 }
 
 export interface WatchlistSetupWizardProps {
@@ -120,7 +121,8 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
         destination: response.monitor_job ? "jobs" : "sources",
         watchlist: response.watchlist,
         sourceIds: response.sources.map((s) => s.id),
-        ...(response.monitor_job ? { job: response.monitor_job } : {})
+        ...(response.monitor_job ? { job: response.monitor_job } : {}),
+        suppressCreatedNotification: true
       })
     },
     [onComplete]

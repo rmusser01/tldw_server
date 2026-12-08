@@ -691,11 +691,13 @@ const WatchlistsPage: React.FC = () => {
     void invalidate("sources", "jobs", "runs", "items", "outputs")
     setActiveTab(SETUP_DESTINATION_TAB[result.destination])
     setSetupWizardOpen(false)
-    notification.success({
-      message: t("watchlists:containers.created", "Watchlist created"),
-      placement: "bottomRight",
-      duration: 5
-    })
+    if (!result.suppressCreatedNotification) {
+      notification.success({
+        message: t("watchlists:containers.created", "Watchlist created"),
+        placement: "bottomRight",
+        duration: 5
+      })
+    }
   }, [cacheWatchlist, invalidate, isCurrentAccount, notification, setActiveTab, t])
 
   const toggleShowAllViews = useCallback(() => {

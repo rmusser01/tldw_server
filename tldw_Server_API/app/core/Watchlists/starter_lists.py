@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
-import os
 from pathlib import Path
 import re
 import stat
@@ -18,6 +18,7 @@ import yaml
 
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 from tldw_Server_API.app.core.Watchlists.source_validation import SourceValidationError, validate_http_url
+from tldw_Server_API.app.core.config_sections.watchlists import get_watchlists_starter_lists_file
 
 STARTER_LISTS_ENV_VAR = "WATCHLISTS_STARTER_LISTS_FILE"
 DEFAULT_STARTER_LISTS_REL_PATH = Path("tldw_Server_API") / "Config_Files" / "watchlist_starter_lists.yaml"
@@ -213,9 +214,15 @@ class StarterListsCatalog(BaseModel):
 
 _CacheKey = tuple[Path, int, Path | None, int | None]
 
+
+@dataclass
+class _StarterListsCacheState:
+    key: _CacheKey | None = None
+    value: StarterListsCatalog | None = None
+
+
 _CACHE_LOCK = threading.Lock()
-_CACHE_KEY: _CacheKey | None = None
-_CACHE_VALUE: StarterListsCatalog | None = None
+_CACHE_STATE = _StarterListsCacheState()
 
 
 def _resolve_default_catalog_path() -> Path:
@@ -223,7 +230,7 @@ def _resolve_default_catalog_path() -> Path:
 
 
 def _resolve_configured_catalog_path() -> tuple[Path, bool]:
-    raw = (os.getenv(STARTER_LISTS_ENV_VAR) or "").strip()
+    raw = get_watchlists_starter_lists_file()
     if not raw:
         return _resolve_default_catalog_path(), False
     candidate = Path(raw).expanduser()
@@ -313,31 +320,28 @@ def _merge_catalogs(default_catalog: StarterListsCatalog, override_catalog: Star
 
 def clear_starter_lists_cache() -> None:
     """Clear the cached starter lists catalog (for tests and manual reloads)."""
-    global _CACHE_KEY, _CACHE_VALUE
     with _CACHE_LOCK:
-        _CACHE_KEY = None
-        _CACHE_VALUE = None
+        _CACHE_STATE.key = None
+        _CACHE_STATE.value = None
 
 
 def load_starter_lists_catalog(*, force_reload: bool = False) -> StarterListsCatalog:
     """Load, validate, and mtime-cache the Watchlists starter feed catalog."""
-    global _CACHE_KEY, _CACHE_VALUE
-
     with _CACHE_LOCK:
         resolved_path, is_override = _resolve_configured_catalog_path()
         try:
             primary_mtime_ns = _stat_catalog_file(resolved_path)
 
-            if not force_reload and _CACHE_KEY is not None and _CACHE_VALUE is not None:
-                cached_path, cached_mtime_ns, cached_default_path, cached_default_mtime_ns = _CACHE_KEY
+            if not force_reload and _CACHE_STATE.key is not None and _CACHE_STATE.value is not None:
+                cached_path, cached_mtime_ns, cached_default_path, cached_default_mtime_ns = _CACHE_STATE.key
                 if cached_path == resolved_path and cached_mtime_ns == primary_mtime_ns:
                     if cached_default_path is None:
-                        return _CACHE_VALUE
+                        return _CACHE_STATE.value
                     current_default_path = _resolve_default_catalog_path()
                     if current_default_path == cached_default_path:
                         current_default_mtime_ns = _stat_catalog_file(current_default_path)
                         if current_default_mtime_ns == cached_default_mtime_ns:
-                            return _CACHE_VALUE
+                            return _CACHE_STATE.value
 
             raw_primary = _read_and_parse_yaml_file(resolved_path)
             catalog = _validate_catalog_payload(raw_primary, resolved_path)
@@ -354,17 +358,17 @@ def load_starter_lists_catalog(*, force_reload: bool = False) -> StarterListsCat
                 default_path_for_key = default_path
                 default_mtime_for_key = default_mtime_ns
 
-            _CACHE_KEY = (
+            _CACHE_STATE.key = (
                 resolved_path,
                 primary_mtime_ns,
                 default_path_for_key,
                 default_mtime_for_key,
             )
-            _CACHE_VALUE = catalog
+            _CACHE_STATE.value = catalog
             return catalog
         except StarterListsUnavailableError:
-            _CACHE_KEY = None
-            _CACHE_VALUE = None
+            _CACHE_STATE.key = None
+            _CACHE_STATE.value = None
             raise
 
 
