@@ -118,6 +118,11 @@ Idempotency:
 - Collection publication and final deletion serialize with other reference changes for that owner. Each successful release commits before cleanup advances to the next arm. A failed deletion retains its reference and the experiment history for retry. Immediate cleanup requests a cleanup job on failure, and an operator can retry an explicit DELETE after storage recovers. If a process exits between vector deletion and database commit, a new borrower verifies the collection still exists before claiming it. Repeating cleanup clears a reference whose bytes are already gone.
 
 ## Exports
+
+During a queued run, each successful arm/query measurement is saved once for that job. Redelivery resumes the missing pairs. Concurrent deliveries keep the first saved observation, including its latency and ranked evidence. A retrieval failure identifies the arm and query and follows the job retry policy. A successful empty ranking is a measured zero.
+
+A new job records a separate run. Its summary and significance calculation use that run's saved observations. A late delivery from an earlier run can finish missing pairs while the current run keeps ownership of the public status. Exports retain results from all runs, including rows written before execution tracking. Historical results with equal creation times are ordered by result ID.
+
 - CSV export includes: `result_id, arm_id, query_id, ranked_ids, latency_ms, metrics_json`.
 - JSON export returns the full rows, including diagnostics arrays.
 

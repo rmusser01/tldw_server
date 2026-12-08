@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
-    get_db_transaction,
+    get_login_db_connection,
 )
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import email as email_endpoint
@@ -139,10 +139,10 @@ def email_search_client(monkeypatch):
         is_admin=True,
     )
 
-    async def _fake_db_transaction():
+    async def _fake_db():
         yield object()
 
-    app.dependency_overrides[get_db_transaction] = _fake_db_transaction
+    app.dependency_overrides[get_login_db_connection] = _fake_db
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()

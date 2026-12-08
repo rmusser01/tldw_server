@@ -293,6 +293,9 @@ Streaming variant (Python):
 
   1.b Provider and Voice Catalog Shapes
 
+  IndexTTS reports `evicted` and `initialized: false` after its local engine leaves the model cache.
+  Active synthesis continues with its selected engine. The next request reloads the model when resources permit.
+
   `GET /api/v1/audio/providers` returns capabilities and voice catalog:
 
 ```json

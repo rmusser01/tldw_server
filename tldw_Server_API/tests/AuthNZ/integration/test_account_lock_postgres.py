@@ -14,6 +14,9 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
+from tldw_Server_API.tests.AuthNZ.integration.test_admin_step_up_token_postgres import (  # noqa: F401 - fixture
+    two_user_client,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable and take_back_stores_in_tmp are fixtures
     lock_user,
     lockable,
@@ -22,6 +25,13 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
     unlock_user,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_api_keys_sqlite import (  # noqa: F401 - collected here
+    test_org_and_team_key_of_a_locked_owner_is_invalid,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_impersonation_token_minted_before_a_take_back_completed_is_refused,
+    test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
@@ -50,6 +60,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
     test_sign_in_rehash_writes_while_the_hash_is_unchanged,
+    test_sso_link_write_checked_before_a_take_back_is_refused_after_it,
+    test_take_back_after_a_chain_of_email_changes_counts_from_the_first,
     test_take_back_clears_mfa,
     test_take_back_fails_closed_when_mfa_cannot_be_cleared,
     test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped,
@@ -63,7 +75,9 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_that_cannot_restore_the_address_leaves_mfa_as_it_was,
     test_take_back_that_never_wins_its_compare_and_set_gives_up_with_the_account_locked,
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
+    test_take_back_whose_password_hash_fails_leaves_the_sso_links,
     test_two_unlocks_of_one_lock_only_one_wins,
+    test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_the_account_locked,
     test_unlock_is_seen_after_the_next_read,
     test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
