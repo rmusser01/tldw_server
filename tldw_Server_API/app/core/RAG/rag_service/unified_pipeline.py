@@ -2375,6 +2375,7 @@ async def unified_rag_pipeline(
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
     state = _run_state.PipelineState(rcfg)
+    stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:
         _prepare.prepare_request(rcfg, state)
 
@@ -2517,6 +2518,10 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             await _self_correct.run_rewrite_loop(rcfg, state)
 
             # ========== RERANKING ==========
+            if stage_rankings is not None:
+                stage_rankings["pre_rerank_documents"] = _rerank.ranking_identities(
+                    state.result.documents or [], state.top_k,
+                )
             await _rerank.run_rerank(rcfg, state)
 
             # ========== SELF-CORRECTING RAG: WEB SEARCH FALLBACK (Stage 3) ==========
@@ -2603,6 +2608,12 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
                 state.result,
                 state.resolved_request,
                 retrieval_plan=state.retrieval_plan,
+            )
+
+        if stage_rankings is not None:
+            limit = stage_rankings.setdefault("final_k", state.top_k)
+            stage_rankings["reranked_documents"] = _rerank.ranking_identities(
+                state.result.documents or [], limit,
             )
 
         # Convert to Pydantic response
