@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import os
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from loguru import logger
 
@@ -19,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     normalize_output_storage_filename,
 )
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -55,7 +59,8 @@ class ReadingImportJobError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.retryable = retryable
-        self.backoff_seconds = backoff_seconds
+        if backoff_seconds is not None:
+            self.backoff_seconds = backoff_seconds
 
 
 def reading_import_queue() -> str:
@@ -68,8 +73,13 @@ def stage_reading_import_file(
     user_id: int | str,
     filename: str | None,
     raw_bytes: bytes,
+    job_uuid: UUID | None = None,
 ) -> Path:
     imports_dir = DatabasePaths.get_user_reading_imports_dir(user_id)
+    if job_uuid is not None:
+        target = imports_dir / f"reading_job_{job_uuid.hex}"
+        target.write_bytes(raw_bytes)
+        return target
     imports_dir_resolved = imports_dir.resolve()
     try:
         safe_name = normalize_output_storage_filename(
@@ -123,8 +133,10 @@ def resolve_reading_import_file(user_id: int | str, file_token: str) -> Path:
         candidate.relative_to(imports_dir)
     except ValueError as exc:
         raise ReadingImportJobError("reading_import_path_escape", retryable=False) from exc
-    if not candidate.exists():
-        raise ReadingImportJobError("reading_import_file_not_found", retryable=False)
+    try:
+        candidate.stat()
+    except FileNotFoundError as exc:
+        raise ReadingImportJobError("reading_import_file_not_found", retryable=False) from exc
     return candidate
 
 
@@ -167,40 +179,101 @@ async def handle_reading_import_job(job: dict[str, Any]) -> dict[str, Any]:
     merge_tags = _coerce_bool(payload.get("merge_tags"), True)
     filename = payload.get("filename")
 
-    import_path = resolve_reading_import_file(user_id, str(file_token))
-    try:
-        raw_bytes = await asyncio.to_thread(import_path.read_bytes)
-        if not raw_bytes:
-            raise ReadingImportJobError("reading_import_empty", retryable=False)
-        if len(raw_bytes) > MAX_READING_IMPORT_BYTES:
-            raise ReadingImportJobError("reading_import_too_large", retryable=False)
+    job_uuid = str(UUID(str(job["uuid"])))
+    import_path = await asyncio.to_thread(_job_input_path, user_id, job_uuid, str(file_token))
+    raw_bytes = await asyncio.to_thread(import_path.read_bytes)
+    if not raw_bytes:
+        raise ReadingImportJobError("reading_import_empty")
+    if len(raw_bytes) > MAX_READING_IMPORT_BYTES:
+        raise ReadingImportJobError("reading_import_too_large")
 
+    try:
         if source == "auto":
             source = detect_import_source(filename, raw_bytes)
         items = parse_reading_import(raw_bytes, source=source, filename=filename)
+    except (ValueError, TypeError, AttributeError, csv.Error) as exc:
+        raise ReadingImportJobError(f"reading_import_invalid:{exc}") from exc
+
+    def persist() -> dict[str, Any]:
         service = ReadingService(user_id)
-        result = await asyncio.to_thread(
-            service.import_items,
-            items=items,
-            merge_tags=merge_tags,
-            origin_type=source,
-        )
-        return {
-            "source": source,
-            "imported": result.imported,
-            "updated": result.updated,
-            "skipped": result.skipped,
-            "errors": result.errors,
-        }
-    except ValueError as exc:
-        raise ReadingImportJobError(f"reading_import_invalid:{exc}", retryable=False) from exc
-    except ReadingImportJobError:
-        raise
-    except Exception as exc:
-        logger.error(f"reading_import_job_failed: {exc}")
-        raise ReadingImportJobError(f"reading_import_failed:{exc}", retryable=False) from exc
-    finally:
+
+        def apply(connection: Any) -> dict[str, Any]:
+            result = service.import_items(
+                items=items, merge_tags=merge_tags, origin_type=source, connection=connection,
+            )
+            return {
+                "source": source,
+                "imported": result.imported,
+                "updated": result.updated,
+                "skipped": result.skipped,
+                "errors": result.errors,
+            }
+
         try:
-            await asyncio.to_thread(import_path.unlink, missing_ok=True)
-        except Exception as cleanup_exc:
-            logger.debug(f"reading_import_job: cleanup failed for {import_path}: {cleanup_exc}")
+            return service.collections.apply_reading_import_once(job_uuid, apply)
+        finally:
+            service.collections.close()
+
+    # Storage and other operational failures use the worker's configured retries.
+    return await asyncio.to_thread(persist)
+
+
+def _job_input_path(user_id: int, job_uuid: str, token: str) -> Path:
+    """Adopt queued legacy filenames once so a restarted worker can locate them by UUID."""
+    name = f"reading_job_{UUID(job_uuid).hex}"
+    if token == name:
+        return resolve_reading_import_file(user_id, token)
+    if token.startswith("reading_job_"):
+        raise ReadingImportJobError("reading_import_invalid_file_token")
+    try:
+        original = resolve_reading_import_file(user_id, token)
+        return original.rename(original.with_name(name))
+    except (FileNotFoundError, ReadingImportJobError) as exc:
+        if isinstance(exc, ReadingImportJobError) and str(exc) != "reading_import_file_not_found":
+            raise
+        return resolve_reading_import_file(user_id, name)
+
+
+async def cleanup_settled_reading_import(job: dict[str, Any], _outcome: object) -> None:
+    """The SDK invokes this callback only after a durable terminal disposition."""
+    owner = _resolve_user_id(job, _parse_payload(job.get("payload")))
+    name = f"reading_job_{UUID(str(job['uuid'])).hex}"
+    path = DatabasePaths.get_user_reading_imports_dir(owner) / name
+    await asyncio.to_thread(path.unlink, missing_ok=True)
+
+
+def staged_reading_imports() -> Iterator[Path]:
+    """Enumerate only staged reading uploads, without creating owner directories."""
+    base = DatabasePaths.resolve_user_db_base_dir()
+    return base.glob(f"*/{DatabasePaths.READING_IMPORTS_SUBDIR}/reading_job_*")
+
+
+def reclaim_settled_reading_imports(jm: JobManager, staged: Iterator[Path]) -> bool:
+    """Recover a bounded batch of missed callbacks or out-of-worker cancellations."""
+    try:
+        batch = list(islice(staged, 32))
+    except Exception as exc:
+        logger.bind(error_type=type(exc).__name__).warning("Reading import cleanup enumeration deferred")
+        return False
+    for path in batch:
+        owner = path.parent.parent.name
+        token = path.name.removeprefix("reading_job_")
+        if not owner.isdecimal():
+            continue
+        try:
+            job_uuid = UUID(hex=token)
+        except ValueError:
+            continue
+        if token != job_uuid.hex:
+            continue
+        try:
+            if path.parent.is_symlink() or path.parent.parent.is_symlink():
+                continue
+            job = jm.get_job_or_archived_by_uuid(str(job_uuid), domain=READING_IMPORT_DOMAIN, owner_user_id=owner)
+            if job and job.get("job_type") == READING_IMPORT_JOB_TYPE and job.get("status") in {
+                "completed", "failed", "cancelled", "quarantined",
+            }:
+                path.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.bind(error_type=type(exc).__name__).warning("Reading import cleanup deferred")
+    return len(batch) == 32

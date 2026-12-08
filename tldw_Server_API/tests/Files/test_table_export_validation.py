@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.File_Artifacts import file_artifacts_service, jobs
 from tldw_Server_API.app.core.File_Artifacts.adapters.data_table_adapter import DataTableAdapter
 from tldw_Server_API.app.core.File_Artifacts.adapters.xlsx_adapter import XlsxAdapter
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.tests.Files.test_files_endpoint import client_with_user as client_with_user
 
 pytestmark = pytest.mark.integration
@@ -126,9 +127,21 @@ def test_historical_xlsx_export_job_keeps_invalid_cells_terminal(client_with_use
             export_format="xlsx",
             export_job_id=str(job["id"]),
         )
-    with pytest.raises(jobs_worker.FileArtifactsJobError) as error:
-        asyncio.run(jobs_worker._handle_export_job(export_jobs.get_job(job["id"], owner_user_id="321")))
-    assert not error.value.retryable and str(error.value) == "xlsx_cell_type_invalid"
+    sdk = WorkerSDK(export_jobs, WorkerConfig(domain="files", queue="default", worker_id="historical-xlsx"))
+    errors = []
+
+    async def consume(claim):
+        try:
+            return await jobs_worker._handle_export_job(claim)
+        except jobs_worker.FileArtifactsJobError as exc:
+            errors.append(exc)
+            raise
+        finally:
+            sdk.stop()
+
+    asyncio.run(sdk.run(handler=consume, on_failed=jobs_worker._record_terminal_failure))
+    assert len(errors) == 1 and not errors[0].retryable and str(errors[0]) == "xlsx_cell_type_invalid"
+    assert export_jobs.get_job(job["id"], owner_user_id="321")["status"] == "failed"
     with CollectionsDatabase.for_user(user_id="321") as cdb:
         assert cdb.get_file_artifact(artifact["file_id"]).export_status == "none"
 

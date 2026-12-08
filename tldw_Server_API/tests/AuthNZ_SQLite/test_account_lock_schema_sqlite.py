@@ -17,7 +17,7 @@ import pytest
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
-from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, migrations
+from tldw_Server_API.app.core.AuthNZ import account_lock, api_key_audit, blocked_owners, migrations, session_manager
 from tldw_Server_API.app.core.AuthNZ.blocked_owners import blocked_owner_ids, blocked_owner_keys, owner_blocked_async
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     AccountSecurityLockedError,
@@ -34,7 +34,8 @@ from tldw_Server_API.app.core.AuthNZ.account_lock import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.email_change import EmailChangeRefused, authorize_own_email_change
-from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, TransactionError
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 from tldw_Server_API.app.core.AuthNZ.migrations import migration_109_add_account_lock_columns
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, hash_password
 from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
@@ -219,13 +220,17 @@ async def _unsuspended_active_keys(db) -> list[int]:
     return [int(row["id"]) for row in rows]
 
 
-async def _link_identity(db, subject: str) -> int:
+async def _identity_provider(db, subject: str) -> dict:
     providers = IdentityProviderRepo(db.pool)
     await providers.ensure_tables()
-    provider = await providers.create_provider(
+    return await providers.create_provider(
         slug=f"idp-{subject}", provider_type="oidc", owner_scope_type="global", owner_scope_id=None, enabled=True,
         issuer=f"https://{subject}.example.com", claim_mapping={}, provisioning_policy={},
     )
+
+
+async def _link_identity(db, subject: str) -> int:
+    provider = await _identity_provider(db, subject)
     links = FederatedIdentityRepo(db.pool)
     await links.ensure_tables()
     link = await links.upsert_identity(identity_provider_id=provider["id"], external_subject=subject, user_id=db.user_id)
@@ -447,6 +452,24 @@ async def test_take_back_removes_sso_links_made_since_the_week_before_the_email_
     assert await _identity_links(lock_db) == []
 
 
+async def test_take_back_after_a_chain_of_email_changes_counts_from_the_first(lock_db) -> None:
+    """A change inside the 7 days keeps the first change's time with its previous address, so the take-back removes
+    what was made since the week before the first change, not the latest (TASK-15685 #7)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    await lock_db.age("users", "email_changed_at", uid, timedelta(days=6))
+    link, key = await _link_identity(lock_db, "chain"), await _key(lock_db, "chain")
+    await lock_db.age("federated_identities", "created_at", link, timedelta(days=10))
+    await lock_db.age("api_keys", "created_at", key, timedelta(days=10))
+    await _move_email(lock_db, "newer@example.com")
+    row = await _row(lock_db)
+    assert row["previous_email"] == OLD
+    assert parse_iso_utc(row["email_changed_at"]) < datetime.now(timezone.utc) - timedelta(days=5)
+    assert await clear_lock(uid, take_back=OLD) is not None
+    assert await _identity_links(lock_db) == []
+    assert key in await _suspended_ids(lock_db)
+
+
 async def test_email_change_to_an_address_another_account_just_released_is_refused(lock_db) -> None:
     await _move_email(lock_db, NEW)  # the owner releases OLD
     await lock_db.age("users", "email_changed_at", lock_db.user_id, timedelta(days=1))
@@ -503,6 +526,33 @@ async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(loc
     # A sign-in that read the account in the take-back's valid_after second: no wall clock involved.
     await _capped_session(lock_db, "after", checked_at=int(valid_after.timestamp()))
     assert await _live_session_count(lock_db) == 1
+
+
+async def test_sso_link_write_checked_before_a_take_back_is_refused_after_it(lock_db) -> None:
+    """An SSO callback that read the account before a take-back cannot link afterwards (TASK-15685 #12)."""
+    uid = lock_db.user_id
+    provider = await _identity_provider(lock_db, "sso")
+    service = FederationProvisioningService(db_pool=lock_db.pool)
+    await _move_email(lock_db, NEW)
+    checked = int(time.time())  # the callback reads the account
+    await service.upsert_identity_link(
+        provider=provider, user_id=uid, mapped_claims={"subject": "before"}, raw_claims={},
+        credential_checked_at=checked,
+    )
+    assert [link["external_subject"] for link in await _identity_links(lock_db)] == ["before"]
+    assert await clear_lock(uid, take_back=OLD) is not None
+    with pytest.raises(StaleCredentialError):
+        await service.upsert_identity_link(
+            provider=provider, user_id=uid, mapped_claims={"subject": "after"}, raw_claims={},
+            credential_checked_at=checked,
+        )
+    assert await _identity_links(lock_db) == []
+    await set_lock(uid)  # the lock refusal passes the link transaction too (PostgreSQL's passthrough differs)
+    with pytest.raises(AccountSecurityLockedError):
+        await service.upsert_identity_link(
+            provider=provider, user_id=uid, mapped_claims={"subject": "locked"}, raw_claims={},
+        )
+    assert await _identity_links(lock_db) == []
 
 
 async def test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second(
@@ -639,6 +689,63 @@ async def test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped(lock_
     row = await _row(lock_db)
     assert row["security_locked_at"] is not None
     assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+
+async def test_take_back_whose_password_hash_fails_leaves_the_sso_links(lock_db, monkeypatch) -> None:
+    """The replacement password is hashed before the SSO links are deleted, so hashing adds nothing to the window
+    between the delete and the compare-and-set, and a hash that fails has deleted nothing (TASK-15685 #9)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    link = await _link_identity(lock_db, "hash")
+
+    def _hash_fails(self, _password: str) -> str:
+        raise RuntimeError("hash failed")
+
+    monkeypatch.setattr(PasswordService, "hash_password", _hash_fails)
+    with pytest.raises(RuntimeError, match="hash failed"):
+        await clear_lock(uid, take_back=OLD)
+    row = await _row(lock_db)
+    assert [found["id"] for found in await _identity_links(lock_db)] == [link]
+    assert row["security_locked_at"] is not None
+    assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+
+async def test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_the_account_locked(
+    lock_db, monkeypatch
+) -> None:
+    """The session rows are revoked before the unlock completes: a failure raises with the account locked. The
+    rows go through the repo and the cache and the blacklist stay best effort, so an unlock without a session
+    manager, as at the console reset (the recovery path, which may run without the server's session key file),
+    still revokes the rows and completes (TASK-15685 #16)."""
+    uid = lock_db.user_id
+    await _move_email(lock_db, NEW)
+    await set_lock(uid)
+
+    async def _revoke_fails(self, **_kwargs) -> int:
+        raise DatabaseError("revoke failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(AuthnzSessionsRepo, "revoke_all_sessions_for_user", _revoke_fails)
+        with pytest.raises(DatabaseError):
+            await clear_lock(uid)
+        row = await _row(lock_db)
+        assert row["security_locked_at"] is not None and row["credentials_valid_after"] is None
+        with pytest.raises(DatabaseError):
+            await clear_lock(uid, take_back=OLD)
+        row = await _row(lock_db)
+        assert row["security_locked_at"] is not None
+        assert (row["email"], row["previous_email"]) == (NEW, OLD)
+
+    async def _no_key_file():
+        raise RuntimeError("no key file")
+
+    monkeypatch.setattr(session_manager, "get_session_manager", _no_key_file)
+    session_id = await _session(lock_db, "c")
+    assert isinstance(await clear_lock(uid), datetime)
+    assert (await _row(lock_db))["security_locked_at"] is None
+    assert await _live_session_count(lock_db) == 0
+    stored = await lock_db.pool.fetchone("SELECT is_revoked, revoke_reason FROM sessions WHERE id = ?", session_id)
+    assert (bool(stored["is_revoked"]), stored["revoke_reason"]) == (True, "account_restored")
 
 
 # Two-factor authentication and the take-back (TASK-15680; owner decision of 2026-11-29): the authenticator may

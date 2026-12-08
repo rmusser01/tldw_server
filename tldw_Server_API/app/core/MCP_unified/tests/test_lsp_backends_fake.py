@@ -11,6 +11,8 @@ from mcp_unified.lsp.backends import (
     WorkspaceSymbolsRequest,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _range() -> LspRange:
     return LspRange(start=LspPosition(1, 2), end=LspPosition(1, 5))

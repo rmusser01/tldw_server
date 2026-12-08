@@ -878,6 +878,16 @@ registry (`ExternalServerRegistryConfig`) still declares only `stdio` and
 token by patching `headers` with the new value. Credential headers over plain
 `http://` are refused for non-loopback hosts.
 
+### Upstream tool discovery limits
+
+Federation and the smoke check follow upstream tool-list cursors. Set
+`MCP_EXTERNAL_TOOL_LIST_MAX_PAGES` (default 256) and
+`MCP_EXTERNAL_TOOL_LIST_MAX_TOOLS` (default 10,000 raw descriptors) to positive
+integers to bound a discovery run. Duplicate descriptors count toward the limit.
+Federation keeps the last descriptor for each tool name. A failed continuation,
+repeated cursor, or exceeded limit leaves the last complete inventory available.
+An initial discovery must complete before the gateway publishes any tools.
+
 ## 5. Add Credential Grants
 
 Credential grants are metadata that bind a profile, external server, credential
