@@ -524,7 +524,8 @@ async def test_embedding_launch_and_worker_share_the_effective_abtest_config(
 
     observed = []
 
-    async def score(_db, config, test_id, _owner, _media):
+    async def score(_db, config, test_id, _owner, _media, *, execution_id=None):
+        del execution_id
         observed.append((config, test_id))
 
     monkeypatch.setattr(worker, "run_abtest_full", score)

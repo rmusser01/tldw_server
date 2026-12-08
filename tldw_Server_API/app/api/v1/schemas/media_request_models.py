@@ -128,6 +128,11 @@ class SearchRequest(BaseModel):
     must_not_have: Optional[list[str]] = None
     sort_by: Optional[str] = "relevance"
     boost_fields: Optional[dict[str, float]] = None
+    collection_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results to collection members.",
+    )
 
 
 class ProcessCodeForm(BaseModel):

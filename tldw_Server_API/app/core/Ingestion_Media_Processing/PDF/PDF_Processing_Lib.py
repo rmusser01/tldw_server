@@ -510,6 +510,142 @@ def _normalize_extracted_pdf_text(
     return content
 
 
+def _run_pdf_vlm_analysis(
+    *,
+    path_for_processing: str,
+    filename: str,
+    result: dict[str, Any],
+    vlm_backend: Optional[str],
+    vlm_detect_tables_only: bool,
+    vlm_max_pages: Optional[int],
+    check_pdf_job: Callable[..., Any],
+) -> None:
+    """Run optional VLM detection pass on a PDF and populate result['analysis_details']['vlm']."""
+    try:
+        backend = _get_vlm_backend(vlm_backend if vlm_backend not in (None, "auto") else None)
+        if backend is None:
+            result["warnings"].append("VLM requested but no backend available")
+            return
+
+        vlm_summary: dict[str, Any] = {
+            "backend": getattr(backend, "name", "unknown"),
+            "complete": vlm_max_pages is None or (
+                0 < (result.get("metadata") or {}).get("page_count", 0) <= vlm_max_pages
+            ),
+            "pages_scanned": 0,
+            "detections_total": 0,
+            "by_page": [],
+        }
+        extra_chunks: list[dict[str, Any]] = []
+
+        # Prefer document-level processing if backend exposes it (e.g., docling)
+        if hasattr(backend, "process_pdf"):
+            try:
+                res = backend.process_pdf(path_for_processing, max_pages=vlm_max_pages)
+                # res.extra may contain by_page
+                by_page = []
+                if isinstance(getattr(res, "extra", None), dict):
+                    by_page = res.extra.get("by_page") or []
+                    if res.extra.get("complete") is False:
+                        vlm_summary["complete"] = False
+                if res is None:
+                    vlm_summary["complete"] = False
+
+                # Build summary + chunks from by_page if present
+                for entry in by_page:
+                    page_no = entry.get("page")
+                    dets = entry.get("detections") or []
+                    vlm_summary["pages_scanned"] += 1
+                    page_dets = []
+                    for d in dets:
+                        label = str(d.get("label"))
+                        score = float(d.get("score", 0.0))
+                        bbox = d.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+                        if vlm_detect_tables_only and label.lower() != "table":
+                            continue
+                        page_dets.append({"label": label, "score": score, "bbox": bbox})
+                        # Extra chunk
+                        chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if label.lower() != "table" else "table",
+                            "metadata": {"page": page_no, "bbox": bbox, "label": label, "score": score},
+                        })
+                        vlm_summary["detections_total"] += 1
+                    vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
+
+                # If no by_page provided, fall back to top-level detections
+                if not by_page and getattr(res, "detections", None):
+                    page_no = None
+                    page_dets = []
+                    for det in res.detections:
+                        if vlm_detect_tables_only and str(det.label).lower() != "table":
+                            continue
+                        page_dets.append({"label": det.label, "score": det.score, "bbox": det.bbox})
+                        chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {page_no} at {det.bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
+                            "metadata": {"page": page_no, "bbox": det.bbox, "label": det.label, "score": det.score},
+                        })
+                        vlm_summary["detections_total"] += 1
+                    vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
+            except _PDF_NONCRITICAL_EXCEPTIONS as _pdf_vlm_err:
+                vlm_summary["complete"] = False
+                result["warnings"].append("VLM document scan was incomplete.")
+                logging.warning(f"VLM document-level processing failed: {_pdf_vlm_err}")
+        else:
+            with pymupdf.open(path_for_processing) as doc:
+                total_pages = len(doc)
+                max_pages = min(vlm_max_pages or total_pages, total_pages)
+                for i, page in enumerate(doc, start=1):
+                    if i > max_pages:
+                        break
+                    check_pdf_job()
+                    # Render a medium-resolution bitmap
+                    scale = 2.0  # ~144 DPI for detection
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                    img_bytes = pix.tobytes("png")
+                    check_pdf_job()
+                    res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
+                    if isinstance(getattr(res, "extra", None), dict) and res.extra.get("complete") is False:
+                        vlm_summary["complete"] = False
+
+                    page_dets = []
+                    for det in res.detections:
+                        if vlm_detect_tables_only and str(det.label).lower() != "table":
+                            continue
+                        page_dets.append({
+                            "label": det.label,
+                            "score": det.score,
+                            "bbox": det.bbox,
+                        })
+                        # Add a compact text chunk for retrieval
+                        chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {i} at {det.bbox}"
+                        extra_chunks.append({
+                            "text": chunk_text,
+                            "start_char": None,
+                            "end_char": None,
+                            "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
+                            "metadata": {"page": i, "bbox": det.bbox, "label": det.label, "score": det.score},
+                        })
+
+                    vlm_summary["by_page"].append({"page": i, "detections": page_dets})
+                    vlm_summary["pages_scanned"] += 1
+                    vlm_summary["detections_total"] += len(page_dets)
+
+        result.setdefault("analysis_details", {})["vlm"] = vlm_summary
+        if extra_chunks:
+            result["extra_chunks"] = extra_chunks
+    except _PDF_NONCRITICAL_EXCEPTIONS as vlm_err:
+        logging.warning(f"VLM processing failed for {filename}: {vlm_err}")
+        result["warnings"].append(f"VLM processing error: {vlm_err}")
+
+
 def process_pdf(
     file_input: Union[str, bytes, Path], # Can be path, bytes, or Path object
     filename: str, # Original filename for reference and metadata fallback
@@ -1011,118 +1147,16 @@ def process_pdf(
 
         check_pdf_job()
         # --- Step 2.5: VLM (Vision) Analysis / Detections ---
-        try:
-            if enable_vlm:
-                backend = _get_vlm_backend(vlm_backend if vlm_backend not in (None, "auto") else None)
-                if backend is None:
-                    result["warnings"].append("VLM requested but no backend available")
-                else:
-                    vlm_summary: dict[str, Any] = {
-                        "backend": getattr(backend, "name", "unknown"),
-                        "pages_scanned": 0,
-                        "detections_total": 0,
-                        "by_page": [],
-                    }
-                    extra_chunks: list[dict[str, Any]] = []
-
-                    # Prefer document-level processing if backend exposes it (e.g., docling)
-                    if hasattr(backend, "process_pdf"):
-                        try:
-                            res = backend.process_pdf(path_for_processing, max_pages=vlm_max_pages)
-                            # res.extra may contain by_page
-                            by_page = []
-                            if isinstance(getattr(res, "extra", None), dict):
-                                by_page = res.extra.get("by_page") or []
-
-                            # Build summary + chunks from by_page if present
-                            for entry in by_page:
-                                page_no = entry.get("page")
-                                dets = entry.get("detections") or []
-                                vlm_summary["pages_scanned"] += 1
-                                page_dets = []
-                                for d in dets:
-                                    label = str(d.get("label"))
-                                    score = float(d.get("score", 0.0))
-                                    bbox = d.get("bbox") or [0.0, 0.0, 0.0, 0.0]
-                                    if vlm_detect_tables_only and label.lower() != "table":
-                                        continue
-                                    page_dets.append({"label": label, "score": score, "bbox": bbox})
-                                    # Extra chunk
-                                    chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if label.lower() != "table" else "table",
-                                        "metadata": {"page": page_no, "bbox": bbox, "label": label, "score": score},
-                                    })
-                                    vlm_summary["detections_total"] += 1
-                                vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
-
-                            # If no by_page provided, fall back to top-level detections
-                            if not by_page and getattr(res, "detections", None):
-                                page_no = None
-                                page_dets = []
-                                for det in res.detections:
-                                    if vlm_detect_tables_only and str(det.label).lower() != "table":
-                                        continue
-                                    page_dets.append({"label": det.label, "score": det.score, "bbox": det.bbox})
-                                    chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {page_no} at {det.bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
-                                        "metadata": {"page": page_no, "bbox": det.bbox, "label": det.label, "score": det.score},
-                                    })
-                                    vlm_summary["detections_total"] += 1
-                                vlm_summary["by_page"].append({"page": page_no, "detections": page_dets})
-                        except _PDF_NONCRITICAL_EXCEPTIONS as _pdf_vlm_err:
-                            logging.warning(f"VLM document-level processing failed: {_pdf_vlm_err}")
-                    else:
-                        with pymupdf.open(path_for_processing) as doc:
-                            total_pages = len(doc)
-                            max_pages = min(vlm_max_pages or total_pages, total_pages)
-                            for i, page in enumerate(doc, start=1):
-                                if i > max_pages:
-                                    break
-                                check_pdf_job()
-                                # Render a medium-resolution bitmap
-                                scale = 2.0  # ~144 DPI for detection
-                                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-                                img_bytes = pix.tobytes("png")
-                                check_pdf_job()
-                                res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
-
-                                page_dets = []
-                                for det in res.detections:
-                                    if vlm_detect_tables_only and str(det.label).lower() != "table":
-                                        continue
-                                    page_dets.append({
-                                        "label": det.label,
-                                        "score": det.score,
-                                        "bbox": det.bbox,
-                                    })
-                                    # Add a compact text chunk for retrieval
-                                    chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {i} at {det.bbox}"
-                                    extra_chunks.append({
-                                        "text": chunk_text,
-                                        "start_char": None,
-                                        "end_char": None,
-                                        "chunk_type": "vlm" if str(det.label).lower() != "table" else "table",
-                                        "metadata": {"page": i, "bbox": det.bbox, "label": det.label, "score": det.score},
-                                    })
-
-                                vlm_summary["by_page"].append({"page": i, "detections": page_dets})
-                                vlm_summary["pages_scanned"] += 1
-                                vlm_summary["detections_total"] += len(page_dets)
-
-                    result.setdefault("analysis_details", {})["vlm"] = vlm_summary
-                    if extra_chunks:
-                        result["extra_chunks"] = extra_chunks
-        except _PDF_NONCRITICAL_EXCEPTIONS as vlm_err:
-            logging.warning(f"VLM processing failed for {filename}: {vlm_err}")
-            result["warnings"].append(f"VLM processing error: {vlm_err}")
+        if enable_vlm:
+            _run_pdf_vlm_analysis(
+                path_for_processing=path_for_processing,
+                filename=filename,
+                result=result,
+                vlm_backend=vlm_backend,
+                vlm_detect_tables_only=vlm_detect_tables_only,
+                vlm_max_pages=vlm_max_pages,
+                check_pdf_job=check_pdf_job,
+            )
 
 
         check_pdf_job(35, "Normalizing PDF text")

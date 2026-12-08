@@ -135,7 +135,7 @@ def search_articles(
             rows, total = data, None
         else:
             rows = data.get("items", data.get("results"))
-            total = data.get("total")
+            total = data["total"] if "total" in data else data.get("count")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("Invalid Figshare search results")
         if total is not None and (type(total) is not int or total < 0):
