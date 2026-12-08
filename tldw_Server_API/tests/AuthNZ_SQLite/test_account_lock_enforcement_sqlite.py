@@ -553,6 +553,8 @@ async def test_registration_and_magic_link_refuse_an_address_another_account_jus
     link = get_jwt_service().create_magic_link_token(email=old, expires_in_minutes=5)
     verify = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
     assert (verify.status_code, verify.json()) == (401, {"detail": "Invalid or inactive user"})
+    again = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert (again.status_code, again.json()) == (400, {"detail": "Invalid magic link token"})
     assert ctx.client.portal.call(_users_with_email, old) == 0
 
     async def _admin_creates() -> dict:
