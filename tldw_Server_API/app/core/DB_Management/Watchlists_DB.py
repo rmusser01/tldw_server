@@ -3130,6 +3130,7 @@ class WatchlistsDatabase:
         limit: int,
         offset: int,
         watchlist_id: int | None = None,
+        active: bool | None = None,
     ) -> tuple[list[JobRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -3140,9 +3141,19 @@ class WatchlistsDatabase:
         if watchlist_id is not None:
             where.append("watchlist_id = ?")
             params.append(int(watchlist_id))
-        total = int(self.backend.execute(f"SELECT COUNT(*) AS cnt FROM scrape_jobs WHERE {' AND '.join(where)}", tuple(params)).scalar or 0)  # nosec B608
+        if active is not None:
+            where.append("active = ?")
+            params.append(1 if active else 0)
+        where_sql = " AND ".join(where)
+        total = int(
+            self.backend.execute(
+                f"SELECT COUNT(*) AS cnt FROM scrape_jobs WHERE {where_sql}",  # nosec B608
+                tuple(params),
+            ).scalar
+            or 0
+        )
         rows = self.backend.execute(
-            f"SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active, max_concurrency, per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json, created_at, updated_at, last_run_at, next_run_at, wf_schedule_id, watchlist_id FROM scrape_jobs WHERE {' AND '.join(where)} ORDER BY created_at DESC LIMIT ? OFFSET ?",  # nosec B608
+            f"SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active, max_concurrency, per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json, created_at, updated_at, last_run_at, next_run_at, wf_schedule_id, watchlist_id FROM scrape_jobs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",  # nosec B608
             tuple(params + [limit, offset]),
         ).rows
         return [JobRow(**r) for r in rows], total
@@ -3541,6 +3552,110 @@ class WatchlistsDatabase:
         ).rows
         return [RunRow(**r) for r in rows], total
 
+    def _count_source_error_runs_batched(
+        self,
+        run_where_sql: str,
+        run_params: list[Any],
+        *,
+        batch_size: int = 1000,
+    ) -> int:
+        """Count all scoped runs reporting source errors via keyset-batched JSON inspection."""
+        source_error_runs = 0
+        last_seen_id: int | None = None
+        safe_batch = max(1, int(batch_size))
+        while True:
+            batch_where = [
+                run_where_sql,
+                "sr.stats_json IS NOT NULL",
+                "(LOWER(sr.stats_json) LIKE '%\"source_errors\"%' OR LOWER(sr.stats_json) LIKE '%error%' OR LOWER(sr.stats_json) LIKE '%partial:%')",
+            ]
+            batch_params = list(run_params)
+            if last_seen_id is not None:
+                batch_where.append("sr.id > ?")
+                batch_params.append(last_seen_id)
+            batch_rows = self.backend.execute(
+                f"""
+                SELECT sr.id, sr.stats_json
+                FROM scrape_runs sr
+                JOIN scrape_jobs j ON j.id = sr.job_id
+                WHERE {' AND '.join(batch_where)}
+                ORDER BY sr.id ASC
+                LIMIT ?
+                """,  # nosec B608
+                tuple(batch_params + [safe_batch]),
+            ).rows
+            if not batch_rows:
+                break
+            for row in batch_rows:
+                raw_stats = row.get("stats_json")
+                if not raw_stats:
+                    continue
+                try:
+                    loaded = json.loads(raw_stats)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if isinstance(loaded, dict) and _run_stats_has_source_error(loaded):
+                    source_error_runs += 1
+            last_seen_id = int(batch_rows[-1]["id"])
+            if len(batch_rows) < safe_batch:
+                break
+        return source_error_runs
+
+    def _count_source_error_runs(self, run_where_sql: str, run_params: list[Any]) -> int:
+        """Return an exact count of scoped runs whose stats_json reports source errors."""
+        if self.backend.backend_type == BackendType.SQLITE:
+            try:
+                return int(
+                    self.backend.execute(
+                        f"""
+                        SELECT COUNT(*) AS cnt
+                        FROM scrape_runs sr
+                        JOIN scrape_jobs j ON j.id = sr.job_id
+                        WHERE {run_where_sql}
+                          AND sr.stats_json IS NOT NULL
+                          AND CASE
+                                WHEN json_valid(sr.stats_json) = 1 THEN
+                                  CASE
+                                    WHEN json_type(sr.stats_json) = 'object' THEN (
+                                      (
+                                        json_type(sr.stats_json, '$.source_errors') IN ('integer', 'real', 'true')
+                                        AND CAST(json_extract(sr.stats_json, '$.source_errors') AS REAL) > 0
+                                      )
+                                      OR (
+                                        json_type(sr.stats_json, '$.source_errors') = 'text'
+                                        AND TRIM(json_extract(sr.stats_json, '$.source_errors')) <> ''
+                                        AND TRIM(json_extract(sr.stats_json, '$.source_errors')) NOT GLOB '*[^0-9.+eE-]*'
+                                        AND CAST(TRIM(json_extract(sr.stats_json, '$.source_errors')) AS REAL) > 0
+                                      )
+                                      OR (
+                                        json_type(sr.stats_json, '$.source_statuses') = 'array'
+                                        AND EXISTS (
+                                          SELECT 1
+                                          FROM json_each(sr.stats_json, '$.source_statuses') se
+                                          WHERE se.type = 'object'
+                                            AND (
+                                              LOWER(TRIM(COALESCE(CAST(json_extract(se.value, '$.status') AS TEXT), ''))) LIKE 'error%'
+                                              OR LOWER(TRIM(COALESCE(CAST(json_extract(se.value, '$.status') AS TEXT), ''))) LIKE 'partial:%'
+                                            )
+                                        )
+                                      )
+                                    )
+                                    ELSE 0
+                                  END
+                                ELSE 0
+                              END = 1
+                        """,  # nosec B608
+                        tuple(run_params),
+                    ).scalar
+                    or 0
+                )
+            except (_DatabaseError, sqlite3.OperationalError) as exc:
+                logger.warning(
+                    "Falling back to batched source_error_runs count after SQLite JSON error: {}",
+                    exc,
+                )
+        return self._count_source_error_runs_batched(run_where_sql, run_params)
+
     def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
         """Return server-aggregated source, job, run, alert, and unread-item counts."""
         wl_id = int(watchlist_id) if watchlist_id is not None else None
@@ -3785,31 +3900,8 @@ class WatchlistsDatabase:
                 }
             )
 
-        # Count runs whose stats report source errors (bounded pre-filter + exact JSON check).
-        source_err_rows = self.backend.execute(
-            f"""
-            SELECT sr.stats_json
-            FROM scrape_runs sr
-            JOIN scrape_jobs j ON j.id = sr.job_id
-            WHERE {run_where_sql}
-              AND sr.stats_json IS NOT NULL
-              AND (sr.stats_json LIKE '%"source_errors"%' OR sr.stats_json LIKE '%error%' OR sr.stats_json LIKE '%partial:%')
-            ORDER BY sr.id DESC
-            LIMIT 500
-            """,  # nosec B608
-            tuple(run_params),
-        ).rows
-        source_error_runs = 0
-        for row in source_err_rows:
-            raw_stats = row.get("stats_json")
-            if not raw_stats:
-                continue
-            try:
-                loaded = json.loads(raw_stats)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                continue
-            if isinstance(loaded, dict) and _run_stats_has_source_error(loaded):
-                source_error_runs += 1
+        # Count all scoped runs whose stats report source errors without truncation.
+        source_error_runs = self._count_source_error_runs(run_where_sql, run_params)
 
         runs_summary = {
             "total": runs_total,
@@ -5776,6 +5868,7 @@ class WatchlistsDatabase:
         severity: str | None = None,
         rule_id: int | None = None,
         source_id: int | None = None,
+        item_id: int | None = None,
         q: str | None = None,
         limit: int = 100,
         offset: int = 0,
@@ -5795,6 +5888,9 @@ class WatchlistsDatabase:
         if source_id is not None:
             where.append("source_id = ?")
             params.append(int(source_id))
+        if item_id is not None:
+            where.append("item_id = ?")
+            params.append(int(item_id))
         if q is not None and q.strip():
             escaped_query = _escape_like_literal(q.strip().lower())
             like_pattern = f"%{escaped_query}%"

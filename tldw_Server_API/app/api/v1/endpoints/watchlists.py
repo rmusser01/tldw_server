@@ -4018,6 +4018,7 @@ async def preview_job(
 async def list_jobs(
     q: str | None = Query(None),
     watchlist_id: int | None = Query(None, ge=1),
+    active: bool | None = Query(None, description="Filter jobs by active status"),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -4036,7 +4037,13 @@ async def list_jobs(
     limit = size
     offset = (page - 1) * limit
     _ensure_watchlist_exists(target_db, watchlist_id)
-    rows, total = target_db.list_jobs(q=q, limit=limit, offset=offset, watchlist_id=watchlist_id)
+    rows, total = target_db.list_jobs(
+        q=q,
+        limit=limit,
+        offset=offset,
+        watchlist_id=watchlist_id,
+        active=active,
+    )
     items: list[Job] = []
     for r in rows:
         output_prefs = _normalize_output_prefs(getattr(r, "output_prefs_json", None))
@@ -7896,6 +7903,10 @@ async def list_outputs(
     run_id: int | None = Query(None),
     job_id: int | None = Query(None),
     watchlist_id: int | None = Query(None, ge=1),
+    delivery_status: str | None = Query(
+        None,
+        description="Filter outputs by delivery status (e.g. 'issues', 'failed', 'partial', 'pending', 'sent', 'stored')",
+    ),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     current_user: User = Depends(get_request_user),
@@ -7916,6 +7927,7 @@ async def list_outputs(
         limit=limit,
         offset=offset,
         metadata_origin="watchlists",
+        delivery_status=delivery_status,
     )
     user_id = resolve_user_id_for_request(
         current_user,
@@ -8678,6 +8690,7 @@ async def list_content_alerts(
     severity: str | None = Query(None),
     rule_id: int | None = Query(None, ge=1),
     source_id: int | None = Query(None, ge=1),
+    item_id: int | None = Query(None, ge=1, description="Filter alerts by scraped item ID"),
     q: str | None = Query(
         None,
         min_length=1,
@@ -8699,6 +8712,7 @@ async def list_content_alerts(
             severity=severity,
             rule_id=rule_id,
             source_id=source_id,
+            item_id=item_id,
             q=q,
             limit=limit,
             offset=offset,

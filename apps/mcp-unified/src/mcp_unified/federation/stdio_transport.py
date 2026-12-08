@@ -27,6 +27,7 @@ from mcp_unified.federation.resource_payloads import (
     normalize_external_resource_list,
     normalize_external_resource_read,
 )
+from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
 
@@ -161,8 +162,8 @@ class StdioExternalTransport:
                     timeout_s=self._connect_timeout_s,
                 )
                 await self._notify("notifications/initialized", {})
-            except Exception:
-                await self._close_process_unlocked()
+            except (Exception, asyncio.CancelledError):
+                await asyncio.shield(self._close_process_unlocked())
                 raise
             self._initialized = True
 
@@ -197,40 +198,7 @@ class StdioExternalTransport:
     async def list_tools(self) -> list[ExternalToolDefinition]:
         """Discover and normalize upstream MCP tool definitions."""
         await self._ensure_connected()
-        response = await self._request("tools/list", {})
-        result = response.get("result") or {}
-        if isinstance(result, dict):
-            raw_tools = result.get("tools") or []
-        elif isinstance(result, list):
-            raw_tools = result
-        else:
-            raw_tools = []
-
-        tools: list[ExternalToolDefinition] = []
-        for item in raw_tools:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            description = item.get("description")
-            if not isinstance(description, str):
-                description = ""
-            input_schema = item.get("inputSchema")
-            if not isinstance(input_schema, dict):
-                input_schema = {"type": "object"}
-            metadata = item.get("metadata")
-            if not isinstance(metadata, dict):
-                metadata = {}
-            tools.append(
-                ExternalToolDefinition(
-                    name=name,
-                    description=description,
-                    input_schema=deepcopy(input_schema),
-                    metadata=deepcopy(metadata),
-                )
-            )
-        return tools
+        return await discover_tools(self._request)
 
     async def list_resources(self) -> list[dict[str, Any]]:
         """Discover and normalize upstream MCP resource descriptors."""

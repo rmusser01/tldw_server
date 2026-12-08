@@ -3537,11 +3537,6 @@
           "type": "dependency"
         },
         {
-          "id": "auth_deps.get_db_transaction",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        },
-        {
           "id": "auth_deps.require_expected_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
@@ -3624,11 +3619,6 @@
         },
         {
           "id": "auth_deps.get_auth_principal",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        },
-        {
-          "id": "auth_deps.get_db_transaction",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
@@ -5938,11 +5928,6 @@
           "type": "dependency"
         },
         {
-          "id": "auth_deps.get_db_transaction",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        },
-        {
           "id": "auth_deps.require_expected_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
@@ -6029,11 +6014,6 @@
         },
         {
           "id": "auth_deps.get_auth_principal",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        },
-        {
-          "id": "auth_deps.get_db_transaction",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
