@@ -26,7 +26,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
 )
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     create_source_snapshot,
-    ensure_ingestion_sources_schema,
     finish_source_sync_job,
     get_source_artifact_by_id,
     get_source_by_id,
@@ -326,7 +325,7 @@ async def _load_current_source_snapshot(
     if source_type != "archive_snapshot":
         raise NotImplementedError(f"Sync execution not implemented for source type '{source_type}'.")
 
-    async with pool.transaction() as db:
+    async with pool.acquire() as db:
         staged_snapshot = await get_latest_source_snapshot(
             db,
             source_id=source_id,
@@ -344,7 +343,7 @@ async def _load_current_source_snapshot(
         }
         return current_items, {}, staged_snapshot, None
 
-    async with pool.transaction() as db:
+    async with pool.acquire() as db:
         staged_artifact = await get_source_artifact_by_id(
             db,
             artifact_id=int(artifact_id),
@@ -552,7 +551,6 @@ async def _process_sync_job(
     staged_artifact: dict[str, Any] | None = None
 
     async with pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
         source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
         if not source:
             raise ValueError("Ingestion source not found or not owned by user.")

@@ -713,6 +713,33 @@
   "error_providerUnavailableSummaryGeneric": {
     "message": "Couldn't reach this model's provider."
   },
+  "error_selectedModel": {
+    "message": "the selected model"
+  },
+  "error_providerKeySummary": {
+    "message": "The provider rejected the credentials for {{model}}."
+  },
+  "error_providerKeyHint": {
+    "message": "Check the provider key and its access to this model, then retry."
+  },
+  "error_openModelSettings": {
+    "message": "Open model settings"
+  },
+  "error_providerQuotaSummary": {
+    "message": "The provider reached a rate limit or quota for {{model}}."
+  },
+  "error_configuredProviderEndpoint": {
+    "message": "Configured provider endpoint"
+  },
+  "error_providerQuotaHint": {
+    "message": "Check the provider's quota or billing. For a temporary rate limit, retry later or switch models."
+  },
+  "error_unattributedKeySummary": {
+    "message": "An API key was rejected."
+  },
+  "error_unattributedKeyHint": {
+    "message": "Check the key used for this request, then retry."
+  },
   "error_providerUnavailableHint": {
     "message": "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
   },
@@ -2437,5 +2464,11 @@
   },
   "relativeTime_inDays_other": {
     "message": "in {{count}} days"
+  },
+  "reasoning_edit": {
+    "message": "Edit thinking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Enter thinking text and keep any thinking tags balanced."
   }
 }

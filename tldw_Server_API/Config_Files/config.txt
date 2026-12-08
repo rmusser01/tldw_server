@@ -381,6 +381,11 @@ save_video_transcripts = True
 save_character_chats = False
 save_rag_chats = False
 
+[Notes]
+# Per-attachment limit for Notes uploads and Web Clipper slots, in decoded bytes.
+# NOTES_ATTACHMENT_MAX_BYTES overrides this setting. Active Sync may impose a smaller limit.
+# attachment_max_bytes = 26214400
+
 [Prompts]
 prompt_sample = "What is the meaning of life?"
 video_summarize_prompt = "Above is the transcript of a video. Please read through the transcript carefully. Identify the main topics that are discussed over the course of the transcript. Then, summarize the key points about each main topic in bullet points. The bullet points should cover the key information conveyed about each topic in the video, but should be much shorter than the full transcript. Please output your bullet point summary inside <bulletpoints> tags. Do not repeat yourself while writing the summary."
@@ -399,7 +404,9 @@ pg_database = tldw_content
 pg_user = tldw_user
 pg_password = your_secure_password
 pg_sslmode = prefer
+# The shared psycopg pool rotates on a new capacity or checkout timeout.
 pg_pool_size = 20
+# Legacy setting. The native psycopg pool uses pg_pool_size as its hard maximum.
 pg_max_overflow = 40
 pg_pool_timeout = 30.0
 # Dev default — override via .env for deployment
@@ -626,7 +633,7 @@ ENABLE_INGESTION_CLAIMS = false
 CLAIM_EXTRACTOR_MODE = heuristic
 CLAIMS_MAX_PER_CHUNK = 3
 CLAIMS_EMBED = false
-CLAIMS_EMBED_MODEL_ID = ""
+CLAIMS_EMBED_MODEL_ID =
 CLAIMS_LLM_PROVIDER = ollama
 CLAIMS_LLM_TEMPERATURE = 0.1
 CLAIMS_LLM_MODEL =
@@ -714,6 +721,14 @@ parent_max_tokens = 1200
 # Set both values to use a separate provider/model for RAG generation.
 default_llm_provider =
 default_llm_model =
+# Optional grader overrides. Each stage inherits the RAG provider and its matching model.
+# Environment overrides use RAG_<STAGE>_PROVIDER and RAG_<STAGE>_MODEL.
+grading_provider =
+grading_model =
+groundedness_provider =
+groundedness_model =
+utility_provider =
+utility_model =
 hyde_provider = openai
 
 hyde_model = gpt-6-luna
@@ -939,8 +954,8 @@ enable_torch_hub_fetch = true
 # Path to silero_vad_v6.onnx (installed via Helper_Scripts/install_silero_vad_weights.py or manually).
 onnx_model_path = models/silero_vad/silero_vad_v6.onnx
 
-# Segmentation
-segment_duration = 30.0
+# Speaker embedding windows are measured in seconds. Choose a duration within the configured bounds.
+segment_duration = 2.0
 segment_overlap = 0.5
 min_segment_duration = 1.0
 max_segment_duration = 3.0
@@ -1322,6 +1337,9 @@ qwen3_asr_vllm_gpu_memory_utilization = 0.7
 # When set, transcription requests are delegated to this vLLM server
 # Example: http://localhost:8000
 qwen3_asr_vllm_base_url =
+# Served model name for Qwen3-ASR batch HTTP uploads; local weights use qwen3_asr_model_path.
+# Use the qwen3-asr API selector for this default or qwen3-asr:<served-name> for an override.
+qwen3_asr_vllm_model_id = qwen3-asr
 
 # --- Audio validation ---
 # When true, skip ffprobe-based audio validation and rely on ffmpeg + STT to
@@ -1524,7 +1542,7 @@ google_user_geolocation = US
 google_ui_language = en
 google_limit_search_results_to_language =
 google_default_search_results =
-google_safe_search = "active"
+google_safe_search = active
 google_enable_site_search =
 google_site_search_include =
 google_site_search_exclude =

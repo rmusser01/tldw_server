@@ -179,6 +179,12 @@ optimization_result = await engine.optimize(
 print(f"Improvement: {optimization_result['improvement']*100:.1f}%")
 ```
 
+### Comparing optimizer scores
+
+Each selected test case has equal weight. A failed evaluation contributes zero to the comparison. A returned or persisted optimization with failed cases lists their prompt IDs, test case IDs and failure categories in `final_metrics.evaluation_failures`. Hyperparameter trials include their one-based trial number. Strict provider-backed jobs still propagate provider errors.
+
+MCTS retries incomplete rollouts on subsequent evaluations. The hyperparameter optimizer requires a positive iteration count and returns the highest-scoring observation across warm-up and search, with ties resolved by the earliest trial.
+
 ## MCTS Strategy (Canary)
 
 The MCTS-based optimizer (optimizer_type="mcts") explores multi-step prompt sequences with UCT-guided tree search.
@@ -195,6 +201,8 @@ Knobs (strategy_params):
 - `score_dedup_bin`: dedup bin size for scorer
 - `ws_throttle_every`: throttle iteration WS events and persisted iterations (default ≈ n_sims/50)
 - `trace_top_k`: how many top candidates to store in final trace
+- `scorer_model` selects an alternate scoring model on the configured provider. Rewrites, feedback, and case runs use the main model.
+- `token_budget` limits the whole run, including baseline cases, candidate rewrites, model scoring, rollouts and feedback retries. A call already in progress can exceed the limit by its own usage. Further provider calls stop once the limit is reached. Cached results consume zero additional tokens. Responses without usage use a completion-length estimate.
 
 Observability:
 - Iteration WS events are throttled; see `/api/v1/prompt-studio/ws`.

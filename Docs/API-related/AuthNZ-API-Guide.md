@@ -216,6 +216,8 @@ Authorization: Bearer your-jwt-token
 }
 ```
 
+A wrong current password answers 401 `{"detail": "Current password is incorrect"}`. After five wrong current passwords in 15 minutes, counted per user across change-password, the email change, `POST /auth/mfa/verify` and `POST /auth/mfa/disable`, the answer is 429 with `Retry-After` (seconds) and `{"detail": "Too many wrong passwords. Try again later."}` until 15 minutes after the fifth, also for the right password. Sign-in is not affected.
+
 ### API Key Management (Status)
 
 Public API endpoints for API key CRUD (list/create/rotate/revoke) are not yet exposed. In single-user mode, use the `X-API-KEY` header (key printed at startup). In multi-user mode, authenticate via JWT using the login and refresh endpoints above.
@@ -252,6 +254,7 @@ Authorization: Bearer your-jwt-token
 - `is_current` is true only for the session making the request. The server derives it from the verified credential (the `session_id` claim of the access token, or the validated single-user cookie) and checks that the session is one of the caller's live sessions. A client cannot claim it.
 - `device_label` is a short browser and OS label computed on read from the stored user agent. It is client-reported and not a proof of identity.
 - `same_install` is true when a session was signed in from the same browser install (the `X-TLDW-Device-Id` header) as the caller's. The install id itself is never returned.
+- Times are UTC and end in `Z`. The same holds for the times of `GET /api/v1/users/api-keys`. Servers before this change sent them without a zone; read such a time as UTC.
 
 #### Revoke Session
 ```http
@@ -700,7 +703,9 @@ Known limits are in the ADR. The token can also be pasted into the "Magic link t
 {"token": "123456", "current_password": "..."}
 ```
 
-Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
+Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. After five wrong current passwords in 15 minutes (counted per user, together with change-password, the email change and `POST /auth/mfa/disable`) it answers 429 with code `current_password_rate_limited` and `Retry-After`. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
+
+**Turning it off needs the password too.** `POST /auth/mfa/disable` takes the form field `password`. A wrong one answers 401 `{"detail": "Invalid credentials"}` and is counted like the others; over the limit the answer is 429 with `Retry-After`.
 
 **An emailed link needs the code.** For an account with two-factor authentication on, `POST /auth/magic-link/verify` also takes `mfa_token`, an authenticator code or a backup code:
 
@@ -708,7 +713,7 @@ Without the password it answers 403 with code `current_password_required`, with 
 {"token": "<the link's token>", "mfa_token": "123456"}
 ```
 
-Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The backup codes are also in the mail sent when two-factor authentication is turned on: whoever can read that mail can use one with an emailed link. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
+Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa_invalid`. The link stays unused both times: send the same token again with the code. Codes are limited to 10 a minute per account (429 with `Retry-After`), together with `POST /auth/mfa/login`, while the server's Resource Governor is on. The mail sent when two-factor authentication is turned on is a notice and does not list the backup codes: they are shown in the responses of `POST /auth/mfa/setup` and `POST /auth/mfa/verify`, and nowhere after that. A mail sent by an earlier version does list them, and whoever can read it can use one with an emailed link, so delete it. When two-factor authentication cannot be read the answer is 503 and nothing is granted. This applies to sign-in links and to the unlock link of a locked account. A take-back link (the one mailed to the previous address) asks for no code and turns two-factor authentication off, because the authenticator may not be the owner's.
 
 **A lost authenticator.** Use a backup code. Without one, an administrator unlocks the account if it is locked (`POST /admin/users/{user_id}/security-unlock`) and turns two-factor authentication off (`POST /admin/users/{user_id}/mfa/disable`), or an operator runs `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --username U --new-password P --disable-mfa` on the server.
 
@@ -750,6 +755,8 @@ Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa
 | `mfa_invalid` | The code sent with an emailed link is wrong (401); the link is unused | Send a new authenticator code or a backup code |
 | `current_password_required` | Turning two-factor authentication on, or changing your email, needs the password (403) | Send `current_password` |
 | `current_password_invalid` | The password sent is wrong, or the account has none (403) | Check it, or set one through forgot-password |
+| `current_password_rate_limited` | Five wrong current passwords in 15 minutes for this user (429 with `Retry-After`) | Wait, then send the right password |
+| `email_change_rate_limited` | The account's email was changed twice in the last 24 hours (429 with `Retry-After`) | Wait |
 | `api_key_suspended` | The API key is suspended by an account lock (409 on rotate) | Restore it with `POST /users/api-keys/{key_id}/unsuspend` |
 | `email_recently_released` | The address left another account in the last 7 days | Try again later |
 

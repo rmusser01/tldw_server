@@ -460,7 +460,10 @@ def test_the_web_search_summarize_wrapper_cannot_be_told_its_surface(module, mon
 
     mod = importlib.import_module(f"tldw_Server_API.app.core.{module}")
     seen: dict[str, Any] = {}
-    monkeypatch.setattr(mod, "analyze", lambda **kwargs: seen.update(kwargs) or "ok")
+    owner = importlib.import_module("tldw_Server_API.app.core.Web_Scraping.search.workflow") if module.startswith(
+        "Web_Scraping."
+    ) else mod
+    monkeypatch.setattr(owner, "analyze", lambda **kwargs: seen.update(kwargs) or "ok")
     assert mod.summarize(input_data="x", custom_prompt_arg=None, api_name=PROVIDER, llm_surface=HOSTILE) == "ok"
     assert seen["llm_surface"] == "web.search"
 

@@ -79,11 +79,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {
-    "lines": 303,
-    "params": 16,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {
     "lines": 544,
     "params": 4,
@@ -149,16 +144,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch": {
-    "lines": 430,
-    "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch._process_one": {
-    "lines": 407,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization:_validate_strategy_config": {
     "lines": 370,
     "params": 2,
@@ -219,11 +204,6 @@
     "params": 3,
     "reason": null
   },
-  "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.export_events": {
-    "lines": 366,
-    "params": 19,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.replay_fallback_queue": {
     "lines": 353,
     "params": 2,
@@ -252,11 +232,6 @@
   "tldw_Server_API.app.core.Character_Chat.character_conversation_factory:_materialize_roleplay_behavior_settings_once": {
     "lines": 446,
     "params": 7,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Character_Chat.modules.character_chat:process_db_messages_to_rich_ui_history": {
-    "lines": 350,
-    "params": 9,
     "reason": null
   },
   "tldw_Server_API.app.core.Character_Chat.modules.character_io:extract_json_from_image_file": {
@@ -309,15 +284,15 @@
     "params": 6,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema": {
-    "lines": 347,
+  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._upgrade_schema": {
+    "lines": 336,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
-  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
-    "lines": 1531,
+  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
+    "lines": 1231,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
   "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
     "lines": 345,
@@ -336,11 +311,6 @@
   },
   "tldw_Server_API.app.core.DB_Management.Kanban_DB:KanbanDB._get_schema_sql": {
     "lines": 318,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Personalization_DB:PersonalizationDB._ensure_schema": {
-    "lines": 339,
     "params": 1,
     "reason": null
   },
@@ -445,9 +415,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository:MediaRepository.add_media_with_keywords": {
-    "lines": 968,
-    "params": 19,
-    "reason": null
+    "lines": 712,
+    "params": 20,
+    "reason": "TASK-15721.2082 adds touch_existing=False to MediaRepository.add_media_with_keywords so replayable MediaWiki imports avoid synthetic duplicate-touch writes"
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
     "lines": 517,
@@ -489,11 +459,6 @@
     "params": 8,
     "reason": null
   },
-  "tldw_Server_API.app.core.Evaluations.embeddings_abtest_service:build_collections_vector_only": {
-    "lines": 303,
-    "params": 6,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
     "lines": 460,
     "params": 6,
@@ -522,11 +487,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:speech_to_text": {
     "lines": 477,
     "params": 19,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming.ws_server:websocket_parakeet_core": {
-    "lines": 305,
-    "params": 2,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib:_process_markup_or_plain_text": {
@@ -626,13 +586,8 @@
   },
   "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_rls_policies_pg": {
     "lines": 421,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_tables_pg": {
-    "lines": 316,
-    "params": 1,
-    "reason": null
+    "params": 2,
+    "reason": "TASK-15880 threads the caller-owned bootstrap connection through ensure_jobs_rls_policies_pg so full startup and standalone calls share one advisory-lock session"
   },
   "tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter:_cohere_request": {
     "lines": 376,
@@ -731,8 +686,8 @@
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
     "lines": 857,
-    "params": 39,
-    "reason": null
+    "params": 40,
+    "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
     "lines": 426,
@@ -849,10 +804,10 @@
     "params": 4,
     "reason": "TASK-13950.27 PR J: names its llm_surface (+1 line)"
   },
-  "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs:aggregate_results": {
+  "tldw_Server_API.app.core.Web_Scraping.search.workflow:aggregate_results": {
     "lines": 317,
     "params": 4,
-    "reason": "TASK-13950.27 PR J: names its llm_surface (+1 line)"
+    "reason": "moved from tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs:aggregate_results (TASK-15984 Phase 6 Task 9)"
   },
   "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts:run_multi_voice_tts_adapter": {
     "lines": 372,
@@ -901,8 +856,8 @@
   },
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
     "lines": 376,
-    "params": 19,
-    "reason": "TASK-15430 controller-approved measured security-observer growth: 373/18 -> 376/19; forwards parent transfer accounting into synchronous httpx response chunks."
+    "params": 20,
+    "reason": "request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
     "lines": 435,

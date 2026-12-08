@@ -9,7 +9,9 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -17,7 +19,7 @@ from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -45,6 +47,7 @@ _SYNC_STATE_FIELDS = (
     "sync_mode",
     "cursor",
     "cursor_kind",
+    "bootstrap_cursor",
     "last_bootstrap_at",
     "last_sync_started_at",
     "last_sync_succeeded_at",
@@ -95,11 +98,16 @@ def _utc_now_text() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _normalize_utc_timestamp_text(value: Any) -> str:
-    if isinstance(value, datetime):
-        normalized = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return normalized.strftime("%Y-%m-%d %H:%M:%S")
-    return str(value or "").strip()
+def _naive_utc_timestamp(value: str | datetime | None) -> datetime | None:
+    """Parse a connector instant as UTC without tzinfo for native timestamp storage and comparison."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        value = datetime.fromisoformat(value)
+    return _strip_tzinfo(value)
 
 
 def _normalize_bool(value: Any) -> bool:
@@ -133,6 +141,41 @@ def _json_loads(value: Any, default: Any) -> Any:
         return json.loads(value)
     except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
         return default
+
+
+def _json_parameter(document: dict[str, Any] | None) -> str | None:
+    """Bind JSON text for SQLite and native asyncpg, preserving SQL NULL for optional writes."""
+    return json.dumps(document) if document is not None else None
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    """Read an object-valued column, including legacy NULLs and already-decoded rows."""
+    document = _json_loads(value, {})
+    return document if isinstance(document, dict) else {}
+
+
+def _source_row(row: Any) -> dict[str, Any]:
+    """Normalize source options on owner, worker and public reads, including positional SQLite rows."""
+    if hasattr(row, "keys"):
+        source = dict(row)
+    else:
+        fields = (
+            "id",
+            "account_id",
+            "provider",
+            "remote_id",
+            "type",
+            "path",
+            "options",
+            "enabled",
+            "last_synced_at",
+            "user_id",
+            "email",
+        )
+        source = dict(zip(fields, row, strict=False))
+    source["options"] = _json_object(source.get("options"))
+    source["enabled"] = bool(source["enabled"])
+    return source
 
 
 def _env_truthy(name: str) -> bool:
@@ -187,9 +230,7 @@ def _provider_metadata_from_tokens(tokens: dict[str, Any] | None) -> dict[str, A
 
 
 def _merge_provider_metadata(target: dict[str, Any], provider_metadata: Any) -> dict[str, Any]:
-    metadata = _json_loads(provider_metadata, {})
-    if not isinstance(metadata, dict):
-        return target
+    metadata = _json_object(provider_metadata)
     target["provider_metadata"] = metadata
     for key, value in metadata.items():
         target.setdefault(str(key), value)
@@ -201,7 +242,7 @@ def _normalize_sync_state_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     data["needs_full_rescan"] = _normalize_bool(data.get("needs_full_rescan"))
-    data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+    data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
     return data
 
 
@@ -210,7 +251,7 @@ def _normalize_external_item_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     if "provider_metadata" in data:
-        data["provider_metadata"] = _json_loads(data.get("provider_metadata"), {})
+        data["provider_metadata"] = _json_object(data.get("provider_metadata"))
     if "sync_status" not in data or data.get("sync_status") is None:
         data["sync_status"] = "active"
     return data
@@ -221,7 +262,7 @@ def _normalize_reference_item_row(row: Any) -> dict[str, Any] | None:
         return None
     data = _row_to_dict(row)
     if "raw_reference_metadata" in data:
-        data["raw_reference_metadata"] = _json_loads(data.get("raw_reference_metadata"), {})
+        data["raw_reference_metadata"] = _json_object(data.get("raw_reference_metadata"))
     return data
 
 
@@ -238,9 +279,7 @@ def _protect_oauth_state_metadata(metadata: dict[str, Any] | None) -> dict[str, 
 
 
 def _unprotect_oauth_state_metadata(metadata: Any) -> dict[str, Any]:
-    parsed_metadata = _json_loads(metadata, {})
-    if not isinstance(parsed_metadata, dict):
-        return {}
+    parsed_metadata = _json_object(metadata)
     if parsed_metadata.get("_enc") != "aesgcm:v1":
         return parsed_metadata
     try:
@@ -276,19 +315,27 @@ def _coerce_int(value: Any, default: int = 0) -> int:
         return int(default)
 
 
+def connector_job_result(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Read counts saved atomically with a successful or failed Jobs transition."""
+    result = job.get("result")
+    if job.get("status") == "failed" and job.get("error_code") == "gmail_sync_failed":
+        result = _json_loads(job.get("error_stack"), None)
+    return result if isinstance(result, dict) else None
+
+
+def connector_job_counts(job: dict[str, Any]) -> dict[str, int]:
+    result = connector_job_result(job) or {}
+    return {key: _coerce_int(result.get(key), 0) for key in ("processed", "skipped", "failed")}
+
+
 def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type: str) -> dict[str, Any]:
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "source_id": source_id,
         "type": str(job.get("job_type") or default_type),
         "status": str(job.get("status") or "queued"),
         "progress_pct": _coerce_int(job.get("progress_percent") or job.get("progress_pct") or 0),
-        "counts": {
-            "processed": _coerce_int((result or {}).get("processed"), 0),
-            "skipped": _coerce_int((result or {}).get("skipped"), 0),
-            "failed": _coerce_int((result or {}).get("failed"), 0),
-        },
+        "counts": connector_job_counts(job),
     }
 
 
@@ -461,7 +508,7 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
             ",".join(data.get("denied_remote_paths") or []),
             ",".join(data.get("allowed_notion_workspaces") or []),
             ",".join(data.get("denied_notion_workspaces") or []),
-            json.dumps(data.get("quotas_per_role") or {}),
+            _json_parameter(data.get("quotas_per_role") or {}),
         )
     else:
         await db.execute(
@@ -485,7 +532,7 @@ async def upsert_policy(db, org_id: int, policy: dict[str, Any]) -> dict[str, An
                 ",".join(data.get("denied_remote_paths") or []),
                 ",".join(data.get("allowed_notion_workspaces") or []),
                 ",".join(data.get("denied_notion_workspaces") or []),
-                __import__("json").dumps(data.get("quotas_per_role") or {}),
+                _json_parameter(data.get("quotas_per_role") or {}),
             ),
         )
     return await get_policy(db, org_id)
@@ -508,8 +555,7 @@ async def get_policy(db, org_id: int) -> dict[str, Any]:
         row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
         row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
         row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-        quotas = row.get("quotas_per_role")
-        row["quotas_per_role"] = json.loads(quotas) if isinstance(quotas, str) else (quotas or {})
+        row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
         return row
     await _ensure_tables(db)
     cur = await db.execute("SELECT * FROM org_connector_policy WHERE org_id = ?", (org_id,))
@@ -530,18 +576,14 @@ async def get_policy(db, org_id: int) -> dict[str, Any]:
     row["denied_remote_paths"] = (row.get("denied_remote_paths") or "").split(",") if row.get("denied_remote_paths") else []
     row["allowed_notion_workspaces"] = (row.get("allowed_notion_workspaces") or "").split(",") if row.get("allowed_notion_workspaces") else []
     row["denied_notion_workspaces"] = (row.get("denied_notion_workspaces") or "").split(",") if row.get("denied_notion_workspaces") else []
-    # quotas_per_role as JSON string
-    try:
-        row["quotas_per_role"] = __import__("json").loads(row.get("quotas_per_role") or "{}")
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row["quotas_per_role"] = {}
+    row["quotas_per_role"] = _json_object(row.get("quotas_per_role"))
     return row
 
 
-def _oauth_state_cutoff(max_age_minutes: int) -> tuple[datetime, str]:
-    cutoff_dt = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
-    cutoff_str = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
-    return cutoff_dt, cutoff_str
+def _sqlite_timestamp_parts(utc_dt: datetime) -> tuple[str, float]:
+    # SQLite date functions round fractions to milliseconds. Compare the normalized
+    # whole second and the original fraction separately to retain microsecond precision.
+    return utc_dt.isoformat(" ", timespec="seconds"), utc_dt.microsecond / 1_000_000
 
 
 async def create_oauth_state(
@@ -553,16 +595,16 @@ async def create_oauth_state(
 ) -> None:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    metadata_value = _protect_oauth_state_metadata(metadata)
+    metadata_value = _json_parameter(_protect_oauth_state_metadata(metadata))
     if is_pg:
         await db.execute(
             """
             INSERT INTO external_oauth_state (state, user_id, provider, metadata, created_at)
-            VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+            VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             ON CONFLICT (state, user_id) DO UPDATE SET
                 provider = EXCLUDED.provider,
                 metadata = EXCLUDED.metadata,
-                created_at = CURRENT_TIMESTAMP
+                created_at = EXCLUDED.created_at
             """,
             state, user_id, provider, metadata_value,
         )
@@ -572,7 +614,7 @@ async def create_oauth_state(
         INSERT OR REPLACE INTO external_oauth_state (state, user_id, provider, metadata, created_at)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
         """,
-        (state, user_id, provider, json.dumps(metadata_value) if metadata_value is not None else None),
+        (state, user_id, provider, metadata_value),
     )
     await getattr(db, "commit", lambda: None)()
 
@@ -587,7 +629,7 @@ async def consume_oauth_state(
 ) -> dict[str, Any] | bool:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    cutoff_dt, cutoff_str = _oauth_state_cutoff(max_age_minutes)
+    cutoff_dt = _strip_tzinfo(datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes))
     row = await _consume_oauth_state_row(
         db,
         is_pg=is_pg,
@@ -595,7 +637,6 @@ async def consume_oauth_state(
         user_id=user_id,
         provider=provider,
         cutoff_dt=cutoff_dt,
-        cutoff_str=cutoff_str,
     )
     if not row:
         return False
@@ -610,7 +651,6 @@ async def _consume_oauth_state_row(
     user_id: int,
     provider: str,
     cutoff_dt: datetime,
-    cutoff_str: str,
 ):
     if is_pg:
         return await db.fetchrow(
@@ -624,10 +664,14 @@ async def _consume_oauth_state_row(
     cur = await db.execute(
         """
         DELETE FROM external_oauth_state
-        WHERE state = ? AND user_id = ? AND provider = ? AND created_at >= ?
+        WHERE state = ? AND user_id = ? AND provider = ?
+          AND (
+              datetime(substr(created_at, 1, 19) || ltrim(substr(created_at, 20), '.0123456789')),
+              CASE WHEN substr(created_at, 20, 1) = '.' THEN CAST(substr(created_at, 20) AS REAL) ELSE 0 END
+          ) >= (?, ?)
         RETURNING state, provider, metadata, created_at
         """,
-        (state, user_id, provider, cutoff_str),
+        (state, user_id, provider, *_sqlite_timestamp_parts(cutoff_dt)),
     )
     row = await cur.fetchone()
     commit_fn = getattr(db, "commit", None)
@@ -639,7 +683,7 @@ async def _consume_oauth_state_row(
 async def create_account(db, user_id: int, provider: str, display_name: str, email: str | None, tokens: dict[str, Any]) -> dict[str, Any]:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
-    provider_metadata = _provider_metadata_from_tokens(tokens)
+    provider_metadata = _json_parameter(_provider_metadata_from_tokens(tokens) or None)
     # Securely envelope tokens if crypto is configured; fallback to storing access token raw
     import json as _json
     env = _encrypt_connector_secret_payload(
@@ -657,16 +701,15 @@ async def create_account(db, user_id: int, provider: str, display_name: str, ema
             VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7)
             RETURNING id, user_id, provider, display_name, email, created_at
             """,
-            user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata or None
+            user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata
         )
         return dict(row)
-    sqlite_provider_metadata = _json.dumps(provider_metadata) if provider_metadata else None
     cur = await db.execute(
         """
         INSERT INTO external_accounts (user_id, provider, display_name, email, access_token, refresh_token, token_expires_at, scopes, provider_metadata)
         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)
         """,
-        (user_id, provider, display_name, email, access_token_store, refresh_token_store, sqlite_provider_metadata),
+        (user_id, provider, display_name, email, access_token_store, refresh_token_store, provider_metadata),
     )
     await getattr(db, "commit", lambda: None)()
     rid = cur.lastrowid
@@ -785,10 +828,12 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
     existing = await _get_account_with_tokens(db, user_id, account_id)
     if not existing:
         return False
-    existing_provider_metadata = dict(existing.get("provider_metadata") or {})
     if not new_tokens.get("refresh_token"):
         existing_refresh = (existing.get("tokens") or {}).get("refresh_token")
-    provider_metadata_value = existing_provider_metadata | _provider_metadata_from_tokens(new_tokens)
+    metadata_updates = _provider_metadata_from_tokens(new_tokens)
+    provider_metadata_value = _json_parameter(
+        ((existing.get("provider_metadata") or {}) | metadata_updates) if metadata_updates else None
+    )
     refresh_token_value = new_tokens.get("refresh_token") or existing_refresh
     # Build storage values similar to create_account
     envelope_payload = dict(existing.get("tokens") or {})
@@ -817,17 +862,16 @@ async def update_account_tokens(db, user_id: int, account_id: int, new_tokens: d
                 provider_metadata = COALESCE($4, provider_metadata)
             WHERE id = $5
             """,
-            access_token_store, refresh_token_store, scopes_store, provider_metadata_value or None, account_id,
+            access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id,
         )
         return True
     # SQLite path
-    sqlite_provider_metadata = _json.dumps(provider_metadata_value) if provider_metadata_value else None
     cur = await db.execute("SELECT id FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
     if not await cur.fetchone():
         return False
     await db.execute(
         "UPDATE external_accounts SET access_token = ?, refresh_token = COALESCE(?, refresh_token), scopes = COALESCE(?, scopes), provider_metadata = COALESCE(?, provider_metadata), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (access_token_store, refresh_token_store, scopes_store, sqlite_provider_metadata, account_id),
+        (access_token_store, refresh_token_store, scopes_store, provider_metadata_value, account_id),
     )
     await getattr(db, "commit", lambda: None)()
     return True
@@ -845,7 +889,7 @@ async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] |
             """,
             source_id, user_id,
         )
-        return dict(row) if row else None
+        return _source_row(row) if row else None
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at, a.user_id, a.email
@@ -855,16 +899,7 @@ async def get_source_by_id(db, user_id: int, source_id: int) -> dict[str, Any] |
         (source_id, user_id),
     )
     r = await cur.fetchone()
-    if not r:
-        return None
-    try:
-        return {
-            "id": r[0], "account_id": r[1], "provider": r[2], "remote_id": r[3], "type": r[4], "path": r[5],
-            "options": __import__("json").loads(r[6] or "{}"), "enabled": bool(r[7]), "last_synced_at": r[8],
-            "user_id": r[9], "email": r[10],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        return dict(r)
+    return _source_row(r) if r else None
 
 
 async def get_source_sync_state(db, *, source_id: int) -> dict[str, Any] | None:
@@ -893,6 +928,12 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             data[field] = updates[field]
 
     is_pg = _is_postgres_connection(db)
+    if is_pg:
+        for field in (
+            "last_bootstrap_at", "last_sync_started_at", "last_sync_succeeded_at",
+            "last_sync_failed_at", "webhook_expires_at", "active_job_started_at",
+        ):
+            data[field] = _naive_utc_timestamp(data.get(field))
     values = [
         data.get("source_id"),
         data.get("sync_mode") or "manual",
@@ -907,10 +948,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         data.get("webhook_status"),
         data.get("webhook_subscription_id"),
         data.get("webhook_expires_at"),
-        (data.get("webhook_metadata") or {}),
+        _json_parameter(updates.get("webhook_metadata") or {}),
         bool(data.get("needs_full_rescan")),
         data.get("active_job_id"),
         data.get("active_job_started_at"),
+        data.get("bootstrap_cursor"),
     ]
     if is_pg:
         row = await db.fetchrow(
@@ -932,10 +974,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_metadata,
                 needs_full_rescan,
                 active_job_id,
-                active_job_started_at
+                active_job_started_at,
+                bootstrap_cursor
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8,
-                $9, $10, $11, $12, $13, $14, $15, $16, $17
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
             )
             ON CONFLICT (source_id) DO UPDATE SET
                 sync_mode = EXCLUDED.sync_mode,
@@ -950,13 +993,18 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_status = EXCLUDED.webhook_status,
                 webhook_subscription_id = EXCLUDED.webhook_subscription_id,
                 webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = EXCLUDED.webhook_metadata,
+                webhook_metadata = CASE WHEN $19 THEN EXCLUDED.webhook_metadata
+                                        ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
-                active_job_started_at = EXCLUDED.active_job_started_at
+                active_job_started_at = EXCLUDED.active_job_started_at,
+                bootstrap_cursor = CASE WHEN $20 THEN EXCLUDED.bootstrap_cursor
+                                        ELSE external_source_sync_state.bootstrap_cursor END
             RETURNING *
             """,
             *values,
+            "webhook_metadata" in updates,
+            "bootstrap_cursor" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -979,8 +1027,9 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_metadata,
             needs_full_rescan,
             active_job_id,
-            active_job_started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            active_job_started_at,
+            bootstrap_cursor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             sync_mode = excluded.sync_mode,
             cursor = excluded.cursor,
@@ -994,30 +1043,15 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_status = excluded.webhook_status,
             webhook_subscription_id = excluded.webhook_subscription_id,
             webhook_expires_at = excluded.webhook_expires_at,
-            webhook_metadata = excluded.webhook_metadata,
+            webhook_metadata = CASE WHEN ? THEN excluded.webhook_metadata
+                                    ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
             active_job_id = excluded.active_job_id,
-            active_job_started_at = excluded.active_job_started_at
+            active_job_started_at = excluded.active_job_started_at,
+            bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
+                                    ELSE external_source_sync_state.bootstrap_cursor END
         """,
-        (
-            values[0],
-            values[1],
-            values[2],
-            values[3],
-            values[4],
-            values[5],
-            values[6],
-            values[7],
-            values[8],
-            values[9],
-            values[10],
-            values[11],
-            values[12],
-            json.dumps(values[13] or {}),
-            values[14],
-            values[15],
-            values[16],
-        ),
+        (*values, "webhook_metadata" in updates, "bootstrap_cursor" in updates),
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}
@@ -1060,8 +1094,8 @@ async def get_source_by_webhook_subscription(
         if not row:
             return None
         data = dict(row)
-        data["options"] = _json_loads(data.get("options"), {})
-        data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+        data["options"] = _json_object(data.get("options"))
+        data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
         return data
 
     cur = await db.execute(
@@ -1092,8 +1126,8 @@ async def get_source_by_webhook_subscription(
     if not row:
         return None
     data = dict(row)
-    data["options"] = _json_loads(data.get("options"), {})
-    data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+    data["options"] = _json_object(data.get("options"))
+    data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
     return data
 
 
@@ -1114,8 +1148,9 @@ async def record_webhook_receipt(
                 provider,
                 receipt_key,
                 source_id,
-                payload_hash
-            ) VALUES ($1, $2, $3, $4)
+                payload_hash,
+                received_at
+            ) VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             ON CONFLICT (provider, receipt_key) DO NOTHING
             RETURNING id
             """,
@@ -1147,8 +1182,8 @@ async def prune_webhook_receipts(
     older_than: str | datetime,
 ) -> int:
     await _ensure_tables(db)
-    cutoff = _normalize_utc_timestamp_text(older_than)
-    if not cutoff:
+    cutoff = _naive_utc_timestamp(older_than)
+    if cutoff is None:
         return 0
 
     is_pg = _is_postgres_connection(db)
@@ -1166,9 +1201,12 @@ async def prune_webhook_receipts(
     cur = await db.execute(
         """
         DELETE FROM external_webhook_receipts
-        WHERE received_at < ?
+        WHERE (
+            datetime(substr(received_at, 1, 19) || ltrim(substr(received_at, 20), '.0123456789')),
+            CASE WHEN substr(received_at, 20, 1) = '.' THEN CAST(substr(received_at, 20) AS REAL) ELSE 0 END
+        ) < (?, ?)
         """,
-        (cutoff,),
+        _sqlite_timestamp_parts(cutoff),
     )
     return int(getattr(cur, "rowcount", 0) or 0)
 
@@ -1237,7 +1275,7 @@ async def start_source_sync_job(
             RETURNING *
             """,
             str(job_id),
-            started_at,
+            _naive_utc_timestamp(started_at),
             source_id,
         )
         return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
@@ -1259,6 +1297,10 @@ async def start_source_sync_job(
     return await get_source_sync_state(db, source_id=source_id) or {}
 
 
+class SourceSyncReservationLost(RuntimeError, TransactionPassthroughError):
+    """The source no longer belongs to the job performing its final acknowledgement."""
+
+
 async def finish_source_sync_job(
     db,
     *,
@@ -1266,121 +1308,72 @@ async def finish_source_sync_job(
     job_id: str,
     outcome: str,
     error: str | None = None,
+    reserved_transaction: bool = False,
+    keep_reservation: bool = False,
 ) -> dict[str, Any]:
+    """Settle source state. A reserved transaction requires the active owner and commits with its caller."""
     await _ensure_tables(db)
-    completed_at = _utc_now_text()
+    completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if _is_postgres_connection(db) else _utc_now_text()
     outcome_key = str(outcome or "").strip().lower()
-    is_pg = _is_postgres_connection(db)
-
-    if outcome_key == "success":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_succeeded_at = $1,
-                    last_sync_failed_at = NULL,
-                    last_error = NULL,
-                    retry_backoff_count = 0,
-                    needs_full_rescan = FALSE
-                WHERE source_id = $2
-                  AND (active_job_id IS NULL OR active_job_id = $3)
-                RETURNING *
-                """,
-                completed_at,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_succeeded_at = ?,
-                last_sync_failed_at = NULL,
-                last_error = NULL,
-                retry_backoff_count = 0,
-                needs_full_rescan = 0
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if outcome_key == "failure":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_failed_at = $1,
-                    last_error = $2,
-                    retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-                WHERE source_id = $3
-                  AND (active_job_id IS NULL OR active_job_id = $4)
-                RETURNING *
-                """,
-                completed_at,
-                error,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_failed_at = ?,
-                last_error = ?,
-                retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, error, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if is_pg:
-        row = await db.fetchrow(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_error = NULL
-            WHERE source_id = $1
-              AND (active_job_id IS NULL OR active_job_id = $2)
-            RETURNING *
-            """,
-            source_id,
-            str(job_id),
-        )
-        return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-    cur = await db.execute(
-        """
+    sql = """
         UPDATE external_source_sync_state
-        SET active_job_id = NULL,
-            active_job_started_at = NULL,
-            last_error = NULL
-        WHERE source_id = ?
-          AND (active_job_id IS NULL OR active_job_id = ?)
-        """,
-        (source_id, str(job_id)),
+        SET active_job_id = CASE WHEN $6 THEN active_job_id ELSE NULL END,
+            active_job_started_at = CASE WHEN $6 THEN active_job_started_at ELSE NULL END,
+            last_sync_succeeded_at = CASE WHEN $1 = 'success' THEN $7 ELSE last_sync_succeeded_at END,
+            last_sync_failed_at = CASE WHEN $1 = 'success' THEN NULL WHEN $1 = 'failure' THEN $7
+                                       ELSE last_sync_failed_at END,
+            last_error = $2,
+            retry_backoff_count = CASE WHEN $1 = 'success' THEN 0 WHEN $1 = 'failure'
+                                       THEN COALESCE(retry_backoff_count, 0) + 1 ELSE retry_backoff_count END,
+            needs_full_rescan = CASE WHEN $1 = 'success' THEN FALSE ELSE needs_full_rescan END
+        WHERE source_id = $3 AND (active_job_id = $4 OR ($5 AND active_job_id IS NULL))
+        RETURNING *
+    """
+    params = (
+        outcome_key,
+        error if outcome_key in {"failure", "skipped"} else None,
+        source_id,
+        str(job_id),
+        not reserved_transaction,
+        keep_reservation,
+        completed_at,
     )
-    await getattr(db, "commit", lambda: None)()
-    if getattr(cur, "rowcount", 0) == 0:
-        return await get_source_sync_state(db, source_id=source_id) or {}
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        cur = await db.execute(sql.replace("$", "?"), params)
+        row = await cur.fetchone()
+        if not reserved_transaction:
+            await db.commit()
+    if row:
+        return _normalize_sync_state_row(row) or {}
+    if reserved_transaction:
+        raise SourceSyncReservationLost()
     return await get_source_sync_state(db, source_id=source_id) or {}
+
+
+async def release_source_sync_reservation(
+    db, *, source_id: int, job_id: str, previous: dict[str, Any] | None = None,
+) -> None:
+    """Release only this source owner, optionally undoing its provisional acknowledgement."""
+    if previous is None:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id)
+    else:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL,
+                    last_sync_succeeded_at=$3, last_sync_failed_at=$4, last_error=$5,
+                    retry_backoff_count=$6, needs_full_rescan=$7
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id, previous.get("last_sync_succeeded_at"), previous.get("last_sync_failed_at"),
+                  previous.get("last_error"), int(previous.get("retry_backoff_count") or 0),
+                  bool(previous.get("needs_full_rescan")))
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        row = await (await db.execute(sql.replace("$", "?"), params)).fetchone()
+    if row is None:
+        raise SourceSyncReservationLost()
 
 
 async def get_external_item_binding(
@@ -1583,8 +1576,7 @@ async def upsert_external_item_binding(
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     last_seen_value = last_seen_at or _utc_now_text()
-    provider_metadata_value = provider_metadata or None
-    sqlite_provider_metadata = json.dumps(provider_metadata_value) if provider_metadata_value is not None else None
+    provider_metadata_value = _json_parameter(provider_metadata or None)
     sync_status_value = sync_status or "active"
 
     if is_pg:
@@ -1642,7 +1634,7 @@ async def upsert_external_item_binding(
             name,
             mime,
             size,
-            modified_at,
+            _naive_utc_timestamp(modified_at),
             version,
             content_hash,
             media_id,
@@ -1650,11 +1642,11 @@ async def upsert_external_item_binding(
             current_version_number,
             remote_parent_id,
             remote_path,
-            last_seen_value,
-            last_content_sync_at,
-            last_metadata_sync_at,
-            remote_deleted_at,
-            access_revoked_at,
+            _naive_utc_timestamp(last_seen_value),
+            _naive_utc_timestamp(last_content_sync_at),
+            _naive_utc_timestamp(last_metadata_sync_at),
+            _naive_utc_timestamp(remote_deleted_at),
+            _naive_utc_timestamp(access_revoked_at),
             provider_metadata_value,
         )
     else:
@@ -1726,7 +1718,7 @@ async def upsert_external_item_binding(
                 last_metadata_sync_at,
                 remote_deleted_at,
                 access_revoked_at,
-                sqlite_provider_metadata,
+                provider_metadata_value,
             ),
         )
         await getattr(db, "commit", lambda: None)()
@@ -1762,9 +1754,7 @@ async def upsert_reference_item_binding(
         collection_name_raw = raw_reference_metadata_value.get("collection_name")
         if collection_name_raw is not None:
             collection_name_value = str(collection_name_raw)
-    sqlite_raw_reference_metadata = (
-        json.dumps(raw_reference_metadata_value) if raw_reference_metadata_value is not None else None
-    )
+    metadata_parameter = _json_parameter(raw_reference_metadata_value)
 
     if is_pg:
         await db.execute(
@@ -1807,10 +1797,10 @@ async def upsert_reference_item_binding(
             collection_key,
             collection_name_value,
             provider_version,
-            provider_updated_at,
+            _naive_utc_timestamp(provider_updated_at),
             media_id,
             dedupe_match_reason,
-            raw_reference_metadata_value,
+            metadata_parameter,
         )
         row = await db.fetchrow(
             """
@@ -1866,7 +1856,7 @@ async def upsert_reference_item_binding(
             provider_updated_at,
             media_id,
             dedupe_match_reason,
-            sqlite_raw_reference_metadata,
+            metadata_parameter,
         ),
     )
     await getattr(db, "commit", lambda: None)()
@@ -1921,6 +1911,7 @@ async def record_item_event(
 ) -> dict[str, Any]:
     await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
+    payload_parameter = _json_parameter(payload or {})
     if is_pg:
         row = await db.fetchrow(
             """
@@ -1935,10 +1926,10 @@ async def record_item_event(
             external_item_id,
             event_type,
             job_id,
-            payload or {},
+            payload_parameter,
         )
         out = _row_to_dict(row)
-        out["payload_json"] = _json_loads(out.get("payload_json"), {})
+        out["payload_json"] = _json_object(out.get("payload_json"))
         return out
     cur = await db.execute(
         """
@@ -1953,7 +1944,7 @@ async def record_item_event(
             external_item_id,
             event_type,
             job_id,
-            json.dumps(payload or {}),
+            payload_parameter,
         ),
     )
     await getattr(db, "commit", lambda: None)()
@@ -1964,7 +1955,7 @@ async def record_item_event(
     )
     row = await cur2.fetchone()
     out = _row_to_dict(row)
-    out["payload_json"] = _json_loads(out.get("payload_json"), {})
+    out["payload_json"] = _json_object(out.get("payload_json"))
     return out
 
 
@@ -1989,7 +1980,7 @@ async def mark_external_item_archived(
             WHERE source_id = $3 AND provider = $4 AND external_id = $5
             """,
             sync_status,
-            deleted_at,
+            _naive_utc_timestamp(deleted_at),
             source_id,
             provider,
             external_id,
@@ -2033,8 +2024,7 @@ async def restore_external_item_binding(
     await _ensure_tables(db)
     restored_at = _utc_now_text()
     is_pg = _is_postgres_connection(db)
-    provider_metadata_value = provider_metadata or None
-    sqlite_provider_metadata = json.dumps(provider_metadata_value) if provider_metadata_value is not None else None
+    provider_metadata_value = _json_parameter(provider_metadata or None)
 
     if is_pg:
         await db.execute(
@@ -2058,12 +2048,12 @@ async def restore_external_item_binding(
             sync_status,
             name,
             version,
-            modified_at,
+            _naive_utc_timestamp(modified_at),
             remote_parent_id,
             remote_path,
             content_hash,
             current_version_number,
-            restored_at,
+            _naive_utc_timestamp(restored_at),
             provider_metadata_value,
             source_id,
             provider,
@@ -2099,7 +2089,7 @@ async def restore_external_item_binding(
                 current_version_number,
                 restored_at,
                 restored_at,
-                sqlite_provider_metadata,
+                provider_metadata_value,
                 source_id,
                 provider,
                 external_id,
@@ -2134,11 +2124,16 @@ async def should_ingest_item(
             r = {"version": r[0], "modified_at": r[1], "hash": r[2]}
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             r = dict(r)
-    # Decide using hash > version > modified_at
-    if content_hash and r.get("hash") and content_hash == r.get("hash"):
-        return False
-    if version and r.get("version") and version == r.get("version"):
-        return False
+    # The strongest marker present on both sides decides whether to ingest.
+    if content_hash and r.get("hash"):
+        return content_hash != r["hash"]
+    if version and r.get("version"):
+        return version != r["version"]
+    if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
+        try:
+            return _naive_utc_timestamp(modified_at) != r["modified_at"]
+        except ValueError:
+            return True
     return not (modified_at and r.get("modified_at") and str(modified_at) == str(r.get("modified_at")))
 
 
@@ -2234,6 +2229,7 @@ async def create_source(
         normalized_options["recursive"] = False
     elif normalized_type == "collection":
         raise ValueError("Source type 'collection' is only supported for reference-manager providers.")
+    encoded_options = _json_parameter(normalized_options)
     if is_pg:
         row = await db.fetchrow(
             """
@@ -2241,39 +2237,21 @@ async def create_source(
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at
             """,
-            account_id, provider, remote_id, type_, path, normalized_options, enabled,
+            account_id, provider, remote_id, type_, path, encoded_options, enabled,
         )
-        d = dict(row)
-        return d
+        return _source_row(row)
     cur = await db.execute(
         """
         INSERT INTO external_sources (account_id, provider, remote_id, type, path, options, enabled)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (account_id, provider, remote_id, type_, path, __import__("json").dumps(normalized_options), 1 if enabled else 0),
+        (account_id, provider, remote_id, type_, path, encoded_options, 1 if enabled else 0),
     )
     await getattr(db, "commit", lambda: None)()
     rid = cur.lastrowid
     cur2 = await db.execute("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = ?", (rid,))
     r = await cur2.fetchone()
-    options_raw = r[6]
-    try:
-        return {
-            "id": r[0],
-            "account_id": r[1],
-            "provider": r[2],
-            "remote_id": r[3],
-            "type": r[4],
-            "path": r[5],
-            "options": __import__("json").loads(options_raw or "{}"),
-            "enabled": bool(r[7]),
-            "last_synced_at": r[8],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row = dict(r)
-        with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-            row["options"] = __import__("json").loads(row.get("options") or "{}")
-        return row
+    return _source_row(r)
 
 
 async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
@@ -2291,7 +2269,7 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
             """,
             user_id,
         )
-        return [dict(r) for r in rows]
+        return [_source_row(r) for r in rows]
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider, s.remote_id, s.type, s.path, s.options, s.enabled, s.last_synced_at
@@ -2303,27 +2281,16 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
         (user_id,),
     )
     rows = await cur.fetchall()
-    out = []
-    for r in rows:
-        try:
-            opts = __import__("json").loads(r[6] or "{}")
-            out.append({
-                "id": r[0],
-                "account_id": r[1],
-                "provider": r[2],
-                "remote_id": r[3],
-                "type": r[4],
-                "path": r[5],
-                "options": opts,
-                "enabled": bool(r[7]),
-                "last_synced_at": r[8],
-            })
-        except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-            row = dict(r)
-            with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                row["options"] = __import__("json").loads(row.get("options") or "{}")
-            out.append(row)
-    return out
+    return [_source_row(r) for r in rows]
+
+
+async def list_sources_with_health(db: Any, user_id: int) -> list[dict[str, Any]]:
+    """Return owner-scoped listing rows with the same normalized values as detail reads."""
+    await _ensure_tables(db)
+    rows = await fetch_owner_source_health(db, user_id, is_postgres=_is_postgres_connection(db))
+    for row in rows:
+        row["needs_full_rescan"] = _normalize_bool(row.get("needs_full_rescan"))
+    return [_source_row(row) for row in rows]
 
 
 async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
@@ -2369,8 +2336,8 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for row in rows:
             data = dict(row)
-            data["options"] = _json_loads(data.get("options"), {})
-            data["webhook_metadata"] = _json_loads(data.get("webhook_metadata"), {})
+            data["options"] = _json_object(data.get("options"))
+            data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
             out.append(data)
         return out
     cur = await db.execute(
@@ -2421,7 +2388,7 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
                     "remote_id": row[3],
                     "type": row[4],
                     "path": row[5],
-                    "options": _json_loads(row[6], {}),
+                    "options": _json_object(row[6]),
                     "enabled": bool(row[7]),
                     "last_synced_at": row[8],
                     "user_id": row[9],
@@ -2438,7 +2405,7 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
                     "webhook_status": row[20],
                     "webhook_subscription_id": row[21],
                     "webhook_expires_at": row[22],
-                    "webhook_metadata": _json_loads(row[23], {}),
+                    "webhook_metadata": _json_object(row[23]),
                     "needs_full_rescan": bool(row[24]) if row[24] is not None else False,
                     "active_job_id": row[25],
                     "active_job_started_at": row[26],
@@ -2446,7 +2413,8 @@ async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:
             )
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             data = dict(row)
-            data["options"] = _json_loads(data.get("options"), {})
+            data["options"] = _json_object(data.get("options"))
+            data["webhook_metadata"] = _json_object(data.get("webhook_metadata"))
             out.append(data)
     return out
 
@@ -2472,7 +2440,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
             if str(row.get("provider") or "").strip().lower() in REFERENCE_MANAGER_PROVIDERS:
                 normalized_options["recursive"] = False
             sets.append(f"options = ${len(params) + 1}")
-            params.append(normalized_options)
+            params.append(_json_parameter(normalized_options))
         if not sets:
             pass
         else:
@@ -2483,7 +2451,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
             update_source_sql = update_source_sql_template.format_map(locals())  # nosec B608
             await db.execute(update_source_sql, *params)
         row2 = await db.fetchrow("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = $1", source_id)
-        return dict(row2)
+        return _source_row(row2)
     cur = await db.execute(
         """
         SELECT s.id, s.account_id, s.provider
@@ -2507,7 +2475,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
         if source_provider in REFERENCE_MANAGER_PROVIDERS:
             normalized_options["recursive"] = False
         sets.append("options = ?")
-        params.append(__import__("json").dumps(normalized_options))
+        params.append(_json_parameter(normalized_options))
     if sets:
         params.extend([source_id])
         set_clause = ", ".join(sets)
@@ -2517,23 +2485,7 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
         await getattr(db, "commit", lambda: None)()
     cur2 = await db.execute("SELECT id, account_id, provider, remote_id, type, path, options, enabled, last_synced_at FROM external_sources WHERE id = ?", (source_id,))
     r2 = await cur2.fetchone()
-    try:
-        return {
-            "id": r2[0],
-            "account_id": r2[1],
-            "provider": r2[2],
-            "remote_id": r2[3],
-            "type": r2[4],
-            "path": r2[5],
-            "options": __import__("json").loads(r2[6] or "{}"),
-            "enabled": bool(r2[7]),
-            "last_synced_at": r2[8],
-        }
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
-        row = dict(r2)
-        with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-            row["options"] = __import__("json").loads(row.get("options") or "{}")
-        return row
+    return _source_row(r2)
 
 
 async def create_import_job(

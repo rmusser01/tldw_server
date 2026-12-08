@@ -451,12 +451,18 @@ def _embedding_domain_error_to_http(exc: EmbeddingDomainError) -> HTTPException 
 
 
 def _record_embedding_fallback(from_provider: str, to_provider: str) -> None:
-    embedding_fallbacks_total.labels(from_provider=from_provider, to_provider=to_provider).inc()
+    try:
+        embedding_fallbacks_total.labels(from_provider=from_provider, to_provider=to_provider).inc()
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Failed to record embedding fallback metric: {}", exc)
 
 
 def _record_embedding_provider_failure(provider: str, model: str, error: EmbeddingDomainError) -> None:
-    reason = f"http_{_embedding_domain_error_to_http(error).status_code}"
-    embedding_provider_failures.labels(provider=provider, model=model, reason=reason).inc()
+    try:
+        reason = f"http_{_embedding_domain_error_to_http(error).status_code}"
+        embedding_provider_failures.labels(provider=provider, model=model, reason=reason).inc()
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Failed to record embedding provider failure metric: {}", exc)
 
 
 async def _reserve_embedding_rg_tokens(
@@ -636,7 +642,10 @@ async def _create_embedding_with_orchestrator(
                 nonlocal rg_governor, rg_handle_id, rg_commit_op_id, rg_reserved_units
                 input_mode = prepared.normalized_input.token_input_mode
                 if input_mode != "none":
-                    embedding_token_inputs_total.labels(mode=input_mode).inc()
+                    try:
+                        embedding_token_inputs_total.labels(mode=input_mode).inc()
+                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
+                        logger.debug("Failed to record embedding token input metric: {}", exc)
                 rg_reserved_units = max(1, _prepared_total_tokens(prepared))
                 rg_governor, rg_handle_id, rg_commit_op_id, rg_reserved_units = await _reserve_embedding_rg_tokens(
                     request=request,

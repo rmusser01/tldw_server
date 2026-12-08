@@ -15,6 +15,7 @@ import {
 } from "../../hooks"
 import { importQuizzesJson, listQuestions } from "@/services/quizzes"
 import { tldwAuth, tldwClient } from "@/services/tldw"
+import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 
 const interpolate = (template: string, values: Record<string, unknown> | undefined) => {
   return template.replace(/\{\{\s*([^\s}]+)\s*\}\}/g, (_, key: string) => {
@@ -374,7 +375,10 @@ describe("ManageTab bulk and duplicate actions", () => {
     fireEvent.click(quizACheckbox)
     fireEvent.click(quizBCheckbox)
 
-    fireEvent.click(screen.getByTestId("manage-bulk-delete"))
+    const selection = expectInsideDesignSystemAlert("2 quiz(es) selected")
+    expect(selection).toHaveAttribute("role", "alert")
+    fireEvent.click(within(selection).getByRole("button", { name: "Delete Selected" }))
+    expect(deleteQuizMutateAsync).not.toHaveBeenCalled()
 
     const popconfirmTitle = await screen.findByText("Delete selected quizzes?")
     const popconfirm = popconfirmTitle.closest(".ant-popover") ?? document.querySelector(".ant-popover")
@@ -389,6 +393,11 @@ describe("ManageTab bulk and duplicate actions", () => {
 
     expect(quizACheckbox.checked).toBe(false)
     expect(quizBCheckbox.checked).toBe(true)
+
+    expect(selection).toHaveTextContent("1 quiz(es) selected")
+    fireEvent.click(within(selection).getByRole("button", { name: "Clear" }))
+    expect(selection).not.toBeInTheDocument()
+    expect(quizBCheckbox).not.toBeChecked()
   }, 20000)
 
   it("exports selected quizzes as JSON payload", async () => {
@@ -402,7 +411,8 @@ describe("ManageTab bulk and duplicate actions", () => {
 
     const quizACheckbox = screen.getByRole("checkbox", { name: /Select quiz Quiz A/i })
     fireEvent.click(quizACheckbox)
-    fireEvent.click(screen.getByTestId("manage-bulk-export"))
+    const selection = expectInsideDesignSystemAlert("1 quiz(es) selected")
+    fireEvent.click(within(selection).getByRole("button", { name: "Export Selected" }))
 
     await waitFor(() => {
       expect(listQuestions).toHaveBeenCalledWith(1, {

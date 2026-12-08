@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,14 +18,45 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     create_engine,
     func,
     select,
+    update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, selectinload, sessionmaker
 
+from tldw_Server_API.app.core.DB_Management.backends.query_utils import convert_sqlite_placeholders_to_postgres
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_RUNS,
+    SCORE_RUNS_DDL,
+    update_score_run,
+)
+
+
+class _JsonText(TypeDecorator):
+    """JSON kept as text in Python; JSONB on PostgreSQL, where Evaluations_DB declares these columns JSONB.
+
+    Values must be JSON text (writers json.dumps them); None stays SQL NULL on both backends.
+    """
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(JSONB(none_as_null=True) if dialect.name == "postgresql" else Text())
+
+    def process_bind_param(self, value, dialect):
+        if dialect.name == "postgresql" and isinstance(value, str):
+            return json.loads(value)
+        return value
+
+    def process_result_value(self, value, dialect):
+        return value if value is None or isinstance(value, str) else json.dumps(value, sort_keys=True)
 
 
 def _utcnow() -> datetime:
@@ -52,8 +83,8 @@ class EmbeddingABTest(Base):
     created_by: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    config_json: Mapped[str] = mapped_column(Text, nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
+    config_json: Mapped[str] = mapped_column(_JsonText, nullable=False)
+    stats_json: Mapped[str | None] = mapped_column(_JsonText)
     notes: Mapped[str | None] = mapped_column(Text)
 
     arms: Mapped[list[EmbeddingABTestArm]] = relationship(
@@ -85,8 +116,8 @@ class EmbeddingABTestArm(Base):
     pipeline_hash: Mapped[str | None] = mapped_column(String(128))
     collection_name: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
-    stats_json: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    stats_json: Mapped[str | None] = mapped_column(_JsonText)
+    metadata_json: Mapped[str | None] = mapped_column(_JsonText)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="arms")
     results: Mapped[list[EmbeddingABTestResult]] = relationship(back_populates="arm", cascade="all, delete-orphan")
@@ -102,8 +133,8 @@ class EmbeddingABTestQuery(Base):
     query_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    ground_truth_ids: Mapped[str | None] = mapped_column(Text)
-    metadata_json: Mapped[str | None] = mapped_column(Text)
+    ground_truth_ids: Mapped[str | None] = mapped_column(_JsonText)
+    metadata_json: Mapped[str | None] = mapped_column(_JsonText)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="queries")
@@ -121,14 +152,14 @@ class EmbeddingABTestResult(Base):
     test_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtests.test_id"), nullable=False)
     arm_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_arms.arm_id"), nullable=False)
     query_id: Mapped[str] = mapped_column(ForeignKey("embedding_abtest_queries.query_id"), nullable=False)
-    ranked_ids: Mapped[str] = mapped_column(Text, nullable=False)
-    scores: Mapped[str | None] = mapped_column(Text)
-    metrics_json: Mapped[str | None] = mapped_column(Text)
+    ranked_ids: Mapped[str] = mapped_column(_JsonText, nullable=False)
+    scores: Mapped[str | None] = mapped_column(_JsonText)
+    metrics_json: Mapped[str | None] = mapped_column(_JsonText)
     latency_ms: Mapped[float | None] = mapped_column(Float)
-    ranked_distances: Mapped[str | None] = mapped_column(Text)
-    ranked_metadatas: Mapped[str | None] = mapped_column(Text)
-    ranked_documents: Mapped[str | None] = mapped_column(Text)
-    rerank_scores: Mapped[str | None] = mapped_column(Text)
+    ranked_distances: Mapped[str | None] = mapped_column(_JsonText)
+    ranked_metadatas: Mapped[str | None] = mapped_column(_JsonText)
+    ranked_documents: Mapped[str | None] = mapped_column(_JsonText)
+    rerank_scores: Mapped[str | None] = mapped_column(_JsonText)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     test: Mapped[EmbeddingABTest] = relationship(back_populates="results")
@@ -159,6 +190,8 @@ class EmbeddingABTestRepository:
     def from_config(cls, config: RepositoryConfig) -> EmbeddingABTestRepository:
         engine = create_engine(config.db_url, echo=config.echo, future=True)
         Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.exec_driver_sql(SCORE_RUNS_DDL)
         factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
         return cls(engine, factory)
 
@@ -289,6 +322,7 @@ class EmbeddingABTestRepository:
         ranked_metadatas: list[dict[str, Any]] | None = None,
         ranked_documents: list[str] | None = None,
         rerank_scores: list[float] | None = None,
+        checkpoint: bool = False,
     ) -> EmbeddingABTestResult:
         with self.session_scope() as session:
             result = EmbeddingABTestResult(
@@ -306,26 +340,52 @@ class EmbeddingABTestRepository:
                 rerank_scores=json.dumps(rerank_scores) if rerank_scores else None,
             )
             session.add(result)
-            session.flush()
+            try:
+                session.flush()
+            except IntegrityError:
+                if not checkpoint:
+                    raise
+                session.rollback()
+                existing = session.get(EmbeddingABTestResult, result_id)
+                if existing is None or (existing.test_id, existing.arm_id, existing.query_id) != (test_id, arm_id, query_id):
+                    raise
+                return existing
             session.refresh(result)
             return result
 
+    @staticmethod
+    def _score_run_executor(session: Session) -> Callable[..., Any]:
+        """Execute the shared receipt statements on the owning SQLAlchemy transaction."""
+        conn = session.connection()
+
+        def execute(sql: str, params: tuple[Any, ...]):
+            if conn.dialect.name == "postgresql":
+                sql = convert_sqlite_placeholders_to_postgres(sql)
+            return conn.exec_driver_sql(sql, params)
+
+        return execute
+
     def update_test_status(
-        self,
-        *,
-        test_id: str,
-        status: str,
-        stats: dict[str, Any] | None = None,
-    ) -> None:
+        self, *, test_id: str, status: str, stats: dict[str, Any] | None = None,
+        score_run: str | None = None, admit_run: bool = False,
+    ) -> bool:
+        row = EmbeddingABTest
+        stmt = update(row).where(row.test_id == test_id)
         with self.session_scope() as session:
-            stmt = select(EmbeddingABTest).where(EmbeddingABTest.test_id == test_id)
-            entity = session.execute(stmt).scalar_one_or_none()
-            if not entity:
-                raise ValueError(f"Embedding A/B test {test_id} not found")
-            entity.status = status
+            if score_run is not None:
+                locked = session.execute(stmt.values(status=row.status)).rowcount
+                if not locked:
+                    return False
+                return update_score_run(
+                    self._score_run_executor(session), test_id, score_run, status, stats, admit=admit_run,
+                )
+            stmt = stmt.values(status=status)
             if stats is not None:
-                entity.stats_json = json.dumps(stats, sort_keys=True)
-            session.add(entity)
+                stmt = stmt.values(stats_json=json.dumps(stats, sort_keys=True))
+            changed = session.execute(stmt).rowcount
+            if not changed:
+                raise ValueError(f"Embedding A/B test {test_id} not found")
+            return True
 
     def get_test_with_children(self, test_id: str) -> EmbeddingABTest | None:
         with self._session_factory() as session:
@@ -399,6 +459,24 @@ class EmbeddingABTestRepository:
                 session.expunge(row)
             return rows
 
+    def iter_recipe_result_pages(
+        self, test_id: str, owner_ids: list[str] | None, batch_size: int,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Stream only the report fields from a single owner-scoped query."""
+        result = EmbeddingABTestResult
+        statement = (
+            select(result.arm_id, result.query_id, result.ranked_ids, result.metrics_json, result.latency_ms)
+            .join(EmbeddingABTest, EmbeddingABTest.test_id == result.test_id)
+            .where(result.test_id == test_id)
+            .order_by(result.created_at, result.result_id)
+            .execution_options(yield_per=batch_size)
+        )
+        if owner_ids is not None:
+            statement = statement.where(EmbeddingABTest.created_by.in_(owner_ids))
+        with self._session_factory() as session:
+            for page in session.execute(statement).mappings().partitions(batch_size):
+                yield [dict(row) for row in page]
+
     def list_results(self, test_id: str, limit: int, offset: int) -> tuple[list[EmbeddingABTestResult], int]:
         with self._session_factory() as session:
             count_stmt = (
@@ -410,7 +488,7 @@ class EmbeddingABTestRepository:
             stmt = (
                 select(EmbeddingABTestResult)
                 .where(EmbeddingABTestResult.test_id == test_id)
-                .order_by(EmbeddingABTestResult.created_at.asc())
+                .order_by(EmbeddingABTestResult.created_at.asc(), EmbeddingABTestResult.result_id.asc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -418,6 +496,15 @@ class EmbeddingABTestRepository:
             for row in rows:
                 session.expunge(row)
             return rows, total
+
+    def run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
+        """Read only the measurements used to resume and summarize this execution."""
+        row = EmbeddingABTestResult
+        stmt = select(row.arm_id, row.query_id, row.metrics_json, row.latency_ms).where(
+            row.test_id == test_id, row.result_id.startswith(result_prefix, autoescape=True)
+        )
+        with self._session_factory() as session:
+            return [dict(item) for item in session.execute(stmt).mappings()]
 
     def delete_test(self, test_id: str) -> int:
         """Delete an A/B test and cascade to related rows."""
@@ -427,6 +514,7 @@ class EmbeddingABTestRepository:
             ).scalar_one_or_none()
             if not entity:
                 return 0
+            self._score_run_executor(session)(DELETE_SCORE_RUNS, (test_id,))
             session.delete(entity)
             session.commit()
             return 1
@@ -580,10 +668,15 @@ class EmbeddingsABTestStore:
             )
         return ids
 
-    def set_abtest_status(self, test_id: str, status: str, stats_json: dict[str, Any] | None = None, *, created_by: str | None = None) -> None:
+    def set_abtest_status(
+        self, test_id: str, status: str, stats_json: dict[str, Any] | None = None, *,
+        created_by: str | None = None, score_run: str | None = None, admit_run: bool = False,
+    ) -> bool:
         if not self._authorized(test_id, created_by):
-            return
-        self._repo.update_test_status(test_id=test_id, status=status, stats=stats_json)
+            return False
+        return self._repo.update_test_status(
+            test_id=test_id, status=status, stats=stats_json, score_run=score_run, admit_run=admit_run,
+        )
 
     def insert_abtest_result(
         self,
@@ -598,10 +691,13 @@ class EmbeddingsABTestStore:
         ranked_metadatas: list[dict[str, Any]] | None = None,
         ranked_documents: list[str] | None = None,
         rerank_scores: list[float] | None = None,
+        *,
+        result_id: str | None = None,
     ) -> str:
-        rid = f"res_{uuid.uuid4().hex[:12]}"
+        rid = result_id or f"res_{uuid.uuid4().hex[:12]}"
         self._repo.record_result(
             result_id=rid,
+            checkpoint=result_id is not None,
             test_id=test_id,
             arm_id=arm_id,
             query_id=query_id,
@@ -647,6 +743,14 @@ class EmbeddingsABTestStore:
         if not self._authorized(test_id, created_by):
             return []
         return [serialize_query(q) for q in self._repo.list_queries(test_id)]
+
+    def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
+        return self._repo.run_scores(test_id, result_prefix)
+
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, owner_ids: list[str] | None, batch_size: int,
+    ) -> Iterator[list[dict[str, Any]]]:
+        return self._repo.iter_recipe_result_pages(test_id, owner_ids, batch_size)
 
     def list_abtest_results(self, test_id: str, limit: int, offset: int, *, created_by: str | None = None) -> tuple[list[dict[str, Any]], int]:
         if not self._authorized(test_id, created_by):

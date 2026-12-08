@@ -158,6 +158,8 @@ class EmbeddingFallbackCoordinator:
             except EmbeddingDomainError as error:
                 if error.code == "missing_provider_credentials":
                     continue
+                if self._record_provider_failure is not None:
+                    self._record_provider_failure(provider, model, error)
                 errors.append(error)
                 if not _is_fallback_eligible(error):
                     raise

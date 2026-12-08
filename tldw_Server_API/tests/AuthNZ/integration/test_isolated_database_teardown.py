@@ -70,3 +70,16 @@ def test_isolated_auth_database_drops_after_a_late_connection(
         return await connect(*args, **kwargs)
 
     monkeypatch.setattr(asyncpg, "connect", connect_with_late_session)
+
+
+@pytest.mark.integration
+def test_isolated_auth_environment_keeps_the_override_store_off_the_pool(isolated_test_environment):
+    """The app's provider-override store must not ask for the AuthNZ pool on the app's loop while a test holds
+    one on the test loop: get_db_pool() would close the test's pool (TASK-15684). The fixture stops the periodic
+    refresh and puts back the healthy store that never expires, so no read starts a recovery either."""
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+
+    assert overrides._OVERRIDE_REFRESH_SERVICE_TASK is None
+    assert overrides._OVERRIDE_RECOVERY_TASK is None
+    assert overrides._OVERRIDE_CACHE_HEALTHY is True
+    assert overrides._OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS is True
