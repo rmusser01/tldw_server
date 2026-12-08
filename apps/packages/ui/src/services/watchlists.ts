@@ -232,8 +232,11 @@ export const fetchWatchlistStarterLists = async (
   signal?: AbortSignal
 ): Promise<StarterListsResponse> => {
   const qs = buildQuery(params || {})
+  const path: ClientPathRuntimeWithQuery = qs
+    ? `/api/v1/watchlists/starter-lists?${qs.slice(1)}`
+    : "/api/v1/watchlists/starter-lists"
   return bgRequest<StarterListsResponse>({
-    path: `/api/v1/watchlists/starter-lists${qs}` as any,
+    path,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -243,8 +246,9 @@ export const applyWatchlistStarterList = async (
   packId: string,
   payload: StarterListApplyRequest
 ): Promise<StarterListApplyResponse> => {
+  const path: ClientPathRuntimeWithQuery = `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply`
   return bgRequest<StarterListApplyResponse>({
-    path: `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply` as any,
+    path,
     method: "POST",
     body: payload
   })
