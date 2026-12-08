@@ -120,6 +120,7 @@ export type ApiPath =
   | "/api/v1/admin/incidents/{incident_id}"
   | "/api/v1/admin/incidents/{incident_id}/events"
   | "/api/v1/admin/incidents/{incident_id}/notify"
+  | "/api/v1/admin/incidents/{incident_id}/notify-webhooks"
   | "/api/v1/admin/kanban/fts/{action}"
   | "/api/v1/admin/keys/shared"
   | "/api/v1/admin/keys/shared/test"
