@@ -40,7 +40,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     take_back_before_the_next_session,
     unlock_user,
 )
-from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login, session_id_of
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login, session_id_of
 from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import PASSWORD as MFA_PASSWORD, _mfa_user
 
 pytestmark = pytest.mark.asyncio
@@ -467,14 +467,16 @@ async def _move_alices_address(alice_id: int) -> str:
     return old
 
 
+@pytest.mark.parametrize("credential", ["bearer", "x_api_key"])
 async def test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused(
-    two_user_client, monkeypatch
+    two_user_client, monkeypatch, credential
 ) -> None:
-    """The take-back completes after the mint request checked alice's token and before it minted: the minted
-    token's iat is that check, not the mint."""
+    """The take-back completes after the mint request checked alice's credential and before it minted: the
+    minted token's iat is that check, not the mint."""
     ctx = two_user_client
     old = await _move_alices_address(ctx.alice_id)
     tokens = login(ctx.client, "alice", ctx.password)  # sign-in builds scope claims too, so patch after it
+    headers = bearer(tokens) if credential == "bearer" else {"X-API-KEY": api_key_for(ctx.client, tokens)}
     real_scope_claims = auth._build_scope_claims
     took_back: list = []
 
@@ -485,7 +487,7 @@ async def test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_ref
 
     monkeypatch.setattr(auth, "_build_scope_claims", _take_back_first)
     minted = ctx.client.post(
-        "/api/v1/auth/virtual-key", json={"scope": "workflows", "ttl_minutes": 5}, headers=bearer(tokens)
+        "/api/v1/auth/virtual-key", json={"scope": "workflows", "ttl_minutes": 5}, headers=headers
     )
     assert minted.status_code == 200, minted.text
     assert took_back[0] is not None

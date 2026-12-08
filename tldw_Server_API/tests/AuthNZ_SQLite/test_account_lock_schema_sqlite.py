@@ -547,6 +547,12 @@ async def test_sso_link_write_checked_before_a_take_back_is_refused_after_it(loc
             credential_checked_at=checked,
         )
     assert await _identity_links(lock_db) == []
+    await set_lock(uid)  # the lock refusal passes the link transaction too (PostgreSQL's passthrough differs)
+    with pytest.raises(AccountSecurityLockedError):
+        await service.upsert_identity_link(
+            provider=provider, user_id=uid, mapped_claims={"subject": "locked"}, raw_claims={},
+        )
+    assert await _identity_links(lock_db) == []
 
 
 async def test_capped_insert_refuses_a_sign_in_that_read_the_account_while_the_take_backs_lock_crossed_a_second(
