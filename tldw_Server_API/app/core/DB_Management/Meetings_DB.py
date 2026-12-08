@@ -850,6 +850,20 @@ class MeetingsDatabase:
         ).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
+    def get_artifacts_by_ids(self, artifact_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Fetch selected artifacts owned by this user, keyed by ID for request-ordered validation."""
+        if not artifact_ids:
+            return {}
+        rows = self.get_connection().execute(
+            """
+            SELECT id, user_id, session_id, kind, format, payload_json, version, created_at
+            FROM meeting_artifacts
+            WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))
+            """,
+            (self.user_id, json.dumps(artifact_ids)),
+        )
+        return {row["id"]: self._row_to_dict(row) for row in rows}
+
     def append_event(
         self,
         *,

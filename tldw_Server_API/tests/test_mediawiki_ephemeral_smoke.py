@@ -172,6 +172,8 @@ def test_mediawiki_process_dump_ephemeral_stream(monkeypatch, tmp_path: Path):
                 progress_seen = True
                 continue
             if isinstance(obj, dict) and obj.get("type") == "summary":
+                assert isinstance(obj.get("total_pages"), int)
+                assert obj["total_pages"] >= 1
                 assert "Processed" in obj.get("message", "")
                 summary_seen = True
                 continue

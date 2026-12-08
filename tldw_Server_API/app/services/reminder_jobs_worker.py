@@ -2,18 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Reminders.reminder_jobs import (
-    REMINDERS_DOMAIN,
     REMINDER_JOB_TYPE,
+    REMINDERS_DOMAIN,
+    InvalidReminderJob,
     handle_reminder_job,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
-_REMINDER_WORKER_NONCRITICAL_EXCEPTIONS = (
+_REMINDER_STORE_UNAVAILABLE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    DatabaseError,
+    StorageUnavailableError,
+    sqlite3.Error,
+    *_PG_ERRORS,
+)
+
+_REMINDER_WORKER_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     LookupError,
     OSError,
@@ -21,6 +33,7 @@ _REMINDER_WORKER_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_REMINDER_STORE_UNAVAILABLE_EXCEPTIONS,
 )
 
 
@@ -30,7 +43,7 @@ def reminder_jobs_queue() -> str:
 
 
 async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
-    jm = JobManager()
+    jm: JobManager | None = None
     worker_id = "reminder-jobs-worker"
     queue = reminder_jobs_queue()
     poll_sleep = float(os.getenv("JOBS_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
@@ -40,6 +53,8 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
             logger.info("Stopping Reminder Jobs worker on shutdown signal")
             return
         try:
+            if jm is None:
+                jm = JobManager()
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "120") or "120")
             job = await asyncio.to_thread(jm.acquire_next_job,
                 domain=REMINDERS_DOMAIN,
@@ -52,35 +67,32 @@ async def run_reminder_jobs_worker(stop_event: asyncio.Event | None = None) -> N
                 continue
 
             lease_id = str(job.get("lease_id"))
+            job_id = int(job["id"])
+            lease = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id}
             if str(job.get("job_type") or "").lower() != REMINDER_JOB_TYPE:
-                jm.fail_job(
-                    int(job["id"]),
-                    error="unsupported reminder job_type",
-                    retryable=False,
-                    worker_id=worker_id,
-                    lease_id=lease_id,
-                    completion_token=lease_id,
-                )
+                jm.fail_job(job_id, error="unsupported reminder job_type", retryable=False, **lease)
                 continue
 
             try:
                 result = await handle_reminder_job(job)
-                jm.complete_job(
-                    int(job["id"]),
-                    result=result,
-                    worker_id=worker_id,
-                    lease_id=lease_id,
-                    completion_token=lease_id,
-                )
+            except InvalidReminderJob as exc:
+                jm.fail_job(job_id, error=str(exc), retryable=False, **lease)
+                continue
             except _REMINDER_WORKER_NONCRITICAL_EXCEPTIONS as exc:
-                jm.fail_job(
-                    int(job["id"]),
-                    error=str(exc),
-                    retryable=False,
-                    worker_id=worker_id,
-                    lease_id=lease_id,
-                    completion_token=lease_id,
-                )
+                if (
+                    isinstance(exc, _REMINDER_STORE_UNAVAILABLE_EXCEPTIONS)
+                    and (job.get("retry_count") or 0) < (job.get("max_retries") or 0)
+                ):
+                    jm.fail_job(job_id, error="reminder store unavailable", retryable=True, quarantine=False, **lease)
+                    continue
+                # If the receipt store is down, leave the lease available for recovery.
+                # A terminal Jobs acknowledgement must follow its durable domain result.
+                result = await handle_reminder_job(job, failure=type(exc).__name__)
+
+            if result["status"] == "failed":
+                jm.fail_job(job_id, error=result.get("reason", "reminder delivery failed"), retryable=False, **lease)
+            else:
+                jm.complete_job(job_id, result=result, **lease)
         except _REMINDER_WORKER_NONCRITICAL_EXCEPTIONS as exc:
             logger.error("Reminder Jobs worker loop error: {}", exc)
             await asyncio.sleep(poll_sleep)
