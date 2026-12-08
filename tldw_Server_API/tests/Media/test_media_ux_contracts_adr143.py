@@ -590,3 +590,22 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
         json={"query": "attention", "top_k": 10, "collection_id": 999999},
     )
     assert missing_res.status_code == 404
+
+
+def test_delete_media_collection_item_mismatch_error_includes_ids(collections_db):
+    col_a = collections_db.create_media_collection(name="Col A", kind="curated")
+    col_b = collections_db.create_media_collection(name="Col B", kind="curated")
+    item_a = collections_db.add_media_collection_item(
+        collection_id=col_a.id,
+        source_url="https://example.com/item-a",
+        title="Item A",
+        media_id=101,
+        status="completed",
+    )
+
+    with pytest.raises(KeyError) as exc_info:
+        collections_db.delete_media_collection_item(col_b.id, item_a.id)
+
+    err_msg = str(exc_info.value)
+    assert f"collection_id={col_b.id}" in err_msg
+    assert f"item_id={item_a.id}" in err_msg
