@@ -7,17 +7,11 @@ import html
 import inspect
 import math
 import re
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
-from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (
-    PreviewItem,
-    PreviewResponse,
-    SourcePreviewDiagnostics,
-    SourceType,
-)
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Watchlists import fetchers as _fetchers
 from tldw_Server_API.app.core.Watchlists.fetchers import (
@@ -76,6 +70,60 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 class SourcePreviewError(RuntimeError):
     """Domain error raised for invalid source preview configuration or execution."""
+
+
+SourceType = Literal["rss", "site", "forum"]
+FilterAction = Literal["exclude", "include", "flag"]
+FilterType = Literal["keyword", "author", "regex", "all"]
+
+
+class SourcePreviewItem(BaseModel):
+    source_id: int
+    source_type: SourceType
+    url: str | None = None
+    title: str | None = None
+    summary: str | None = None
+    published_at: str | None = None
+    decision: Literal["ingest", "filtered"]
+    matched_action: FilterAction | None = None
+    matched_filter_key: str | None = None
+    matched_filter_id: int | None = None
+    matched_filter_type: FilterType | None = None
+    flagged: bool = False
+
+
+class SourcePreviewDiagnostics(BaseModel):
+    fetch_mode: str | None = None
+    fetch_status: int | None = None
+    fetch_error: str | None = None
+    selector_errors: list[str] = Field(default_factory=list)
+    selector_warnings: list[str] = Field(default_factory=list)
+    no_match_warnings: list[str] = Field(default_factory=list)
+    non_unique_warnings: list[str] = Field(default_factory=list)
+    fragile_selector_warnings: list[str] = Field(default_factory=list)
+    dedupe_preview_key: str | None = None
+    suggested_feed_urls: list[str] = Field(
+        default_factory=list,
+        description="Feeds the tested web page advertises, when the URL is a page rather than a feed",
+    )
+
+
+class SourcePreviewPagination(BaseModel):
+    limit: int
+    offset: int
+    total: int | None = None
+    has_more: bool
+    next_offset: int | None = None
+
+
+class SourcePreviewResult(BaseModel):
+    feed_title: str | None = None
+    items: list[SourcePreviewItem]
+    total: int
+    pagination: SourcePreviewPagination
+    ingestable: int
+    filtered: int
+    diagnostics: SourcePreviewDiagnostics | None = None
 
 
 def strip_html_to_text(value: str | None, *, max_chars: int = 400) -> str:
@@ -261,7 +309,7 @@ async def build_source_preview(
     timeout_seconds: float | None = None,
     clamp_scrape_pages: bool = False,
     max_settings_bytes: int = DEFAULT_MAX_SETTINGS_BYTES,
-) -> PreviewResponse:
+) -> SourcePreviewResult:
     """Validate, fetch, and format a source preview response without FastAPI/HTTP dependencies."""
     if timeout_seconds is not None and (
         isinstance(timeout_seconds, bool)
@@ -411,10 +459,10 @@ async def build_source_preview(
     if limit and limit > 0:
         items = items[:limit]
 
-    preview_items: list[PreviewItem] = []
+    preview_items: list[SourcePreviewItem] = []
     for entry in items:
         preview_items.append(
-            PreviewItem(
+            SourcePreviewItem(
                 source_id=int(source_id),
                 source_type=cast(SourceType, st),
                 url=entry.get("url"),
@@ -431,16 +479,16 @@ async def build_source_preview(
         )
 
     total = len(preview_items)
-    return PreviewResponse(
+    return SourcePreviewResult(
         feed_title=feed_title,
         items=preview_items,
         total=total,
-        pagination=build_offset_pagination_meta(
+        pagination=SourcePreviewPagination(
             limit=limit,
             offset=0,
             total=total,
-            count=total,
             has_more=False,
+            next_offset=None,
         ),
         ingestable=total,
         filtered=0,

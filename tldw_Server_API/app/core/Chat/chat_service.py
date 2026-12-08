@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
@@ -1101,7 +1102,7 @@ _chat_max_tool_calls_cap = _coerce_int_bounded(
     minimum=_CHAT_TOOL_CALLS_MIN,
     maximum=_CHAT_TOOL_CALLS_CAP_MAX,
 )
-_env_chat_max_tool_calls_cap = os.getenv("CHAT_MAX_TOOL_CALLS_CAP")
+_env_chat_max_tool_calls_cap = chat_max_tool_calls_cap_env()
 if _env_chat_max_tool_calls_cap is not None:
     _chat_max_tool_calls_cap = _coerce_int_bounded(
         _env_chat_max_tool_calls_cap,
@@ -1190,7 +1191,7 @@ def should_run_legacy_tool_autoexec(cleaned_args: dict[str, Any] | None) -> bool
 
 def get_chat_max_tool_calls_cap() -> int:
     """Return configured hard server ceiling for per-response auto-executed tool calls."""
-    raw = os.getenv("CHAT_MAX_TOOL_CALLS_CAP")
+    raw = chat_max_tool_calls_cap_env()
     if raw is not None:
         return _coerce_int_bounded(
             raw,

@@ -1,5 +1,5 @@
 ---
-id: TASK-16074
+id: TASK-16129
 title: Bump chat max tool calls default to 250 with adjustable cap and user setting
 status: Done
 labels:
@@ -27,6 +27,7 @@ Raise the default per-turn chat tool auto-execution limit from 3 to 250, make th
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. Adjusts existing chat tool-call config bounds and exposes an optional per-request/UI parameter without changing architecture boundaries.
+Renumbered from TASK-16074 to TASK-16129 after checking origin/dev and open PRs (overall max 16127).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

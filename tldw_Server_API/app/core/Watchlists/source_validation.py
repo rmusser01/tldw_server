@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from tldw_Server_API.app.core.config_sections.watchlists import (
+    get_watchlists_forum_default_top_n,
+    get_watchlists_forums_enabled,
+)
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists.fetchers import validate_selector_rules
 
@@ -27,10 +30,6 @@ class SourceValidationError(ValueError):
 
 class ForumSourcesDisabledError(SourceValidationError):
     """Raised when a forum source is requested while WATCHLIST_FORUMS_ENABLED is false."""
-
-
-def _is_truthy(val: str | None) -> bool:
-    return str(val or "").strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
 def validate_http_url(url: str, *, field_name: str = "url") -> str:
@@ -89,19 +88,12 @@ def normalize_youtube_feed_url(url: str) -> str | None:
 
 def forums_enabled() -> bool:
     """Return True when experimental forum sources are enabled by environment config."""
-    return _is_truthy(os.getenv("WATCHLIST_FORUMS_ENABLED", ""))
+    return get_watchlists_forums_enabled()
 
 
 def forum_default_top_n() -> int:
     """Default number of forum links to probe when no explicit top_n is set."""
-    raw = os.getenv("WATCHLIST_FORUM_DEFAULT_TOP_N")
-    if raw is None or not str(raw).strip():
-        return 20
-    try:
-        parsed = int(str(raw).strip())
-    except ValueError:
-        return 20
-    return 20 if parsed <= 0 else min(parsed, 200)
+    return get_watchlists_forum_default_top_n()
 
 
 def ensure_forum_enabled(source_type: str) -> None:

@@ -1,5 +1,5 @@
 ---
-id: TASK-16075
+id: TASK-16130
 title: Add in-page Watchlists LLM Discovery Chat drawer
 status: Done
 labels:
@@ -8,7 +8,7 @@ labels:
 - chat
 - discovery
 dependencies:
-- TASK-16073
+- TASK-16128
 references:
 - Docs/superpowers/specs/2026-12-07-watchlists-discovery-chat-design.md
 - Docs/superpowers/plans/2026-12-07-watchlists-discovery-chat.md
@@ -34,6 +34,7 @@ Add a collapsible slide-over LLM Discovery Chat drawer on the Watchlists page th
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. Governing ADRs: ADR-025, ADR-026, ADR-033. Pure frontend drawer + client-side tool-loop composition over existing Chat, MCP, and Watchlists APIs. Spec: Docs/superpowers/specs/2026-12-07-watchlists-discovery-chat-design.md
 Spec audited against codebase (added chatName<->rawName normalization map, TldwChat tool-call progress fix, 18-locale sync, JobPreviewResult.feed_title, auto-exec fallback, WatchlistsEmptyState children slot, ModelSelect readiness reuse, discriminated handoff union). Implementation plan written (6 TDD tasks).
+Renumbered from TASK-16075 to TASK-16130 (depends on TASK-16128) after checking origin/dev and open PRs (overall max 16127).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

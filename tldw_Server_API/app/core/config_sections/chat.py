@@ -292,3 +292,8 @@ def max_request_size_chars(
         return max(1, int(raw or ""))
     except (TypeError, ValueError, configparser.Error):
         return DEFAULT_MAX_REQUEST_SIZE_CHARS
+
+
+def chat_max_tool_calls_cap_env(env: Mapping[str, str] | None = None) -> str | None:
+    """Return the live ``CHAT_MAX_TOOL_CALLS_CAP`` override text, blank kept, ``None`` when unset."""
+    return resolve(("CHAT_MAX_TOOL_CALLS_CAP",), env=env, blank_env=True).value
