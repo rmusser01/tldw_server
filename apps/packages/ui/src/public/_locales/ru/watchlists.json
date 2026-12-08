@@ -7432,5 +7432,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Не удалось загрузить предпросмотр монитора."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Настраиваемый список наблюдения"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Начать со стартового набора"
   }
 }
