@@ -298,6 +298,216 @@ async def test_async_worker_binds_recipe_services_to_durable_owner(
         assert opened == []
 
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def snapshot_db(request, tmp_path):
+    if request.param == "sqlite":
+        yield EvaluationsDatabase(str(tmp_path / "snapshot.db"))
+        return
+
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+
+    backend = PostgreSQLBackend(request.getfixturevalue("pg_database_config"))
+    try:
+        yield EvaluationsDatabase(None, backend=backend)
+    finally:
+        backend.get_pool().close_all()
+
+
+def _snapshot_samples():
+    return [
+        {"input": "first", "expected": "A", "sample_id": "one"},
+        {"input": "draft", "synthetic_eval": {"review_state": "draft", "promotion_state": "promoted"}},
+        {"input": "pending", "metadata": {"synthetic_eval": {"review_state": "approved"}}},
+        {
+            "input": "second",
+            "expected": "B",
+            "sample_id": "two",
+            "metadata": {"synthetic_eval": {"review_state": "approved", "promotion_state": "promoted"}},
+        },
+    ]
+
+
+def test_queued_snapshot_matches_inline_after_source_changes_and_retry(snapshot_db, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunNotFoundError
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    other = RecipeRunsService(db=db, user_id="73")
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by=owner)
+    launch = {"recipe_id": "summarization_quality", "run_config": _run_config()}
+    with pytest.raises(ValueError, match="not found"):
+        other.create_run(**launch, dataset_id=dataset_id)
+    persisted = service.create_run(**launch, dataset_id=dataset_id)
+    inline = service.create_run(**launch, dataset=rows)
+    assert persisted.dataset_content_hash == inline.dataset_content_hash
+    assert persisted.metadata["inline_dataset"] is None
+    with pytest.raises(RecipeRunNotFoundError):
+        other.get_run(persisted.run_id)
+
+    jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
+
+    def enqueue(run):
+        job_id = enqueue_recipe_run(run, owner_user_id=owner, job_manager=jobs)
+        return jobs.get_job(int(job_id), owner_user_id=owner)
+
+    queued = enqueue(persisted)
+    queued_inline = enqueue(inline)
+    assert set(queued["payload"]) == {"run_id", "recipe_id", "owner_user_id"}
+    # The dataset API has no edit endpoint. Exercise a persisted source revision
+    # directly before the first attempt, then delete it before the retry.
+    with db.get_connection() as conn:
+        conn.cursor().execute(
+            "UPDATE datasets SET samples = ?, sample_count = 1 WHERE id = ?",
+            ('[{"input":"later revision","expected":"changed"}]', dataset_id),
+        )
+        conn.commit()
+    assert db.get_dataset(dataset_id, created_by=owner)["samples"][0]["input"] == "later revision"
+    calls = []
+
+    def generate(*, source_text, **kwargs):
+        calls.append(source_text)
+        if len(calls) == 1:
+            raise TimeoutError("temporary generation failure")
+        return "summary"
+
+    monkeypatch.setattr(worker, "_generate_summary_for_candidate", generate)
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
+    with pytest.raises(RecipeRunJobError) as retry:
+        handle_recipe_run_job(queued, db=db)
+    assert retry.value.retryable
+    assert db.get_recipe_run(persisted.run_id).status is RunStatus.PENDING
+    assert db.delete_dataset(dataset_id, created_by=owner)
+    for job in (queued, queued_inline):
+        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+        record = service.get_run(job["payload"]["run_id"])
+        results = record.metadata["candidate_results"][0]["sample_results"]
+        assert [row["sample_id"] for row in results] == ["one", "two"]
+    assert calls == ["first", "first", "second", "first", "second"]
+
+
+@pytest.mark.parametrize("legacy_state", ["unchanged", "stale", "hashless", "foreign"])
+def test_historical_id_only_run_checks_approved_content_before_generation(tmp_path, monkeypatch, legacy_state):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+
+    db, _, owner = _service(tmp_path)
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by="another" if legacy_state == "foreign" else owner)
+    digest = build_dataset_content_hash([rows[0], rows[-1]])
+    if legacy_state == "stale":
+        digest = build_dataset_content_hash([rows[-1], rows[0]])
+    run_id = db.create_recipe_run(
+        recipe_id="summarization_quality",
+        recipe_version="1",
+        dataset_snapshot_ref=f"{dataset_id}@v1",
+        dataset_content_hash=None if legacy_state == "hashless" else digest,
+        metadata={
+            "owner_user_id": owner,
+            "dataset_id": dataset_id,
+            "run_config": _run_config(),
+            "dataset_mode": "labeled",
+        },
+    )
+    job = {"owner_user_id": owner, "payload": {"recipe_id": "summarization_quality", "run_id": run_id}}
+    calls = []
+    monkeypatch.setattr(
+        worker, "_generate_summary_for_candidate", lambda source_text, **kwargs: calls.append(source_text) or "summary"
+    )
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kwargs: {"metrics": {"relevance": 4}})
+    if legacy_state == "unchanged":
+        assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+        assert calls == ["first", "second"]
+    else:
+        with pytest.raises(RecipeRunJobError) as failure:
+            handle_recipe_run_job(job, db=db)
+        assert not failure.value.retryable
+        assert not calls
+        assert db.get_recipe_run(run_id).status is RunStatus.FAILED
+
+
+def test_enqueue_failure_keeps_validated_embedding_query_batch(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import mark_recipe_run_enqueue_failure
+    from tldw_Server_API.app.core.exceptions import RecipeEnqueueError
+
+    db, service, owner = _service(tmp_path)
+    samples = _embeddings_dataset()
+    draft = {**samples[0], "query_id": "draft", "synthetic_eval": {"review_state": "draft"}}
+    dataset_id = db.create_dataset("source", [samples[0], draft, samples[1]], created_by=owner)
+    run_config = {
+        **_embeddings_run_config(),
+        "candidates": [
+            {"provider": "openai", "model": "text-embedding-3-small"},
+            {"provider": "openai", "model": "text-embedding-3-large"},
+        ],
+    }
+    run = service.create_run("embeddings_model_selection", dataset_id=dataset_id, run_config=run_config)
+    queue = Mock()
+    queue.create_job.side_effect = TimeoutError("queue unavailable")
+    with pytest.raises(RecipeEnqueueError):
+        enqueue_recipe_run(run, owner_user_id=owner, job_manager=queue)
+    mark_recipe_run_enqueue_failure(service, run)
+    failed = db.get_recipe_run(run.run_id)
+    assert failed.status is RunStatus.FAILED
+    assert failed.metadata["jobs"]["worker_state"] == "enqueue_failed"
+    assert db.delete_dataset(dataset_id, created_by=owner)
+
+    seen = []
+
+    async def interrupt_scoring(db, config, test_id, user_id, media_db, **kwargs):
+        seen.extend(query.text for query in config.queries)
+        assert user_id == owner
+        assert sorted(row["text"] for row in db.get_abtest_queries(test_id, created_by=owner)) == sorted(seen)
+        raise TimeoutError("A/B scoring temporarily unavailable")
+
+    monkeypatch.setattr(worker, "run_abtest_full", interrupt_scoring)
+    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
+    with pytest.raises(RecipeRunJobError, match="A/B scoring temporarily unavailable") as error:
+        worker.handle_recipe_run_job(job, db=db)
+    assert error.value.retryable
+    assert seen == [sample["input"] for sample in samples]
+    pending = db.get_recipe_run(run.run_id)
+    assert pending.status is RunStatus.PENDING
+    assert pending.metadata["jobs"]["worker_state"] == "retrying"
+
+
+def test_recipe_metadata_update_preserves_captured_rows(snapshot_db):
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    rows = _snapshot_samples()
+    dataset_id = db.create_dataset("source", rows, created_by=owner)
+    run = service.create_run("summarization_quality", dataset_id=dataset_id, run_config=_run_config())
+    assert db.update_recipe_run(run.run_id, metadata={**run.metadata, "audit": "recorded"})
+    stored = db.get_recipe_run(run.run_id)
+    assert stored.metadata["audit"] == "recorded"
+    assert stored.metadata["inline_dataset"] == [rows[0], rows[-1]]
+
+
+def test_captured_inline_rows_survive_native_numeric_round_trip(snapshot_db, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db = snapshot_db
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    rows = [{"input": "original", "expected": "answer", "metadata": {"large_score": 1e20, "offset": -0.0}}]
+    run = service.create_run("summarization_quality", dataset=rows, run_config=_run_config())
+    job = {"owner_user_id": owner, "payload": {"recipe_id": run.recipe_id, "run_id": run.run_id}}
+    calls = []
+    monkeypatch.setattr(
+        worker, "_generate_summary_for_candidate", lambda source_text, **kw: calls.append(source_text) or "summary"
+    )
+    monkeypatch.setattr(worker, "_score_summary_with_geval", lambda **kw: {"metrics": {"relevance": 4}})
+    assert handle_recipe_run_job(job, db=db)["status"] == "completed"
+    assert calls == ["original"]
+
+
 def test_explicit_recipe_owner_must_agree_with_durable_owner():
     job = {
         "owner_user_id": "42",
@@ -509,6 +719,8 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_context_and_per
         dataset_id=dataset_id,
         run_config=_rag_answer_quality_run_config(),
     )
+
+    assert db.delete_dataset(dataset_id, created_by=user_id)
 
     import tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker as worker
     import tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution as execution
@@ -1170,25 +1382,13 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_mode_with_run_l
     ]
 
 
-def test_normalize_rag_targets_preserves_chunk_labels_for_scoring() -> None:
-    import tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker as worker
+def test_retrieval_judgment_preserves_chunk_labels_for_scoring() -> None:
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
 
-    normalized = worker._normalize_rag_targets(
-        {
-            "targets": {
-                "relevant_chunk_ids": [{"id": "chunk-1", "grade": 2}],
-            }
-        }
-    )
-
-    assert normalized["chunks"]["chunk-1"] == 2
-    assert worker._grade_rag_document(
-        {
-            "id": "chunk-1",
-            "metadata": {"chunk_id": "chunk-1"},
-        },
-        normalized,
-    ) == 2
+    judgments = RetrievalJudgments({"relevant_chunk_ids": [{"id": "chunk-1", "grade": 2}]})
+    hit = judgments.grade_hit(_extract_doc_identity({"id": "chunk-1", "metadata": {"chunk_id": "chunk-1"}}))
+    assert hit["grade"] == 2  # nosec B101
 
 
 def test_extract_ranked_documents_prefers_pipeline_snapshots_when_present() -> None:
@@ -1655,3 +1855,145 @@ async def test_start_recipe_run_jobs_worker_forwards_caller_owned_stop_event(mon
 
     stop_event.set()
     await asyncio.wait_for(task, timeout=1)
+
+
+def test_retrieval_tuning_scores_the_validated_judgments_at_each_stage(tmp_path, monkeypatch):
+    """Real run admission, Jobs execution, durable readback, and report aggregation."""
+    from math import log2
+    from statistics import mean
+
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db, service, user = _service(tmp_path)
+    config = _rag_run_config()
+    config["corpus_scope"].pop("media_ids")
+    config["corpus_scope"].pop("note_ids")
+    config["candidates"] = [config["candidates"][0]]
+    config["candidates"][0]["retrieval_config"].update(
+        top_k=2, enable_reranking=True, rerank_top_k=2, reranking_strategy="flashrank"
+    )
+    m = {"id": "c1", "source": "media_db", "metadata": {"media_id": 10, "start": 2, "end": 4}}
+    m2 = {"id": "c2", "source": "media_db", "metadata": {"media_id": 20}}
+    note = {"id": "cn", "source": "notes", "metadata": {"note_id": "n1", "start": 2, "end": 4}}
+    two = {"relevant_media_ids": [{"id": 10, "grade": 3}, {"id": 20, "grade": 3}, 10]}
+    partial = 1 / (1 + 1 / log2(3))
+    cases = [
+        # name, labels, raw first pass, reranked, reference recall/nDCG
+        ("duplicate", two, [m, {**m, "id": "another-chunk"}, m2], [m, m, m2], 0.5, partial),
+        ("partial", two, [m], [m], 0.5, partial),
+        ("both", two, [m2, m], [m, m2], 1, 1),
+        ("empty", two, [], [], 0, 0),
+        ("empty-reranked", two, [m2, m], [], 1, 0),
+        ("empty-first", two, [], [m], 0, partial),
+        (
+            "miss-higher",
+            {"relevant_media_ids": [10, {"record_id": 20, "grade": 3}]},
+            [m],
+            [m],
+            0.5,
+            1 / (7 + 1 / log2(3)),
+        ),
+        ("default-chunk", {"relevant_chunk_ids": [{"id": "c1"}]}, [m], [m], 1, 1),
+        ("note", {"relevant_note_ids": [{"record_id": "n1", "grade": 2}]}, [note], [note], 1, 1),
+        ("span", {"relevant_spans": [{"source": "media_db", "record_id": 10, "start": 0, "end": 3}]}, [m], [m], 1, 1),
+        ("negative", {"relevant_note_ids": [{"id": "n1", "grade": 0}]}, [note], [note], 0, 0),
+    ]
+    rankings = {name: (first, second) for name, _, first, second, _, _ in cases}
+    dataset = [{"query": name, "sample_id": name, "targets": targets} for name, targets, *_ in cases]
+
+    async def retrieve(*, request, user_id):
+        first, second = rankings[request.query]
+        return {"documents": second, "metadata": {"pre_rerank_documents": first, "reranked_documents": second}}
+
+    monkeypatch.setattr(worker, "_run_unified_rag_request", retrieve)
+    record = service.create_run("rag_retrieval_tuning", dataset=dataset, run_config=config)
+    handle_recipe_run_job(
+        {
+            "id": "fixture",
+            "payload": build_recipe_run_job_payload(
+                run_id=record.run_id,
+                recipe_id=record.recipe_id,
+                owner_user_id=user,
+            ),
+        },
+        db=db,
+        user_id=user,
+    )
+    reopened = EvaluationsDatabase(str(tmp_path / "evaluations.db"))
+    current = reopened.get_recipe_run(record.run_id)
+    result = current.metadata["candidate_results"][0]
+    for q, (_, _, _, _, recall, ndcg) in zip(result["query_results"], cases, strict=True):
+        assert q["metrics"]["pre_rerank_recall_at_k"] == pytest.approx(recall), q["query_id"]  # nosec B101
+        assert q["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(ndcg), q["query_id"]  # nosec B101
+    best = current.metadata["recipe_report"]["best_overall"]
+    assert best["metrics"]["pre_rerank_recall_at_k"] == pytest.approx(mean(x[4] for x in cases))  # nosec B101
+    assert best["metrics"]["post_rerank_ndcg_at_k"] == pytest.approx(mean(x[5] for x in cases))  # nosec B101
+    assert best["metrics_version"] == result["metrics_version"] == 2  # nosec B101
+    assert record.recipe_version == "2"  # nosec B101
+    query = result["query_results"][0]
+    assert len(query["judgments"]) == 2 and query["first_pass_hits"][0]["target_indices"] == [0]  # nosec B101
+
+
+def test_retrieval_judgments_follow_native_media_and_note_document_identity():
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
+
+    targets = RetrievalJudgments(
+        {
+            "relevant_media_ids": [12],
+            "relevant_note_ids": [{"record_id": "12", "grade": 2}],
+            "relevant_spans": [
+                {"source": "media_db", "record_id": 12, "start": 0, "end": 4},
+                {"source": "notes", "record_id": "12", "start": 0, "end": 4, "grade": 3},
+            ],
+        }
+    )
+    # FTS media results identify the record through source_id; indexed chunk offsets are start_char/end_char.
+    for source, doc_id, expected in (("media_db", "12", [0, 2]), ("notes", "note_12", [1, 3])):
+        native = {"id": doc_id, "source": source, "metadata": {"source_id": "12", "start_char": 2, "end_char": 5}}
+        hit = targets.grade_hit(_extract_doc_identity(native))
+        assert hit["target_indices"] == expected  # nosec B101
+
+
+def test_unambiguous_typed_hit_matches_only_its_source_span():
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _extract_doc_identity
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
+
+    spans = [
+        {"source": source, "record_id": "5", "start": 0, "end": 8, "grade": grade}
+        for source, grade in (("media_db", 2), ("notes", 3))
+    ]
+    judgments = RetrievalJudgments({"relevant_spans": spans})
+    actual = judgments.grade_hit(_extract_doc_identity({"media_id": 5, "start": 0, "end": 5}))
+    ambiguous = judgments.grade_hit(_extract_doc_identity({"record_id": 5, "start": 0, "end": 5}))
+    assert (actual["grade"], ambiguous["grade"]) == (2, 0)  # nosec B101
+
+
+@pytest.mark.parametrize(("strategy", "observed_k"), [("none", None), ("flashrank", 2)])
+def test_final_metrics_use_the_observed_retrieval_cutoff(tmp_path, monkeypatch, strategy, observed_k):
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    db, service, user = _service(tmp_path)
+    config = _rag_run_config()
+    config["corpus_scope"]["media_ids"] = [10, 20]
+    config["candidates"][0]["retrieval_config"].update(
+        top_k=2, enable_reranking=True, rerank_top_k=1, reranking_strategy=strategy,
+    )
+    dataset = [{"query": "catalog", "targets": {"relevant_media_ids": [10, 20]}}]
+    run = service.create_run("rag_retrieval_tuning", dataset=dataset, run_config=config)
+    docs = [{"media_id": 10}, {"media_id": 20}]
+
+    async def retrieve(*, request, user_id):
+        ranking = {"pre_rerank_documents": docs, "reranked_documents": docs}
+        if observed_k is not None:
+            ranking["final_k"] = observed_k
+        return {"metadata": ranking}
+
+    monkeypatch.setattr(worker, "_run_unified_rag_request", retrieve)
+    handle_recipe_run_job(
+        {"id": 18, "owner_user_id": user, "payload": build_recipe_run_job_payload(
+            run_id=run.run_id, recipe_id=run.recipe_id, owner_user_id=user,
+        )}, db=db, service=service,
+    )
+    query = db.get_recipe_run(run.run_id).metadata["candidate_results"][0]["query_results"][0]
+    assert query["rerank_k"] == query["metrics"]["post_rerank_hit_count"] == 2  # nosec B101

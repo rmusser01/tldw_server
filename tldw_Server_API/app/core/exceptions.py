@@ -1420,6 +1420,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeScoringConfigError(ValueError):
+    """A fixed, client-safe diagnostic about RAG scoring weights or the grounding threshold."""
+
+
 class RecipeLaunchConfigError(ValueError):
     """A public field-level validation message from a recipe launch contract."""
 
@@ -1444,6 +1448,10 @@ class RecipeGenerationConfigError(ValueError):
 
     def __init__(self) -> None:
         super().__init__(self.message)
+
+
+class ManuscriptAnalysisUnavailable(RuntimeError):
+    """A provider could not supply a manuscript analysis response."""
 
 
 class WritingAnnotationReviewEnqueueError(RuntimeError):
@@ -2097,6 +2105,7 @@ FILE_ARTIFACTS_ERROR_STATUS: dict[str, int] = {
     "row_limit_exceeded": DEFAULT_VALIDATION_STATUS,
     "cell_limit_exceeded": DEFAULT_VALIDATION_STATUS,
     "export_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
+    "export_request_conflict": status.HTTP_409_CONFLICT,
     "export_job_enqueue_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
     "image_generation_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
 }

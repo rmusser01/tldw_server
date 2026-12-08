@@ -3,15 +3,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import contextvars
 import hashlib
 import html
 import json
 import os
 import re
-from dataclasses import replace
+import sqlite3
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from loguru import logger
@@ -23,12 +26,27 @@ try:
     from tldw_Server_API.app.core.Jobs.manager import JobManager
 except ImportError:  # pragma: no cover - optional
     JobManager = None  # type: ignore
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import file_item_connection
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
     get_media_repository,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+    has_persisted_email_graph,
     read_persisted_email_content,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops import (
+    restore_unacknowledged_email_checkpoint,
+)
+from tldw_Server_API.app.core.exceptions import (
+    DatabaseError,
+    EgressPolicyError,
+    NetworkError,
+    RetryExhaustedError,
+    TransactionPassthroughError,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -48,9 +66,256 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_CONNECTOR_STATE_ERRORS = _CONNECTOR_NONCRITICAL_EXCEPTIONS + (
+    DatabaseError, MediaDatabaseError, BackendDatabaseError, sqlite3.Error, *_PG_ERRORS,
+)
+_GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS + (
+    httpx.HTTPError, EgressPolicyError, NetworkError, RetryExhaustedError,
+)
+
+
+@dataclass(frozen=True)
+class _GmailManagedRunContext:
+    previous_source: dict[str, Any] | None = None
+
+
+_GMAIL_MANAGED_RUN_CONTEXT: contextvars.ContextVar[_GmailManagedRunContext | None] = contextvars.ContextVar(
+    "connectors_worker_gmail_managed_run_context",
+    default=None,
+)
+
+
+@dataclass(frozen=True)
+class _GmailSettlementContext:
+    jm: Any
+    pool: Any
+    mdb: Any
+    jid: int
+    lease_id: str | None
+    worker_id: str
+    source_id: int
+    user_id: int
+    manage_gmail_source: bool
+    gmail_sync_state_supported: bool
+    previous_source: dict[str, Any] | None = None
+    previous_state: dict[str, Any] | None = None
+    previous_cursor: str | None = None
+    cursor_candidate: str | None = None
+
+
+class _GmailSyncFailure(RuntimeError):
+    """Carry bounded domain outcomes to the leased Jobs failure transition."""
+
+    def __init__(self, reason: str, result: dict[str, Any], *, mailbox_error: str | None = None) -> None:
+        super().__init__(reason)
+        self.result = {"reason": reason, "failed": 0, **result}
+        self.mailbox_error = mailbox_error
+
+
+class _GmailLeaseLost(RuntimeError, TransactionPassthroughError):
+    """The Jobs store refused this attempt's acknowledgement."""
+
+
+def _record_gmail_run_failure(reason: str) -> None:
+    _email_sync_metrics_increment(
+        "email_sync_failures_total", labels=_email_sync_metric_labels(provider="gmail", reason=reason),
+    )
+    _email_sync_metrics_increment(
+        "email_sync_runs_total", labels=_email_sync_metric_labels(provider="gmail", status="failed"),
+    )
+
+
+def _mark_gmail_sync_failed(ctx: _GmailSettlementContext, reason: str) -> None:
+    if ctx.gmail_sync_state_supported and not ctx.manage_gmail_source:
+        try:
+            ctx.mdb.mark_email_sync_run_failed(
+                provider="gmail",
+                source_key=str(ctx.source_id),
+                tenant_id=str(ctx.user_id),
+                error_state=reason,
+            )
+        except _GMAIL_OPERATION_ERRORS as exc:
+            logger.warning("Gmail failure state unavailable for source {} ({})", ctx.source_id, type(exc).__name__)
+
+
+def _record_gmail_item_error(
+    gmail_sync_errors: set[str],
+    source_id: int,
+    stage: str,
+    exc: Exception | None = None,
+) -> int:
+    gmail_sync_errors.add(stage)
+    logger.warning(
+        "Gmail {} failed for source {} ({})",
+        stage,
+        source_id,
+        type(exc).__name__ if exc else "missing_result",
+    )
+    return 1
+
+
+async def _release_inactive_gmail_reservation(
+    jm: Any, pool: Any, source_id: int, jid: int, lease_id: str | None, previous_source: dict[str, Any] | None,
+) -> None:
+    """A terminated attempt can release only its own source reservation."""
+    from tldw_Server_API.app.core.External_Sources.connectors_service import release_source_sync_reservation
+
+    with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
+        async with pool.transaction() as db:
+            await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid), previous=previous_source)
+            current = jm.get_job(jid) or {}
+            if (
+                current.get("status") not in {"cancelled", "completed", "failed", "quarantined"}
+                or current.get("completion_token") not in {None, lease_id}
+            ):
+                raise _GmailLeaseLost()
+
+
+async def _settle_gmail_source(
+    ctx: _GmailSettlementContext,
+    outcome: str,
+    result: dict[str, Any],
+    last_error: str | None = None,
+) -> None:
+    """Fence source settlement and publish the Jobs outcome only after both stores acknowledge."""
+    from tldw_Server_API.app.core.External_Sources.connectors_service import (
+        SourceSyncReservationLost,
+        finish_source_sync_job,
+        release_source_sync_reservation,
+    )
+
+    def write_checkpoint() -> dict[str, Any] | None:
+        if outcome == "success" and ctx.gmail_sync_state_supported:
+            return ctx.mdb.mark_email_sync_run_succeeded(
+                provider="gmail",
+                source_key=str(ctx.source_id),
+                tenant_id=str(ctx.user_id),
+                cursor=_merge_gmail_history_cursor(ctx.previous_cursor, ctx.cursor_candidate),
+            )
+        return None
+
+    stage = "checkpoint_finalize_failed"
+    written = None
+    try:
+        if not ctx.manage_gmail_source:
+            write_checkpoint()
+            return
+        stage = "source_finalize_failed"
+        async with ctx.pool.transaction() as db:
+            await finish_source_sync_job(
+                db,
+                source_id=ctx.source_id,
+                job_id=str(ctx.jid),
+                outcome=outcome,
+                error=last_error,
+                reserved_transaction=True,
+                keep_reservation=True,
+            )
+            if not ctx.jm.owns_live_lease(ctx.jid, ctx.lease_id):
+                raise _GmailLeaseLost()
+            stage = "checkpoint_finalize_failed"
+            written = write_checkpoint()
+            stage = "source_finalize_failed"
+    except _GmailLeaseLost:
+        await _release_inactive_gmail_reservation(
+            ctx.jm, ctx.pool, ctx.source_id, ctx.jid, ctx.lease_id, ctx.previous_source,
+        )
+        raise
+    except SourceSyncReservationLost:
+        raise _GmailSyncFailure("source_reservation_lost", result) from None
+    except _GMAIL_OPERATION_ERRORS:
+        raise _GmailSyncFailure(stage, result) from None
+
+    try:
+        check_receipt = ctx.jm.owns_live_lease(ctx.jid, ctx.lease_id) and ctx.jm.complete_job(
+            ctx.jid,
+            result=result,
+            worker_id=ctx.worker_id,
+            lease_id=ctx.lease_id,
+            completion_token=ctx.lease_id,
+            enforce=True,
+        )
+    except _CONNECTOR_STATE_ERRORS:
+        # A lost response may still have committed.
+        check_receipt = True
+    accepted = False
+    if check_receipt:
+        try:
+            durable = ctx.jm.get_job(ctx.jid) or {}
+        except _CONNECTOR_STATE_ERRORS as exc:
+            raise _GmailLeaseLost() from exc
+        # A same-token replay acknowledges the prior operation and preserves its original result.
+        accepted = (
+            durable.get("status") == "completed"
+            and durable.get("completion_token") == ctx.lease_id
+            and durable.get("result") == result
+        )
+    if not accepted:
+        try:
+            async with ctx.pool.transaction() as db:
+                await release_source_sync_reservation(
+                    db, source_id=ctx.source_id, job_id=str(ctx.jid), previous=ctx.previous_source or {},
+                )
+                current = ctx.jm.get_job(ctx.jid) or {}
+                if (
+                    not current
+                    or current.get("completion_token") not in {None, ctx.lease_id}
+                    or (current.get("status") == "processing" and current.get("lease_id") != ctx.lease_id)
+                ):
+                    raise _GmailLeaseLost()
+                if written:
+                    restore_unacknowledged_email_checkpoint(
+                        ctx.mdb, previous=ctx.previous_state or {}, written=written,
+                    )
+        except _CONNECTOR_STATE_ERRORS as exc:
+            # A missing reservation or uncertain Job state cannot authorize rolling back a successor.
+            raise _GmailLeaseLost() from exc
+        raise _GmailLeaseLost()
+    try:
+        async with ctx.pool.transaction() as db:
+            await release_source_sync_reservation(db, source_id=ctx.source_id, job_id=str(ctx.jid))
+    except _CONNECTOR_STATE_ERRORS as exc:
+        # The terminal Jobs row also clears this reservation during the next admission.
+        logger.warning(
+            "Gmail terminal reservation release deferred for source {} ({})",
+            ctx.source_id,
+            type(exc).__name__,
+        )
+
+
 DOMAIN = "connectors"
 _EMAIL_SYNC_METRICS_REGISTERED = False
 _FILE_SYNC_RESTORABLE_STATUSES = frozenset({"archived_upstream_removed", "orphaned"})
+
+
+class _FileSyncLeaseLost(Exception):
+    """An earlier worker no longer owns this file publication."""
+
+
+class _FileSyncIncomplete(Exception):
+    """A file run retained its checkpoint and can be retried by Jobs."""
+
+    def __init__(self, counts: dict[str, int], message: str | None = None) -> None:
+        self.counts = counts
+        super().__init__(
+            message or f"File sync incomplete: {counts['failed']} failed, {counts['processed']} processed"
+        )
+
+
+class _FileBootstrapIncomplete(_FileSyncIncomplete):
+    """A file catalog could not be published completely and may be retried."""
+
+    def __init__(self, message: str, counts: dict[str, int] | None = None) -> None:
+        super().__init__(
+            counts or {"processed": 0, "total": 1, "failed": 1, "degraded": 0, "deferred": 0},
+            message=message,
+        )
+
+
+def _file_effect_key(*identity: object) -> str:
+    """Give one provider effect an immutable document-version and acknowledgment identity."""
+    encoded = json.dumps(identity, separators=(",", ":"), sort_keys=True, default=str)
+    return str(uuid5(NAMESPACE_URL, "tldw:connector-file:v1:" + encoded))
 
 
 def _email_sync_metric_labels(
@@ -552,10 +817,6 @@ def _file_sync_skip_reason(
     )
 
 
-class _FileBootstrapIncomplete(RuntimeError):
-    """A file catalog could not be published completely and may be retried."""
-
-
 class _ConnectorPDFConversionError(ValueError):
     """A PDF could not supply text for this import attempt."""
 
@@ -583,6 +844,518 @@ async def _convert_document_bytes_to_text(raw: bytes, name: str, effective_mime:
     ):
         raise _ConnectorPDFConversionError("PDF text extraction failed")
     return result["content"].strip()
+
+
+@dataclass(slots=True)
+class _FileSyncPolicy:
+    include_types: list[str]
+    exclude_patterns: list[str]
+    allowed_file_types: list[str]
+    allowed_export_formats: list[str]
+    allowed_export_set: set[str]
+    export_overrides: dict[str, str]
+    max_bytes: int | None
+
+
+def _file_sync_change_keys(
+    *,
+    provider: str,
+    source_id: int,
+    page_key: str,
+    change: FileSyncChange,
+    occurrences: dict[str, int],
+) -> tuple[str, str]:
+    metadata = change.metadata or {}
+    effect = _file_effect_key(
+        provider, source_id, page_key, change.event_type, change.remote_id,
+        change.remote_revision, change.remote_hash, change.remote_name,
+        change.remote_parent_id, change.remote_path, metadata.get("change_time"),
+        metadata.get("modified_time") or metadata.get("last_modified"),
+    )
+    occurrence = occurrences.get(effect, 0)
+    occurrences[effect] = occurrence + 1
+    event_key = _file_effect_key(effect, occurrence)
+    # Both file providers supply an opaque revision when available. A
+    # revision can be repeated on another page after newer revisions.
+    version_key = event_key
+    if change.remote_revision:
+        version_key = _file_effect_key(provider, source_id, change.remote_id, "revision", change.remote_revision)
+    elif metadata.get("change_time"):
+        version_key = _file_effect_key(provider, source_id, change.remote_id, "change_time", metadata["change_time"])
+    return event_key, version_key
+
+
+async def _mark_file_binding_degraded(
+    db,
+    *,
+    source_id: int,
+    provider: str,
+    jid: int,
+    binding: dict[str, Any] | None,
+    change: Any,
+    error: Exception,
+) -> bool:
+    from tldw_Server_API.app.core.External_Sources import connectors_service as svc
+
+    if not binding or binding.get("id") is None:
+        return False
+
+    change_metadata = dict(change.metadata or {})
+    provider_metadata = dict(binding.get("provider_metadata") or {})
+    provider_metadata.update(
+        {key: value for key, value in change_metadata.items() if value is not None}
+    )
+    provider_metadata.update(
+        {
+            "failed_remote_revision": change.remote_revision,
+            "failed_remote_hash": change.remote_hash,
+            "failed_event_type": change.event_type,
+        }
+    )
+
+    # A failed restoration must still normalize to "restored" on retry.
+    status = binding.get("sync_status") if change.event_type == "restored" else "degraded"
+    updated = await svc.upsert_external_item_binding(
+        db,
+        source_id=source_id,
+        provider=provider,
+        external_id=change.remote_id,
+        name=change.remote_name or binding.get("name"),
+        mime=change_metadata.get("mime_type") or binding.get("mime"),
+        size=change_metadata.get("size") or binding.get("size"),
+        version=binding.get("version"),
+        modified_at=binding.get("modified_at"),
+        content_hash=binding.get("hash"),
+        media_id=binding.get("media_id"),
+        sync_status=status,
+        current_version_number=binding.get("current_version_number"),
+        remote_parent_id=change.remote_parent_id or binding.get("remote_parent_id"),
+        remote_path=change.remote_path or binding.get("remote_path"),
+        last_seen_at=_utc_now_db_text(),
+        last_metadata_sync_at=_utc_now_db_text(),
+        provider_metadata=provider_metadata,
+    )
+    await svc.record_item_event(
+        db,
+        external_item_id=int(updated["id"]),
+        event_type="ingest_failed",
+        job_id=str(jid),
+        payload={
+            "error": str(error),
+            "change_event_type": change.event_type,
+            "remote_revision": change.remote_revision,
+            "remote_hash": change.remote_hash,
+        },
+    )
+    return status == "degraded"
+
+
+def _supports_connector_sync_storage(db: Any) -> bool:
+    return callable(getattr(db, "execute", None))
+
+
+async def _process_file_sync_changes(
+    *,
+    pool: Any,
+    mdb: Any,
+    conn: Any,
+    acct: dict[str, Any],
+    jm: Any,
+    jid: int,
+    lease_id: str | None,
+    worker_id: str,
+    source_id: int,
+    provider: str,
+    source: dict[str, Any],
+    attempt_with_refresh: Any,
+    require_file_lease: Any,
+    file_policy: _FileSyncPolicy,
+) -> tuple[dict[str, int] | None, dict[str, Any]]:
+    from tldw_Server_API.app.core.DB_Management import Connectors_DB
+    from tldw_Server_API.app.core.External_Sources import connectors_service as svc
+    from tldw_Server_API.app.core.External_Sources import sync_coordinator
+
+    if provider not in svc.FILE_SYNC_PROVIDERS:
+        return None, {}
+
+    async with pool.transaction() as db:
+        try:
+            sync_state = await svc.get_source_sync_state(db, source_id=source_id) or {}
+        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+            if _supports_connector_sync_storage(db):
+                raise
+            return None, {}
+    if not callable(getattr(conn, "list_changes", None)):
+        return None, sync_state
+    file_cursor = str(sync_state.get("cursor") or "").strip() or None
+    watch_token = (sync_state.get("webhook_metadata") or {}).get("pageToken")
+    # Older source creation stored the initial watch position as a completed cursor.
+    legacy_watch = provider == "drive" and file_cursor == watch_token and not sync_state.get("last_bootstrap_at")
+    if not file_cursor or sync_state.get("bootstrap_cursor") or legacy_watch:
+        return None, sync_state
+    if bool(sync_state.get("needs_full_rescan")):
+        return None, sync_state
+
+    counts = {"processed": 0, "total": 1, "failed": 0, "degraded": 0, "deferred": 0, "retryable_files": 0}
+    page_key = hashlib.sha256(file_cursor.encode()).hexdigest()
+    blocked: set[str] = set()
+    occurrences: dict[str, int] = {}
+    cursor_kind = str(sync_state.get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
+    source_type = source.get("type")
+    remote_id = str(source.get("remote_id") or "")
+    recursive = bool((source.get("options") or {}).get("recursive", True))
+    try:
+        async with pool.transaction() as db:
+            require_file_lease()
+            await svc.upsert_source_sync_state(
+                db,
+                source_id=source_id,
+                cursor=file_cursor,
+                cursor_kind=cursor_kind,
+                last_sync_started_at=_utc_now_db_text(),
+                last_error=None,
+            )
+        changes, next_cursor, cursor_hint = await attempt_with_refresh(
+            conn.list_changes,
+            acct,
+            cursor=file_cursor,
+            page_size=100,
+        )
+        counts["total"] = max(1, len(changes))
+        async with pool.transaction() as db:
+            postgres = svc._is_postgres_connection(db)
+            acknowledged = await Connectors_DB.read_file_page_items(db, source_id, page_key, postgres=postgres)
+        for idx, change in enumerate(changes):
+            event_key, version_key = _file_sync_change_keys(
+                provider=provider,
+                source_id=source_id,
+                page_key=page_key,
+                change=change,
+                occurrences=occurrences,
+            )
+            if event_key in acknowledged:
+                continue
+            if change.remote_id in blocked:
+                counts["deferred"] += 1
+                continue
+            change = replace(change, replay_key=version_key)
+            try:
+                pct = int((idx / counts["total"]) * 100)
+                jm.renew_job_lease(
+                    jid,
+                    seconds=120,
+                    worker_id=worker_id,
+                    lease_id=lease_id,
+                    progress_percent=pct,
+                )
+            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+                pass
+
+            async with pool.transaction() as db:
+                binding = await svc.get_external_item_binding(
+                    db,
+                    source_id=source_id,
+                    provider=provider,
+                    external_id=change.remote_id,
+                )
+
+            change = _normalize_file_sync_delta_event(change, binding)
+            if (
+                binding and change.event_type == "content_updated" and change.remote_revision
+                and binding.get("version") == change.remote_revision
+                and binding.get("sync_status") == "active"
+                and binding.get("name") == change.remote_name
+                and binding.get("remote_parent_id") == change.remote_parent_id
+                and binding.get("remote_path") == change.remote_path
+            ):
+                continue
+            if not binding and change.event_type != "created":
+                logger.warning(
+                    "Skipping file sync change without binding for provider={} source_id={} remote_id={}",
+                    provider,
+                    source_id,
+                    change.remote_id,
+                )
+                continue
+
+            terminal_policy = False
+            try:
+                if not binding and change.event_type == "created" and not await _unbound_change_in_source(
+                    change,
+                    source_type=source_type,
+                    remote_id=remote_id,
+                    recursive=recursive,
+                    fetch_metadata=lambda item_id: attempt_with_refresh(conn.get_item_metadata, acct, item_id),
+                ):
+                    continue
+                content_payload = None
+                if change.event_type in {"created", "content_updated"}:
+                    metadata = dict(change.metadata or {})
+                    export_mime = None
+                    mime = str(metadata.get("mime_type") or metadata.get("mimeType") or "").strip() or None
+                    name = str(change.remote_name or change.remote_id)
+                    skip_reason = _file_sync_skip_reason(
+                        name=name,
+                        mime=mime,
+                        size=metadata.get("size"),
+                        is_folder=bool(metadata.get("is_folder")),
+                        include_types=file_policy.include_types,
+                        exclude_patterns=file_policy.exclude_patterns,
+                        allowed_file_types=file_policy.allowed_file_types,
+                        max_bytes=file_policy.max_bytes,
+                    )
+                    if skip_reason:
+                        if binding:
+                            terminal_policy = True
+                            raise ValueError(f"File sync change blocked by policy: {skip_reason}")  # noqa: TRY003
+                        logger.info(
+                            "Skipping file sync change for provider={} source_id={} remote_id={} reason={}",
+                            provider,
+                            source_id,
+                            change.remote_id,
+                            skip_reason,
+                        )
+                        continue
+                    if provider == "drive":
+                        export_mime = _determine_drive_export_mime(
+                            mime=mime,
+                            allowed_export_formats=file_policy.allowed_export_formats,
+                            allowed_export_set=file_policy.allowed_export_set,
+                            export_overrides=file_policy.export_overrides,
+                        )
+                        if export_mime:
+                            metadata["export_mime"] = export_mime
+                    raw = await attempt_with_refresh(
+                        conn.download_or_export,
+                        acct,
+                        change.remote_id,
+                        metadata=metadata,
+                    )
+                    content_text = await _convert_document_bytes_to_text(
+                        raw=raw,
+                        name=name,
+                        effective_mime=(export_mime or mime or "").lower(),
+                    )
+                    content_payload = sync_coordinator.FileSyncContentPayload(
+                        text=content_text,
+                        safe_metadata={"export_mime": export_mime} if export_mime else None,
+                    )
+
+                async with pool.transaction() as db:
+                    require_file_lease()
+                    reconcile_result = await sync_coordinator.reconcile_file_change(
+                        file_item_connection(db, postgres=postgres),
+                        mdb,
+                        source_id=source_id,
+                        provider=provider,
+                        change=change,
+                        content=content_payload,
+                        job_id=str(jid),
+                    )
+                    await Connectors_DB.acknowledge_file_page_item(db, source_id, page_key, event_key, postgres=postgres)
+                if reconcile_result.action:
+                    counts["processed"] += 1
+            except (asyncio.CancelledError, _FileSyncLeaseLost):
+                raise
+            except Exception as exc:
+                counts["failed"] += 1
+                logger.warning(
+                    "File sync item reconcile failed for provider={} source_id={} remote_id={}: {}",
+                    provider,
+                    source_id,
+                    change.remote_id,
+                    exc,
+                )
+                require_file_lease()
+                async with pool.transaction() as db:
+                    if await _mark_file_binding_degraded(
+                        file_item_connection(db, postgres=postgres),
+                        source_id=source_id,
+                        provider=provider,
+                        jid=jid,
+                        binding=binding,
+                        change=change,
+                        error=exc,
+                    ):
+                        counts["degraded"] += 1
+                    if terminal_policy:
+                        await Connectors_DB.acknowledge_file_page_item(
+                            db, source_id, page_key, event_key, postgres=postgres,
+                        )
+                if not terminal_policy:
+                    blocked.add(change.remote_id)
+                    counts["retryable_files"] += 1
+                continue
+
+        if counts["retryable_files"]:
+            return counts, sync_state
+        final_cursor = str(cursor_hint or next_cursor or file_cursor).strip() or file_cursor
+        async with pool.transaction() as db:
+            require_file_lease()
+            # Clearing receipts and replacing their cursor share one commit.
+            if final_cursor != file_cursor:
+                await Connectors_DB.clear_file_page_items(db, source_id, page_key, postgres=postgres)
+            await svc.upsert_source_sync_state(
+                db,
+                source_id=source_id,
+                cursor=final_cursor,
+                cursor_kind=cursor_kind,
+                last_sync_succeeded_at=_utc_now_db_text(),
+                last_error=None,
+            )
+    except (asyncio.CancelledError, _FileSyncLeaseLost):
+        raise
+    except Exception as exc:
+        logger.warning("File delta page failed for provider={} source_id={}: {}", provider, source_id, type(exc).__name__)
+        counts["failed"] += 1
+        counts["retryable_files"] += 1
+    return counts, sync_state
+
+
+async def _degrade_bootstrap_file_download_failure(
+    *,
+    pool: Any,
+    jid: int,
+    source_id: int,
+    provider: str,
+    fid: str,
+    name: str,
+    mime: str | None,
+    size: Any,
+    version: str | None,
+    modified_at: Any,
+    error: Exception,
+    require_file_lease: Any,
+) -> int:
+    from tldw_Server_API.app.core.External_Sources import connectors_service as svc
+    from tldw_Server_API.app.core.External_Sources import sync_coordinator
+
+    async with pool.transaction() as db:
+        existing_binding = await svc.get_external_item_binding(
+            db,
+            source_id=source_id,
+            provider=provider,
+            external_id=fid,
+        )
+    if not existing_binding:
+        return 0
+    change = sync_coordinator.FileSyncChange(
+        event_type="content_updated",
+        remote_id=fid,
+        remote_name=name,
+        remote_revision=version,
+        metadata={"mime_type": mime, "size": size, "modified_at": modified_at},
+    )
+    require_file_lease()
+    async with pool.transaction() as db:
+        degraded = await _mark_file_binding_degraded(
+            file_item_connection(db, postgres=svc._is_postgres_connection(db)),
+            source_id=source_id,
+            provider=provider,
+            jid=jid,
+            binding=existing_binding,
+            change=change,
+            error=error,
+        )
+    return 1 if degraded else 0
+
+
+async def _reconcile_bootstrap_file_item(
+    *,
+    pool: Any,
+    mdb: Any,
+    jid: int,
+    source_id: int,
+    provider: str,
+    item: dict[str, Any],
+    fid: str,
+    name: str,
+    mime: str | None,
+    size: Any,
+    version: str | None,
+    modified_at: Any,
+    content_text: str,
+    content_hash: str | None,
+    export_mime: str | None,
+    require_file_lease: Any,
+) -> tuple[int, int, int, int]:
+    from tldw_Server_API.app.core.External_Sources import connectors_service as svc
+    from tldw_Server_API.app.core.External_Sources import sync_coordinator
+
+    change = sync_coordinator.FileSyncChange(
+        event_type="created",
+        remote_id=fid,
+        remote_name=name,
+        remote_parent_id=item.get("remote_parent_id"),
+        remote_path=item.get("remote_path"),
+        remote_revision=version,
+        remote_hash=content_hash,
+        metadata={
+            "mime_type": mime,
+            "size": size,
+            "modified_at": modified_at,
+        },
+    )
+    existing_binding = None
+    try:
+        async with pool.transaction() as db:
+            existing_binding = await svc.get_external_item_binding(
+                db,
+                source_id=source_id,
+                provider=provider,
+                external_id=fid,
+            )
+        if existing_binding:
+            change = replace(change, event_type="content_updated")
+
+        if item.get("remote_revision"):
+            version_key = _file_effect_key(provider, source_id, fid, "revision", item["remote_revision"])
+        else:
+            version_key = _file_effect_key(
+                provider, source_id, "bootstrap", fid, content_hash, version, modified_at,
+                (existing_binding or {}).get("current_version_number"),
+            )
+        change = replace(change, replay_key=version_key)
+        reconcile_content = sync_coordinator.FileSyncContentPayload(
+            text=content_text,
+            safe_metadata={"export_mime": export_mime} if export_mime else None,
+        )
+        async with pool.transaction() as db:
+            require_file_lease()
+            reconcile_result = await sync_coordinator.reconcile_file_change(
+                file_item_connection(db, postgres=svc._is_postgres_connection(db)),
+                mdb,
+                source_id=source_id,
+                provider=provider,
+                change=change,
+                content=reconcile_content,
+                job_id=str(jid),
+            )
+        return (1 if reconcile_result.action else 0), 0, 0, 0
+    except (asyncio.CancelledError, _FileSyncLeaseLost):
+        raise
+    except Exception as e:
+        logger.warning(
+            "Bootstrap file sync reconcile failed for provider={} source_id={} remote_id={}: {}",
+            provider,
+            source_id,
+            fid,
+            e,
+        )
+        require_file_lease()
+        degraded_delta = 0
+        async with pool.transaction() as db:
+            if await _mark_file_binding_degraded(
+                file_item_connection(db, postgres=svc._is_postgres_connection(db)),
+                source_id=source_id,
+                provider=provider,
+                jid=jid,
+                binding=existing_binding,
+                change=change,
+                error=e,
+            ):
+                degraded_delta = 1
+        return 0, 1, degraded_delta, 1
 
 
 async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -619,11 +1392,13 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
                 from tldw_Server_API.app.core.External_Sources.connectors_service import (
                     finish_source_sync_job,
+                    get_source_sync_state,
                     start_source_sync_job,
                 )
 
                 pool = await get_db_pool()
                 async with pool.transaction() as db:
+                    previous_source = await get_source_sync_state(db, source_id=source_id)
                     sync_state = await start_source_sync_job(
                         db,
                         source_id=source_id,
@@ -641,15 +1416,23 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                     )
                     continue
                 job_type = str(job.get("job_type") or "import")
-                await _process_import_job(
-                    jm,
-                    jid,
-                    lease_id,
-                    worker_id,
-                    source_id,
-                    user_id,
-                    job_type=job_type,
+                managed_token = _GMAIL_MANAGED_RUN_CONTEXT.set(
+                    _GmailManagedRunContext(previous_source=previous_source)
                 )
+                try:
+                    source_settled = await _process_import_job(
+                        jm,
+                        jid,
+                        lease_id,
+                        worker_id,
+                        source_id,
+                        user_id,
+                        job_type=job_type,
+                    )
+                finally:
+                    _GMAIL_MANAGED_RUN_CONTEXT.reset(managed_token)
+                if source_settled:
+                    continue
                 async with pool.transaction() as db:
                     await finish_source_sync_job(
                         db,
@@ -657,8 +1440,71 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                         job_id=str(jid),
                         outcome="success",
                     )
+            except _GmailLeaseLost:
+                continue
+            except _GmailSyncFailure as failure:
+                try:
+                    failed_acked = bool(
+                        jm.owns_live_lease(jid, lease_id)
+                        and jm.fail_job(
+                            jid,
+                            error=str(failure),
+                            retryable=False,
+                            worker_id=worker_id,
+                            lease_id=lease_id,
+                            completion_token=lease_id,
+                            enforce=True,
+                            error_code="gmail_sync_failed",
+                            error_stack=failure.result,
+                        )
+                    )
+                except _CONNECTOR_STATE_ERRORS as exc:
+                    logger.warning(
+                        "Gmail failure job acknowledgement error for source {} job {} ({})",
+                        source_id,
+                        jid,
+                        type(exc).__name__,
+                    )
+                    await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+                    continue
+                if not failed_acked:
+                    await _release_inactive_gmail_reservation(jm, pool, source_id, jid, lease_id, previous_source)
+                    continue
+                _record_gmail_run_failure(failure.result["reason"])
+                with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
+                    async with pool.transaction() as db:
+                        await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
+                                                     error=str(failure), reserved_transaction=True)
+                        if failure.mailbox_error:
+                            with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
+                                media = _create_connector_media_db(user_id)
+                                try:
+                                    media.mark_email_sync_run_failed(
+                                        provider="gmail", source_key=str(source_id), tenant_id=str(user_id),
+                                        error_state=failure.mailbox_error,
+                                    )
+                                finally:
+                                    _close_connector_media_db(media)
+            except _FileSyncLeaseLost:
+                continue
+            except _FileSyncIncomplete as partial:
+                try:
+                    if jm.update_job_progress(jid, lease_id=lease_id, progress_message=json.dumps(partial.counts)) is False:
+                        continue
+                    if jm.fail_job(
+                        jid, error=str(partial), retryable=True, backoff_seconds=30,
+                        worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+                    ) is False:
+                        continue
+                    async with pool.transaction() as db:
+                        await finish_source_sync_job(
+                            db, source_id=source_id, job_id=str(jid), outcome="failure", error=str(partial),
+                        )
+                except Exception as settle_error:
+                    # A fresh attempt can reclaim the same job and its source reservation.
+                    logger.warning("File sync {} retry settlement failed: {}", jid, type(settle_error).__name__)
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
-                with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
                         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
                         from tldw_Server_API.app.core.External_Sources.connectors_service import finish_source_sync_job
@@ -676,7 +1522,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                     jid, error=str(_e), retryable=isinstance(_e, (_ConnectorPDFConversionError, _FileBootstrapIncomplete)),
                     worker_id=worker_id, lease_id=lease_id, completion_token=lease_id,
                 )
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+        except _CONNECTOR_STATE_ERRORS:
             await asyncio.sleep(poll_sleep)
 
 
@@ -756,25 +1602,25 @@ async def _process_import_job(
     user_id: int,
     *,
     job_type: str = "import",
-) -> None:
-    """Fetch source/account, enumerate items, and ingest into Media DB."""
+) -> bool | None:
+    """Ingest a source and report whether Gmail acknowledged its own source reservation."""
+    managed_gmail_ctx = _GMAIL_MANAGED_RUN_CONTEXT.get()
+    manage_gmail_source = managed_gmail_ctx is not None
+    previous_source = managed_gmail_ctx.previous_source if managed_gmail_ctx is not None else None
     # DB access
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.External_Sources import get_connector_by_name
     from tldw_Server_API.app.core.External_Sources.connectors_service import (
         FILE_SYNC_PROVIDERS,
         REFERENCE_MANAGER_PROVIDERS,
-        get_external_item_binding,
         get_account_for_user,
         get_account_tokens,
-        record_item_event,
         get_source_by_id,
         get_source_sync_state,
         record_ingested_item,
         should_ingest_item,
-        upsert_external_item_binding,
-        upsert_source_sync_state,
         update_account_tokens,
+        upsert_source_sync_state,
     )
 
     pool = await get_db_pool()
@@ -873,16 +1719,17 @@ async def _process_import_job(
         and hasattr(mdb, "mark_email_sync_run_succeeded")
         and hasattr(mdb, "mark_email_sync_run_failed")
     )
-    gmail_sync_state_started = False
     gmail_previous_cursor: str | None = None
     gmail_cursor_candidate: str | None = None
-    gmail_sync_errors: list[str] = []
+    gmail_sync_errors: set[str] = set()
     gmail_sync_source_key = str(source_id)
     gmail_sync_tenant_id = str(user_id)
     gmail_previous_success_at: datetime | None = None
     gmail_latest_message_internal_at: datetime | None = None
     gmail_run_status: str | None = None
     gmail_failure_reason: str | None = None
+    gmail_failure_detail: str | None = None
+    gmail_history_enumerated = False
     gmail_cursor_recovery_active = False
     gmail_cursor_recovery_window_days = _safe_positive_int(
         os.getenv("EMAIL_SYNC_CURSOR_RECOVERY_WINDOW_DAYS"),
@@ -891,6 +1738,12 @@ async def _process_import_job(
     gmail_cursor_recovery_max_messages = _safe_positive_int(
         os.getenv("EMAIL_SYNC_CURSOR_RECOVERY_MAX_MESSAGES"),
         2000,
+    )
+    state: dict[str, Any] | None = None
+    gmail_ctx = _GmailSettlementContext(
+        jm=jm, pool=pool, mdb=mdb, jid=jid, lease_id=lease_id, worker_id=worker_id, source_id=source_id,
+        user_id=user_id, manage_gmail_source=manage_gmail_source,
+        gmail_sync_state_supported=gmail_sync_state_supported, previous_source=previous_source,
     )
 
     if gmail_sync_state_supported:
@@ -909,6 +1762,7 @@ async def _process_import_job(
                     base_seconds=base_seconds,
                     max_backoff_seconds=max_backoff_seconds,
                 )
+                skipped_result = None
                 if retry_count >= max_attempts:
                     logger.warning(
                         "gmail sync retry budget exhausted for source_id={} user_id={} "
@@ -918,32 +1772,17 @@ async def _process_import_job(
                         retry_count,
                         max_attempts,
                     )
-                    jm.complete_job(
-                        jid,
-                        result={
-                            "processed": 0,
-                            "total": 0,
-                            "skipped": "retry_budget_exhausted",
-                            "retry_backoff_count": retry_count,
-                            "retry_backoff_seconds": backoff_seconds,
-                            "last_error": last_error,
-                        },
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        completion_token=lease_id,
-                    )
-                    _email_sync_metrics_increment(
-                        "email_sync_runs_total",
-                        labels=_email_sync_metric_labels(
-                            provider="gmail",
-                            status="skipped",
-                        ),
-                    )
-                    _close_connector_media_db(mdb)
-                    return
+                    skipped_result = {
+                        "processed": 0,
+                        "total": 0,
+                        "skipped": "retry_budget_exhausted",
+                        "retry_backoff_count": retry_count,
+                        "retry_backoff_seconds": backoff_seconds,
+                        "last_error": last_error,
+                    }
 
                 last_run_at = _parse_iso_utc((state or {}).get("last_run_at"))
-                if last_run_at is not None:
+                if skipped_result is None and last_run_at is not None:
                     retry_after_ts = last_run_at.timestamp() + float(backoff_seconds)
                     now_ts = datetime.now(timezone.utc).timestamp()
                     if now_ts < retry_after_ts:
@@ -952,37 +1791,32 @@ async def _process_import_job(
                             tz=timezone.utc,
                         ).isoformat()
                         logger.info(
-                            "gmail sync backoff active for source_id={} user_id={} "
-                            "(retry_count={}, retry_after={})",
+                            "gmail sync backoff active for source_id={} user_id={} (retry_count={}, retry_after={})",
                             source_id,
                             user_id,
                             retry_count,
                             retry_after_iso,
                         )
-                        jm.complete_job(
-                            jid,
-                            result={
-                                "processed": 0,
-                                "total": 0,
-                                "skipped": "backoff_active",
-                                "retry_backoff_count": retry_count,
-                                "retry_backoff_seconds": backoff_seconds,
-                                "retry_after": retry_after_iso,
-                                "last_error": last_error,
-                            },
-                            worker_id=worker_id,
-                            lease_id=lease_id,
-                            completion_token=lease_id,
-                        )
-                        _email_sync_metrics_increment(
-                            "email_sync_runs_total",
-                            labels=_email_sync_metric_labels(
-                                provider="gmail",
-                                status="skipped",
-                            ),
-                        )
-                        _close_connector_media_db(mdb)
-                        return
+                        skipped_result = {
+                            "processed": 0,
+                            "total": 0,
+                            "skipped": "backoff_active",
+                            "retry_backoff_count": retry_count,
+                            "retry_backoff_seconds": backoff_seconds,
+                            "retry_after": retry_after_iso,
+                            "last_error": last_error,
+                        }
+                if skipped_result is not None:
+                    await _settle_gmail_source(replace(gmail_ctx, previous_state=state), "skipped", skipped_result, last_error)
+                    if not manage_gmail_source:
+                        jm.complete_job(jid, result=skipped_result, worker_id=worker_id, lease_id=lease_id,
+                                        completion_token=lease_id)
+                    _email_sync_metrics_increment(
+                        "email_sync_runs_total",
+                        labels=_email_sync_metric_labels(provider="gmail", status="skipped"),
+                    )
+                    _close_connector_media_db(mdb)
+                    return manage_gmail_source
 
             gmail_previous_cursor = _normalize_gmail_history_cursor((state or {}).get("cursor"))
             gmail_previous_success_at = _parse_iso_utc((state or {}).get("last_success_at"))
@@ -992,13 +1826,18 @@ async def _process_import_job(
                 tenant_id=gmail_sync_tenant_id,
                 cursor=gmail_previous_cursor,
             )
-            gmail_sync_state_started = True
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"gmail sync-state start failed for source {source_id}: {e}")
+        except (_GmailSyncFailure, _GmailLeaseLost):
+            _close_connector_media_db(mdb)
+            raise
+        except _GMAIL_OPERATION_ERRORS:
+            _mark_gmail_sync_failed(gmail_ctx, "checkpoint_start_failed")
+            _close_connector_media_db(mdb)
+            raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0},
+                                    mailbox_error="checkpoint_start_failed") from None
     # Determine listing function
     async def _enumerate_items() -> list[dict[str, Any]]:
         nonlocal gmail_cursor_candidate
-        nonlocal gmail_cursor_recovery_active
+        nonlocal gmail_cursor_recovery_active, gmail_history_enumerated
         items: list[dict[str, Any]] = []
         page_size = 100
         recursive = bool(options.get("recursive", True))
@@ -1061,7 +1900,9 @@ async def _process_import_job(
                 gmail_previous_cursor and hasattr(conn, "list_history")
             )
             if can_use_history_api:
-                seen_ids: set[str] = set()
+                from tldw_Server_API.app.core.External_Sources.gmail import merge_gmail_history_item
+
+                history_items: dict[str, dict[str, Any]] = {}
                 while True:
                     try:
                         batch, cursor, history_cursor = await _attempt_with_refresh(
@@ -1072,32 +1913,23 @@ async def _process_import_job(
                             page_size=page_size,
                             cursor=cursor,
                         )
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
+                    except _GMAIL_OPERATION_ERRORS as exc:
                         if not _is_gmail_history_cursor_invalid(exc):
                             raise
+                        gmail_cursor_candidate = None
                         gmail_cursor_recovery_active = True
-                        logger.warning(
-                            "gmail history cursor invalid for source_id={} user_id={} "
-                            "(cursor={}): {}",
-                            source_id,
-                            user_id,
-                            gmail_previous_cursor,
-                            exc,
-                        )
+                        logger.warning("Gmail history cursor invalid for source {} ({})", source_id, type(exc).__name__)
                         break
                     gmail_cursor_candidate = _merge_gmail_history_cursor(
                         gmail_cursor_candidate,
                         history_cursor,
                     )
-                    for row in (batch or []):
-                        if not isinstance(row, dict):
-                            continue
-                        msg_id = str(row.get("id") or "").strip()
-                        if not msg_id or msg_id in seen_ids:
-                            continue
-                        seen_ids.add(msg_id)
-                        items.append(row)
+                    for row in batch or ():
+                        if isinstance(row, dict):
+                            merge_gmail_history_item(history_items, row)
                     if not cursor:
+                        gmail_history_enumerated = True
+                        items.extend(history_items.values())
                         break
             if gmail_cursor_recovery_active or not can_use_history_api:
                 replay_query = query
@@ -1143,9 +1975,11 @@ async def _process_import_job(
         return items
 
     processed = 0
-    total = 1
+    total = 0 if provider == "gmail" else 1
     failed = 0
     degraded = 0
+    deferred = 0
+    retryable_files = 0
     bootstrap_sync_storage_enabled = False
     bootstrap_cursor = None
     file_sync_state: dict[str, Any] = {}
@@ -1158,6 +1992,15 @@ async def _process_import_job(
     include_types = [str(x).lower() for x in (options.get("include_types") or [])]
     exclude_patterns = [str(x) for x in (options.get("exclude_patterns") or [])]
     export_overrides = {str(k): str(v).lower() for k, v in (options.get("export_format_overrides") or {}).items()}
+    file_policy = _FileSyncPolicy(
+        include_types=include_types,
+        exclude_patterns=exclude_patterns,
+        allowed_file_types=allowed_file_types,
+        allowed_export_formats=allowed_export_formats,
+        allowed_export_set=allowed_export_set,
+        export_overrides=export_overrides,
+        max_bytes=max_bytes,
+    )
     try:
         from tldw_Server_API.app.core.config import settings as app_settings
 
@@ -1233,268 +2076,38 @@ async def _process_import_job(
         )
         return True
 
-    async def _process_file_sync_changes() -> bool:
-        nonlocal processed
-        nonlocal total
-        nonlocal failed
-        nonlocal degraded, file_sync_state
-
-        if provider not in FILE_SYNC_PROVIDERS:
-            return False
-
-        async with pool.transaction() as db:
-            try:
-                file_sync_state = await get_source_sync_state(db, source_id=source_id) or {}
-            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-                if _supports_connector_sync_storage(db):
-                    raise
-                return False
-        file_cursor = str(file_sync_state.get("cursor") or "").strip() or None
-        watch_token = (file_sync_state.get("webhook_metadata") or {}).get("pageToken")
-        # Older source creation stored the initial watch position as a completed cursor.
-        legacy_watch = provider == "drive" and file_cursor == watch_token and not file_sync_state.get("last_bootstrap_at")
-        if not file_cursor or file_sync_state.get("bootstrap_cursor") or legacy_watch:
-            return False
-        if bool(file_sync_state.get("needs_full_rescan")):
-            return False
-
-        from tldw_Server_API.app.core.External_Sources import sync_coordinator
-
-        cursor_kind = str(file_sync_state.get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
-        async with pool.transaction() as db:
-            await upsert_source_sync_state(
-                db,
-                source_id=source_id,
-                cursor=file_cursor,
-                cursor_kind=cursor_kind,
-                last_sync_started_at=_utc_now_db_text(),
-                last_error=None,
-            )
-
-        try:
-            changes, next_cursor, cursor_hint = await _attempt_with_refresh(
-                conn.list_changes,
-                acct,
-                cursor=file_cursor,
-                page_size=100,
-            )
-            total = max(1, len(changes))
-            for idx, change in enumerate(changes):
-                try:
-                    pct = int((idx / total) * 100)
-                    jm.renew_job_lease(
-                        jid,
-                        seconds=120,
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        progress_percent=pct,
-                    )
-                except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-                    pass
-
-                async with pool.transaction() as db:
-                    binding = await get_external_item_binding(
-                        db,
-                        source_id=source_id,
-                        provider=provider,
-                        external_id=change.remote_id,
-                    )
-
-                change = _normalize_file_sync_delta_event(change, binding)
-                if (
-                    binding and change.event_type == "content_updated" and change.remote_revision
-                    and binding.get("version") == change.remote_revision
-                    and binding.get("sync_status") == "active"
-                    and binding.get("name") == change.remote_name
-                    and binding.get("remote_parent_id") == change.remote_parent_id
-                    and binding.get("remote_path") == change.remote_path
-                ):
-                    continue
-                if not binding and change.event_type == "created" and not await _unbound_change_in_source(
-                    change,
-                    source_type=src.get("type"),
-                    remote_id=remote_id,
-                    recursive=bool(options.get("recursive", True)),
-                    fetch_metadata=lambda item_id: _attempt_with_refresh(conn.get_item_metadata, acct, item_id),
-                ):
-                    continue
-                if not binding and change.event_type != "created":
-                    logger.warning(
-                        "Skipping file sync change without binding for provider={} source_id={} remote_id={}",
-                        provider,
-                        source_id,
-                        change.remote_id,
-                    )
-                    continue
-
-                try:
-                    content_payload = None
-                    if change.event_type in {"created", "content_updated"}:
-                        metadata = dict(change.metadata or {})
-                        export_mime = None
-                        mime = str(metadata.get("mime_type") or metadata.get("mimeType") or "").strip() or None
-                        name = str(change.remote_name or change.remote_id)
-                        skip_reason = _file_sync_skip_reason(
-                            name=name,
-                            mime=mime,
-                            size=metadata.get("size"),
-                            is_folder=bool(metadata.get("is_folder")),
-                            include_types=include_types,
-                            exclude_patterns=exclude_patterns,
-                            allowed_file_types=allowed_file_types,
-                            max_bytes=max_bytes,
-                        )
-                        if skip_reason:
-                            if binding:
-                                raise ValueError(f"File sync change blocked by policy: {skip_reason}")  # noqa: TRY003
-                            logger.info(
-                                "Skipping file sync change for provider={} source_id={} remote_id={} reason={}",
-                                provider,
-                                source_id,
-                                change.remote_id,
-                                skip_reason,
-                            )
-                            continue
-                        if provider == "drive":
-                            export_mime = _determine_drive_export_mime(
-                                mime=mime,
-                                allowed_export_formats=allowed_export_formats,
-                                allowed_export_set=allowed_export_set,
-                                export_overrides=export_overrides,
-                            )
-                            if export_mime:
-                                metadata["export_mime"] = export_mime
-                        raw = await _attempt_with_refresh(
-                            conn.download_or_export,
-                            acct,
-                            change.remote_id,
-                            metadata=metadata,
-                        )
-                        content_text = await _convert_document_bytes_to_text(
-                            raw=raw,
-                            name=name,
-                            effective_mime=(export_mime or mime or "").lower(),
-                        )
-                        content_payload = sync_coordinator.FileSyncContentPayload(
-                            text=content_text,
-                            safe_metadata={"export_mime": export_mime} if export_mime else None,
-                        )
-
-                    async with pool.transaction() as db:
-                        reconcile_result = await sync_coordinator.reconcile_file_change(
-                            db,
-                            mdb,
-                            source_id=source_id,
-                            provider=provider,
-                            change=change,
-                            content=content_payload,
-                            job_id=str(jid),
-                        )
-                    if reconcile_result.action:
-                        processed += 1
-                except _ConnectorPDFConversionError:
-                    # Keep this page's cursor and the last good binding available for retry.
-                    raise
-                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-                    failed += 1
-                    logger.warning(
-                        "File sync item reconcile failed for provider={} source_id={} remote_id={}: {}",
-                        provider,
-                        source_id,
-                        change.remote_id,
-                        exc,
-                    )
-                    if await _mark_file_binding_degraded(
-                        binding=binding,
-                        change=change,
-                        error=exc,
-                    ):
-                        degraded += 1
-                    continue
-
-            final_cursor = str(cursor_hint or next_cursor or file_cursor).strip() or file_cursor
-            async with pool.transaction() as db:
-                await upsert_source_sync_state(
-                    db,
-                    source_id=source_id,
-                    cursor=final_cursor,
-                    cursor_kind=cursor_kind,
-                    last_sync_succeeded_at=_utc_now_db_text(),
-                    last_error=None,
-                )
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-            async with pool.transaction() as db:
-                await upsert_source_sync_state(
-                    db,
-                    source_id=source_id,
-                    cursor=file_cursor,
-                    cursor_kind=cursor_kind,
-                    last_sync_failed_at=_utc_now_db_text(),
-                    last_error=str(exc),
-                )
-            raise
-        return True
-
-    def _supports_connector_sync_storage(db: Any) -> bool:
-        return callable(getattr(db, "execute", None))
-
-    async def _mark_file_binding_degraded(*, binding: dict[str, Any] | None, change, error: Exception) -> bool:
-        if not binding or binding.get("id") is None:
-            return False
-
-        change_metadata = dict(change.metadata or {})
-        provider_metadata = dict(binding.get("provider_metadata") or {})
-        provider_metadata.update(
-            {key: value for key, value in change_metadata.items() if value is not None}
-        )
-        provider_metadata.update(
-            {
-                "failed_remote_revision": change.remote_revision,
-                "failed_remote_hash": change.remote_hash,
-                "failed_event_type": change.event_type,
-            }
-        )
-
-        async with pool.transaction() as db:
-            updated = await upsert_external_item_binding(
-                db,
-                source_id=source_id,
-                provider=provider,
-                external_id=change.remote_id,
-                name=change.remote_name or binding.get("name"),
-                mime=change_metadata.get("mime_type") or binding.get("mime"),
-                size=change_metadata.get("size") or binding.get("size"),
-                version=binding.get("version"),
-                modified_at=change_metadata.get("modified_at") or binding.get("modified_at"),
-                content_hash=binding.get("hash"),
-                media_id=binding.get("media_id"),
-                sync_status="degraded",
-                current_version_number=binding.get("current_version_number"),
-                remote_parent_id=change.remote_parent_id or binding.get("remote_parent_id"),
-                remote_path=change.remote_path or binding.get("remote_path"),
-                last_seen_at=_utc_now_db_text(),
-                last_metadata_sync_at=_utc_now_db_text(),
-                provider_metadata=provider_metadata,
-            )
-            await record_item_event(
-                db,
-                external_item_id=int(updated["id"]),
-                event_type="ingest_failed",
-                job_id=str(jid),
-                payload={
-                    "error": str(error),
-                    "change_event_type": change.event_type,
-                    "remote_revision": change.remote_revision,
-                    "remote_hash": change.remote_hash,
-                },
-            )
-        return True
+    def require_file_lease() -> None:
+        if jm.renew_job_lease(jid, seconds=120, worker_id=worker_id, lease_id=lease_id, enforce=True) is False:
+            raise _FileSyncLeaseLost
 
     try:
         if await _process_subscription_renewal():
             _close_connector_media_db(mdb)
             return
-        if not await _process_file_sync_changes():
+        file_sync_counts, file_sync_state = await _process_file_sync_changes(
+            pool=pool,
+            mdb=mdb,
+            conn=conn,
+            acct=acct,
+            jm=jm,
+            jid=jid,
+            lease_id=lease_id,
+            worker_id=worker_id,
+            source_id=source_id,
+            provider=provider,
+            source=src,
+            attempt_with_refresh=_attempt_with_refresh,
+            require_file_lease=require_file_lease,
+            file_policy=file_policy,
+        )
+        if file_sync_counts is not None:
+            processed = file_sync_counts["processed"]
+            total = file_sync_counts["total"]
+            failed = file_sync_counts["failed"]
+            degraded = file_sync_counts["degraded"]
+            deferred = file_sync_counts["deferred"]
+            retryable_files = file_sync_counts["retryable_files"]
+        else:
             if provider in REFERENCE_MANAGER_PROVIDERS:
                 from tldw_Server_API.app.core.External_Sources.reference_manager_import import (
                     sync_reference_manager_source,
@@ -1601,17 +2214,20 @@ async def _process_import_job(
                         )
                         bootstrap_cursor = bootstrap_cursor or graph_cursor
                     async with pool.transaction() as db:
+                        require_file_lease()
                         await upsert_source_sync_state(
                             db, source_id=source_id, bootstrap_cursor=bootstrap_cursor,
                             last_sync_started_at=_utc_now_db_text(), last_error=None,
                         )
                     if provider == "drive":
                         items = await _enumerate_items()
+                except (asyncio.CancelledError, _FileSyncLeaseLost, _FileBootstrapIncomplete):
+                    raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     raise _FileBootstrapIncomplete("Connector catalog enumeration failed") from exc
             else:
                 items = await _enumerate_items()
-            total = max(1, len(items))
+            total = len(items) if provider == "gmail" else max(1, len(items))
 
             for idx, it in enumerate(items):
                 try:
@@ -1676,10 +2292,11 @@ async def _process_import_job(
                             )
                             if bool((state_res or {}).get("applied")):
                                 processed += 1
+                            elif (state_res or {}).get("reason") == "delete_failed":
+                                failed += _record_gmail_item_error(gmail_sync_errors, source_id, "state_reconcile")
                             continue
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"gmail state reconcile failed for {fid}: {e}")
-                            gmail_sync_errors.append(f"state_reconcile:{fid}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            failed += _record_gmail_item_error(gmail_sync_errors, source_id, "state_reconcile", e)
                             continue
 
                     if (
@@ -1704,16 +2321,14 @@ async def _process_import_job(
                             delta_reason = str((delta_res or {}).get("reason") or "").strip().lower()
                             if delta_reason not in {"message_not_found", "source_not_found"}:
                                 continue
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"gmail label delta apply failed for {fid}: {e}")
-                            gmail_sync_errors.append(f"label_delta:{fid}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            failed += _record_gmail_item_error(gmail_sync_errors, source_id, "label_delta", e)
                             continue
 
                     try:
                         message = await _attempt_with_refresh(conn.get_message, acct, message_id=fid, format="full")
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"gmail get_message failed for {fid}: {e}")
-                        gmail_sync_errors.append(f"get_message:{fid}")
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        failed += _record_gmail_item_error(gmail_sync_errors, source_id, "get_message", e)
                         continue
 
                     payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
@@ -1751,23 +2366,36 @@ async def _process_import_job(
                         ):
                             gmail_latest_message_internal_at = internal_date_dt
                     history_id = str(message.get("historyId") or "").strip() or None
-                    gmail_cursor_candidate = _merge_gmail_history_cursor(
-                        gmail_cursor_candidate,
-                        history_id,
-                    )
+                    if not gmail_history_enumerated:
+                        # A full-message read may be newer than the enumerated history window.
+                        gmail_cursor_candidate = _merge_gmail_history_cursor(gmail_cursor_candidate, history_id)
                     content_hash = hashlib.sha256(body_text.encode()).hexdigest() if body_text else None
 
-                    async with pool.transaction() as db:
-                        should = await should_ingest_item(
-                            db,
-                            source_id=source_id,
-                            provider=provider,
-                            external_id=fid,
-                            version=history_id,
-                            modified_at=internal_date,
-                            content_hash=content_hash,
-                        )
-                    if not should:
+                    try:
+                        async with pool.transaction() as db:
+                            # Labels and other native metadata can change without a new body or delivery date,
+                            # while a body hash change still requires reimport even if historyId is unchanged.
+                            use_native_revision = email_native_persist_enabled and bool(history_id)
+                            should = await should_ingest_item(
+                                db, source_id=source_id, provider=provider, external_id=fid, version=history_id,
+                                modified_at=None if use_native_revision else internal_date,
+                                content_hash=None if use_native_revision else content_hash,
+                            )
+                            if not should and use_native_revision and content_hash:
+                                should = await should_ingest_item(
+                                    db, source_id=source_id, provider=provider, external_id=fid,
+                                    version=None, modified_at=None, content_hash=content_hash,
+                                )
+                        if not should and (
+                            not email_native_persist_enabled
+                            or has_persisted_email_graph(
+                                mdb, tenant_id=str(user_id), provider=provider, source_key=str(source_id), message_id=fid,
+                                revision=history_id,
+                            )
+                        ):
+                            continue
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        failed += _record_gmail_item_error(gmail_sync_errors, source_id, "revision_check", e)
                         continue
 
                     metadata_map: dict[str, Any] = {
@@ -1805,18 +2433,22 @@ async def _process_import_job(
                             ingestion_date=internal_date,
                             overwrite=False,
                         )
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                        logger.warning(f"add_media_with_keywords failed for gmail:{fid}: {e}")
-                        gmail_sync_errors.append(f"ingest:{fid}")
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        failed += _record_gmail_item_error(gmail_sync_errors, source_id, "ingest", e)
                         continue
 
-                    if media_id and email_native_persist_enabled:
+                    if not media_id:
+                        failed += _record_gmail_item_error(gmail_sync_errors, source_id, "ingest")
+                        continue
+
+                    if email_native_persist_enabled:
                         try:
                             saved_metadata, saved_body = read_persisted_email_content(
                                 mdb, int(media_id), tenant_id=str(user_id),
                             )
                             # Labels are live provider state, even when immutable mail content is retained.
                             saved_metadata["labels"] = label_ids
+                            saved_metadata["gmail_history_id"] = history_id
                             saved_metadata["email"] = dict(saved_metadata.get("email") or {})
                             saved_metadata["email"]["labels"] = label_ids
                             if saved_metadata["email"].get(
@@ -1833,22 +2465,27 @@ async def _process_import_job(
                                 source_message_id=fid,
                                 labels=label_ids,
                             )
-                        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                            logger.warning(f"email native upsert failed for gmail:{fid}: {e}")
+                        except _GMAIL_OPERATION_ERRORS as e:
+                            failed += _record_gmail_item_error(gmail_sync_errors, source_id, "native_graph", e)
+                            continue
 
-                    async with pool.transaction() as db:
-                        await record_ingested_item(
-                            db,
-                            source_id=source_id,
-                            provider=provider,
-                            external_id=fid,
-                            name=subject,
-                            mime="message/rfc822",
-                            size=None,
-                            version=history_id,
-                            modified_at=internal_date,
-                            content_hash=content_hash,
-                        )
+                    try:
+                        async with pool.transaction() as db:
+                            await record_ingested_item(
+                                db,
+                                source_id=source_id,
+                                provider=provider,
+                                external_id=fid,
+                                name=subject,
+                                mime="message/rfc822",
+                                size=None,
+                                version=history_id,
+                                modified_at=internal_date,
+                                content_hash=content_hash,
+                            )
+                    except _GMAIL_OPERATION_ERRORS as e:
+                        failed += _record_gmail_item_error(gmail_sync_errors, source_id, "revision_marker", e)
+                        continue
                     processed += 1
                     continue
                 fid = str(it.get("id"))
@@ -1888,94 +2525,87 @@ async def _process_import_job(
                         raw = await _attempt_with_refresh(conn.download_file, acct, fid, mime_type=mime, export_mime=export_mime)
                     else:
                         raw = await _attempt_with_refresh(conn.download_file, acct, fid) if provider == "notion" else await _attempt_with_refresh(conn.download_file, acct, fid, mime_type=mime)
-                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(f"download failed for {provider}:{fid}: {e}")
+                except (asyncio.CancelledError, _FileSyncLeaseLost):
+                    raise
+                except Exception as e:
                     if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
+                        logger.warning(f"download failed for {provider}:{fid}: {e}")
                         failed += 1
+                        retryable_files += 1
+                        degraded += await _degrade_bootstrap_file_download_failure(
+                            pool=pool,
+                            jid=jid,
+                            source_id=source_id,
+                            provider=provider,
+                            fid=fid,
+                            name=name,
+                            mime=mime,
+                            size=size,
+                            version=version,
+                            modified_at=modified_at,
+                            error=e,
+                            require_file_lease=require_file_lease,
+                        )
                         continue
+                    if not isinstance(e, _CONNECTOR_NONCRITICAL_EXCEPTIONS):
+                        raise
+                    logger.warning(f"download failed for {provider}:{fid}: {e}")
                     raw = b""
 
                 effective_mime = (export_mime or mime or "").lower()
-                content_text = await _convert_document_bytes_to_text(
-                    raw=raw,
-                    name=name,
-                    effective_mime=effective_mime,
-                )
-                # Hash for dedup
-                content_hash = hashlib.sha256(content_text.encode()).hexdigest() if content_text else None
-                # Dedup check
-                async with pool.transaction() as db:
-                    should = await should_ingest_item(
-                        db,
-                        source_id=source_id,
-                        provider=provider,
-                        external_id=fid,
-                        version=version,
-                        modified_at=modified_at,
-                        content_hash=content_hash,
+                try:
+                    content_text = await _convert_document_bytes_to_text(
+                        raw=raw,
+                        name=name,
+                        effective_mime=effective_mime,
                     )
+                    # Hash for dedup
+                    content_hash = hashlib.sha256(content_text.encode()).hexdigest() if content_text else None
+                    # Dedup check
+                    async with pool.transaction() as db:
+                        should = await should_ingest_item(
+                            db,
+                            source_id=source_id,
+                            provider=provider,
+                            external_id=fid,
+                            version=version,
+                            modified_at=modified_at,
+                            content_hash=content_hash,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if not bootstrap_sync_storage_enabled:
+                        raise
+                    logger.warning("File snapshot conversion or deduplication failed for source={} item={}: {}", source_id, fid, type(e).__name__)
+                    failed += 1
+                    retryable_files += 1
+                    continue
                 if not should:
                     continue
                 if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
-                    from tldw_Server_API.app.core.External_Sources import sync_coordinator
-
-                    change = sync_coordinator.FileSyncChange(
-                        event_type="created",
-                        remote_id=fid,
-                        remote_name=name,
-                        remote_parent_id=it.get("remote_parent_id"),
-                        remote_path=it.get("remote_path"),
-                        remote_revision=version,
-                        remote_hash=content_hash,
-                        metadata={
-                            "mime_type": mime,
-                            "size": size,
-                            "modified_at": modified_at,
-                        },
+                    p_delta, f_delta, d_delta, r_delta = await _reconcile_bootstrap_file_item(
+                        pool=pool,
+                        mdb=mdb,
+                        jid=jid,
+                        source_id=source_id,
+                        provider=provider,
+                        item=it,
+                        fid=fid,
+                        name=name,
+                        mime=mime,
+                        size=size,
+                        version=version,
+                        modified_at=modified_at,
+                        content_text=content_text,
+                        content_hash=content_hash,
+                        export_mime=export_mime,
+                        require_file_lease=require_file_lease,
                     )
-                    existing_binding = None
-                    try:
-                        async with pool.transaction() as db:
-                            existing_binding = await get_external_item_binding(
-                                db,
-                                source_id=source_id,
-                                provider=provider,
-                                external_id=fid,
-                            )
-                        if existing_binding:
-                            change = replace(change, event_type="content_updated")
-
-                        reconcile_content = sync_coordinator.FileSyncContentPayload(
-                            text=content_text,
-                            safe_metadata={"export_mime": export_mime} if export_mime else None,
-                        )
-                        async with pool.transaction() as db:
-                            reconcile_result = await sync_coordinator.reconcile_file_change(
-                                db,
-                                mdb,
-                                source_id=source_id,
-                                provider=provider,
-                                change=change,
-                                content=reconcile_content,
-                                job_id=str(jid),
-                            )
-                        if reconcile_result.action:
-                            processed += 1
-                    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-                        failed += 1
-                        logger.warning(
-                            "Bootstrap file sync reconcile failed for provider={} source_id={} remote_id={}: {}",
-                            provider,
-                            source_id,
-                            fid,
-                            e,
-                        )
-                        if await _mark_file_binding_degraded(
-                            binding=existing_binding,
-                            change=change,
-                            error=e,
-                        ):
-                            degraded += 1
+                    processed += p_delta
+                    failed += f_delta
+                    degraded += d_delta
+                    retryable_files += r_delta
                     continue
 
                 # Ingest minimal record
@@ -2013,9 +2643,19 @@ async def _process_import_job(
                         )
 
             if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled:
-                if failed:
-                    raise _FileBootstrapIncomplete(f"Connector catalog has {failed} incomplete file transfers")
+                if failed or retryable_files:
+                    raise _FileBootstrapIncomplete(
+                        f"Connector catalog has {failed or retryable_files} incomplete file transfers",
+                        counts={
+                            "processed": processed,
+                            "total": total,
+                            "failed": failed,
+                            "degraded": degraded,
+                            "deferred": deferred,
+                        },
+                    )
                 async with pool.transaction() as db:
+                    require_file_lease()
                     await upsert_source_sync_state(
                         db,
                         source_id=source_id,
@@ -2027,31 +2667,39 @@ async def _process_import_job(
                         last_sync_succeeded_at=_utc_now_db_text(),
                         last_error=None,
                     )
-    except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-        if gmail_sync_state_supported and gmail_sync_state_started:
-            with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=f"run_exception:{type(e).__name__}",
-                )
-        if provider == "gmail":
-            _email_sync_metrics_increment(
-                "email_sync_failures_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    reason="run_exception",
-                ),
-            )
-            _email_sync_metrics_increment(
-                "email_sync_runs_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    status="failed",
-                ),
-            )
+        if provider in FILE_SYNC_PROVIDERS:
+            counts = {"processed": processed, "total": total, "failed": failed, "degraded": degraded}
+            if retryable_files:
+                raise _FileSyncIncomplete({**counts, "deferred": deferred})
+            if jm.complete_job(
+                jid, result=counts, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+            ) is False:
+                raise _FileSyncLeaseLost
+            _close_connector_media_db(mdb)
+            return
+    except (asyncio.CancelledError, _FileSyncLeaseLost, _FileSyncIncomplete, _GmailSyncFailure, _GmailLeaseLost):
         _close_connector_media_db(mdb)
+        raise
+    except Exception as e:
+        if provider in FILE_SYNC_PROVIDERS and job_type != "subscription_renewal":
+            _close_connector_media_db(mdb)
+            raise _FileSyncIncomplete({
+                "processed": processed, "total": total, "failed": failed + 1,
+                "degraded": degraded, "deferred": deferred,
+            }) from e
+        if not isinstance(e, _GMAIL_OPERATION_ERRORS):
+            _close_connector_media_db(mdb)
+            raise
+        if provider == "gmail":
+            _mark_gmail_sync_failed(gmail_ctx, "run_exception")
+            if not manage_gmail_source:
+                _record_gmail_run_failure("run_exception")
+        _close_connector_media_db(mdb)
+        if provider == "gmail":
+            raise _GmailSyncFailure(
+                "run_exception", {"processed": processed, "total": total, "failed": failed, "degraded": degraded},
+                mailbox_error="run_exception",
+            ) from e
         raise
 
     cursor_recovery_full_backfill_required = bool(
@@ -2059,76 +2707,47 @@ async def _process_import_job(
         and gmail_cursor_recovery_active
         and not bool(_normalize_gmail_history_cursor(gmail_cursor_candidate))
     )
-
-    if gmail_sync_state_supported and gmail_sync_state_started:
-        try:
-            if cursor_recovery_full_backfill_required:
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=(
-                        "cursor_invalid_full_backfill_required:"
-                        f"window={gmail_cursor_recovery_window_days}d"
-                    ),
-                )
-                gmail_run_status = "failed"
-                gmail_failure_reason = "cursor_invalid_full_backfill_required"
-            elif gmail_sync_errors:
-                summary = ", ".join(gmail_sync_errors[:5])
-                if len(gmail_sync_errors) > 5:
-                    summary = f"{summary}, +{len(gmail_sync_errors) - 5} more"
-                mdb.mark_email_sync_run_failed(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    error_state=f"partial_failure:{summary}",
-                )
-                gmail_run_status = "failed"
-                gmail_failure_reason = "partial_failure"
-            else:
-                final_cursor = _merge_gmail_history_cursor(
-                    gmail_previous_cursor,
-                    gmail_cursor_candidate,
-                )
-                mdb.mark_email_sync_run_succeeded(
-                    provider="gmail",
-                    source_key=gmail_sync_source_key,
-                    tenant_id=gmail_sync_tenant_id,
-                    cursor=final_cursor,
-                )
-                gmail_run_status = "success"
-                gmail_failure_reason = None
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"gmail sync-state finalize failed for source {source_id}: {e}")
-
-    if provider == "gmail" and gmail_run_status is None:
-        if cursor_recovery_full_backfill_required:
-            gmail_run_status = "failed"
-            gmail_failure_reason = "cursor_invalid_full_backfill_required"
-        elif gmail_sync_errors:
-            gmail_run_status = "failed"
-            gmail_failure_reason = "partial_failure"
-        else:
-            gmail_run_status = "success"
-            gmail_failure_reason = None
+    result_payload: dict[str, Any] = {
+        "processed": processed, "total": total, "failed": failed, "degraded": degraded,
+    }
+    if provider == "gmail" and gmail_cursor_recovery_active:
+        result_payload["cursor_recovery"] = "full_backfill_required" if cursor_recovery_full_backfill_required else "bounded_replay"
+        result_payload["cursor_recovery_window_days"] = gmail_cursor_recovery_window_days
 
     if provider == "gmail":
-        if gmail_run_status == "failed":
-            _email_sync_metrics_increment(
-                "email_sync_failures_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    reason=gmail_failure_reason or "sync_failed",
-                ),
-            )
-            _email_sync_metrics_increment(
-                "email_sync_runs_total",
-                labels=_email_sync_metric_labels(
-                    provider="gmail",
-                    status="failed",
-                ),
-            )
+        if cursor_recovery_full_backfill_required:
+            gmail_failure_reason = "cursor_invalid_full_backfill_required"
+        elif gmail_sync_errors:
+            gmail_failure_reason = "partial_failure"
+        if not gmail_failure_reason:
+            try:
+                await _settle_gmail_source(
+                    replace(
+                        gmail_ctx,
+                        previous_state=state,
+                        previous_cursor=gmail_previous_cursor,
+                        cursor_candidate=gmail_cursor_candidate,
+                    ),
+                    "success",
+                    result_payload,
+                )
+            except _GmailLeaseLost:
+                _close_connector_media_db(mdb)
+                raise
+            except _GmailSyncFailure as exc:
+                gmail_failure_reason = str(exc)
+        if gmail_failure_reason:
+            gmail_failure_detail = gmail_failure_reason
+            if gmail_sync_errors:
+                gmail_failure_detail += ":" + ",".join(sorted(gmail_sync_errors))
+            elif cursor_recovery_full_backfill_required:
+                gmail_failure_detail += f":window={gmail_cursor_recovery_window_days}d"
+            if gmail_failure_reason != "source_reservation_lost":
+                _mark_gmail_sync_failed(gmail_ctx, gmail_failure_detail)
+        gmail_run_status = "failed" if gmail_failure_reason else "success"
+
+        if gmail_run_status == "failed" and not manage_gmail_source:
+            _record_gmail_run_failure(gmail_failure_reason or "sync_failed")
         elif gmail_run_status == "success":
             _email_sync_metrics_increment(
                 "email_sync_runs_total",
@@ -2162,29 +2781,18 @@ async def _process_import_job(
                 ),
             )
 
-    result_payload: dict[str, Any] = {
-        "processed": processed,
-        "total": total,
-        "failed": failed,
-        "degraded": degraded,
-    }
-    if provider == "gmail" and gmail_cursor_recovery_active:
-        result_payload["cursor_recovery"] = (
-            "full_backfill_required"
-            if cursor_recovery_full_backfill_required
-            else "bounded_replay"
-        )
-        result_payload["cursor_recovery_window_days"] = gmail_cursor_recovery_window_days
-
+    if gmail_failure_reason:
+        result_payload["reason"] = gmail_failure_reason
+        if gmail_sync_errors:
+            result_payload["item_errors"] = sorted(gmail_sync_errors)
+        _close_connector_media_db(mdb)
+        raise _GmailSyncFailure(gmail_failure_detail or gmail_failure_reason, result_payload,
+                                mailbox_error=None if gmail_failure_reason == "source_reservation_lost" else gmail_failure_detail)
     # Complete job
-    jm.complete_job(
-        jid,
-        result=result_payload,
-        worker_id=worker_id,
-        lease_id=lease_id,
-        completion_token=lease_id,
-    )
+    if provider != "gmail" or not manage_gmail_source:
+        jm.complete_job(jid, result=result_payload, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
     _close_connector_media_db(mdb)
+    return provider == "gmail" and manage_gmail_source
 
 
 if __name__ == "__main__":

@@ -483,6 +483,8 @@ Config file support (optional):
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).
 - `DEFAULT_CHAT_SAVE`: Legacy alias; same as above.
 - `CHAT_STREAM_INCLUDE_METADATA`: Include `tldw_*` IDs in chat SSE streaming chunks (`true|false`, default `true`). Set `false` for strict OpenAI streaming compatibility.
+- `CHAT_MAX_TOOL_CALLS`: Default per-turn cap for server-side auto-executed tool calls (default `250`, clamped to `1..CHAT_MAX_TOOL_CALLS_CAP`). Can be overridden per request via `max_tool_calls`.
+- `CHAT_MAX_TOOL_CALLS_CAP`: Hard server ceiling for per-turn auto-executed tool calls, bounding both `CHAT_MAX_TOOL_CALLS` and per-request `max_tool_calls` (default `1000`, clamped to `1..10000`).
 - `PERSONA_EXEMPLAR_DEFAULT_BUDGET_TOKENS`: Default persona exemplar budget for character chat when request override is omitted (default `600`, clamped to `1..20000`).
 - `PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED`: Auto-adjust persona exemplar budget after sustained IOO alerts (`true|false`, default `true`).
 - `PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR`: Multiplicative downshift applied when auto-adjust triggers (default `0.75`, clamped to `0.10..0.95`).
@@ -886,5 +888,6 @@ Notes:
 - `RAG_LATE_CHUNK_MAX_DOCS`: Maximum number of documents processed by late-chunking expansion in a single RAG query.
 - `SCRAPER_SITEMAP_CONCURRENCY`: Max concurrent URL fetches when scraping filtered sitemaps (default `8`).
 - `WATCHLISTS_SOURCE_SCOPE_MAX`: Cap on source-scope expansion size for watchlist queries.
+- `WATCHLISTS_STARTER_LISTS_FILE`: Optional path to a custom Watchlists starter feed lists YAML catalog (absolute or relative to the repository root; supports `extends_default: true` to merge onto `tldw_Server_API/Config_Files/watchlist_starter_lists.yaml`).
 - `WORKFLOWS_PAUSE_POLL_SEC`: Initial poll interval (seconds) when a workflow run is paused.
 - `WORKFLOWS_PAUSE_POLL_MAX_SEC`: Maximum poll interval (seconds) under exponential backoff while a workflow run is paused.

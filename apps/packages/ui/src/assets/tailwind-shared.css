@@ -470,7 +470,7 @@ body {
 .ant-form-item-label > label,
 .ant-checkbox-wrapper,
 .ant-radio-wrapper,
-.ant-radio-button-wrapper,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked),
 .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(.ant-btn-link),
 .ant-dropdown-menu-item,
 .ant-dropdown-menu-submenu-title,
@@ -773,16 +773,41 @@ body {
   background-color: rgb(var(--color-surface-2)) !important;
 }
 
-.ant-btn-default:not(.ant-btn-dangerous) {
+.ant-btn-default:not(.ant-btn-dangerous),
+.ant-btn-dashed:not(.ant-btn-dangerous),
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked) {
   background-color: rgb(var(--color-surface)) !important;
   border-color: rgb(var(--color-border)) !important;
   color: rgb(var(--color-text)) !important;
 }
 
 .ant-btn-default:not(.ant-btn-dangerous):hover,
-.ant-btn-default:not(.ant-btn-dangerous):focus {
+.ant-btn-default:not(.ant-btn-dangerous):focus,
+.ant-btn-dashed:not(.ant-btn-dangerous):hover,
+.ant-btn-dashed:not(.ant-btn-dangerous):focus,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):hover,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):focus {
   background-color: rgb(var(--color-surface-2)) !important;
   border-color: rgb(var(--color-primary)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tree,
+.ant-tree .ant-tree-treenode {
+  background-color: transparent !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper {
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper:hover {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
+  background-color: rgb(var(--color-primary) / 0.16) !important;
   color: rgb(var(--color-text)) !important;
 }
 

@@ -635,28 +635,6 @@ class TTSAdapterRegistry:
             raise RuntimeError(f"{resolved_provider_key} adapter is not available")
         return adapter
 
-    async def _get_or_reload_adapter(self, provider_key: str) -> Optional[TTSAdapter]:
-        """Fetch an adapter from the base registry and reinitialize it when evicted."""
-        adapter = await self._base.get_adapter_async(provider_key)
-        if adapter is None or adapter.status != ProviderStatus.EVICTED:
-            return adapter
-        resource_manager = get_existing_resource_manager()
-        if resource_manager is not None and resource_manager.memory_monitor.is_memory_critical():
-            logger.warning(f"Skipping {provider_key} reload due to memory constraints")
-            return None
-        try:
-            reloaded = await adapter.ensure_initialized()
-        except _TTS_REGISTRY_ADAPTER_EXCEPTIONS as exc:
-            logger.error(
-                "Error reinitializing evicted {} adapter ({})",
-                provider_key,
-                _safe_exception_label(exc),
-            )
-            return adapter
-        if not reloaded:
-            logger.error(f"Failed to reinitialize evicted {provider_key} adapter")
-        return adapter
-
     async def get_adapter(self, provider: Union[TTSProvider, str]) -> Optional[TTSAdapter]:
         """
         Get an adapter instance for the specified provider.
@@ -688,10 +666,11 @@ class TTSAdapterRegistry:
         # thread cannot be stopped, and the next caller would load it again; instead every caller
         # joins the provider's one in-flight task. The generation in the key lets a caller after a
         # re-registration or unload start afresh rather than join a load that will be discarded.
-        key = (provider_key, self._adapter_generations.get(provider_key, 0))
+        generation = self._adapter_generations.get(provider_key, 0)
+        key = (provider_key, generation)
         in_flight = self._initializations.get(key)
         if in_flight is None:
-            task = asyncio.ensure_future(self._get_or_reload_adapter(provider_key))
+            task = asyncio.ensure_future(self._get_or_reload_adapter(*key))
             in_flight = self._initializations[key] = (task, asyncio.get_running_loop().time())
             task.add_done_callback(lambda done: self._initialization_done(key, done))
         adapter = await asyncio.shield(in_flight[0])
@@ -702,12 +681,55 @@ class TTSAdapterRegistry:
             self._initialized_providers.add(provider_key)
             return adapter
 
+        if adapter.status == ProviderStatus.EVICTED:
+            if self._adapter_generations.get(provider_key, 0) == generation:
+                self._initialized_providers.discard(provider_key)
+            logger.info(
+                "Adapter for {} was evicted before handoff",
+                provider_key,
+            )
+            return None
+
         logger.warning(
             "Adapter for {} is not available (status: {})",
             provider_key,
             adapter.status,
         )
-        self._schedule_retry(provider_key)
+        self._invalidate_and_schedule_retry(provider_key, generation)
+        return None
+
+    def _invalidate_and_schedule_retry(self, provider_key: str, generation: int) -> None:
+        if self._adapter_generations.get(provider_key, 0) == generation:
+            self._base.invalidate_provider(provider_key)
+            self._adapters.pop(provider_key, None)
+            self._initialized_providers.discard(provider_key)
+            self._schedule_retry(provider_key)
+
+    async def _get_or_reload_adapter(self, provider_key: str, generation: int) -> Optional[TTSAdapter]:
+        """Re-admit an evicted cached instance through the same checks as its initial load."""
+        adapter = await self._base.get_adapter_async(provider_key)
+        if adapter is None or adapter.status not in (ProviderStatus.EVICTED, ProviderStatus.INITIALIZING):
+            return adapter
+
+        resource_manager = await get_resource_manager()
+        if resource_manager is not None and resource_manager.memory_monitor.is_memory_critical():
+            if self._adapter_generations.get(provider_key, 0) == generation:
+                self._initialized_providers.discard(provider_key)
+            logger.warning(f"Skipping {provider_key} reload due to memory constraints")
+            return None
+
+        # An outstanding request may still hold this adapter and already be loading it.
+        try:
+            ready = await self._initialize_adapter(
+                provider_key, expected_generation=generation, existing_adapter=adapter,
+            )
+        except TTSError:
+            ready = False  # _initialize_adapter logged the provider failure.
+        if ready:
+            return adapter
+        if adapter.status == ProviderStatus.EVICTED:
+            return adapter
+        self._invalidate_and_schedule_retry(provider_key, generation)
         return None
 
     def _initialization_done(self, key: tuple[str, int], task: asyncio.Future) -> None:
@@ -816,6 +838,7 @@ class TTSAdapterRegistry:
         *,
         adapter_spec: Any = None,
         expected_generation: Optional[int] = None,
+        existing_adapter: Optional[TTSAdapter] = None,
     ) -> bool:
         """
         Initialize an adapter for a provider.
@@ -919,7 +942,7 @@ class TTSAdapterRegistry:
 
             # Create adapter instance
             logger.info(f"Initializing {provider_key} adapter...")
-            adapter = adapter_class(config=provider_config)
+            adapter = existing_adapter if existing_adapter is not None else adapter_class(config=provider_config)
 
             # Initialize the adapter
             success = await adapter.ensure_initialized()
@@ -958,7 +981,11 @@ class TTSAdapterRegistry:
             # Don't store failed adapter - it will be retried next time
             return False
         finally:
-            if adapter is not None and not committed:
+            if (
+                adapter is not None
+                and not committed
+                and not (existing_adapter is not None and adapter.status == ProviderStatus.EVICTED)
+            ):
                 try:
                     await adapter.close()
                 except Exception as close_error:  # noqa: BLE001 - preserve the primary init result.
@@ -1356,7 +1383,9 @@ class TTSAdapterRegistry:
             provider_key = self.resolve_provider_key(provider_name)
             if provider_key is not None:
                 self._adapters[provider_key] = adapter
-        self._initialized_providers = set(self._adapters.keys())
+        self._initialized_providers = {
+            key for key, adapter in self._adapters.items() if getattr(adapter, "_initialized", False)
+        }
 
         dynamic_provider_keys = sorted(
             {

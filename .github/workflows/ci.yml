@@ -966,9 +966,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -1043,6 +1047,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -1149,6 +1154,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -1266,6 +1272,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -1330,6 +1337,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -1653,6 +1661,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -1739,6 +1748,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -2085,7 +2095,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -2767,9 +2777,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -2844,6 +2858,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -2951,6 +2966,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -3068,6 +3084,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -3132,6 +3149,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -3457,6 +3475,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -3543,6 +3562,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -3883,7 +3903,7 @@ jobs:
       - name: Install FFmpeg and PortAudio (Linux)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -4377,9 +4397,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -4454,6 +4478,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -4561,6 +4586,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -4678,6 +4704,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -4742,6 +4769,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -5067,6 +5095,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -5153,6 +5182,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -5461,7 +5491,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -5891,9 +5921,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -5968,6 +6002,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -6075,6 +6110,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -6192,6 +6228,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -6256,6 +6293,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -6581,6 +6619,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -6667,6 +6706,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -6975,7 +7015,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)
@@ -7396,9 +7436,13 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_prompt*.py
               tldw_Server_API/tests/AuthNZ/integration/test_provider*.py
               tldw_Server_API/tests/AuthNZ/integration/test_r*.py
+          - name: auth-integration-single-user
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_si*.py
           - name: auth-integration-s-z
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[s-z]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_s[!i]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[t-z]*.py
           - name: auth-postgres
             paths: >-
               tldw_Server_API/tests/AuthNZ_Postgres
@@ -7473,6 +7517,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_postgres.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_sub_resources_postgres.py
+              tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
@@ -7580,6 +7625,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_streaming_overlap.py
               tldw_Server_API/tests/Chunking/test_thai_tables_spans.py
               tldw_Server_API/tests/Chunking/test_thread_safety.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
               tldw_Server_API/tests/Chunking/test_sentence_fallback.py
@@ -7697,6 +7743,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -7761,6 +7808,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
@@ -8086,6 +8134,7 @@ jobs:
           - name: product-claims-core
             paths: >-
               tldw_Server_API/tests/Claims/test_artifact_verification*.py
+              tldw_Server_API/tests/Claims/test_claim_citation_evidence.py
               tldw_Server_API/tests/Claims/test_claim_cluster_upsert_idempotency.py
               tldw_Server_API/tests/Claims/test_claim_embeddings_chroma.py
               tldw_Server_API/tests/Claims/test_claim_review_rule_assignment.py
@@ -8172,6 +8221,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_rag_*.py
               tldw_Server_API/tests/Evaluations/test_rate_limits_view_resolver.py
               tldw_Server_API/tests/Evaluations/test_run_progress_response.py
+              tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
@@ -8480,7 +8530,7 @@ jobs:
       - name: Install FFmpeg (multi-OS)
         uses: ./.github/actions/setup-ffmpeg
         with:
-          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
+          install-ffmpeg: ${{ startsWith(matrix.shard.name, 'media-') || matrix.shard.name == 'ai-embeddings-media-validation' || matrix.shard.name == 'rag-new-unit-media-ingest' || matrix.shard.name == 'product-claims-service' || matrix.shard.name == 'auth-integration-single-user' || matrix.shard.name == 'auth-integration-s-z' || (matrix.shard.name == 'platform-services-core' || matrix.shard.name == 'platform-services-main-routing' || matrix.shard.name == 'platform-services-main-pollers') }}
           install-portaudio: 'true'
 
       - name: Setup Python and deps (with uv)

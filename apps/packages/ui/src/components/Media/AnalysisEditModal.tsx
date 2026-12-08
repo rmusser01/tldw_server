@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Modal, message } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { Copy, Send, Save } from 'lucide-react'
 import { bgRequest } from '@/services/background-proxy'
+import { useConfirmDanger } from '@/components/Common/confirm-danger'
 
 interface AnalysisEditModalProps {
   open: boolean
@@ -28,10 +29,41 @@ export function AnalysisEditModal({
   onSaveNewVersion
 }: AnalysisEditModalProps) {
   const { t } = useTranslation(['review', 'common'])
+  const confirmDanger = useConfirmDanger()
   const [text, setText] = useState(initialText)
   const [saving, setSaving] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
+  const isDirty = open && text !== initialText
+
+  useEffect(() => {
+    if (!isDirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [isDirty])
+
+  const handleRequestClose = useCallback(async () => {
+    if (!isDirty || saving) {
+      onClose()
+      return
+    }
+    const ok = await confirmDanger({
+      title: t('mediaPage.unsavedChangesTitle', 'Unsaved changes'),
+      content: t(
+        'mediaPage.unsavedChangesContent',
+        'You have unsaved edits to this analysis. Discard them?'
+      ),
+      okText: t('mediaPage.discardChanges', 'Discard'),
+      cancelText: t('common:cancel', 'Cancel')
+    })
+    if (ok) {
+      onClose()
+    }
+  }, [confirmDanger, isDirty, onClose, saving, t])
 
   // Reset text when modal opens with new initial text
   useEffect(() => {
@@ -170,7 +202,9 @@ export function AnalysisEditModal({
     <Modal
       title={t('mediaPage.editAnalysis', 'Edit Analysis')}
       open={open}
-      onCancel={onClose}
+      onCancel={() => {
+        void handleRequestClose()
+      }}
       afterOpenChange={handleAfterOpenChange}
       width={700}
       footer={
@@ -212,7 +246,9 @@ export function AnalysisEditModal({
               </button>
             )}
             <button
-              onClick={onClose}
+              onClick={() => {
+                void handleRequestClose()
+              }}
               className="px-3 py-1.5 text-sm text-text-muted hover:bg-surface2 rounded transition-colors"
               title={t('common:cancel', 'Cancel')}
             >
@@ -222,7 +258,7 @@ export function AnalysisEditModal({
               <button
                 onClick={handleSave}
                 disabled={isOverLimit}
-                className="px-3 py-1.5 text-sm bg-primary hover:bg-primaryStrong text-white rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-3 py-1.5 text-sm bg-primary hover:bg-primaryStrong text-primary-foreground rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 title={
                   isOverLimit
                     ? t('mediaPage.charLimitExceeded', 'Character limit exceeded')

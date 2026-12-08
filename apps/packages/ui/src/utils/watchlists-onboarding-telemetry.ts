@@ -142,6 +142,13 @@ export type WatchlistsOnboardingTelemetryEvent =
     }
   | { type: "first_run_succeeded"; runId: number }
   | { type: "first_output_succeeded"; outputId: number; format: string | null }
+  | {
+      type: "starter_pack_applied"
+      packId: string
+      createdWatchlist: boolean
+      sourcesCreated: number
+      createMonitor: boolean
+    }
 
 export type WatchlistsOnboardingRecentEvent = {
   type: WatchlistsOnboardingTelemetryEvent["type"]
@@ -256,6 +263,13 @@ export type WatchlistsOnboardingTelemetryState = {
     first_run_succeeded_at: number | null
     first_output_succeeded_at: number | null
   }
+  starter_packs: {
+    applied: number
+    created_watchlists: number
+    sources_created: number
+    monitors_created: number
+    applied_by_pack: Record<string, number>
+  }
   last_event_at: number | null
   recent_events: WatchlistsOnboardingRecentEvent[]
 }
@@ -352,6 +366,13 @@ const DEFAULT_STATE: WatchlistsOnboardingTelemetryState = {
     first_output_succeeded: 0,
     first_run_succeeded_at: null,
     first_output_succeeded_at: null
+  },
+  starter_packs: {
+    applied: 0,
+    created_watchlists: 0,
+    sources_created: 0,
+    monitors_created: 0,
+    applied_by_pack: {}
   },
   last_event_at: null,
   recent_events: []
@@ -525,6 +546,14 @@ const readTelemetryState =
         ...DEFAULT_STATE.value_milestones,
         ...(state.value_milestones || {})
       },
+      starter_packs: {
+        ...DEFAULT_STATE.starter_packs,
+        ...(state.starter_packs || {}),
+        applied_by_pack: {
+          ...DEFAULT_STATE.starter_packs.applied_by_pack,
+          ...(state.starter_packs?.applied_by_pack || {})
+        }
+      },
       recent_events: Array.isArray(state.recent_events)
         ? state.recent_events.slice(-MAX_RECENT_EVENTS)
         : []
@@ -685,6 +714,21 @@ export const trackWatchlistsOnboardingTelemetry = async (
         }
         state.value_milestones.first_output_succeeded = 1
         state.value_milestones.first_output_succeeded_at = now
+        break
+      case "starter_pack_applied":
+        state.starter_packs.applied += 1
+        if (event.createdWatchlist) {
+          state.starter_packs.created_watchlists += 1
+        }
+        if (Number.isFinite(event.sourcesCreated) && event.sourcesCreated > 0) {
+          state.starter_packs.sources_created += event.sourcesCreated
+        }
+        if (event.createMonitor) {
+          state.starter_packs.monitors_created += 1
+        }
+        if (typeof event.packId === "string" && event.packId.trim().length > 0) {
+          incrementCounter(state.starter_packs.applied_by_pack, event.packId)
+        }
         break
       default:
         break

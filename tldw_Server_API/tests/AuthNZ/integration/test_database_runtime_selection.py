@@ -61,6 +61,24 @@ def _run_runtime(tmp_path, env, script):
     return json.loads(records[0])
 
 
+@pytest.mark.integration
+def test_runtime_script_can_exceed_windows_command_line_limit(tmp_path, monkeypatch):
+    run = subprocess.run
+
+    def run_with_windows_command_line_limit(args, **kwargs):
+        command_line = subprocess.list2cmdline(args)
+        if len(command_line.encode("utf-16-le")) // 2 + 1 > 32_767:
+            raise OSError(206, "Fixture exceeds the Windows command-line limit")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_with_windows_command_line_limit)
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    script = "#" + "x" * 32_767
+    script += "\nimport json\nprint('RUNTIME_RESULT=' + json.dumps({'value': 'caf\u00e9'}))\n"
+
+    assert _run_runtime(tmp_path, env, script) == {"value": "caf\u00e9"}
+
+
 SELECTION_SCRIPT = """
 import json
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _apply_single_user_fallback

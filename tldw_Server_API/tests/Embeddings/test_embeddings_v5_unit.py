@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 # Restore immediately: the overrides above exist only to influence the import-time
 # side effects of the imports in this block. Under pytest-xdist every worker
@@ -578,15 +579,15 @@ class TestErrorHandling:
 
         call_count = {"count": 0}
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (provider, model_id, config, metadata, dimensions)
             call_count["count"] += 1
             if call_count["count"] == 1:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="expired oauth access token")
             return [[0.1, 0.2, 0.3] for _ in texts]
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
@@ -626,12 +627,12 @@ class TestErrorHandling:
                 auth_source="oauth",
             )
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (texts, provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (texts, provider, model_id, config, metadata, dimensions)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="oauth auth failure")
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
@@ -1278,14 +1279,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
         else:
             monkeypatch.setenv(flag, native_flag)
     native_client = MagicMock(side_effect=AssertionError("Unexpected native HTTP dispatch"))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        native_client,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-        native_client,
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
     credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,
