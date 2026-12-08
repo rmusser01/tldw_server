@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatConfigurationError,
     ChatProviderError,
 )
+from tldw_Server_API.app.core.Embeddings.execution_coordinator import RecordFallback, RecordProviderFailure
 from tldw_Server_API.app.core.Embeddings.orchestrator import EmbeddingExecutorOutput, EmbeddingRequestOrchestrator
 from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
@@ -1222,6 +1223,8 @@ def _build_embedding_request_orchestrator(
     user_metadata: dict[str, Any] | None,
     context: EmbeddingRequestContext,
     executor: _EndpointEmbeddingExecutor | None = None,
+    record_fallback: RecordFallback | None = None,
+    record_provider_failure: RecordProviderFailure | None = None,
 ) -> EmbeddingRequestOrchestrator:
     try:
         settings_config = _config.settings.get("EMBEDDING_CONFIG", {}) or {}
@@ -1273,6 +1276,8 @@ def _build_embedding_request_orchestrator(
         ),
         provider_preflight=endpoint_executor.preflight_provider,
         execution_path="adapter" if context.adapters_enabled else "legacy",
+        record_fallback=record_fallback,
+        record_provider_failure=record_provider_failure,
     )
 
 

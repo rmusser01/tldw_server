@@ -348,32 +348,6 @@ def resolve_fallback_chain(primary_provider: str) -> list[str]:
     )
 
 
-def _fallback_model_map() -> dict[str, dict[str, str]]:
-    """Return mapping for provider-specific model fallbacks.
-
-    Shape: {"<src_provider>:<src_model>": {"<dst_provider>": "<dst_model>"}}
-    """
-    configured_map = None
-    try:
-        configured_map = _config.settings.get("EMBEDDINGS_FALLBACK_MODEL_MAP", None)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return embedding_policy_core.fallback_model_map(
-        configured_map if isinstance(configured_map, dict) else None,
-    )
-
-
-def map_model_for_provider(src_provider: str, dst_provider: str, model_id: str) -> str:
-    """Map a model id to the destination provider if a mapping exists."""
-    # Compatibility shim: embedding_policy owns fallback model mapping after callers migrate.
-    return embedding_policy_core.map_model_for_provider(
-        src_provider,
-        dst_provider,
-        model_id,
-        settings_fallback_model_map=_fallback_model_map(),
-    )
-
-
 def is_model_allowed(provider: str, model: str) -> bool:
     return embedding_policy_core.is_model_allowed(
         provider,

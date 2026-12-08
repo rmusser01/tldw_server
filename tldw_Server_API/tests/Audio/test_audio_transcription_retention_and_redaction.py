@@ -5,7 +5,6 @@ import io
 import os
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -70,10 +69,7 @@ def _setup_stubbed_audio_app(
     monkeypatch.setenv("SINGLE_USER_TEST_API_KEY", TEST_API_KEY)
     monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
 
-    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-        get_auth_principal,
-        get_db_transaction,
-    )
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
     import tldw_Server_API.app.api.v1.endpoints.audio.audio as audio_ep
     import tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions as audio_transcriptions
@@ -87,9 +83,6 @@ def _setup_stubbed_audio_app(
 
     async def _fake_get_auth_principal() -> AuthPrincipal:
         return _single_user_principal()
-
-    async def _fake_get_db_transaction():
-        yield SimpleNamespace()
 
     async def _allow_job(*_args: Any, **_kwargs: Any) -> tuple[bool, None]:
         return True, None
@@ -163,7 +156,6 @@ def _setup_stubbed_audio_app(
     app = FastAPI()
     app.dependency_overrides[get_request_user] = _fake_get_request_user
     app.dependency_overrides[get_auth_principal] = _fake_get_auth_principal
-    app.dependency_overrides[get_db_transaction] = _fake_get_db_transaction
     app.include_router(audio_router, prefix="/api/v1/audio")
     return app
 

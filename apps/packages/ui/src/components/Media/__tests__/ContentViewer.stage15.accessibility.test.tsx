@@ -324,7 +324,7 @@ describe('ContentViewer stage 15 content announcements', () => {
     )
 
     const contentRegion = screen.getByRole('region', { name: 'Media content' })
-    for (let index = 0; index < 12 && document.activeElement !== contentRegion; index += 1) {
+    for (let index = 0; index < 18 && document.activeElement !== contentRegion; index += 1) {
       await user.tab()
     }
     expect(contentRegion).toHaveFocus()

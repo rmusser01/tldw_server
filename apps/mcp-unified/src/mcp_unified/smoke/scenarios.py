@@ -12,6 +12,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal
 
+from mcp_unified.federation.tool_discovery import IncompleteToolCatalog, collect_tool_pages
 from mcp_unified.lsp.backends import (
     LSP_DIAGNOSTICS_TOOL,
     LSP_DOCUMENT_SYMBOLS_TOOL,
@@ -492,10 +493,13 @@ async def _step_initialized_notification(client: McpSmokeClient) -> object:
 
 
 async def _step_tools_list(client: McpSmokeClient, state: dict[str, Any]) -> object:
-    result = await client.list_tools()
-    if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
-        return _failure("invalid_tools_list", detail=result)
-    tools = result["tools"]
+    async def fetch(params: dict[str, Any]) -> object:
+        return await client.list_tools(params["cursor"]) if params else await client.list_tools()
+
+    try:
+        tools = await collect_tool_pages(fetch, allow_bare_list=False)
+    except IncompleteToolCatalog as exc:
+        return _failure("invalid_tools_list", detail=str(exc))
     for tool in tools:
         if not isinstance(tool, dict):
             return _failure("invalid_tool_descriptor", detail=tool)
@@ -506,7 +510,7 @@ async def _step_tools_list(client: McpSmokeClient, state: dict[str, Any]) -> obj
         if not isinstance(tool.get("inputSchema"), dict):
             return _failure("invalid_tool_descriptor", detail=tool)
     state["tools"] = tools
-    return result
+    return {"tools": tools}
 
 
 async def _step_safe_tool_call(

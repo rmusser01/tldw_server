@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
     EmbeddingsABTestPolicyError,
     EmbeddingsABTestRunError,
     cleanup_abtest_resources,
+    abtest_result_prefix,
     run_abtest_full,
 )
 from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import (
@@ -160,8 +161,12 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
         raise EmbeddingsABTestJobError(f"Invalid A/B job definition: {exc}") from exc
 
     media_db = _build_media_db(user_id_str)
+    execution_id = f"job:{job_id}" if job_id is not None else None
     try:
-        await run_abtest_full(svc.db, config, str(test_id), user_id_str, media_db)
+        await run_abtest_full(
+            svc.db, config, str(test_id), user_id_str, media_db,
+            execution_id=execution_id,
+        )
         job_logger.info("Embeddings A/B job completed")
         return {"test_id": str(test_id), "cleanup": False}
     except Exception as exc:
@@ -178,12 +183,14 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                     "status_code": exc.status_code,
                 }
             )
+        guard = abtest_result_prefix(execution_id) if execution_id else None
         if not will_retry:
             with contextlib.suppress(Exception):
                 svc.db.set_abtest_status(
                     str(test_id),
                     "failed",
                     stats_json=error_payload,
+                    score_run=guard, admit_run=True,
                 )
         else:
             with contextlib.suppress(Exception):
@@ -191,6 +198,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                     str(test_id),
                     "running",
                     stats_json={"last_error": str(exc), "retry_count": retry_count + 1, "max_retries": max_retries},
+                    score_run=guard, admit_run=True,
                 )
         job_logger.warning(f"Embeddings A/B job failed: {exc} (retryable={retryable}, will_retry={will_retry})")
         if isinstance(exc, EmbeddingsABTestRunError):
