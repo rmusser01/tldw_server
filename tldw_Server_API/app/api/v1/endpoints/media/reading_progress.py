@@ -56,7 +56,18 @@ async def get_reading_progress_batch(
     db: Any = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> BatchReadingProgressResponse:
-    """Retrieve reading progress for multiple media items in one query."""
+    """Retrieve reading progress for multiple active media items in one query.
+
+    Args:
+        body: Request payload containing ``media_ids``; only positive integer IDs
+            are queried and non-positive values are ignored.
+        db: Per-user Media DB session injected by FastAPI dependencies.
+        current_user: Authenticated user making the request.
+
+    Returns:
+        BatchReadingProgressResponse: Mapping of ``media_id`` to saved reading
+        progress, omitting deleted, trashed, or unread media items.
+    """
     user_id = str(getattr(current_user, "id", current_user))
     clean_ids = [int(mid) for mid in body.media_ids if isinstance(mid, int) and mid > 0]
     if not clean_ids:
@@ -66,7 +77,11 @@ async def get_reading_progress_batch(
     try:
         rows_by_id = repo.get_reading_progress_batch(media_ids=clean_ids, user_id=user_id)
     except Exception as e:
-        logger.error("Error fetching batch reading progress")
+        logger.exception(
+            "Failed to fetch batch reading progress: user_id={} media_count={}",
+            user_id,
+            len(clean_ids),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to fetch batch reading progress",

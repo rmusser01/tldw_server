@@ -416,14 +416,19 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           // updates inside the loops are already deduped by their updaters.
           const availableMediaTypesSet = new Set(availableMediaTypes)
           if (searchMode === 'semantic' && hasTextQuery) {
+            const requestedTopK = Math.min(100, Math.max(page * pageSize * 2, 20))
+            const semanticBody: Record<string, unknown> = {
+              query: query.trim(),
+              top_k: requestedTopK
+            }
+            if (typeof collectionId === 'number' && Number.isFinite(collectionId) && collectionId > 0) {
+              semanticBody.collection_id = Math.trunc(collectionId)
+            }
             const semanticResp = await request<any>({
               path: MEDIA_EMBEDDINGS_SEARCH_PATH,
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: {
-                query: query.trim(),
-                top_k: Math.min(100, Math.max(pageSize * 2, 20))
-              }
+              body: semanticBody
             })
             const rawMatches = Array.isArray(semanticResp?.results)
               ? semanticResp.results
@@ -431,6 +436,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 ? semanticResp.matches
                 : []
             const seenMediaIds = new Set<string>()
+            const dedupedRows: MediaResultItem[] = []
             for (const hit of rawMatches) {
               const meta = hit?.metadata && typeof hit.metadata === 'object' ? hit.metadata : {}
               const rawId = hit?.media_id ?? meta?.media_id ?? hit?.id
@@ -446,7 +452,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                     : null
               const snippetText = String(hit?.text || hit?.content || hit?.document || '').slice(0, 260)
               const scorePrefix = score != null ? `[${Math.round(score * 100)}% match] ` : ''
-              rows.push({
+              dedupedRows.push({
                 kind: 'media',
                 id: Number.isFinite(Number(idStr)) ? Number(idStr) : idStr,
                 title: String(meta?.title || hit?.title || `Media ${idStr}`),
@@ -456,7 +462,9 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 raw: { ...meta, ...hit }
               })
             }
-            total = rows.length
+            total = dedupedRows.length
+            const pageStart = Math.max(0, (page - 1) * pageSize)
+            rows.push(...dedupedRows.slice(pageStart, pageStart + pageSize))
           } else if (searchMode === 'metadata') {
             const normalizedFilters = normalizeMetadataSearchFilters(metadataFilters)
             const validationError = validateMetadataSearchFilters(normalizedFilters)
@@ -474,7 +482,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 includeKeywords: keywordTokens,
                 excludeKeywords: excludeKeywordTokens,
                 dateRange,
-                sortBy
+                sortBy,
+                collectionId
               })
               const metadataResp = await request<any>({
                 path: path as any,

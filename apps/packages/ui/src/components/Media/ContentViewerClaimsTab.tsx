@@ -33,12 +33,67 @@ const normalizeClaimsResponse = (raw: any): MediaClaimRecord[] => {
   return []
 }
 
-const resolveStatusVariant = (status?: string | null): BadgeVariant => {
-  const normalized = String(status || '').toLowerCase()
-  if (normalized.includes('support') || normalized.includes('verif') || normalized === 'approved') {
+const DANGER_CLAIM_STATUSES = new Set([
+  'refuted',
+  'contradicted',
+  'false',
+  'rejected',
+  'unsupported',
+  'disputed',
+  'debunked',
+  'incorrect',
+  'failed'
+])
+
+const NEUTRAL_CLAIM_STATUSES = new Set([
+  '',
+  'unverified',
+  'not_verified',
+  'pending',
+  'unreviewed',
+  'unknown',
+  'none',
+  'not_checked'
+])
+
+const WARNING_CLAIM_STATUSES = new Set([
+  'contested',
+  'flagged',
+  'uncertain',
+  'needs_review',
+  'partial',
+  'partially_supported',
+  'mixed',
+  'inconclusive'
+])
+
+const SUCCESS_CLAIM_STATUSES = new Set([
+  'verified',
+  'supported',
+  'approved',
+  'confirmed',
+  'true',
+  'corroborated'
+])
+
+export const resolveStatusVariant = (status?: string | null): BadgeVariant => {
+  const normalized = String(status || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+  if (DANGER_CLAIM_STATUSES.has(normalized)) {
+    return 'danger'
+  }
+  if (NEUTRAL_CLAIM_STATUSES.has(normalized)) {
+    return 'secondary'
+  }
+  if (WARNING_CLAIM_STATUSES.has(normalized)) {
+    return 'warning'
+  }
+  if (SUCCESS_CLAIM_STATUSES.has(normalized)) {
     return 'success'
   }
-  if (normalized.includes('refut') || normalized.includes('contradict') || normalized === 'rejected') {
+  if (normalized.includes('refut') || normalized.includes('contradict')) {
     return 'danger'
   }
   if (normalized.includes('contest') || normalized.includes('flag') || normalized.includes('uncertain')) {

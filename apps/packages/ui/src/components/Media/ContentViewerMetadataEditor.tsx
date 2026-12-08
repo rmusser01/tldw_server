@@ -187,27 +187,44 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
 
   const handleSaveMetadata = async () => {
     const requestMediaId = mediaId
+    const trimmedTitle = title.trim()
+    const trimmedAuthor = author.trim()
+
+    if (!trimmedTitle) {
+      message.warning(
+        t('review:mediaPage.titleRequired', 'Title cannot be empty.')
+      )
+      return
+    }
+
+    const mediaPatch: Record<string, unknown> = {}
+    if (trimmedTitle !== initialFields.title) {
+      mediaPatch.title = trimmedTitle
+    }
+    if (trimmedAuthor !== initialFields.author) {
+      mediaPatch.author = trimmedAuthor
+    }
+
+    const safePatch: Record<string, unknown> = {}
+    if (doi.trim() !== initialFields.doi) safePatch.doi = doi.trim()
+    if (journal.trim() !== initialFields.journal) safePatch.journal = journal.trim()
+    if (year.trim() !== initialFields.year) safePatch.year = year.trim()
+    if (license.trim() !== initialFields.license) safePatch.license = license.trim()
+
+    const hasMediaPatch = Object.keys(mediaPatch).length > 0
+    const hasSafePatch = Object.keys(safePatch).length > 0
+    if (!hasMediaPatch && !hasSafePatch) {
+      setEditing(false)
+      return
+    }
+
     setSaving(true)
     try {
-      const trimmedTitle = title.trim()
-      const trimmedAuthor = author.trim()
-      if (
-        trimmedTitle !== initialFields.title ||
-        trimmedAuthor !== initialFields.author
-      ) {
-        await tldwClient.updateMediaItem(requestMediaId, {
-          ...(trimmedTitle ? { title: trimmedTitle } : {}),
-          ...(trimmedAuthor !== initialFields.author ? { author: trimmedAuthor } : {})
-        })
+      if (hasMediaPatch) {
+        await tldwClient.updateMediaItem(requestMediaId, mediaPatch)
       }
 
-      const safePatch: Record<string, unknown> = {}
-      if (doi.trim() !== initialFields.doi) safePatch.doi = doi.trim()
-      if (journal.trim() !== initialFields.journal) safePatch.journal = journal.trim()
-      if (year.trim() !== initialFields.year) safePatch.year = year.trim()
-      if (license.trim() !== initialFields.license) safePatch.license = license.trim()
-
-      if (Object.keys(safePatch).length > 0) {
+      if (hasSafePatch) {
         await tldwClient.patchMediaMetadata(requestMediaId, {
           safe_metadata: safePatch,
           merge: true

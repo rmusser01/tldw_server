@@ -16,8 +16,10 @@ import {
   parseMediaFilterParams
 } from "@/components/Review/mediaFilterParams"
 import {
+  DEFAULT_MEDIA_SEARCH_FIELDS,
   hasDefaultMediaSearchFields,
 } from '@/components/Review/mediaSearchRequest'
+import { createMetadataSearchFilter } from '@/components/Review/mediaMetadataSearchRequest'
 import { buildKnowledgeMediaScopePath } from '@/utils/knowledge-scope-handoff'
 import {
   buildKnowledgeQaWorkspacePrefill,
@@ -369,6 +371,8 @@ const MediaPageContent: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   )
+  const lastSyncedSearchRef = useRef<string>(location.search)
+  const rehydratingFromUrlRef = useRef(false)
   const activeViewMode: 'inspector' | 'compare' =
     parseMediaFilterParams(location.search).view === 'compare' ? 'compare' : 'inspector'
   const setActiveViewMode = useCallback(
@@ -377,6 +381,7 @@ const MediaPageContent: React.FC = () => {
         view: nextView
       })
       if (nextSearch === location.search) return
+      lastSyncedSearchRef.current = nextSearch
       navigate(
         { pathname: location.pathname, search: nextSearch, hash: location.hash },
         { replace: false }
@@ -446,13 +451,17 @@ const MediaPageContent: React.FC = () => {
   })
 
   useEffect(() => {
-    if (!selection.serverCollectionsLoaded) {
+    if (!selection.serverCollectionsLoaded || selection.serverCollectionsLoadFailed) {
       const pendingId = selection.activeCollectionId
       if (pendingId) {
         const parsed = Number(pendingId)
         if (Number.isFinite(parsed) && parsed > 0) {
           setServerCollectionFilterId(Math.trunc(parsed))
+        } else {
+          setServerCollectionFilterId(null)
         }
+      } else {
+        setServerCollectionFilterId(null)
       }
       return
     }
@@ -460,7 +469,8 @@ const MediaPageContent: React.FC = () => {
   }, [
     selection.activeCollectionId,
     selection.activeServerCollectionId,
-    selection.serverCollectionsLoaded
+    selection.serverCollectionsLoaded,
+    selection.serverCollectionsLoadFailed
   ])
 
   // Compute display results with favorites and collection filtering
@@ -474,7 +484,10 @@ const MediaPageContent: React.FC = () => {
         (entry) => entry.id === selection.activeCollectionId
       )
       if (!collection) {
-        if (!selection.serverCollectionsLoaded && serverCollectionFilterId != null) {
+        if (
+          (!selection.serverCollectionsLoaded || selection.serverCollectionsLoadFailed) &&
+          serverCollectionFilterId != null
+        ) {
           return nextResults
         }
         return []
@@ -973,6 +986,7 @@ const MediaPageContent: React.FC = () => {
   useEffect(() => {
     if (hasInitializedFromUrl.current) return
     hasInitializedFromUrl.current = true
+    lastSyncedSearchRef.current = location.search
     if (!hasMediaFilterParams(location.search)) return
     const urlFilters = parseMediaFilterParams(location.search)
     suppressUrlSync.current = true
@@ -984,9 +998,51 @@ const MediaPageContent: React.FC = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Rehydrate filter & view state when URL changes externally (e.g. browser Back/Forward)
+  useEffect(() => {
+    if (!hasInitializedFromUrl.current) return
+    if (location.search === lastSyncedSearchRef.current) return
+    lastSyncedSearchRef.current = location.search
+    rehydratingFromUrlRef.current = true
+    const urlFilters = parseMediaFilterParams(location.search)
+    search.setQuery(urlFilters.q ?? '')
+    search.setSearchMode(urlFilters.searchMode ?? 'full_text')
+    search.setMediaTypes(urlFilters.types ?? [])
+    search.setKeywordTokens(urlFilters.keywords ?? [])
+    search.setExcludeKeywordTokens(urlFilters.excludeKeywords ?? [])
+    search.setSortBy(urlFilters.sort ?? 'relevance')
+    search.setDateRange({
+      startDate: urlFilters.dateStart ?? null,
+      endDate: urlFilters.dateEnd ?? null
+    })
+    search.setExactPhrase(urlFilters.exactPhrase ?? '')
+    search.setSearchFields(urlFilters.fields ?? [...DEFAULT_MEDIA_SEARCH_FIELDS])
+    const hasCustomBoost = Boolean(
+      urlFilters.boostFields &&
+        (urlFilters.boostFields.title !== 2 || urlFilters.boostFields.content !== 1)
+    )
+    search.setEnableBoostFields(hasCustomBoost)
+    search.setBoostFields(urlFilters.boostFields ?? { title: 2, content: 1 })
+    search.setMetadataFilters(
+      urlFilters.metadataFilters && urlFilters.metadataFilters.length > 0
+        ? urlFilters.metadataFilters
+        : [createMetadataSearchFilter()]
+    )
+    search.setMetadataMatchMode(urlFilters.metadataMatchMode ?? 'all')
+    search.setPage(urlFilters.page ?? 1)
+    search.setPageSize(urlFilters.pageSize ?? 20)
+    selection.setActiveCollectionId(urlFilters.collection ?? null)
+    selection.setShowFavoritesOnly(Boolean(urlFilters.favoritesOnly))
+    queueMicrotask(() => {
+      rehydratingFromUrlRef.current = false
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search])
+
   // Sync filter state to URL
   useEffect(() => {
-    if (suppressUrlSync.current) return
+    if (suppressUrlSync.current || rehydratingFromUrlRef.current) return
+    if (location.search !== lastSyncedSearchRef.current) return
     if (!search.hasRunInitialSearch.current) return
     const nextSearch = buildMediaFilterSearch(location.search, {
       q: search.query || undefined,
@@ -1014,6 +1070,7 @@ const MediaPageContent: React.FC = () => {
       pageSize: search.pageSize
     })
     if (nextSearch === location.search) return
+    lastSyncedSearchRef.current = nextSearch
     navigate(
       { pathname: location.pathname, search: nextSearch, hash: location.hash },
       { replace: true }
@@ -1489,7 +1546,21 @@ const MediaPageContent: React.FC = () => {
               </div>
             }
           >
-            <LazyMediaReviewPage />
+            <LazyMediaReviewPage
+              initialFilters={{
+                query: search.query,
+                types: search.mediaTypes,
+                keywordTokens: search.keywordTokens,
+                excludeKeywordTokens: search.excludeKeywordTokens,
+                sortBy: search.sortBy,
+                dateRange: search.dateRange,
+                collectionId: serverCollectionFilterId,
+                favoritesOnly: selection.showFavoritesOnly,
+                favoriteIds: selection.favorites,
+                page: search.page,
+                pageSize: search.pageSize
+              }}
+            />
           </React.Suspense>
         </div>
       </div>

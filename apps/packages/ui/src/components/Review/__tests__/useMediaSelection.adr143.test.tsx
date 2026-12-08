@@ -92,7 +92,8 @@ const createDeps = (
   message: {
     error: vi.fn(),
     warning: vi.fn(),
-    success: vi.fn()
+    success: vi.fn(),
+    info: vi.fn()
   },
   displayResults,
   selected: null,
@@ -271,5 +272,108 @@ describe('useMediaSelection ADR-143 contracts (C2, C3, I4)', () => {
       expect(result.current.activeCollectionId).toBe('42')
       expect(result.current.activeServerCollectionId).toBe(42)
     })
+  })
+
+  it('paginates refreshServerCollections across all pages when >100 server collections exist', async () => {
+    const requestedPaths: string[] = []
+    vi.mocked(bgRequest).mockImplementation(async (init: any) => {
+      if (init.method === 'GET' && String(init.path).startsWith('/api/v1/media/collections')) {
+        requestedPaths.push(String(init.path))
+        if (String(init.path).includes('page=1')) {
+          return {
+            items: Array.from({ length: 100 }, (_, i) => ({
+              id: i + 1,
+              name: `Collection ${i + 1}`,
+              items: []
+            })),
+            total: 103,
+            page: 1,
+            size: 100
+          }
+        }
+        return {
+          items: [
+            { id: 101, name: 'Collection 101', items: [] },
+            { id: 102, name: 'Collection 102', items: [] },
+            { id: 103, name: 'Collection 103', items: [] }
+          ],
+          total: 103,
+          page: 2,
+          size: 100
+        }
+      }
+      return {}
+    })
+
+    const deps = createDeps([createMediaItem(10)])
+    const { result } = renderHook(() => useMediaSelection(deps), { wrapper })
+
+    await waitFor(() => {
+      expect(result.current.serverCollectionsLoaded).toBe(true)
+      expect(result.current.mediaCollections).toHaveLength(103)
+    })
+    expect(requestedPaths.some((p) => p.includes('page=1'))).toBe(true)
+    expect(requestedPaths.some((p) => p.includes('page=2'))).toBe(true)
+  })
+
+  it('preserves activeCollectionId on transient server collection load errors instead of stripping ?collection=', async () => {
+    vi.mocked(bgRequest).mockImplementation(async (init: any) => {
+      if (init.method === 'GET' && String(init.path).startsWith('/api/v1/media/collections')) {
+        throw Object.assign(new Error('Service Unavailable'), { status: 503 })
+      }
+      return {}
+    })
+
+    const deps = createDeps([createMediaItem(10)], { initialCollectionId: '42' })
+    const { result } = renderHook(() => useMediaSelection(deps), { wrapper })
+
+    await waitFor(() => {
+      expect(result.current.serverCollectionsLoadFailed).toBe(true)
+    })
+    expect(result.current.serverCollectionsLoaded).toBe(false)
+    expect(result.current.activeCollectionId).toBe('42')
+  })
+
+  it('warns instead of showing misleading "Imported 0" success when local collections only contain note items', async () => {
+    const localCols: MediaCollectionRecord[] = [
+      {
+        id: 'local-notes-only',
+        name: 'Notes Only Set',
+        itemIds: ['note:5', 'note:6'],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z'
+      }
+    ]
+    storageState.records.set('media:collections:v1:owner:account-a', {
+      ownerScope: 'account-a',
+      values: localCols
+    })
+
+    vi.mocked(bgRequest).mockImplementation(async (init: any) => {
+      if (init.method === 'GET' && String(init.path).startsWith('/api/v1/media/collections')) {
+        return { items: [] }
+      }
+      return {}
+    })
+
+    const deps = createDeps([createMediaItem(10)])
+    const { result } = renderHook(() => useMediaSelection(deps), { wrapper })
+
+    await waitFor(() => {
+      expect(result.current.collectionsSource).toBe('server')
+      expect(result.current.legacyLocalCollections).toHaveLength(1)
+    })
+
+    await act(async () => {
+      await result.current.handleImportLocalCollectionsToServer()
+    })
+
+    expect(deps.message.success).not.toHaveBeenCalled()
+    expect(deps.message.warning).toHaveBeenCalledWith(
+      expect.stringContaining('note item(s)')
+    )
+    const storedAfter = storageState.records.get('media:collections:v1:owner:account-a')
+    expect(storedAfter.values).toHaveLength(1)
+    expect(storedAfter.values[0].itemIds).toEqual(['note:5', 'note:6'])
   })
 })
