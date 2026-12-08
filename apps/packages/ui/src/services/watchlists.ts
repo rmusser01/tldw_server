@@ -23,8 +23,12 @@ import type {
   SourcesCheckNowResponse,
   SourcesBulkCreateResponse,
   SourcesImportResponse,
+  StarterListApplyRequest,
+  StarterListApplyResponse,
+  StarterListsResponse,
   WatchlistClusterSubscription,
   WatchlistDeleteResponse,
+  WatchlistDomain,
   WatchlistFilter,
   WatchlistFiltersPayload,
   WatchlistGroup,
@@ -210,6 +214,39 @@ export const restoreWatchlist = async (
   return bgRequest<WatchlistContainer>({
     path: `/api/v1/watchlists/${watchlistId}/restore` as any,
     method: "POST"
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Curated Starter Lists API
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface FetchStarterListsParams {
+  domain?: WatchlistDomain
+  q?: string
+  watchlist_id?: number
+}
+
+export const fetchWatchlistStarterLists = async (
+  params?: FetchStarterListsParams,
+  signal?: AbortSignal
+): Promise<StarterListsResponse> => {
+  const qs = buildQuery(params || {})
+  return bgRequest<StarterListsResponse>({
+    path: `/api/v1/watchlists/starter-lists${qs}` as any,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const applyWatchlistStarterList = async (
+  packId: string,
+  payload: StarterListApplyRequest
+): Promise<StarterListApplyResponse> => {
+  return bgRequest<StarterListApplyResponse>({
+    path: `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply` as any,
+    method: "POST",
+    body: payload
   })
 }
 

@@ -35,6 +35,7 @@ interface WatchlistsViewState {
   runDetailOpen: boolean
   outputPreviewOpen: boolean
   discoveryChatOpen: boolean
+  starterListsOpen: boolean
 }
 
 export interface SetSelectedWatchlistOptions {
@@ -78,6 +79,8 @@ interface WatchlistsViewActions {
   closeOutputPreview: () => void
   openDiscoveryChat: () => void
   closeDiscoveryChat: () => void
+  openStarterLists: () => void
+  closeStarterLists: () => void
   resetStore: () => void
 }
 
@@ -117,7 +120,8 @@ const initialState: WatchlistsViewState = {
   runsPageSize: 20,
   pollingActive: false,
   outputsPageSize: 20,
-  discoveryChatOpen: false
+  discoveryChatOpen: false,
+  starterListsOpen: false
 }
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
@@ -185,6 +189,8 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
   closeOutputPreview: () => set({ outputPreviewOpen: false }),
   openDiscoveryChat: () => set({ discoveryChatOpen: true }),
   closeDiscoveryChat: () => set({ discoveryChatOpen: false }),
+  openStarterLists: () => set({ starterListsOpen: true }),
+  closeStarterLists: () => set({ starterListsOpen: false }),
   resetStore: () => set(initialState)
 }))
 

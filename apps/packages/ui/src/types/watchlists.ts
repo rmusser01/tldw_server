@@ -1423,3 +1423,66 @@ export type WatchlistTab =
   | "outputs"
   | "templates"
   | "settings"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Curated Starter Lists Types
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type StarterListSchedulePreset = "none" | "hourly" | "daily" | "weekdays"
+
+export interface StarterListFeed {
+  name: string
+  url: string
+  source_type: "rss" | "site"
+  description: string
+  region?: string | null
+  language: string
+  tags: string[]
+  paywall_free: boolean
+  content_mode: "full" | "summary"
+  last_verified_at?: string | null
+  already_subscribed: boolean
+  already_in_watchlist: boolean
+}
+
+export interface StarterListPack {
+  id: string
+  name: string
+  description: string
+  domain: WatchlistDomain
+  default_objective: string
+  tags: string[]
+  recommended_schedule: StarterListSchedulePreset
+  icon: string
+  feed_count: number
+  subscribed_count: number
+  in_watchlist_count: number
+  feeds: StarterListFeed[]
+}
+
+export interface StarterListsResponse {
+  schema_version: number
+  packs: StarterListPack[]
+  total: number
+}
+
+export interface StarterListApplyRequest {
+  selected_urls?: string[] | null
+  target_watchlist_id?: number | null
+  watchlist_name?: string | null
+  objective?: string | null
+  priority?: WatchlistPriority | null
+  reuse_existing_watchlist_by_name?: boolean
+  create_monitor?: boolean
+  schedule_preset?: StarterListSchedulePreset | null
+  timezone?: string
+}
+
+export interface StarterListApplyResponse {
+  watchlist: WatchlistContainer
+  created_watchlist: boolean
+  sources_created: number
+  sources_existing: number
+  sources: WatchlistSource[]
+  monitor_job?: WatchlistJob | null
+}
