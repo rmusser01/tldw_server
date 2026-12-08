@@ -57,6 +57,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing,
     test_plain_unlock_valid_after_is_after_the_unlocks_own_second,
     test_previous_address_lookup_refuses_an_ambiguous_match,
+    test_previous_address_lookup_uses_the_previous_email_index,
     test_recently_released_address_is_refused_in_any_letter_case,
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
@@ -96,7 +97,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 async def lock_db(isolated_test_environment):
     """The owner (email ``OLD``, password ``OWNER_PASSWORD``) on PostgreSQL, and a way to age stored times."""
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar, get_db_pool
     from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
     from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -114,12 +115,15 @@ async def lock_db(isolated_test_environment):
         pool, username="owner", email=OLD, password_hash=hash_password(OWNER_PASSWORD)
     )
 
-    async def age(table: str, column: str, row_id: int, delta: timedelta) -> None:
-        """Move a stored time back by ``delta``, outside the AuthNZ write guard, as time passing would."""
+    async def connect() -> asyncpg.Connection:
         pg = get_pg_env()
-        conn = await asyncpg.connect(
+        return await asyncpg.connect(
             host=pg.host, port=int(pg.port), user=pg.user, password=pg.password, database=db_name
         )
+
+    async def age(table: str, column: str, row_id: int, delta: timedelta) -> None:
+        """Move a stored time back by ``delta``, outside the AuthNZ write guard, as time passing would."""
+        conn = await connect()
         try:
             await conn.execute(
                 f"UPDATE {table} SET {column} = {column} - $1::interval WHERE id = $2",  # nosec B608 - test constants
@@ -129,7 +133,22 @@ async def lock_db(isolated_test_environment):
         finally:
             await conn.close()
 
-    return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, db_name=db_name)
+    async def plan(sql: str, params: tuple) -> str:
+        """The query plan of ``sql``, read on a raw connection: the pool's SQL guard refuses ``EXPLAIN``.
+
+        Sequential scans are switched off, so the planner takes an index whenever one serves the query, whatever the
+        table's size.
+        """
+        conn = await connect()
+        try:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                rows = await conn.fetch("EXPLAIN " + _convert_question_mark_to_dollar(sql, params), *params)
+        finally:
+            await conn.close()
+        return "\n".join(row[0] for row in rows)
+
+    return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, plan=plan, db_name=db_name)
 
 FORGOT, RESET = "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password"
 NEW_PASSWORD = "N3w-Str0ng-Pass!2026"

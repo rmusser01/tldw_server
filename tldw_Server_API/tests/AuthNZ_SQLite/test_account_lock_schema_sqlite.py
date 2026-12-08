@@ -102,6 +102,17 @@ def test_migration_109_is_registered() -> None:
     assert 109 in [m.version for m in migrations.get_authnz_migrations()]
 
 
+def test_migration_112_indexes_previous_email_and_skips_a_database_without_users(tmp_path) -> None:
+    with sqlite3.connect(tmp_path / "synthetic.db") as conn:
+        migrations.migration_112_add_users_previous_email_index(conn)
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+    db = _db(tmp_path)
+    migrations.migration_108_add_users_email_change_columns(db)
+    migrations.migration_112_add_users_previous_email_index(db)
+    migrations.migration_112_add_users_previous_email_index(db)
+    assert [row[1] for row in db.execute("PRAGMA index_list(users)")].count("idx_users_previous_email_lower") == 1
+
+
 @pytest.fixture
 async def owner_db(tmp_path, monkeypatch, fresh_services):
     monkeypatch.setenv("AUTH_MODE", "multi_user")
@@ -132,7 +143,12 @@ def lock_db(owner_db):
                 (f"-{int(delta.total_seconds())} seconds", row_id),
             )
 
-    return SimpleNamespace(pool=owner_db.pool, user_id=owner_db.user_id, backend="sqlite", age=age)
+    async def plan(sql: str, params: tuple) -> str:
+        """The query plan of ``sql``, read on a raw connection: the pool's SQL guard refuses ``EXPLAIN``."""
+        with sqlite3.connect(owner_db.pool.db_path) as conn:
+            return "\n".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
+
+    return SimpleNamespace(pool=owner_db.pool, user_id=owner_db.user_id, backend="sqlite", age=age, plan=plan)
 
 
 @pytest.mark.asyncio
@@ -498,6 +514,12 @@ async def test_previous_address_lookup_refuses_an_ambiguous_match(lock_db) -> No
     assert (await repo.find_locked_user_by_previous_email(OLD, since=week_ago))["id"] == lock_db.user_id
     await set_lock(second)
     assert await repo.find_locked_user_by_previous_email(OLD, since=week_ago) is None
+
+
+async def test_previous_address_lookup_uses_the_previous_email_index(lock_db) -> None:
+    since = AuthnzUsersRepo(lock_db.pool)._bind_time(datetime.now(timezone.utc) - timedelta(days=7))
+    plan = await lock_db.plan(users_repo.LOCKED_USER_BY_PREVIOUS_EMAIL_SQL[lock_db.backend], (OLD, since))
+    assert "idx_users_previous_email_lower" in plan, plan
 
 
 async def _password_verifies(db, password: str = OWNER_PASSWORD) -> bool:
