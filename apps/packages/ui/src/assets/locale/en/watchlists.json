@@ -175,7 +175,9 @@
       "report_goal": {
         "label": "Start from report goal",
         "description": "Define the briefing goal first, then connect feeds and templates."
-      }
+      },
+      "custom": "Custom Watchlist",
+      "starterPack": "Start from a Starter Pack"
     },
     "boundaries": {
       "alerts": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
@@ -1018,7 +1020,9 @@
       "openOverview": "Open Overview",
       "openAlerts": "Open Alerts",
       "exportRuns": "Export activity CSV",
-      "exportSources": "Export feeds OPML"
+      "exportSources": "Export feeds OPML",
+      "discoverFeeds": "Discover feeds with AI",
+      "browseStarterLists": "Browse starter feed lists"
     },
     "keyHint": "Press . on this page to open commands.",
     "categories": {
@@ -3094,5 +3098,122 @@
     "action": "Open speech settings",
     "description": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
   },
-  "setupRequired": "Watchlists depends on your connected tldw server to monitor feeds, run scheduled monitors, and save reports."
+  "setupRequired": "Watchlists depends on your connected tldw server to monitor feeds, run scheduled monitors, and save reports.",
+  "discoveryChat": {
+    "title": "Discover Feeds",
+    "findFeedsButton": "Find Feeds",
+    "discoverWithAi": "Discover with AI",
+    "targetWatchlistLabel": "Target watchlist",
+    "defaultWatchlistBadge": "Default Watchlist",
+    "watchlistFallbackName": "Watchlist #{{id}}",
+    "clearChat": "Clear chat",
+    "openInChat": "Open in Chat",
+    "offlineTitle": "Server is offline",
+    "offlineDescription": "Connect to your tldw server in Settings before discovering feeds.",
+    "noModelTitle": "No AI model configured",
+    "noModelDescription": "Configure or select an AI model in Settings -> Providers to start discovering feeds.",
+    "unreachableModelTitle": "Selected model is unreachable",
+    "unreachableModelDescription": "Check your model provider connection in Settings -> Providers or pick another model.",
+    "openProviderSettings": "Settings -> Providers",
+    "noToolsTitle": "Selected model does not support live tool calling",
+    "noToolsDescription": "You can still ask for feed suggestions and use the inline Test URL chips to verify feeds live.",
+    "capabilityWebSearchOff": "Web search off",
+    "capabilityWebSearchOffHint": "Web search is off. Paste URLs or ask for recommendations to verify live.",
+    "capabilityPreviewOff": "Live feed preview disabled",
+    "capabilityPreviewOffHint": "Live feed preview is disabled by server policy.",
+    "emptyTitle": "Find reliable feeds for your Watchlist",
+    "emptyDescription": "Ask for RSS feeds, blogs, newsletters, or monitored sites. Discovered feeds are verified live before you add them.",
+    "starterAiTech": "Find top RSS feeds for AI & tech news",
+    "starterReliableNews": "Suggest reliable news feeds for this watchlist",
+    "starterCybersecurity": "Discover blogs and newsletters on cybersecurity",
+    "starterReleaseNotes": "Find official release notes and engineering blogs",
+    "thinking": "Searching and verifying feeds...",
+    "toolActivity": {
+      "webSearch": "Web search",
+      "verifyFeed": "Verify feed",
+      "addFeed": "Add feed",
+      "readWatchlists": "Check watchlists"
+    },
+    "untestedUrlsLabel": "Untested URLs mentioned",
+    "testUrl": "Test URL",
+    "inputLabel": "Discovery prompt",
+    "inputPlaceholder": "Ask to find RSS feeds, blogs, or paste a site URL...",
+    "send": "Send",
+    "stop": "Stop",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Site",
+      "forum": "Forum"
+    },
+    "added": "Added",
+    "alreadyInWatchlist": "Already in watchlist",
+    "itemCount_one": "{{count}} recent update",
+    "itemCount_other": "{{count}} recent updates",
+    "feedNameLabel": "Feed name",
+    "openFeedUrl": "Open feed URL: {{url}}",
+    "headlinesHeading": "Sample updates",
+    "addToWatchlist": "Add to Watchlist",
+    "addedToWatchlist": "Added to Watchlist",
+    "addAllVerified": "Add all verified ({{count}})",
+    "discoveredFeedsLabel": "Discovered feeds to test",
+    "testAndAdd": "Test & Add"
+  },
+  "starterLists": {
+    "toolbarButton": "Starter Lists",
+    "emptyStateButton": "Browse starter lists",
+    "modalTitle": "Starter Feed Lists",
+    "loading": "Loading starter feed lists...",
+    "errorContext": "starter feed lists",
+    "emptyCatalog": "No starter feed lists are available.",
+    "noMatchingPacks": "No starter lists match your filter.",
+    "resetFilters": "Reset filters",
+    "searchPlaceholder": "Search starter lists or feeds...",
+    "searchLabel": "Search starter lists",
+    "domains": {
+      "filterLabel": "Filter by domain",
+      "all": "All",
+      "news": "News",
+      "general": "General",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeds",
+    "alreadyAddedCount": "{{count}} already added",
+    "backToLists": "Back to starter lists",
+    "targetMode": {
+      "label": "Target destination",
+      "createNew": "Create new Watchlist",
+      "addToCurrent": "Add to current Watchlist ({{name}})"
+    },
+    "watchlistNameLabel": "Watchlist name",
+    "watchlistNamePlaceholder": "Enter a Watchlist name",
+    "scheduleStarterMonitor": "Schedule starter monitor",
+    "schedulePresetLabel": "Monitor schedule",
+    "schedule": {
+      "daily": "Daily (08:00)",
+      "weekdays": "Weekdays (Mon-Fri 08:00)",
+      "hourly": "Hourly",
+      "none": "Manual only (no schedule)"
+    },
+    "timezoneLabel": "Timezone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds in this pack",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "selectedCount": "{{selected}} of {{total}} selected",
+    "inThisWatchlist": "In this watchlist",
+    "inAnotherWatchlist": "In another watchlist",
+    "paywallFree": "Paywall-free",
+    "allFeedsAlreadyAdded": "All feeds in this pack are already in this watchlist",
+    "applyCreate": "Create Watchlist & add feeds",
+    "applyAddToCurrent": "Add to current Watchlist",
+    "applyOperation": "apply starter list",
+    "appliedCreatedTitle": "Created {{name}}",
+    "appliedUpdatedTitle": "Updated {{name}}",
+    "appliedSummary_one": "Added {{count}} feed to {{name}}.",
+    "appliedSummary_other": "Added {{count}} feeds to {{name}}.",
+    "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
+    "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
+    "discoverMoreWithAi": "Discover more with AI"
+  }
 }

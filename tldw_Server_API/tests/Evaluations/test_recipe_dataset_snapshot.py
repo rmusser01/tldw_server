@@ -46,3 +46,19 @@ def test_recipe_admission_observes_raw_samples_before_copy_and_filter(tmp_path, 
 
     with pytest.raises(ValueError, match="work limit"):
         resolve_run_dataset(record, db, owner, check_work=reject)
+
+
+def test_historical_answer_quality_inline_payload_uses_only_eligible_rows(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+    from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import RecipeRunRecord
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
+
+    db = EvaluationsDatabase(str(tmp_path / "legacy.db"))
+    sample = {"input": "accepted"}
+    draft = {"input": "draft", "synthetic_eval": {"review_state": "draft"}}
+    record = RecipeRunRecord.model_construct(
+        recipe_id="rag_answer_quality",
+        metadata={"dataset": [draft, sample]},
+        dataset_content_hash=None,
+    )
+    assert resolve_run_dataset(record, db, "17") == [sample]

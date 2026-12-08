@@ -1434,3 +1434,27 @@ async def test_recipe_run_endpoint_reuses_legacy_completed_run_without_owner_in_
     reused = response.json()
     assert reused["run_id"] == legacy_run_id
     assert reused["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_persisted_dataset_launch_exposes_hash_and_keeps_samples_private(async_api_client, auth_headers):
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+
+    owner = get_single_user_instance().id_str
+    db = EvaluationsDatabase(os.environ["EVALUATIONS_TEST_DB_PATH"])
+    approved = _inline_dataset()
+    draft = {**approved[0], "synthetic_eval": {"review_state": "draft"}}
+    dataset_id = db.create_dataset("mixed", [draft, *approved], created_by=owner)
+    path = "/api/v1/evaluations/recipes/summarization_quality"
+    body = {"dataset_id": dataset_id, "run_config": _run_config()}
+    checked = await async_api_client.post(f"{path}/validate-dataset", json=body, headers=auth_headers)
+    assert checked.status_code == 200
+    assert checked.json()["sample_count"] == len(approved)
+    launch = await async_api_client.post(f"{path}/runs", json=body, headers=auth_headers)
+    assert launch.status_code == 202
+    record = launch.json()
+    assert (
+        record["dataset_content_hash"] == checked.json()["dataset_content_hash"] == build_dataset_content_hash(approved)
+    )
+    assert record["metadata"]["inline_dataset"] is None
+    assert db.get_recipe_run(record["run_id"]).metadata["inline_dataset"] == approved
