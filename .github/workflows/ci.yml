@@ -1270,6 +1270,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -3079,6 +3080,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -4698,6 +4700,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -6221,6 +6224,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
@@ -7735,6 +7739,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
           - name: rag-new-integration-batch
