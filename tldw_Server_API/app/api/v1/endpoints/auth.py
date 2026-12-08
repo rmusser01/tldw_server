@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from typing import Any, Optional
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 #
 # 3rd-party imports
 import asyncpg
+import jinja2
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
@@ -152,6 +154,7 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
     mint_single_user_session,
     set_single_user_session_cookie,
 )
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
@@ -336,6 +339,23 @@ def _get_email_service():
     """Resolve the email service lazily to honor monkeypatched modules in tests."""
     module = import_module("tldw_Server_API.app.core.AuthNZ.email_service")
     return module.get_email_service()
+
+
+async def _forgot_password_mail_after_commit(send: Callable[[], Awaitable[Any]], *, user_id: Any) -> None:
+    """Run ``send`` once the request transaction commits (now, without one).
+
+    A non-critical failure (``_AUTH_NONCRITICAL_EXCEPTIONS`` or a template error) is logged, never raised:
+    forgot-password answers the same message whether the mail went out or not.
+    """
+
+    async def _send() -> None:
+        try:
+            await send()
+        except (*_AUTH_NONCRITICAL_EXCEPTIONS, jinja2.TemplateError) as exc:
+            logger.error("Forgot-password mail not sent for user {}: {}", user_id, type(exc).__name__)
+
+    if not defer_until_after_commit(_send):
+        await _send()
 
 
 def _get_mfa_service():
@@ -2702,8 +2722,11 @@ async def forgot_password(
 
         if user and user["is_active"] and is_security_locked(user):
             # A locked account gets its unlock link, to the typed address, never a reset link.
-            await resend_unlock_link(
-                user, data.email, ip_address=client_ip, user_agent=request.headers.get("User-Agent")
+            user_agent = request.headers.get("User-Agent")
+            # pattern 3: the mail after the commit, its failure logged
+            await _forgot_password_mail_after_commit(
+                lambda: resend_unlock_link(user, data.email, ip_address=client_ip, user_agent=user_agent),
+                user_id=user["id"],
             )
         elif user and user["is_active"]:
             # Generate reset token
@@ -2728,13 +2751,15 @@ async def forgot_password(
                 logger.error("Password reset token not stored for user {}: {}", user["id"], type(exc).__name__)
                 return {"message": "If the email exists, a reset link has been sent"}
 
-            # Send email
-            email_service = _get_email_service()
-            await email_service.send_password_reset_email(
-                to_email=user["email"],
-                username=user["username"],
-                reset_token=reset_token,
-                ip_address=client_ip,
+            # pattern 3: the mail after the commit, its failure logged
+            await _forgot_password_mail_after_commit(
+                lambda: _get_email_service().send_password_reset_email(
+                    to_email=user["email"],
+                    username=user["username"],
+                    reset_token=reset_token,
+                    ip_address=client_ip,
+                ),
+                user_id=user["id"],
             )
 
             logger.info(f"Password reset requested for user {user['id']} from IP {client_ip}")
@@ -2946,7 +2971,7 @@ async def verify_email(
 async def resend_verification(
     data: ResendVerificationRequest,
     request: Request,
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> dict[str, str]:
     """
@@ -3003,7 +3028,7 @@ async def resend_verification(
 async def request_magic_link(
     data: MagicLinkRequest,
     request: Request,
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> MessageResponse:
     """
@@ -3094,7 +3119,7 @@ async def request_magic_link(
 async def request_admin_reauth(
     request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> MessageResponse:
     """Email a purpose-scoped admin reauthentication link to the acting admin."""
