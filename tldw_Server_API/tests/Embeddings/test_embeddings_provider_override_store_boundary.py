@@ -38,11 +38,9 @@ def healthy_override_cache_between_tests():
         overrides_module.set_llm_provider_overrides_cache_for_tests(original)
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 async def test_public_embeddings_store_outage_is_503_before_static_or_provider_dispatch(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     static_calls: list[str] = []
     dispatch_calls: list[str] = []
@@ -60,10 +58,6 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         dispatch_calls.append("provider")
         raise AssertionError("embedding provider must not run while credential storage is unhealthy")
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
@@ -72,7 +66,6 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
         static_snapshot,
     )
     monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -115,11 +108,9 @@ async def test_public_embeddings_store_outage_is_503_before_static_or_provider_d
     assert dispatch_calls == []
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     """Concurrent adapter refreshes fail closed without a second provider call."""
     real_resolve = emb_execution._resolve_embeddings_byok
@@ -195,10 +186,6 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
         )
         raise AssertionError("an unhealthy credential store must stop adapter execution")
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
@@ -208,7 +195,6 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: AdapterRegistry())
     monkeypatch.setattr(emb_requests, "_create_embedding_with_orchestrator", engine_boundary)
-    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="last-good-key")},
         healthy=False,
@@ -261,12 +247,10 @@ async def test_concurrent_oauth_401_refresh_store_outage_is_503_without_retry(
     assert static_calls == []
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.asyncio
 @pytest.mark.concurrent
 async def test_late_override_after_structured_absence_cannot_mix_embedding_adapter_credentials(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
 ) -> None:
     """Embedding adapters receive the static snapshot selected after atomic absence."""
     structured_absent = threading.Event()
@@ -311,10 +295,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
@@ -333,7 +313,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
         "_create_embedding_with_orchestrator",
         engine_adapter_boundary,
     )
-    monkeypatch.setattr(emb_requests, "_create_embedding_legacy", engine_adapter_boundary)
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
 
     user = User(
@@ -393,7 +372,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
     assert "late-override.example" not in repr(adapter_calls[0]["app_config"])
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.parametrize(
     (
         "provider",
@@ -447,7 +425,6 @@ async def test_late_override_after_structured_absence_cannot_mix_embedding_adapt
 @pytest.mark.asyncio
 async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapter_boundary(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
     provider: str,
     model: str,
     initial_config: dict[str, Any],
@@ -488,10 +465,6 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     for environment_name in (
@@ -514,11 +487,6 @@ async def test_embeddings_static_fallback_freezes_one_config_generation_at_adapt
     monkeypatch.setattr(
         emb_requests,
         "_create_embedding_with_orchestrator",
-        engine_adapter_boundary,
-    )
-    monkeypatch.setattr(
-        emb_requests,
-        "_create_embedding_legacy",
         engine_adapter_boundary,
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
@@ -718,7 +686,6 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
     }
 
 
-@pytest.mark.parametrize("orchestrator_enabled", [True, False], ids=("orchestrator", "legacy"))
 @pytest.mark.parametrize(
     (
         "provider",
@@ -787,7 +754,6 @@ async def test_embedding_override_merges_one_frozen_static_config_at_adapter_bou
 @pytest.mark.asyncio
 async def test_embeddings_adapter_uses_captured_environment_or_immutable_default(
     monkeypatch: pytest.MonkeyPatch,
-    orchestrator_enabled: bool,
     provider: str,
     model: str,
     key_environment: str | None,
@@ -830,10 +796,6 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
             dimensions=None,
         )
 
-    if orchestrator_enabled:
-        monkeypatch.setenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", "1")
-    else:
-        monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
     monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     for environment_name in (
@@ -866,11 +828,6 @@ async def test_embeddings_adapter_uses_captured_environment_or_immutable_default
     monkeypatch.setattr(
         emb_requests,
         "_create_embedding_with_orchestrator",
-        engine_adapter_boundary,
-    )
-    monkeypatch.setattr(
-        emb_requests,
-        "_create_embedding_legacy",
         engine_adapter_boundary,
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests({})

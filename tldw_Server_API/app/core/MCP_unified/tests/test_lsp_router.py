@@ -6,6 +6,8 @@ from mcp_unified.lsp.backends import FakeLspBackend
 from mcp_unified.lsp.router import LSP_TOOL_NAMES, LspCapabilityRouter
 from mcp_unified.lsp.service import LspCodeIntelligenceService
 
+pytestmark = pytest.mark.unit
+
 
 def _router_with_fakes() -> LspCapabilityRouter:
     return LspCapabilityRouter(ruff=FakeLspBackend("ruff"), pylsp=FakeLspBackend("pylsp"))

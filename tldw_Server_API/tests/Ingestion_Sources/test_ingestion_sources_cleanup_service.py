@@ -17,6 +17,8 @@ class _SQLitePool:
     async def transaction(self):
         yield self._db
 
+    acquire = transaction
+
 
 class _LoggerStub:
     def __init__(self) -> None:
