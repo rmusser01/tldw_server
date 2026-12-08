@@ -30,6 +30,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_api_keys_sqlite impor
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
     test_impersonation_token_minted_before_a_take_back_completed_is_refused,
+    test_registration_and_magic_link_refuse_an_address_another_account_just_released,
     test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
