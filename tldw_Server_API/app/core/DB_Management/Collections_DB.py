@@ -105,6 +105,75 @@ class FileExportRef:
 
 
 _DEFAULT_EXPORT_RECOVERY_TTL_SECONDS = 900
+_OUTPUT_DELIVERY_ISSUE_STATUSES = frozenset({"failed", "error", "partial", "warning"})
+
+
+def _escape_output_like_literal(value: str) -> str:
+    """Escape SQL LIKE metacharacters using backslash as the escape char."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _normalize_output_delivery_status_targets(delivery_status: str | None) -> frozenset[str] | None:
+    """Normalize a delivery_status filter string into target lowercase status values."""
+    if delivery_status is None:
+        return None
+    targets: set[str] = set()
+    for raw_status in str(delivery_status).split(","):
+        status_name = raw_status.strip().lower()
+        if not status_name:
+            continue
+        if status_name == "issues":
+            targets.update(_OUTPUT_DELIVERY_ISSUE_STATUSES)
+        else:
+            targets.add(status_name)
+    return frozenset(targets) if targets else None
+
+
+def _output_metadata_matches_delivery_status(
+    metadata_json: str | None,
+    target_statuses: frozenset[str],
+    *,
+    expected_origin: str | None = None,
+    expected_presentation_id: str | None = None,
+) -> bool:
+    """Return True when output metadata_json contains a delivery matching target_statuses."""
+    if not metadata_json:
+        return False
+    try:
+        metadata = json.loads(metadata_json)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(metadata, dict):
+        return False
+    if expected_origin and metadata.get("origin") != expected_origin:
+        return False
+    if expected_presentation_id and metadata.get("presentation_id") != expected_presentation_id:
+        return False
+
+    deliveries = metadata.get("deliveries")
+    entries: list[Any]
+    if isinstance(deliveries, list):
+        entries = deliveries
+    elif isinstance(deliveries, dict):
+        entries = list(deliveries.values())
+    else:
+        return False
+
+    for entry in entries:
+        if isinstance(entry, str):
+            status_val = entry.strip().lower()
+            if status_val and status_val in target_statuses:
+                return True
+        elif isinstance(entry, dict):
+            raw_status = entry.get("status")
+            status_val = (
+                str(raw_status).strip().lower()
+                if isinstance(raw_status, str) and raw_status.strip()
+                else "unknown"
+            )
+            if status_val in target_statuses:
+                return True
+    return False
 
 
 _COLLECTIONS_NONCRITICAL_EXCEPTIONS = (
@@ -6047,6 +6116,7 @@ class CollectionsDatabase:
         workspace_tag: str | None = None,
         metadata_origin: str | None = None,
         metadata_presentation_id: str | None = None,
+        delivery_status: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
         connection: Any = None,
@@ -6080,22 +6150,104 @@ class CollectionsDatabase:
         if workspace_tag:
             where.append("workspace_tag = ?")
             params.append(workspace_tag)
+        origin_expected: str | None = None
         if metadata_origin:
             origin = str(metadata_origin).strip()
             if origin:
+                origin_expected = origin
                 where.append("(metadata_json LIKE ? OR metadata_json LIKE ?)")
                 params.extend([
                     f'%\"origin\":\"{origin}\"%',
                     f'%\"origin\": \"{origin}\"%',
                 ])
+        presentation_expected: str | None = None
         if metadata_presentation_id:
             presentation_id = str(metadata_presentation_id).strip()
             if presentation_id:
+                presentation_expected = presentation_id
                 where.append("(metadata_json LIKE ? OR metadata_json LIKE ?)")
                 params.extend([
                     f'%\"presentation_id\":\"{presentation_id}\"%',
                     f'%\"presentation_id\": \"{presentation_id}\"%',
                 ])
+
+        target_delivery_statuses = _normalize_output_delivery_status_targets(delivery_status)
+        if target_delivery_statuses is not None:
+            where.append("metadata_json IS NOT NULL")
+            where.append("LOWER(metadata_json) LIKE ?")
+            params.append('%"deliveries"%')
+            if "unknown" not in target_delivery_statuses:
+                status_clauses: list[str] = []
+                for status_token in sorted(target_delivery_statuses):
+                    status_clauses.append("LOWER(metadata_json) LIKE ? ESCAPE '\\'")
+                    params.append(f"%{_escape_output_like_literal(status_token)}%")
+                where.append(f"({' OR '.join(status_clauses)})")
+
+            matched_total = 0
+            page_ids: list[int] = []
+            last_created_at: str | None = None
+            last_id: int | None = None
+            batch_size = 500
+            safe_offset = max(0, int(offset))
+            safe_limit = max(0, int(limit))
+
+            while True:
+                batch_where = list(where)
+                batch_params = list(params)
+                if last_created_at is not None and last_id is not None:
+                    batch_where.append("(created_at < ? OR (created_at = ? AND id < ?))")
+                    batch_params.extend([last_created_at, last_created_at, last_id])
+                batch_sql = (
+                    "SELECT id, created_at, metadata_json FROM outputs "  # nosec B608
+                    f"WHERE {' AND '.join(batch_where)} "
+                    "ORDER BY created_at DESC, id DESC LIMIT ?"
+                )
+                batch_rows = self.backend.execute(
+                    batch_sql,
+                    tuple(batch_params + [batch_size]),
+                    connection=connection,
+                ).rows
+                if not batch_rows:
+                    break
+                for row in batch_rows:
+                    if _output_metadata_matches_delivery_status(
+                        row.get("metadata_json"),
+                        target_delivery_statuses,
+                        expected_origin=origin_expected,
+                        expected_presentation_id=presentation_expected,
+                    ):
+                        if safe_offset <= matched_total < safe_offset + safe_limit:
+                            page_ids.append(int(row["id"]))
+                        matched_total += 1
+                last_row = batch_rows[-1]
+                last_created_at = str(last_row["created_at"])
+                last_id = int(last_row["id"])
+                if len(batch_rows) < batch_size:
+                    break
+
+            if not page_ids:
+                return [], matched_total
+
+            rows_by_id: dict[int, CollectionsDatabase.OutputArtifactRow] = {}
+            chunk_size = 500
+            for idx in range(0, len(page_ids), chunk_size):
+                chunk_ids = page_ids[idx : idx + chunk_size]
+                placeholders = ", ".join(["?"] * len(chunk_ids))
+                sq = (
+                    "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
+                    f"FROM outputs WHERE user_id = ? AND id IN ({placeholders})"
+                )
+                chunk_rows = self.backend.execute(
+                    sq,
+                    tuple([self.user_id] + chunk_ids),
+                    connection=connection,
+                ).rows
+                for row in chunk_rows:
+                    artifact = CollectionsDatabase.OutputArtifactRow(**row)
+                    rows_by_id[int(artifact.id)] = artifact
+            ordered = [rows_by_id[row_id] for row_id in page_ids if row_id in rows_by_id]
+            return ordered, matched_total
+
         where_sql = " AND ".join(where)
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
