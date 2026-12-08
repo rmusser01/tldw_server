@@ -31,11 +31,13 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatConfigurationError,
     ChatProviderError,
 )
+from tldw_Server_API.app.core.Embeddings.execution_coordinator import RecordFallback, RecordProviderFailure
 from tldw_Server_API.app.core.Embeddings.orchestrator import EmbeddingExecutorOutput, EmbeddingRequestOrchestrator
 from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
     EmbeddingProvider,
+    _embeddings_credential_http_exception,
     get_or_create_counter,
 )
 from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
@@ -56,7 +58,6 @@ from tldw_Server_API.app.core.Embeddings.vector_validation import (
 from tldw_Server_API.app.core.Embeddings.workflow_runner import EmbeddingInlineWorkflowRunner, PreExecuteHook
 from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError as CircuitBreakerError
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsAdapterUnavailableError
 from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     PROVIDER_APP_CONFIG_KEYS,
@@ -88,50 +89,6 @@ EMBEDDINGS_PROVIDERS_REQUIRE_KEY = {
     "cohere",
     "google",
 }
-
-
-_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
-    "invalid_provider_credentials": "The selected provider credentials are invalid.",
-    "credential_store_unavailable": "Provider credential storage is temporarily unavailable.",
-    "credential_scope_revoked": "The selected provider credential scope is no longer available.",
-    "provider_disabled": "The selected provider is disabled by administrator policy.",
-    "model_not_allowed": "The selected model is not allowed for this provider.",
-    "model_denied": "The selected model is disabled by administrator policy.",
-}
-
-
-_EMBEDDINGS_CREDENTIAL_ERROR_CODES = frozenset(
-    {"missing_provider_credentials", *_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES}
-)
-
-
-def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
-    """Return whether a bounded HTTP error represents credential or policy state."""
-    try:
-        detail = exc.detail
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return False
-    return (
-        isinstance(detail, dict)
-        and detail.get("error_code") in _EMBEDDINGS_CREDENTIAL_ERROR_CODES
-    )
-
-
-def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
-    """Map a typed credential-resolution failure to a bounded public response."""
-    code = getattr(exc, "policy_code", exc.code)
-    message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES.get(code)
-    if message is None:
-        code = "invalid_provider_credentials"
-        message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]
-    return HTTPException(
-        status_code=(
-            status.HTTP_403_FORBIDDEN
-            if code in ADMIN_POLICY_CODES
-            else status.HTTP_503_SERVICE_UNAVAILABLE
-        ),
-        detail={"error_code": code, "message": message},
-    )
 
 
 async def _resolve_embeddings_byok(
@@ -1266,6 +1223,8 @@ def _build_embedding_request_orchestrator(
     user_metadata: dict[str, Any] | None,
     context: EmbeddingRequestContext,
     executor: _EndpointEmbeddingExecutor | None = None,
+    record_fallback: RecordFallback | None = None,
+    record_provider_failure: RecordProviderFailure | None = None,
 ) -> EmbeddingRequestOrchestrator:
     try:
         settings_config = _config.settings.get("EMBEDDING_CONFIG", {}) or {}
@@ -1317,6 +1276,8 @@ def _build_embedding_request_orchestrator(
         ),
         provider_preflight=endpoint_executor.preflight_provider,
         execution_path="adapter" if context.adapters_enabled else "legacy",
+        record_fallback=record_fallback,
+        record_provider_failure=record_provider_failure,
     )
 
 

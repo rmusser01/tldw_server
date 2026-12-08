@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import contextlib
 import json
 import os
@@ -11,12 +12,15 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.Evaluations.recipes.embeddings_retrieval import (
+    build_embedding_recipe_arms,
+    build_embedding_recipe_retrieval,
+)
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
-    ABTestArm,
     ABTestChunking,
     ABTestQuery,
-    ABTestRetrieval,
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
@@ -24,17 +28,20 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backen
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
-    get_user_chacha_db_path,
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
+    effective_search_mode,
     serialize_index_plan,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
     execute_rag_answer_quality_recipe_run,
+    run_live_retrieval_request,
 )
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
     RECIPE_RUN_JOB_DOMAIN,
@@ -54,7 +61,7 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.rerank import capture_evaluation_stage_rankings
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -69,6 +76,10 @@ _LOCAL_SUMMARIZATION_PROVIDERS = {
     "aphrodite",
     "local",
 }
+
+
+class RetrievalStageRankingsUnavailable(ValueError):
+    """The pipeline did not observe both boundaries needed for live tuning."""
 
 
 class RecipeRunJobError(RuntimeError):
@@ -171,17 +182,6 @@ def _resolve_inline_or_persisted_dataset(
         raise ValueError(f"Dataset '{dataset_id}' was not found for recipe execution.")
     samples = dataset_row.get("samples") or []
     return [dict(sample) for sample in samples]
-
-
-def _resolve_candidate_provider_model(candidate: dict[str, Any]) -> tuple[str, str]:
-    provider = str(candidate.get("provider") or "").strip()
-    model = str(candidate.get("model") or "").strip()
-    if provider and model:
-        return provider, model
-    if ":" in model:
-        inferred_provider, inferred_model = model.split(":", 1)
-        return inferred_provider.strip(), inferred_model.strip()
-    raise ValueError("Embeddings recipe candidates must include provider and model.")
 
 
 def _split_candidate_model_id(candidate_model_id: str) -> tuple[str, str]:
@@ -349,58 +349,15 @@ def _extract_rag_query(sample: dict[str, Any]) -> str:
     raise ValueError("RAG retrieval tuning samples must include a non-empty query.")
 
 
-def _normalize_rag_targets(sample: dict[str, Any]) -> dict[str, Any]:
-    targets = sample.get("targets") or {}
-    normalized = {
-        "media": {},
-        "notes": {},
-        "chunks": {},
-        "spans": [],
-    }
-
-    for item in targets.get("relevant_media_ids") or []:
-        try:
-            normalized["media"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_note_ids") or []:
-        try:
-            normalized["notes"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_chunk_ids") or []:
-        try:
-            normalized["chunks"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_spans") or []:
-        if not isinstance(item, dict):
-            continue
-        try:
-            normalized["spans"].append(
-                {
-                    "source": str(item.get("source") or "").strip(),
-                    "record_id": str(item.get("record_id") or "").strip(),
-                    "start": int(item.get("start")),
-                    "end": int(item.get("end")),
-                    "grade": min(3, max(0, int(item.get("grade", 0)))),
-                }
-            )
-        except (TypeError, ValueError):
-            continue
-    return normalized
-
-
 async def _run_unified_rag_request(
     *,
     request: Any,
     user_id: str | None,
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
-    response = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        **payload,
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
+    payload.update(
+        debug_mode=False,
+        enable_cache=False,
         enable_generation=False,
         enable_streaming=False,
         enable_intent_routing=False,
@@ -411,25 +368,23 @@ async def _run_unified_rag_request(
         enable_post_verification=False,
         adaptive_hybrid_weights=False,
         track_cost=False,
-    ))
-    if hasattr(response, "model_dump"):
-        return dict(response.model_dump(mode="json"))
-    return dict(response)
+    )
+    with capture_evaluation_stage_rankings() as rankings:
+        response = await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    errors = response.get("errors") or response.get("error")
+    if errors:
+        raise ValueError("Live recipe retrieval reported a pipeline error")
+    return {**response, "metadata": rankings}
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    documents = [
-        dict(doc)
-        for doc in (response_payload.get("documents") or [])
-        if isinstance(doc, dict)
-    ]
     metadata = response_payload.get("metadata") or {}
-    first_pass_docs = metadata.get("pre_rerank_documents") or metadata.get("first_pass_documents")
-    reranked_docs = metadata.get("reranked_documents")
+    first_pass_docs = metadata.get("pre_rerank_documents")
     if not isinstance(first_pass_docs, list):
-        first_pass_docs = documents
-    if not isinstance(reranked_docs, list):
-        reranked_docs = documents
+        first_pass_docs = metadata.get("first_pass_documents")
+    reranked_docs = metadata.get("reranked_documents")
+    if not isinstance(first_pass_docs, list) or not isinstance(reranked_docs, list):
+        raise RetrievalStageRankingsUnavailable("Live recipe retrieval stage rankings unavailable")
     return (
         [dict(doc) for doc in first_pass_docs if isinstance(doc, dict)],
         [dict(doc) for doc in reranked_docs if isinstance(doc, dict)],
@@ -438,39 +393,35 @@ def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[di
 
 def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
     metadata = doc.get("metadata") or {}
-    source = str(
-        doc.get("source")
-        or metadata.get("source")
-        or doc.get("sql_target_id")
-        or metadata.get("sql_target_id")
-        or ""
-    ).strip()
-    media_id = doc.get("media_id")
-    if media_id is None:
-        media_id = metadata.get("media_id")
-    note_id = doc.get("note_id")
-    if note_id is None:
-        note_id = metadata.get("note_id")
-    record_id = doc.get("record_id")
-    if record_id is None:
-        record_id = metadata.get("record_id")
-    chunk_id = doc.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = metadata.get("chunk_id")
-    if chunk_id is None:
-        chunk_id = doc.get("id")
+
+    def field(*aliases: str) -> Any:
+        for alias in aliases:
+            value = doc.get(alias)
+            if value is None:
+                value = metadata.get(alias)
+            if value is not None:
+                return value
+        return None
+
+    source = str(field("source", "sql_target_id") or "").strip()
+    if source == "notes_db":
+        source = "notes"
+    media_id, note_id = field("media_id"), field("note_id")
+    if not source:
+        if media_id is not None and note_id is None:
+            source = "media_db"
+        elif note_id is not None and media_id is None:
+            source = "notes"
+    record_id = field("record_id", "source_id")
+    if source == "media_db" and media_id is None:
+        media_id = record_id
+    if source == "notes" and note_id is None:
+        note_id = record_id
     if record_id is None:
         record_id = media_id if media_id is not None else note_id
-    start = doc.get("start")
-    if start is None:
-        start = metadata.get("start")
-    if start is None:
-        start = metadata.get("chunk_start")
-    end = doc.get("end")
-    if end is None:
-        end = metadata.get("end")
-    if end is None:
-        end = metadata.get("chunk_end")
+    chunk_id = field("chunk_id", "id")
+    start = field("start", "chunk_start", "start_char")
+    end = field("end", "chunk_end", "end_char")
     return {
         "source": source,
         "media_id": str(media_id).strip() if media_id is not None else None,
@@ -482,33 +433,6 @@ def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _grade_rag_document(doc: dict[str, Any], normalized_targets: dict[str, Any]) -> int:
-    identity = _extract_doc_identity(doc)
-    grade = 0
-    media_id = identity.get("media_id")
-    note_id = identity.get("note_id")
-    if media_id is not None:
-        grade = max(grade, int(normalized_targets["media"].get(media_id, 0)))
-    if note_id is not None:
-        grade = max(grade, int(normalized_targets["notes"].get(note_id, 0)))
-    chunk_id = identity.get("chunk_id")
-    if chunk_id is not None:
-        grade = max(grade, int(normalized_targets["chunks"].get(chunk_id, 0)))
-    record_id = identity.get("record_id")
-    start = identity.get("start")
-    end = identity.get("end")
-    if record_id and start is not None and end is not None:
-        for span in normalized_targets["spans"]:
-            if span["record_id"] != record_id:
-                continue
-            if span["source"] and identity.get("source") and span["source"] != identity["source"]:
-                continue
-            overlaps = not (end <= span["start"] or start >= span["end"])
-            if overlaps:
-                grade = max(grade, int(span["grade"]))
-    return min(3, max(0, grade))
-
-
 def _aggregate_rag_candidate_metrics(query_results: list[dict[str, Any]]) -> dict[str, Any]:
     if not query_results:
         zero_score = 0.0
@@ -518,6 +442,9 @@ def _aggregate_rag_candidate_metrics(query_results: list[dict[str, Any]]) -> dic
             "first_pass_recall_score": zero_score,
             "post_rerank_quality_score": zero_score,
         }
+    query_results = [row for row in query_results if row.get("judgment_status") != "unjudged"]
+    if not query_results:
+        return {}
     pre_values = []
     post_values = []
     for query_result in query_results:
@@ -594,26 +521,9 @@ def _score_summary_with_geval(
 
 def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) -> EmbeddingsABTestConfig:
     run_config = _run_config_for_execution(record)
-    candidates = run_config.get("candidates") or []
-    if not isinstance(candidates, list) or not candidates:
-        raise ValueError("Embeddings recipe run_config.candidates must be populated before execution.")
-
-    comparison_mode = str(run_config.get("comparison_mode") or "embedding_only").strip()
-    search_mode = "hybrid" if comparison_mode == "retrieval_stack" else "vector"
-    top_k = int(run_config.get("top_k") or 10)
-    hybrid_alpha = run_config.get("hybrid_alpha")
+    retrieval = build_embedding_recipe_retrieval(run_config)
+    arms = build_embedding_recipe_arms(run_config.get("candidates"))
     media_ids = _coerce_media_ids(run_config, dataset)
-
-    arms = []
-    for candidate in candidates:
-        provider, model = _resolve_candidate_provider_model(dict(candidate))
-        arms.append(
-            ABTestArm(
-                provider=provider,
-                model=model,
-                dimensions=candidate.get("dimensions"),
-            )
-        )
 
     queries = []
     for sample in dataset:
@@ -634,11 +544,7 @@ def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) 
         arms=arms,
         media_ids=media_ids,
         chunking=ABTestChunking(method="sentences", size=200, overlap=20, language=None),
-        retrieval=ABTestRetrieval(
-            k=top_k,
-            search_mode=search_mode,
-            hybrid_alpha=float(hybrid_alpha) if hybrid_alpha is not None else None,
-        ),
+        retrieval=retrieval,
         queries=queries,
         metric_level="media",
         reuse_existing=True,
@@ -654,7 +560,6 @@ def _collect_embeddings_candidate_results(
 ) -> list[dict[str, Any]]:
     arms = db.get_abtest_arms(test_id, created_by=user_id or None)
     query_rows = db.get_abtest_queries(test_id, created_by=user_id or None)
-    results_rows, _ = db.list_abtest_results(test_id, limit=1000, offset=0, created_by=user_id or None)
     abtest_row = db.get_abtest(test_id, created_by=user_id or None) or {}
 
     stats_payload = abtest_row.get("stats_json")
@@ -682,17 +587,10 @@ def _collect_embeddings_candidate_results(
             "query_id": str(metadata_payload.get("query_id") or row.get("query_id") or ""),
         }
 
-    candidate_configs = list(_run_config_for_execution(record).get("candidates") or [])
     results_by_arm: dict[str, list[dict[str, Any]]] = {}
-    for row in results_rows:
-        results_by_arm.setdefault(str(row.get("arm_id") or ""), []).append(dict(row))
-
-    candidate_results: list[dict[str, Any]] = []
-    for index, arm in enumerate(arms):
-        arm_id = str(arm.get("arm_id") or "")
-        candidate_cfg = dict(candidate_configs[index]) if index < len(candidate_configs) else {}
-        query_results = []
-        for row in results_by_arm.get(arm_id, []):
+    for page in db.iter_abtest_recipe_result_pages(test_id, created_by=user_id or None):
+        for row in page:
+            query_results = results_by_arm.setdefault(str(row["arm_id"]), [])
             metrics_payload = row.get("metrics_json")
             if isinstance(metrics_payload, str):
                 try:
@@ -709,6 +607,12 @@ def _collect_embeddings_candidate_results(
                     "latency_ms": row.get("latency_ms"),
                 }
             )
+
+    candidate_configs = list(_run_config_for_execution(record).get("candidates") or [])
+    candidate_results: list[dict[str, Any]] = []
+    for index, arm in enumerate(arms):
+        arm_id = str(arm.get("arm_id") or "")
+        candidate_cfg = dict(candidate_configs[index]) if index < len(candidate_configs) else {}
         candidate_results.append(
             {
                 "candidate_id": arm_id,
@@ -718,7 +622,7 @@ def _collect_embeddings_candidate_results(
                 "is_local": candidate_cfg.get("is_local"),
                 "cost_usd": candidate_cfg.get("cost_usd"),
                 "metrics": aggregates.get(arm_id) or {},
-                "query_results": query_results,
+                "query_results": results_by_arm.get(arm_id, []),
             }
         )
     return candidate_results
@@ -758,7 +662,9 @@ def _execute_embeddings_recipe_run(
         db_path=db_path,
         backend=backend,
     ) as media_db:
-        asyncio.run(run_abtest_full(db, config, test_id, resolved_user_id, media_db))
+        asyncio.run(run_abtest_full(
+            db, config, test_id, resolved_user_id, media_db, execution_id=f"recipe:{record.run_id}"
+        ))
     candidate_results = _collect_embeddings_candidate_results(
         db=db,
         test_id=test_id,
@@ -824,13 +730,14 @@ def _execute_summarization_recipe_run(
                 source_text=source_text,
                 run_config=run_config,
             )
+            generation_latency_ms = (time.perf_counter() - started) * 1000.0
             evaluation = _score_summary_with_geval(
                 source_text=source_text,
                 summary=summary,
                 run_config=run_config,
                 reference_summary=reference_summary,
             )
-            latency_ms = (time.perf_counter() - started) * 1000.0
+            total_latency_ms = (time.perf_counter() - started) * 1000.0
             sample_results.append(
                 {
                     "sample_id": sample_id,
@@ -839,7 +746,8 @@ def _execute_summarization_recipe_run(
                     "metrics": dict(evaluation.get("metrics") or {}),
                     "assessment": evaluation.get("assessment"),
                     "average_score": evaluation.get("average_score"),
-                    "latency_ms": latency_ms,
+                    "latency_ms": generation_latency_ms,
+                    "total_latency_ms": total_latency_ms,
                 }
             )
 
@@ -873,6 +781,28 @@ def _execute_summarization_recipe_run(
     }
 
 
+def _bind_retrieval_reviews(
+    record: Any, dataset: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Bind the admitted targets before candidate-specific scoring or index work."""
+    review_sample = dict(record.metadata.get("review_sample") or {})
+    unlabeled = record.metadata.get("dataset_mode") == "unlabeled"
+    if unlabeled and "judgments" not in review_sample:
+        # Pending runs admitted before review snapshots have no attributable targets.
+        review_sample.update(judgments={}, status="pending_review")
+    prepared = list(dataset)
+    for sample_id, approval in review_sample.get("judgments", {}).items():
+        index = approval["index"]
+        if index >= len(dataset) or (
+            _extract_rag_sample_id(dataset[index], index) != sample_id
+            or _extract_rag_query(dataset[index]) != approval["query"]
+            or dataset[index].get("review_action_id") != approval["action_id"]
+        ):
+            raise ValueError("The dataset changed after its relevance review was admitted.")
+        prepared[index] = {**dataset[index], "targets": approval["targets"]}
+    return prepared, review_sample
+
+
 def _execute_rag_retrieval_tuning_recipe_run(
     *,
     record: Any,
@@ -880,13 +810,32 @@ def _execute_rag_retrieval_tuning_recipe_run(
     user_id: str | None,
     service: RecipeRunsService | Any,
 ) -> dict[str, Any]:
+    with ExitStack() as cleanup:
+        return _score_retrieval_tuning(
+            record=record, db=db, user_id=user_id, service=service, cleanup=cleanup,
+        )
+
+
+def _score_retrieval_tuning(
+    *,
+    record: Any,
+    db: EvaluationsDatabase,
+    user_id: str | None,
+    service: RecipeRunsService | Any,
+    cleanup: ExitStack,
+) -> dict[str, Any]:
     dataset = _resolve_inline_or_persisted_dataset(record, db, user_id)
+    dataset, review_sample = _bind_retrieval_reviews(record, dataset)
+    unlabeled = record.metadata.get("dataset_mode") == "unlabeled"
+    reviewed_indices = {review["index"] for review in review_sample.get("judgments", {}).values()}
     run_config = _run_config_for_execution(record)
     recipe = service.recipe_registry.get_recipe(record.recipe_id)
     corpus_scope = dict(run_config.get("corpus_scope") or {})
     candidates = list(run_config.get("candidates") or [])
     if not candidates:
         raise ValueError("RAG retrieval tuning run_config.candidates must be populated before execution.")
+
+    from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_indexes import CandidateIndexes
 
     dataset_content_hash = str(record.dataset_content_hash or record.metadata.get("dataset_content_hash") or "").strip()
     owner_user_id = str(user_id or record.metadata.get("owner_user_id") or "").strip()
@@ -897,14 +846,33 @@ def _execute_rag_retrieval_tuning_recipe_run(
         owner_user_id=owner_user_id,
     )
 
+    judgments_by_query = [RetrievalJudgments(sample.get("targets") or {}) for sample in dataset]
     candidate_results: list[dict[str, Any]] = []
+    indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
         candidate_id: serialize_index_plan(plan)
         for candidate_id, plan in index_plans.items()
     }
+    if any(plan.needs_rebuild for plan in index_plans.values()) and any(
+        (sample.get("targets") or {}).get("relevant_chunk_ids") for sample in dataset
+    ):
+        # Previously admitted Jobs may contain serving chunk IDs even though they request fresh boundaries.
+        raise ValueError("Chunk-level targets require stable spans or fixed indexing")
+
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
+        candidate_index = indexes.resolve(plan, candidate)
+        serialized_index_plans[candidate_id].update(
+            storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
+            source_modes={
+                source: "empty_selection" if source not in indexes.scope["sources"]
+                else "lexical" if candidate_index is None and source == "notes"
+                else effective_search_mode(candidate["retrieval_config"])
+                for source in corpus_scope["sources"]
+            },
+            materialized_chunks=None if candidate_index is None else candidate_index.chunk_count,
+        )
         query_results: list[dict[str, Any]] = []
         candidate_latency_values: list[float] = []
         for index, sample in enumerate(dataset):
@@ -912,43 +880,71 @@ def _execute_rag_retrieval_tuning_recipe_run(
             sample_id = _extract_rag_sample_id(sample, index)
             request = recipe.build_unified_rag_request(
                 query=query,
-                corpus_scope=corpus_scope,
+                corpus_scope=indexes.scope if indexes.scope["sources"] else corpus_scope,
                 candidate=candidate,
-                index_key=plan.index_key,
+                index_key=plan.index_key if candidate_index is not None else None,
             )
             started = time.perf_counter()
             response_payload = asyncio.run(
                 _run_unified_rag_request(
-                    request=request,
+                    request=request if candidate_index is None else {
+                        **request.model_dump(exclude_none=True),
+                        "evaluation_corpus_index": candidate_index,
+                    },
                     user_id=owner_user_id or None,
                 )
             )
+            if response_payload.get("errors") or response_payload.get("error"):
+                raise ValueError("Retrieval tuning could not read the selected candidate index")
             latency_ms = (time.perf_counter() - started) * 1000.0
             candidate_latency_values.append(latency_ms)
+            if unlabeled and index not in reviewed_indices:
+                first_pass, reranked = _extract_ranked_documents(response_payload)
+                query_results.append(
+                    {
+                        "query_id": sample_id,
+                        "query": query,
+                        "latency_ms": latency_ms,
+                        "judgment_status": "unjudged",
+                        "metrics": {},
+                        "first_pass_hits": [{**_extract_doc_identity(doc), "grade": None} for doc in first_pass],
+                        "reranked_hits": [{**_extract_doc_identity(doc), "grade": None} for doc in reranked],
+                    }
+                )
+                continue
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
-            normalized_targets = _normalize_rag_targets(sample)
+            judgments = judgments_by_query[index]
             first_pass_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in first_pass_docs
+                judgments.grade_hit(_extract_doc_identity(doc)) for doc in first_pass_docs[: request.top_k]
             ]
-            reranked_hits = [
-                {"grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in reranked_docs
-            ]
+            rerank_k = (response_payload.get("metadata") or {}).get("final_k")
+            if rerank_k is None:
+                reranking = request.enable_reranking and request.reranking_strategy != "none"
+                rerank_k = (request.rerank_top_k or request.top_k) if reranking else request.top_k
+            reranked_hits = [judgments.grade_hit(_extract_doc_identity(doc)) for doc in reranked_docs[:rerank_k]]
             query_results.append(
                 {
                     "query_id": sample_id,
                     "query": query,
                     "latency_ms": latency_ms,
+                    "judgments": judgments.records,
                     "metrics": recipe.summarize_candidate_metrics(
                         first_pass_hits=first_pass_hits,
                         reranked_hits=reranked_hits,
+                        observed_rankings=True,
+                        target_grades=judgments.grades,
+                        first_pass_k=request.top_k,
+                        rerank_k=rerank_k,
                     )["metrics"],
+                    "first_pass_k": request.top_k,
+                    "rerank_k": rerank_k,
                     "first_pass_hits": first_pass_hits,
                     "reranked_hits": reranked_hits,
                 }
             )
 
+        for approval in review_sample.get("judgments", {}).values():
+            query_results[approval["index"]]["review_action_id"] = approval["action_id"]
         candidate_results.append(
             {
                 "candidate_id": candidate_id,
@@ -960,6 +956,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
                     if candidate_latency_values
                     else None
                 ),
+                "metrics_version": 2,
                 "metrics": _aggregate_rag_candidate_metrics(query_results),
                 "query_results": query_results,
                 "index_plan": serialized_index_plans[candidate_id],
@@ -968,7 +965,7 @@ def _execute_rag_retrieval_tuning_recipe_run(
 
     recipe_report_inputs = {
         "dataset_mode": record.metadata.get("dataset_mode"),
-        "review_sample": record.metadata.get("review_sample") or {
+        "review_sample": review_sample or {
             "required": False,
             "sample_size": 0,
             "sample_ids": [],
@@ -978,7 +975,9 @@ def _execute_rag_retrieval_tuning_recipe_run(
     }
     return {
         "child_run_ids": [],
+        "review_state": "needs_review" if unlabeled and not review_sample["judgments"] else None,
         "metadata": {
+            "review_sample": review_sample,
             "candidate_results": candidate_results,
             "candidate_index_plans": serialized_index_plans,
             "recipe_report_inputs": recipe_report_inputs,
@@ -1127,7 +1126,17 @@ def handle_recipe_run_job(
 ) -> dict[str, Any]:
     """Execute one queued recipe run and persist a normalized report shell."""
     payload = parse_recipe_run_job_payload(job.get("payload") or {})
-    resolved_user_id = user_id or payload.get("owner_user_id")
+    row_owner = str(job.get("owner_user_id") or "").strip()
+    injected_owner = str(user_id or "").strip()
+    resolved_user_id = row_owner or injected_owner
+    if not resolved_user_id:
+        # Legacy unowned Jobs may only use the configured single-user account.
+        settings = get_settings()
+        if settings.AUTH_MODE != "single_user":
+            raise RecipeRunJobError("recipe_job_owner_required", retryable=False)
+        resolved_user_id = str(settings.SINGLE_USER_FIXED_ID)
+    if any(owner and owner != resolved_user_id for owner in (injected_owner, payload["owner_user_id"])):
+        raise RecipeRunJobError("recipe_job_owner_mismatch", retryable=False)
     db = db or _get_db(user_id=resolved_user_id)
     service = service or _get_service(user_id=resolved_user_id, db=db)
     run_id = payload["run_id"]
@@ -1146,7 +1155,9 @@ def handle_recipe_run_job(
             "reused": True,
         }
 
-    running_metadata = dict(record.metadata)
+    # Legacy interrupted runs can have durable evidence only in their report arguments.
+    running_metadata = dict(recover_recipe_evidence(record.recipe_id, record.metadata))
+    record = record.model_copy(update={"metadata": running_metadata})
     running_metadata["jobs"] = {
         "job_id": job_id,
         "worker_state": "running",
@@ -1173,6 +1184,7 @@ def handle_recipe_run_job(
             db.update_recipe_run(
                 run_id,
                 metadata=merged_metadata,
+                review_state=execution_artifacts.get("review_state"),
             )
             child_run_ids = execution_artifacts.get("child_run_ids") or []
             if child_run_ids:

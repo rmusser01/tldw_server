@@ -305,11 +305,11 @@ async def test_blocked_readiness_controls_public_status_chat_and_inference(tmp_p
     legacy = _LegacyHandlerStub()
     app = _make_app_with_manager(_ManagerStub(supervisor, handler=legacy))
     updates = Mock()
-    monkeypatch.setattr(lp.llamacpp_provider_service.setup_manager, "update_config", updates)
-    monkeypatch.setattr(lp.llamacpp_provider_service, "llamacpp_config_write_lock", nullcontext)
-    monkeypatch.setattr(lp.llamacpp_provider_service, "refresh_config_cache", lambda: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Setup.setup_manager.update_config", updates)
+    monkeypatch.setattr("tldw_Server_API.app.core.Local_LLM.llamacpp_provider_service.llamacpp_config_write_lock", nullcontext)
+    monkeypatch.setattr("tldw_Server_API.app.core.Local_LLM.llamacpp_provider_service.refresh_config_cache", lambda: None)
     infer = AsyncMock(return_value={"choices": []})
-    monkeypatch.setattr(lp, "_post_supervisor_runtime_inference", infer)
+    monkeypatch.setattr("tldw_Server_API.app.core.Local_LLM.http_utils.request_json", infer)
     task = asyncio.create_task(runner.start(make_model(config), profile(DEFAULT_PROFILE_ID)))
     base = "/api/v1/llamacpp"
     req = {"messages": [{"role": "user", "content": "hello"}]}
@@ -621,7 +621,7 @@ def test_v1_inference_uses_running_supervisor_default_after_start_by_model(monke
     calls: list[tuple[LlamaCppRuntime, dict[str, object]]] = []
     app = _make_app_with_manager(_ManagerStub(supervisor, handler=handler))
 
-    async def fake_post(runtime: LlamaCppRuntime, payload: Any) -> dict[str, object]:
+    async def fake_post(runtime: LlamaCppRuntime, payload: Any, metrics=None) -> dict[str, object]:
         calls.append((runtime, payload.to_kwargs()))
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 

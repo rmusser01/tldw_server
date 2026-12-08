@@ -128,6 +128,11 @@ class SearchRequest(BaseModel):
     must_not_have: Optional[list[str]] = None
     sort_by: Optional[str] = "relevance"
     boost_fields: Optional[dict[str, float]] = None
+    collection_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results to collection members.",
+    )
 
 
 class ProcessCodeForm(BaseModel):
@@ -565,6 +570,21 @@ class IngestWebContentRequest(BaseModel):
     crawl_strategy: Optional[str] = None  # e.g., "best_first" or "default"
     include_external: Optional[bool] = None
     score_threshold: Optional[float] = None
+
+    @model_validator(mode="after")
+    def validate_analysis_stages(self) -> "IngestWebContentRequest":
+        """Reject unimplemented or disabled analysis stages before fetching a page."""
+        if self.perform_translation:
+            raise ValueError("perform_translation is unsupported for web ingestion")
+        if self.perform_confabulation_check_of_analysis:
+            raise ValueError("perform_confabulation_check_of_analysis is unsupported for web ingestion")
+        if self.perform_rolling_summarization:
+            if not self.perform_analysis:
+                raise ValueError("perform_rolling_summarization requires perform_analysis")
+            direct = self.scrape_method in {ScrapeMethod.INDIVIDUAL, ScrapeMethod.SITEMAP}
+            if (direct or self.api_name) and (self.api_name or "").strip().lower() in {"", "none"}:
+                raise ValueError("perform_rolling_summarization requires an analysis provider in api_name")
+        return self
 
     @model_validator(mode="after")
     def validate_credential_free_profile(self) -> "IngestWebContentRequest":

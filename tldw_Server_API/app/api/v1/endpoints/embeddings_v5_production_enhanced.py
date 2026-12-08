@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import datetime
 from typing import Any
 
 import numpy as np
 import redis.asyncio as aioredis
+from anyio import CancelScope
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
@@ -43,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.embeddings_models import (
     EmbeddingsBatchRequest,
     EmbeddingsBatchResponse,
 )
+from tldw_Server_API.app.api.v1.utils.embeddings_stream import OrchestratorEventResponse
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventCategory, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.permissions import EMBEDDINGS_ADMIN, SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -58,7 +60,6 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
 )
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as circuit_breaker_registry
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 # DLQ/admin metrics
 dlq_requeued_total = get_or_create_counter(
@@ -351,16 +352,7 @@ async def create_embedding_endpoint(
     x_provider: str | None = Header(None, alias="x-provider"),
     response: Response = None
 ):
-    if env_flag_enabled("EMBEDDINGS_ORCHESTRATOR_ENABLED"):
-        return await _requests._create_embedding_with_orchestrator(
-            request=request,
-            embedding_request=embedding_request,
-            current_user=current_user,
-            background_tasks=background_tasks,
-            x_provider=x_provider,
-            response=response,
-        )
-    return await _requests._create_embedding_legacy(
+    return await _requests._create_embedding_with_orchestrator(
         request=request,
         embedding_request=embedding_request,
         current_user=current_user,
@@ -683,6 +675,7 @@ async def create_collection(
     metadata = payload.metadata.copy() if isinstance(payload.metadata, dict) else {}
     model, provider = _policy._resolve_model_and_provider(payload.embedding_model, payload.provider)
     _runtime._refuse_unimplemented_provider(provider)
+    _runtime._refuse_admin_denied_provider(provider, model)
 
     if payload.embedding_model:
         metadata.setdefault("embedding_model", model)
@@ -1848,7 +1841,10 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
                 await _redis_factory.ensure_async_client_closed(client)
         return StreamingResponse(_gen(), media_type="text/event-stream")
 
-    # Unified path (flagged): use SSEStream with standardized heartbeats and error handling
+    # The Redis connection is established before sending response headers.
+    resources = AsyncExitStack()
+    resources.push_async_callback(_redis_factory.ensure_async_client_closed, client)
+
     async def _gen_unified():
         import random as _random
         try:
@@ -1860,51 +1856,49 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
                 close_on_error=False,  # do not close the stream on transient errors
                 labels={"component": "embeddings", "endpoint": "orchestrator_events"},
             )
+            consumer_finished = False
 
             async def _produce():
-                while True:
-                    try:
-                        payload = await _requests._build_orchestrator_snapshot(client)
-                        await stream.send_event("summary", payload)
-                    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                        # Emit a non-fatal sanitized error frame and continue; log details server-side
-                        logger.exception("Provider error during orchestrator snapshot")
-                        await stream.error("provider_error", "Temporary service error", data=None, close=False)
-                    # Jittered ~5s cadence
-                    await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                try:
+                    while True:
+                        try:
+                            payload = await _requests._build_orchestrator_snapshot(client)
+                            await stream.send_event("summary", payload)
+                        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                            logger.exception("Provider error during orchestrator snapshot")
+                            await stream.error("provider_error", "Temporary service error", data=None, close=False)
+                        await asyncio.sleep(_random.uniform(4.5, 5.5))  # nosec B311 - non-cryptographic retry jitter
+                except Exception as error:
+                    logger.error("Embeddings orchestrator SSE producer stopped ({})", type(error).__name__)
+                    raise
+                finally:
+                    if not consumer_finished:
+                        # A failed or independently cancelled producer must wake its waiting consumer.
+                        await stream.done(force=True)
 
             producer = asyncio.create_task(_produce())
             try:
                 async for line in stream.iter_sse():
                     yield line
-            except asyncio.CancelledError:
-                # Client cancelled: cancel producer promptly and re-raise
-                if not producer.done():
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        producer.cancel()
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        await asyncio.gather(producer, return_exceptions=True)
-                raise
-            else:
-                # Normal shutdown: the producer loop is long-running, so cancel before awaiting it.
-                if not producer.done():
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        producer.cancel()
-                    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                        await asyncio.gather(producer, return_exceptions=True)
+            finally:
+                consumer_finished = True
+                with CancelScope(shield=True):
+                    producer.cancel()
+                    await asyncio.gather(producer, return_exceptions=True)
         finally:
             try:
                 orchestrator_sse_connections.dec()
                 orchestrator_sse_disconnects_total.inc()
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
                 pass
-            await _redis_factory.ensure_async_client_closed(client)
+            with CancelScope(shield=True):
+                await resources.aclose()
 
     headers = {
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
     }
-    return StreamingResponse(_gen_unified(), media_type="text/event-stream", headers=headers)
+    return OrchestratorEventResponse(_gen_unified(), resources, headers)
 
 
 @router.get(

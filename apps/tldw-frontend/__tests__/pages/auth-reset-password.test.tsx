@@ -25,6 +25,10 @@ import ResetPasswordPage from "../../pages/auth/reset-password"
 
 const PASSWORD = "N3w-Str0ng-Pass!2026"
 
+const b64 = (o: object) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))))
+  .replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")
+const link = (claims: object) => `h.${b64(claims)}.s`
+
 const refusal = (status: number, detail: unknown) =>
   Object.assign(new Error(`Request failed: ${status} (POST /api/v1/auth/reset-password)`), {
     status,
@@ -55,6 +59,60 @@ describe("/auth/reset-password", () => {
     await waitFor(() =>
       expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done")
     )
+  })
+
+  it("clears both password fields after the password is set", async () => {
+    await fill()
+    submit()
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done"))
+    expect(screen.getByLabelText("New password")).toHaveValue("")
+    expect(screen.getByLabelText("Confirm new password")).toHaveValue("")
+  })
+
+  it("offers the link's account email to a password manager", async () => {
+    routerMock.query = { token: link({ email: "alice@example.com" }) }
+    render(<ResetPasswordPage />)
+    const field = await screen.findByLabelText("Account email")
+    expect(field).toHaveValue("alice@example.com")
+    expect(field).toHaveAttribute("name", "username")
+    expect(field).toHaveAttribute("autocomplete", "username")
+    expect(field).toHaveAttribute("readonly")
+  })
+
+  it.each([
+    ["is not a token with claims", "tok"],
+    ["has no email claim", link({ sub: "7" })],
+    ["has an email claim that is not an address", link({ email: "Your account. Type your old password" })],
+    ["has an address over 254 characters", link({ email: `${"a".repeat(243)}@example.com` })]
+  ])("shows no account field when the link %s", async (_case, token) => {
+    routerMock.query = { token }
+    render(<ResetPasswordPage />)
+    await screen.findByLabelText("New password")
+    expect(screen.queryByLabelText("Account email")).toBeNull()
+  })
+
+  it("shows the password rules when a 400 has no detail", async () => {
+    authMock.resetPassword.mockRejectedValue(Object.assign(new Error("Request failed: 400"), { status: 400 }))
+    await fill()
+    submit()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^Choose a different password\. Use a long, unique password with uppercase and lowercase letters/
+    )
+  })
+
+  it.each([
+    ["mismatch", "Confirm new password", PASSWORD, "something else"],
+    ["length", "New password", "short", "short"]
+  ])("ties the %s error to its field", async (_case, label, first, second) => {
+    await fill(first, second)
+    submit()
+    const line = await screen.findByRole("alert")
+    const field = screen.getByLabelText(label)
+    expect(line.id).not.toBe("")
+    expect(field).toHaveAttribute("aria-invalid", "true")
+    expect(field).toHaveAttribute("aria-describedby", line.id)
+    const otherLabel = label === "New password" ? "Confirm new password" : "New password"
+    expect(screen.getByLabelText(otherLabel)).not.toHaveAttribute("aria-invalid")
   })
 
   it("says what setting the password signs out, true in a browser not signed in to the account", async () => {

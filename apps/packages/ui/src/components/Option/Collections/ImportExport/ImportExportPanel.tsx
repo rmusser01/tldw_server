@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -9,7 +8,6 @@ import {
   List,
   message,
   Radio,
-  Result,
   Spin,
   Steps,
   Upload
@@ -23,6 +21,8 @@ import {
   AlertCircle
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { StatePanel } from "@/components/ui/state"
 import { replaceReadingImport, useCollectionsStore, type TrackedReadingImport } from "@/store/collections"
 import { useDocumentOperation } from "@/hooks/document-workspace/useDocumentOperation"
 import { quickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
@@ -323,16 +323,54 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
         ? 1
         : 2
 
+  const importTitle = t("collections:import.title", "Import")
+  const sourceTitle = t("collections:import.selectedSource", "Source: {{source}}", {
+    source: importSource
+      ? t(`collections:import.sources.${importSource}.label`, importSource)
+      : t("collections:import.sources.auto.label", "Auto-detect")
+  })
+  const sourceDescription = describeExpectedFormats(importSource)
+  const processingMessage = t("collections:import.processing", "Processing file...")
+  const progressTitle = importJob
+    ? t("collections:import.currentStatus", "Current status: {{status}}", {
+        status: importStatusLabel(importJob.status)
+      })
+    : null
+  const progressMessage = importJob?.progress_message || processingMessage
+  const resultTitle = importFailed
+    ? t("collections:import.failedTitle", "Import Failed")
+    : t("collections:import.complete", "Import Complete")
+  const failureMessage = importFailed
+    ? importError || t("collections:import.failed", "The import job did not complete successfully.")
+    : null
+  const resultErrorCount = importResult?.errors.length ?? 0
+  const resultErrors =
+    resultErrorCount > 0
+      ? t("collections:import.errorsSummary", "Import errors: {{count}}", { count: resultErrorCount })
+      : ""
+  const resultState = importFailed ? "error" : resultErrorCount > 0 ? "degraded" : "ready"
+  const uploadAnnouncement = importInProgress
+    ? [progressTitle, progressMessage]
+    : [sourceTitle, sourceDescription]
+  const importAnnouncement = (
+    importWizardStep === "result"
+      ? [resultTitle, failureMessage, resultSummary, resultErrors]
+      : importWizardStep === "upload" ? uploadAnnouncement : []
+  ).filter(Boolean).join(". ")
+
   return (
     <Card
       title={
         <span className="flex items-center gap-2">
           <UploadIcon className="h-5 w-5" />
-          {t("collections:import.title", "Import")}
+          {importTitle}
         </span>
       }
     >
       <Steps current={currentStep} items={stepItems} size="small" className="mb-6" />
+      <p role="status" aria-label={importTitle} aria-atomic="true" className="sr-only">
+        {importAnnouncement}
+      </p>
 
       {importWizardStep === "source" && (
         <div className="space-y-3">
@@ -361,15 +399,11 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
       {importWizardStep === "upload" && (
         <div className="space-y-4">
           <Alert
-            type="info"
-            showIcon
-            title={t("collections:import.selectedSource", "Source: {{source}}", {
-              source: importSource
-                ? t(`collections:import.sources.${importSource}.label`, importSource)
-                : t("collections:import.sources.auto.label", "Auto-detect")
-            })}
-            description={describeExpectedFormats(importSource)}
-          />
+            aria-live="off"
+            title={<span className="text-text">{sourceTitle}</span>}
+          >
+            <span className="text-text">{sourceDescription}</span>
+          </Alert>
 
           <Checkbox
             checked={tracked?.mergeTags ?? mergeTags}
@@ -395,7 +429,7 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
               <div className="py-8">
                 <Spin size="large" />
                 <p className="mt-4 text-text-muted">
-                  {t("collections:import.processing", "Processing file...")}
+                  {processingMessage}
                 </p>
               </div>
             ) : (
@@ -405,7 +439,7 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
                   {t("collections:import.dropzone", "Click or drag file to upload")}
                 </p>
                 <p className="mt-2 text-sm text-text-subtle">
-                  {describeExpectedFormats(importSource)}
+                  {sourceDescription}
                 </p>
                 <p className="mt-1 text-xs text-text-subtle">
                   {t("collections:import.maxSize", "Max file size: {{size}} MB", {
@@ -418,16 +452,11 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
 
           {importInProgress && importJob && (
             <Alert
-              type="info"
-              showIcon
-              title={t("collections:import.currentStatus", "Current status: {{status}}", {
-                status: importStatusLabel(importJob.status)
-              })}
-              description={
-                importJob.progress_message ||
-                t("collections:import.processing", "Processing file...")
-              }
-            />
+              aria-live="off"
+              title={<span className="text-text">{progressTitle}</span>}
+            >
+              <span className="text-text">{progressMessage}</span>
+            </Alert>
           )}
 
           {importError && (
@@ -444,46 +473,48 @@ const ImportSection: React.FC<{ active: boolean }> = ({ active }) => {
       )}
 
       {importWizardStep === "result" && (
-        <div className="space-y-3">
-          <Result
-            status={importFailed ? "error" : importResult.errors.length ? "warning" : "success"}
-            title={importFailed
-              ? t("collections:import.failedTitle", "Import Failed")
-              : t("collections:import.complete", "Import Complete")}
-            subTitle={importFailed ? (
+        <div className="space-y-3 pt-4">
+          <StatePanel
+            state={resultState}
+            title={resultTitle}
+            message={failureMessage ? (
               <>
-                <p>{importError || t("collections:import.failed", "The import job did not complete successfully.")}</p>
+                <p>{failureMessage}</p>
                 {resultSummary && <p>{resultSummary}</p>}
               </>
             ) : resultSummary}
-            extra={
-              <Button type="primary" onClick={resetImportWizard}>
-                {importFailed ? t("collections:import.tryAgain", "Try Again") : t("collections:import.importMore", "Import More")}
-              </Button>
-            }
+            className="border-border"
+            primaryAction={{
+              label: importFailed
+                ? t("collections:import.tryAgain", "Try Again")
+                : t("collections:import.importMore", "Import More"),
+              onClick: resetImportWizard
+            }}
           />
-          {importResult && importResult.errors.length > 0 && (
+          {importResult && resultErrorCount > 0 && (
             <Alert
-              type="warning"
-              showIcon
-              title={t("collections:import.topErrorsTitle", "Top import errors")}
-              description={
-                <ul className="mb-0 list-disc pl-5">
-                  {importResult.errors.slice(0, MAX_IMPORT_ERRORS_TO_SHOW).map((err, index) => (
-                    <li key={`${err}-${index}`} className="text-sm">
-                      {err}
-                    </li>
-                  ))}
-                  {importResult.errors.length > MAX_IMPORT_ERRORS_TO_SHOW && (
-                    <li className="text-sm">
-                      {t("collections:import.moreErrors", "+{{count}} more errors", {
-                        count: importResult.errors.length - MAX_IMPORT_ERRORS_TO_SHOW
-                      })}
-                    </li>
-                  )}
-                </ul>
+              variant="warning"
+              role="status"
+              aria-live="off"
+              title={
+                <span className="text-text">
+                  {t("collections:import.topErrorsTitle", "Top import errors")}
+                </span>
               }
-            />
+            >
+              <ul className="mb-0 list-disc pl-5 text-text">
+                {importResult.errors.slice(0, MAX_IMPORT_ERRORS_TO_SHOW).map((err, index) => (
+                  <li key={`${err}-${index}`}>{err}</li>
+                ))}
+                {resultErrorCount > MAX_IMPORT_ERRORS_TO_SHOW && (
+                  <li>
+                    {t("collections:import.moreErrors", "+{{count}} more errors", {
+                      count: resultErrorCount - MAX_IMPORT_ERRORS_TO_SHOW
+                    })}
+                  </li>
+                )}
+              </ul>
+            </Alert>
           )}
         </div>
       )}
@@ -1130,39 +1161,43 @@ const ExportSection: React.FC = () => {
 
         {exportFormat === "zip" && selectedIds.length > 0 && (
           <Alert
-            type="warning"
-            showIcon
-            title={t(
-              "collections:export.zipSelectionWarning",
-              "ZIP export doesn't support item selection"
-            )}
-            description={
-              <span>
+            variant="warning"
+            role="status"
+            aria-live="off"
+            title={
+              <span role="alert" className="text-text">
                 {t(
-                  "collections:export.zipSelectionHint",
-                  "To export selected items, switch to JSONL format or clear your selection to export all items as ZIP."
+                  "collections:export.zipSelectionWarning",
+                  "ZIP export doesn't support item selection"
                 )}
-                <Button
-                  type="link"
-                  size="small"
-                  className="ml-1 p-0"
-                  onClick={() => setExportFormat("jsonl")}
-                >
-                  {t("collections:export.switchToJsonl", "Switch to JSONL")}
-                </Button>
               </span>
             }
-          />
+            action={{
+              label: t("collections:export.switchToJsonl", "Switch to JSONL"),
+              onClick: () => setExportFormat("jsonl"),
+              variant: "outline"
+            }}
+          >
+            <span className="text-text">
+              {t(
+                "collections:export.zipSelectionHint",
+                "To export selected items, switch to JSONL format or clear your selection to export all items as ZIP."
+              )}
+            </span>
+          </Alert>
         )}
 
         {exportFormat === "zip" && applyReadingFilters && hasDateFilter && selectedIds.length === 0 && (
           <Alert
-            type="warning"
-            showIcon
-            title={t(
-              "collections:export.dateZipUnsupported",
-              "Date range filter export is available in JSONL mode only."
-            )}
+            variant="warning"
+            title={
+              <span className="text-text">
+                {t(
+                  "collections:export.dateZipUnsupported",
+                  "Date range filter export is available in JSONL mode only."
+                )}
+              </span>
+            }
           />
         )}
 

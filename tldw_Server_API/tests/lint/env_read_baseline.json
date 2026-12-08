@@ -145,7 +145,7 @@
     "reason": null
   },
   "api/v1/endpoints/embeddings_v5_production_enhanced.py": {
-    "reads": 8,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -304,11 +304,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/watchlist_alert_rules.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/watchlists.py": {
     "reads": 17,
     "import_time": 8,
@@ -360,7 +355,7 @@
     "reason": null
   },
   "api/v1/utils/embeddings_requests.py": {
-    "reads": 13,
+    "reads": 11,
     "import_time": 5,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
@@ -2424,11 +2419,6 @@
     "import_time": 0,
     "reason": "TASK-15181: perf remediation tuning knobs"
   },
-  "core/Web_Scraping/WebSearch_APIs.py": {
-    "reads": 7,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Web_Scraping/cookie_scraping/cookie_cloner.py": {
     "reads": 3,
     "import_time": 0,
@@ -2473,6 +2463,16 @@
     "reads": 1,
     "import_time": 0,
     "reason": null
+  },
+  "core/Web_Scraping/search_providers/fourchan.py": {
+    "reads": 3,
+    "import_time": 0,
+    "reason": "Move only: existing call-time 4chan board and archive reads from WebSearch_APIs.py."
+  },
+  "core/Web_Scraping/search_providers/serper.py": {
+    "reads": 4,
+    "import_time": 0,
+    "reason": "Move only: existing call-time Serper key and URL reads from WebSearch_APIs.py."
   },
   "core/Web_Scraping/selectors/engine.py": {
     "reads": 5,

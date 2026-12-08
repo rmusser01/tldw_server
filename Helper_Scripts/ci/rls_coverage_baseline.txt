@@ -319,7 +319,6 @@ voice_command_events
 voice_commands
 voice_registry
 voice_sessions
-watchlist_alert_rules
 watchlist_briefing_attempts
 watchlist_briefing_occurrences
 watchlist_content_alert_rules

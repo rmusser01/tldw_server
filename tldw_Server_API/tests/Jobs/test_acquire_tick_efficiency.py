@@ -68,51 +68,41 @@ def test_reconcile_runs_once_per_tick(tmp_path: Path, monkeypatch: pytest.Monkey
             manager.close()
 
 
-def test_backoff_grows_and_resets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drive run_chatbooks_core_jobs_worker and verify backoff growth, reset on job, and clamp."""
+def test_backoff_grows_and_resets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drive run_chatbooks_core_jobs_worker on a real JobManager: backoff grows, resets on work, clamps."""
+    monkeypatch.setenv("JOBS_BACKEND", "sqlite")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "backoff.db"))
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "1.0")
     monkeypatch.setenv("JOBS_EMPTY_POLL_MAX_SLEEP_SEC", "5.0")
 
+    manager = JobManager()
     stop_event = asyncio.Event()
     waits: list[float] = []
-    failed_jobs: list[tuple[int, str]] = []
-    # 4 empty ticks -> sleeps 1, 2, 4, 5; 1 job (missing owner triggers fast fail_job & backoff reset);
-    # 2 empty ticks -> sleeps 1, 2 -> stop.
-    acquire_results: list[dict[str, Any] | None] = [
-        None,
-        None,
-        None,
-        None,
-        {"id": 42, "lease_id": "lease-42", "owner_user_id": None, "payload": {}},
-        None,
-        None,
-    ]
 
-    class _StubJobManager:
-        def acquire_next_job(self, **_kwargs: Any) -> dict[str, Any] | None:
-            if acquire_results:
-                return acquire_results.pop(0)
-            stop_event.set()
-            return None
-
-        def fail_job(self, job_id: int, *, error: str, **_kwargs: Any) -> None:
-            failed_jobs.append((job_id, error))
-
+    # 4 empty ticks -> sleeps 1, 2, 4, 5; then a job with no owner is enqueued (the worker fails it
+    # fast and resets its backoff); 2 empty ticks -> sleeps 1, 2 -> stop.
     async def fake_wait_for(coro: Any, *, timeout: float) -> Any:
         waits.append(timeout)
-        if not acquire_results:
-            stop_event.set()
-            return await coro
         coro.close()
+        if len(waits) == 4:
+            manager.create_job(
+                domain="chatbooks",
+                queue="default",
+                job_type="export",
+                payload={},
+                owner_user_id=None,
+            )
+        if len(waits) == 6:
+            stop_event.set()
         raise asyncio.TimeoutError
 
-    monkeypatch.setattr(core_jobs_worker, "JobManager", _StubJobManager)
     monkeypatch.setattr(asyncio, "wait_for", fake_wait_for)
 
     asyncio.run(core_jobs_worker.run_chatbooks_core_jobs_worker(stop_event=stop_event))
 
-    assert failed_jobs == [(42, "missing owner_user_id")]
     assert waits == [1.0, 2.0, 4.0, 5.0, 1.0, 2.0], waits
+    jobs = manager.list_jobs(domain="chatbooks")
+    assert [(j["status"], j["last_error"]) for j in jobs] == [("failed", "missing owner_user_id")]
 
 
 def test_core_worker_env_clamping_and_immediate_stop_wakeup(monkeypatch: pytest.MonkeyPatch) -> None:

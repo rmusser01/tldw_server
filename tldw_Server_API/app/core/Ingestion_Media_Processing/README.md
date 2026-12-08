@@ -28,6 +28,11 @@ The ingestion and media processing hub for video, audio, PDF, EPUB, documents (t
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_transcriptions.py` - POST `/api/v1/audio/transcriptions` (file STT)
   - `tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py` - WS `/api/v1/audio/stream/transcribe` (real-time STT)
 
+### Reprocessing stored media
+
+`POST /api/v1/media/{media_id}/reprocess` publishes replacement chunks and processing state together. If the media changes while chunking, the request returns HTTP 409. Retry to process the current revision. A storage failure preserves the previous chunks and processing state.
+
+Blank source content returns HTTP 422. If a chunker produces zero usable chunks from nonblank content, the request succeeds with `chunks_created: 0` and clears the previous chunks. An embeddings-only request keeps existing chunks. Requested embedding deletion and regeneration begin after the database commit.
 
 ## 2. Technical Details of Features
 

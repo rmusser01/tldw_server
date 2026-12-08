@@ -2472,7 +2472,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       try {
         // This policy endpoint is administrator-only; ordinary note editing and
         // heuristic title suggestions work without reading server admin settings.
-        const user = await tldwAuth.getCurrentUser()
+        // The role is only a hint (the server enforces it), so it may come from
+        // the principal the authority check verified moments earlier for the
+        // same token (XP-16; extends decision 25).
+        const user = await tldwAuth.getCurrentUser({ reuseRecentVerification: true })
         if (
           authorityScopeRef.current !== requestAuthorityScope ||
           !user?.is_active || user.role?.trim().toLowerCase() !== 'admin'
