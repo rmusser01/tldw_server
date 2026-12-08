@@ -104,7 +104,7 @@ async def test_cancelled_upload_preserves_only_committed_artifacts(archive_sourc
             async with original_transaction() as db:
                 yield db
             transactions += 1
-            if transactions == 2:
+            if transactions == 1:
                 marker.set()
                 await asyncio.to_thread(release.wait, 5)
 
@@ -251,8 +251,8 @@ async def test_uncertain_commit_preserves_a_possibly_owned_artifact(archive_sour
     async def transaction():
         nonlocal calls
         calls += 1
-        publishing = calls == 2
-        if calls == 3 and outcome == "catalog-unavailable":
+        publishing = calls == 1
+        if calls == 2 and outcome == "catalog-unavailable":
             raise ConnectionError("catalog unavailable during reconciliation")
         async with original_transaction() as db:
             yield db

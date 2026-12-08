@@ -150,8 +150,9 @@ def test_rebuild_claims_fts_helper_preserves_postgres_backend_path() -> None:
         source_table="claims",
         columns=["claim_text"],
         connection=conn,
+        rebuild=True,
     )
-    assert executed[0][0].startswith("UPDATE claims ")
+    assert not executed
     fake_db._fetchone_with_connection.assert_called_once_with(
         conn,
         "SELECT COUNT(*) AS total FROM claims WHERE deleted = 0",
