@@ -1,7 +1,10 @@
 from pathlib import Path
 
+import pytest
 from mcp_unified.lsp import LspRuntimeConfig
 from mcp_unified.lsp.sessions import LspSessionManager
+
+pytestmark = pytest.mark.unit
 
 
 class _FakeSessionBackend:
