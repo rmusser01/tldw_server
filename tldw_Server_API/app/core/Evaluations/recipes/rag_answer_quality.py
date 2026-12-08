@@ -15,6 +15,13 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
 )
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
+from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_scoring import (
+    DEFAULT_GROUNDING_THRESHOLD,
+    DEFAULT_WEIGHTS,
+    normalize_grounding_threshold,
+    normalize_weights,
+    weighted_quality_score,
+)
 
 from .rag_answer_candidates import normalize_rag_answer_candidates
 
@@ -25,19 +32,6 @@ _SUPPORTED_CANDIDATE_DIMENSIONS = {
     "prompt_variant",
     "formatting_citation_mode",
 }
-_SUPPORTED_WEIGHT_KEYS = (
-    "grounding",
-    "answer_relevance",
-    "format_style",
-    "abstention_behavior",
-)
-_DEFAULT_WEIGHTS = {
-    "grounding": 0.4,
-    "answer_relevance": 0.3,
-    "format_style": 0.2,
-    "abstention_behavior": 0.1,
-}
-_DEFAULT_GROUNDING_THRESHOLD = 0.65
 _RECOMMENDATION_SLOTS = ("best_overall", "best_quality", "best_cheap", "best_local")
 _FAILURE_LABEL_ORDER = ("hallucinated", "missed_answer", "bad_abstention", "format_failure")
 
@@ -72,8 +66,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                 "prompt_variant",
                 "formatting_citation_mode",
             ],
-            "weights": dict(_DEFAULT_WEIGHTS),
-            "grounding_threshold": _DEFAULT_GROUNDING_THRESHOLD,
+            "weights": dict(DEFAULT_WEIGHTS),
+            "grounding_threshold": DEFAULT_GROUNDING_THRESHOLD,
         },
     )
 
@@ -186,8 +180,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
         candidate_dimensions = self._normalize_candidate_dimensions(
             run_config.get("candidate_dimensions")
         )
-        weights = self._normalize_weights(run_config.get("weights"))
-        grounding_threshold = self._normalize_grounding_threshold(
+        weights = normalize_weights(run_config.get("weights"))
+        grounding_threshold = normalize_grounding_threshold(
             run_config.get("grounding_threshold")
         )
 
@@ -261,12 +255,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
         weights: dict[str, float] | None = None,
         grounding_threshold: float | None = None,
     ) -> dict[str, Any]:
-        normalized_weights = self._normalize_weights(weights)
-        threshold = (
-            self._normalize_grounding_threshold(grounding_threshold)
-            if grounding_threshold is not None
-            else _DEFAULT_GROUNDING_THRESHOLD
-        )
+        normalized_weights = normalize_weights(weights)
+        threshold = normalize_grounding_threshold(grounding_threshold)
 
         candidate_summaries = [
             self._summarize_candidate(candidate_result, normalized_weights, threshold)
@@ -425,36 +415,6 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                 "run_config.candidate_dimensions may only contain generation_model, prompt_variant, and formatting_citation_mode."
             )
         return [dimension for dimension in canonical_dimensions if dimension in provided]
-
-    def _normalize_weights(self, weights: Any) -> dict[str, float]:
-        if weights is None:
-            normalized = dict(_DEFAULT_WEIGHTS)
-        elif not isinstance(weights, Mapping):
-            raise ValueError("run_config.weights must be an object when provided.")
-        else:
-            unknown_keys = sorted(set(weights) - set(_SUPPORTED_WEIGHT_KEYS))
-            if unknown_keys:
-                raise ValueError(
-                    "run_config.weights may only contain grounding, answer_relevance, format_style, and abstention_behavior."
-                )
-            normalized = {
-                key: float(weights.get(key, _DEFAULT_WEIGHTS[key]))
-                for key in _SUPPORTED_WEIGHT_KEYS
-            }
-        total = sum(normalized.values())
-        if total <= 0:
-            raise ValueError("run_config.weights must sum to a positive value.")
-        return {key: value / total for key, value in normalized.items()}
-
-    def _normalize_grounding_threshold(self, value: Any) -> float:
-        threshold = (
-            float(value)
-            if value is not None
-            else _DEFAULT_GROUNDING_THRESHOLD
-        )
-        if threshold < 0.0 or threshold > 1.0:
-            raise ValueError("run_config.grounding_threshold must be between 0 and 1.")
-        return threshold
 
     def _normalize_ref_value(self, value: Any, *, field_name: str) -> str | None:
         if value is None:
@@ -636,13 +596,14 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             latency_ms = candidate_result.get("latency_ms")
             sample_count = int(candidate_result.get("sample_count") or 0)
 
-        quality_score = (
-            (weights.get("grounding", 0.0) * grounding)
-            + (weights.get("answer_relevance", 0.0) * answer_relevance)
-            + (weights.get("format_style", 0.0) * format_style)
-            + (weights.get("abstention_behavior", 0.0) * abstention_behavior)
-        )
-        grounding_gate_passed = grounding >= grounding_threshold
+        metrics = {
+            "grounding": grounding,
+            "answer_relevance": answer_relevance,
+            "format_style": format_style,
+            "abstention_behavior": abstention_behavior,
+        }
+        metrics["quality_score"] = weighted_quality_score(weights, metrics)
+        metrics["grounding_gate_passed"] = grounding >= grounding_threshold
         candidate_id = candidate_result.get("candidate_id")
         candidate_id_str = str(candidate_id or candidate_result.get("model") or "").strip()
         failure_label_counts, failure_examples = self._collect_failure_details(
@@ -666,21 +627,14 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             "latency_ms": latency_ms,
             "failure_label_counts": failure_label_counts,
             "failure_examples": failure_examples,
-            "metrics": {
-                "grounding": grounding,
-                "answer_relevance": answer_relevance,
-                "format_style": format_style,
-                "abstention_behavior": abstention_behavior,
-                "quality_score": quality_score,
-                "grounding_gate_passed": grounding_gate_passed,
-            },
+            "metrics": metrics,
         }
 
     def _coerce_sample_metrics(self, sample_result: Mapping[str, Any]) -> dict[str, float] | None:
         metrics = self._coerce_metrics(sample_result.get("metrics") or {})
         if metrics is None:
             return None
-        if not all(metric_name in metrics for metric_name in _SUPPORTED_WEIGHT_KEYS):
+        if not all(metric_name in metrics for metric_name in DEFAULT_WEIGHTS):
             return None
         return metrics
 

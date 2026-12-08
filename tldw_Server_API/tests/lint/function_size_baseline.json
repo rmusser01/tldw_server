@@ -209,11 +209,6 @@
     "params": 3,
     "reason": null
   },
-  "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.export_events": {
-    "lines": 366,
-    "params": 19,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.replay_fallback_queue": {
     "lines": 353,
     "params": 2,

@@ -8164,6 +8164,7 @@ class CollectionsDatabase:
         last_run_at: str | None,
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
+        queued_claim_at: str | None = None,
     ) -> bool:
         """Attempt to claim a reminder slot with optimistic next_run_at matching."""
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?", "updated_at = ?"]
@@ -8190,6 +8191,9 @@ class CollectionsDatabase:
             params.append(expected_next_run_at)
         params.insert(6, enabled_true)
         params.extend(status_params)
+        if queued_claim_at is not None:
+            q += " AND last_status = 'queued' AND last_run_at = ?"
+            params.append(queued_claim_at)
         res = self.backend.execute(q, tuple(params))
         return res.rowcount > 0
 
@@ -8280,12 +8284,23 @@ class CollectionsDatabase:
             raise KeyError("reminder_task_run_not_found")
         row = self.backend.execute(
             "SELECT * FROM reminder_task_runs WHERE id = ? AND user_id = ?",
-            (run_id, self.user_id),
-            connection=connection,
+            (run_id, self.user_id), connection=connection,
         ).first
         if not row:
             raise KeyError("reminder_task_run_not_found")
         return self._reminder_task_run_row_from_db(row)
+
+    def finish_reminder_task_slot(
+        self, task_id: str, *, status: str, completed_at: str, disable: bool, connection: Any,
+    ) -> None:
+        """Update parent bookkeeping while the caller holds its delivery transaction lock."""
+        query = "UPDATE reminder_tasks SET last_run_at = ?, last_status = ?, updated_at = ?"
+        if disable:
+            query += ", enabled = FALSE, next_run_at = NULL"
+        self.backend.execute(
+            query + " WHERE id = ? AND user_id = ?", (completed_at, status, completed_at, task_id, self.user_id),
+            connection=connection,
+        )
 
     # ------------------------
     # Notifications API
@@ -8316,6 +8331,16 @@ class CollectionsDatabase:
             delivery_status=str(row.get("delivery_status") or "pending"),
             delivered_at=row.get("delivered_at"),
         )
+
+    def get_notification_by_dedupe_key(
+        self, dedupe_key: str, *, connection: Any = None,
+    ) -> UserNotificationRow | None:
+        """Read the receipt for an inbox publication on the current owner's connection."""
+        row = self.backend.execute(
+            "SELECT * FROM user_notifications WHERE user_id = ? AND dedupe_key = ?",
+            (self.user_id, dedupe_key), connection=connection,
+        ).first
+        return self._notification_row_from_db(row) if row else None
 
     def create_user_notification(
         self,
@@ -8369,28 +8394,14 @@ class CollectionsDatabase:
         )
         if dedupe_key:
             q += " ON CONFLICT(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING"
-        res = self._execute_insert(q, params, connection=connection)
-        # SQLite carries its last inserted ID across an ignored insert.
-        if dedupe_key and res.rowcount == 0:
-            existing = self.backend.execute(
-                "SELECT * FROM user_notifications WHERE user_id = ? AND dedupe_key = ?",
-                (self.user_id, dedupe_key),
-                connection=connection,
-            ).first
+        row = self.backend.execute(q + " RETURNING *", params, connection=connection).first
+        if row:
+            return self._notification_row_from_db(row)
+        if dedupe_key:
+            existing = self.get_notification_by_dedupe_key(dedupe_key, connection=connection)
             if existing:
-                return self._notification_row_from_db(existing)
-            raise DatabaseError("Failed to locate duplicate user notification")
-        new_id = self._extract_lastrowid(res)
-        if not new_id:
-            raise DatabaseError("Failed to create user notification")
-        row = self.backend.execute(
-            "SELECT * FROM user_notifications WHERE id = ? AND user_id = ?",
-            (new_id, self.user_id),
-            connection=connection,
-        ).first
-        if not row:
-            raise KeyError("user_notification_not_found")
-        return self._notification_row_from_db(row)
+                return existing
+        raise DatabaseError("Failed to create user notification")
 
     def update_notification_delivery_status(
         self,
@@ -8795,8 +8806,7 @@ class CollectionsDatabase:
     def get_notification_preferences(self, *, connection: Any = None) -> NotificationPreferencesRow:
         row = self.backend.execute(
             "SELECT * FROM notification_preferences WHERE user_id = ?",
-            (self.user_id,),
-            connection=connection,
+            (self.user_id,), connection=connection,
         ).first
         if row:
             return self._notification_preferences_row_from_db(row)
