@@ -314,6 +314,9 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
         def create_job(self, **_kwargs):
             raise RuntimeError("job create exploded at /private/jobs.db")
 
+        def get_job_or_archived_by_uuid(self, *_args, **_kwargs):
+            return None
+
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr("tldw_Server_API.app.core.Collections.reading_import_jobs.stage_reading_import_file", lambda **_kwargs: _StagedPath())
 
@@ -350,6 +353,9 @@ async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
     class _FailingJobManager:
         def create_job(self, **_kwargs):
             raise RuntimeError("job create exploded at /private/jobs.db")
+
+        def get_job_or_archived_by_uuid(self, *_args, **_kwargs):
+            return None
 
     monkeypatch.setattr(reading, "logger", logger_stub)
     monkeypatch.setattr("tldw_Server_API.app.core.Collections.reading_import_jobs.stage_reading_import_file", lambda **_kwargs: _StagedPath())

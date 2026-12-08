@@ -169,9 +169,11 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Notes.attachment_policy import (
+    NOTE_ATTACHMENT_DEFAULT_MAX_BYTES as _NOTES_ATTACHMENT_MAX_BYTES,
     NOTE_ATTACHMENT_MAX_FILENAME_LEN as _NOTES_ATTACHMENT_MAX_FILENAME_LEN,
 )
 from tldw_Server_API.app.core.Notes.attachment_policy import (
+    note_attachment_max_bytes,
     sanitize_note_attachment_file_name,
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
@@ -306,7 +308,6 @@ router = APIRouter()
 
 _NOTES_TITLE_SERVICE_PROMPT_ID = "notes.title.generate"
 
-_NOTES_ATTACHMENT_DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 _NOTES_ATTACHMENT_COMPATIBILITY_LIST_LIMIT = 1000
 _NOTES_ATTACHMENT_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)\Z")
 
@@ -352,18 +353,6 @@ def _generate_note_title_with_service_prompt(
         service_prompt=service_prompt,
     )
 
-
-def _resolve_notes_attachment_max_bytes() -> int:
-    try:
-        value = int(_config.settings.get("NOTES_ATTACHMENT_MAX_BYTES", _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES))
-        if value <= 0:
-            return _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES
-        return value
-    except _NOTES_NONCRITICAL_EXCEPTIONS:
-        return _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES
-
-
-_NOTES_ATTACHMENT_MAX_BYTES = _resolve_notes_attachment_max_bytes()
 
 NoteStudioStateResponse.model_rebuild(_types_namespace={"NoteResponse": NoteResponse})
 NoteStudioDiagramResponse.model_rebuild(_types_namespace={"NoteResponse": NoteResponse})
@@ -5863,7 +5852,10 @@ async def upload_note_attachment(
         ready: ReadyAttachmentDataset | None = None
         original_file_name = safe_file_name
         active_content_type: str | None = None
-        attachment_max_bytes = _NOTES_ATTACHMENT_MAX_BYTES
+        attachment_max_bytes = note_attachment_max_bytes(
+            coordinator.service.settings if coordinator is not None else None,
+            default=_NOTES_ATTACHMENT_MAX_BYTES,
+        )
         if coordinator is not None:
             _context_coordinator, ready = _require_attachment_context(
                 db,
@@ -5883,10 +5875,6 @@ async def upload_note_attachment(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=str(exc),
                 ) from exc
-            attachment_max_bytes = min(
-                attachment_max_bytes,
-                coordinator.service.settings.max_blob_bytes or coordinator.service.settings.max_attachment_bytes,
-            )
         else:
             attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
             target = await _store_legacy_attachment(
