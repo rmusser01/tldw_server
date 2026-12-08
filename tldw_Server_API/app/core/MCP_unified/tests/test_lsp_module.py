@@ -22,6 +22,8 @@ from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.lsp_module import LSPModule
 from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
 
+pytestmark = pytest.mark.unit
+
 
 class _FakeWorkspaceRootResolver:
     def __init__(self, workspace_root: Path) -> None:
