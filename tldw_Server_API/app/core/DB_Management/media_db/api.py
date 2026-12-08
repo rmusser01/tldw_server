@@ -604,6 +604,7 @@ def create_document_version(
     prompt: str | None = None,
     analysis_content: str | None = None,
     safe_metadata: str | None = None,
+    version_uuid: str | None = None,
 ) -> dict[str, Any]:
     """Create a document version through the package-level write helper."""
     db_instance = unwrap_media_database_like(db)
@@ -614,6 +615,7 @@ def create_document_version(
             prompt=prompt,
             analysis_content=analysis_content,
             safe_metadata=safe_metadata,
+            **({"version_uuid": version_uuid} if version_uuid is not None else {}),
         )
 
     create_version = getattr(db_instance, "create_document_version", None)
@@ -625,6 +627,7 @@ def create_document_version(
         prompt=prompt,
         analysis_content=analysis_content,
         safe_metadata=safe_metadata,
+        **({"version_uuid": version_uuid} if version_uuid is not None else {}),
     )
 
 
