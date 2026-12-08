@@ -232,7 +232,7 @@ def test_previous_worker_processing_rows_become_claimable(meetings_db, monkeypat
     assert meetings_db.claim_due_integration_dispatches(max_attempts=2) == []
 
 
-def test_fail_open_dispatches_beats_a_late_settle(tmp_path):
+def test_fail_unfinished_dispatches_beats_a_late_settle(tmp_path):
     """An account take-back fails the user's leased attempt too; the worker's later result changes nothing."""
     path = tmp_path / "shared_media.db"
     mine = MeetingsDatabase(path, client_id="mine", user_id="1")
@@ -250,7 +250,7 @@ def test_fail_open_dispatches_beats_a_late_settle(tmp_path):
         (leased,) = mine.claim_due_integration_dispatches(limit=1)
         assert leased["id"] == leased_id
 
-        assert mine.fail_open_integration_dispatches(last_error="account_taken_back") == 2
+        assert mine.fail_unfinished_integration_dispatches(last_error="account_taken_back") == 2
         assert not mine.update_integration_dispatch(
             dispatch_id=leased_id,
             status="retrying",

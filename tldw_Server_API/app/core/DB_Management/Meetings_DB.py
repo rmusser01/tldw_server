@@ -1113,7 +1113,7 @@ class MeetingsDatabase:
             )
             return int(cursor.rowcount or 0) > 0
 
-    def fail_open_integration_dispatches(self, *, last_error: str, user_id: int | str | None = None) -> int:
+    def fail_unfinished_integration_dispatches(self, *, last_error: str, user_id: int | str | None = None) -> int:
         """Fail the user's queued, retrying and processing (leased or lapsed) dispatches.
 
         A live lease's late settle is then ignored.
