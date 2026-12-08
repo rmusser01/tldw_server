@@ -200,9 +200,10 @@ def _close_workflows_db(db: Any) -> None:
 
 
 def drop_webhook_retries(user_id: int, stop: threading.Event) -> int:
-    """Delete the user's pending workflow webhook retries and fail their due meetings dispatches (worker thread).
+    """Delete the user's pending workflow webhook retries and fail their open meetings dispatches (worker thread).
 
-    The two live in different stores: the dispatches are failed also when the workflows store raises.
+    A meetings dispatch is open while ``queued``, ``retrying`` or ``processing`` (claimed by a worker). The two live
+    in different stores: the dispatches are failed also when the workflows store raises.
     """
     try:
         dropped = _drop_workflow_retries(str(user_id), stop)
@@ -244,32 +245,15 @@ def _drop_workflow_retries(owner: str, stop: threading.Event) -> int:
 def _fail_meetings_dispatches(user_id: int, stop: threading.Event) -> int:
     if not DatabasePaths.get_media_db_path(user_id).exists():
         return 0
-    total = 0
     meetings = MeetingsDatabase.for_user(user_id)
     try:
-        for status in ("queued", "retrying"):  # a "processing" dispatch is claimed by a worker and left alone
-            while True:
-                # A failed row leaves the filter, so the offset stays 0; the loop ends when a page fails nothing.
-                rows = meetings.list_integration_dispatches(status=status, user_id=user_id, limit=_PAGE, offset=0)
-                failed = 0
-                for row in rows:
-                    if stop.is_set():
-                        return total + failed
-                    failed += bool(
-                        meetings.update_integration_dispatch(
-                            dispatch_id=int(row["id"]),
-                            status="failed",
-                            attempts=int(row.get("attempts") or 0),
-                            last_error=TAKEN_BACK_ERROR,
-                            user_id=user_id,
-                        )
-                    )
-                total += failed
-                if not failed:
-                    break
+        if stop.is_set():  # the open above is what may stall
+            return 0
+        # "processing" too: a lapsed lease is claimed again after the unlock, and a live lease's late settle needs
+        # status "processing", so it changes nothing.
+        return meetings.fail_open_integration_dispatches(last_error=TAKEN_BACK_ERROR, user_id=user_id)
     finally:
         meetings.close_connection()
-    return total
 
 
 def cancel_active_workflow_runs(user_id: int, found: list[PausedItem], stop: threading.Event) -> None:

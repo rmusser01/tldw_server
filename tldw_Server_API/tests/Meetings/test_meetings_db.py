@@ -230,3 +230,40 @@ def test_previous_worker_processing_rows_become_claimable(meetings_db, monkeypat
     (recovered,) = meetings_db.claim_due_integration_dispatches(max_attempts=2)
     assert (recovered["id"], recovered["attempts"]) == (dispatch_id, 2)
     assert meetings_db.claim_due_integration_dispatches(max_attempts=2) == []
+
+
+def test_fail_open_dispatches_beats_a_late_settle(tmp_path):
+    """An account take-back fails the user's leased attempt too; the worker's later result changes nothing."""
+    path = tmp_path / "shared_media.db"
+    mine = MeetingsDatabase(path, client_id="mine", user_id="1")
+    theirs = MeetingsDatabase(path, client_id="theirs", user_id="2")
+    try:
+        session = mine.create_session(title="Taken back", meeting_type="sync")
+        leased_id, queued_id = (
+            mine.record_integration_dispatch(session_id=session, integration_type="webhook", status="queued")
+            for _ in range(2)
+        )
+        other_session = theirs.create_session(title="Untouched", meeting_type="sync")
+        other_id = theirs.record_integration_dispatch(
+            session_id=other_session, integration_type="webhook", status="queued"
+        )
+        (leased,) = mine.claim_due_integration_dispatches(limit=1)
+        assert leased["id"] == leased_id
+
+        assert mine.fail_open_integration_dispatches(last_error="account_taken_back") == 2
+        assert not mine.update_integration_dispatch(
+            dispatch_id=leased_id,
+            status="retrying",
+            attempts=leased["attempts"],
+            next_attempt_at="2999-01-01T00:00:00+00:00",
+            last_error="timeout",
+        )
+        rows = [mine.get_integration_dispatch(dispatch_id=d) for d in (leased_id, queued_id)]
+        assert [(r["status"], r["next_attempt_at"], r["last_error"]) for r in rows] == [
+            ("failed", None, "account_taken_back")
+        ] * 2
+        assert mine.claim_due_integration_dispatches() == []
+        assert theirs.get_integration_dispatch(dispatch_id=other_id)["status"] == "queued"
+    finally:
+        mine.close_connection()
+        theirs.close_connection()
