@@ -364,6 +364,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
@@ -431,6 +432,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \

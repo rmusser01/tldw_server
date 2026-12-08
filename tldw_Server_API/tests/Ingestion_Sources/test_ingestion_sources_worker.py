@@ -64,6 +64,8 @@ class _SQLitePool:
     async def transaction(self):
         yield self._db
 
+    acquire = transaction
+
 
 @pytest.mark.unit
 def test_create_sink_db_uses_media_db_api_factory_for_media_sink(monkeypatch, tmp_path):
