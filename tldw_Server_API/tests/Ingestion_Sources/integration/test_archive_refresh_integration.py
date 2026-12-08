@@ -65,6 +65,8 @@ class _SQLitePool:
     async def transaction(self):
         yield self._db
 
+    acquire = transaction
+
 
 class _FakeMediaDB:
     def __init__(self) -> None:
