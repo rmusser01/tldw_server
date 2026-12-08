@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Commencer par l’objectif du rapport",
         "description": "Définissez d’abord l’objectif du briefing, puis reliez les flux et les modèles."
-      }
+      },
+      "custom": "Liste de veille personnalisée",
+      "starterPack": "Commencer avec un pack de démarrage"
     },
     "boundaries": {
       "alerts": "Les alertes de correspondance de contenu viennent plus tard. Cette configuration définit la liste de veille et son périmètre de collecte initial."
@@ -1016,7 +1018,9 @@
       "openOverview": "Ouvrir Vue d’ensemble",
       "openAlerts": "Ouvrir Alertes",
       "exportRuns": "Exporter l’activité en CSV",
-      "exportSources": "Exporter les flux en OPML"
+      "exportSources": "Exporter les flux en OPML",
+      "discoverFeeds": "Découvrir des flux avec l'IA",
+      "browseStarterLists": "Parcourir les listes de flux de démarrage"
     },
     "keyHint": "Appuyez sur . sur cette page pour ouvrir les commandes.",
     "categories": {
@@ -3097,5 +3101,122 @@
     "pageOf": "Page {{page}} sur {{pages}}",
     "workspacePages": "Pages des listes de veille",
     "rulePages": "Pages des règles"
+  },
+  "discoveryChat": {
+    "title": "Découvrir des flux",
+    "findFeedsButton": "Trouver des flux",
+    "discoverWithAi": "Découvrir avec l'IA",
+    "targetWatchlistLabel": "Liste de veille cible",
+    "defaultWatchlistBadge": "Liste par défaut",
+    "watchlistFallbackName": "Liste de veille #{{id}}",
+    "clearChat": "Effacer la discussion",
+    "openInChat": "Ouvrir dans le chat",
+    "offlineTitle": "Le serveur est hors ligne",
+    "offlineDescription": "Connectez-vous à votre serveur tldw dans les Paramètres avant de découvrir des flux.",
+    "noModelTitle": "Aucun modèle d'IA configuré",
+    "noModelDescription": "Configurez ou sélectionnez un modèle d'IA dans Paramètres -> Fournisseurs pour commencer à découvrir des flux.",
+    "unreachableModelTitle": "Le modèle sélectionné est inaccessible",
+    "unreachableModelDescription": "Vérifiez la connexion à votre fournisseur de modèle dans Paramètres -> Fournisseurs ou choisissez un autre modèle.",
+    "openProviderSettings": "Paramètres -> Fournisseurs",
+    "noToolsTitle": "Le modèle sélectionné ne prend pas en charge l'appel d'outils en direct",
+    "noToolsDescription": "Vous pouvez tout de même demander des suggestions de flux et utiliser les puces Tester l'URL pour vérifier les flux en direct.",
+    "capabilityWebSearchOff": "Recherche web désactivée",
+    "capabilityWebSearchOffHint": "La recherche web est désactivée. Collez des URL ou demandez des recommandations pour vérifier en direct.",
+    "capabilityPreviewOff": "Aperçu en direct désactivé",
+    "capabilityPreviewOffHint": "L'aperçu en direct des flux est désactivé par la politique du serveur.",
+    "emptyTitle": "Trouvez des flux fiables pour votre liste de veille",
+    "emptyDescription": "Demandez des flux RSS, blogs, infolettres ou sites surveillés. Les flux découverts sont vérifiés en direct avant d'être ajoutés.",
+    "starterAiTech": "Trouver les meilleurs flux RSS sur l'IA et la tech",
+    "starterReliableNews": "Suggérer des flux d'actualités fiables pour cette liste",
+    "starterCybersecurity": "Découvrir des blogs et infolettres sur la cybersécurité",
+    "starterReleaseNotes": "Trouver des notes de version officielles et blogs d'ingénierie",
+    "thinking": "Recherche et vérification des flux...",
+    "toolActivity": {
+      "webSearch": "Recherche web",
+      "verifyFeed": "Vérifier le flux",
+      "addFeed": "Ajouter le flux",
+      "readWatchlists": "Vérifier les listes"
+    },
+    "untestedUrlsLabel": "URL mentionnées non testées",
+    "testUrl": "Tester l'URL",
+    "inputLabel": "Requête de découverte",
+    "inputPlaceholder": "Demandez des flux RSS, blogs, ou collez l'URL d'un site...",
+    "send": "Envoyer",
+    "stop": "Arrêter",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Site",
+      "forum": "Forum"
+    },
+    "added": "Ajouté",
+    "alreadyInWatchlist": "Déjà dans la liste de veille",
+    "itemCount_one": "{{count}} mise à jour récente",
+    "itemCount_other": "{{count}} mises à jour récentes",
+    "feedNameLabel": "Nom du flux",
+    "openFeedUrl": "Ouvrir l'URL du flux : {{url}}",
+    "headlinesHeading": "Exemples de mises à jour",
+    "addToWatchlist": "Ajouter à la liste",
+    "addedToWatchlist": "Ajouté à la liste",
+    "addAllVerified": "Tout ajouter ({{count}} vérifiés)",
+    "discoveredFeedsLabel": "Flux découverts à tester",
+    "testAndAdd": "Tester et ajouter"
+  },
+  "starterLists": {
+    "toolbarButton": "Listes de démarrage",
+    "emptyStateButton": "Parcourir les listes de démarrage",
+    "modalTitle": "Listes de flux de démarrage",
+    "loading": "Chargement des listes de flux de démarrage...",
+    "errorContext": "listes de flux de démarrage",
+    "emptyCatalog": "Aucune liste de flux de démarrage disponible.",
+    "noMatchingPacks": "Aucune liste de démarrage ne correspond à votre filtre.",
+    "resetFilters": "Réinitialiser les filtres",
+    "searchPlaceholder": "Rechercher des listes de démarrage ou des flux...",
+    "searchLabel": "Rechercher des listes de démarrage",
+    "domains": {
+      "filterLabel": "Filtrer par domaine",
+      "all": "Tout",
+      "news": "Actualités",
+      "general": "Général",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} flux",
+    "feedCount_other": "{{count}} flux",
+    "alreadyAddedCount": "{{count}} déjà ajoutés",
+    "backToLists": "Retour aux listes de démarrage",
+    "targetMode": {
+      "label": "Destination cible",
+      "createNew": "Créer une nouvelle liste de veille",
+      "addToCurrent": "Ajouter à la liste de veille actuelle ({{name}})"
+    },
+    "watchlistNameLabel": "Nom de la liste de veille",
+    "watchlistNamePlaceholder": "Saisir un nom de liste de veille",
+    "scheduleStarterMonitor": "Planifier un moniteur de démarrage",
+    "schedulePresetLabel": "Planification du moniteur",
+    "schedule": {
+      "daily": "Quotidien (08:00)",
+      "weekdays": "Jours ouvrés (lun-ven 08:00)",
+      "hourly": "Toutes les heures",
+      "none": "Manuel uniquement (sans planification)"
+    },
+    "timezoneLabel": "Fuseau horaire",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Flux dans ce pack",
+    "selectAll": "Tout sélectionner",
+    "deselectAll": "Tout désélectionner",
+    "selectedCount": "{{selected}} sur {{total}} sélectionnés",
+    "inThisWatchlist": "Dans cette liste de veille",
+    "inAnotherWatchlist": "Dans une autre liste de veille",
+    "paywallFree": "Sans paywall",
+    "allFeedsAlreadyAdded": "Tous les flux de ce pack sont déjà dans cette liste de veille",
+    "applyCreate": "Créer la liste et ajouter les flux",
+    "applyAddToCurrent": "Ajouter à la liste actuelle",
+    "applyOperation": "appliquer la liste de démarrage",
+    "appliedCreatedTitle": "{{name}} créée",
+    "appliedUpdatedTitle": "{{name}} mise à jour",
+    "appliedSummary_one": "{{count}} flux ajouté à {{name}}.",
+    "appliedSummary_other": "{{count}} flux ajoutés à {{name}}.",
+    "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
+    "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
+    "discoverMoreWithAi": "Découvrir plus avec l'IA"
   }
 }

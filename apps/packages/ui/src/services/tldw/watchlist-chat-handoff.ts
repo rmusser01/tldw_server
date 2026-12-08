@@ -8,7 +8,8 @@ export type WatchlistChatArticle = {
   mediaId?: number
 }
 
-export type WatchlistChatHandoffPayload = {
+export type WatchlistArticlesHandoffPayload = {
+  kind?: "articles"
   articles: WatchlistChatArticle[]
   handoffId?: string
   createdAt?: number
@@ -118,6 +119,21 @@ export const stripHtmlForChatContext = (raw: string): string => {
   return normalizePlainTextLines(decodeHtmlEntities(stripped))
 }
 
+export type WatchlistDiscoveryHandoffPayload = {
+  kind: "discovery"
+  customPrompt: string
+  sessionTitle?: string
+  watchlistName?: string
+  verifiedUrls?: string[]
+  handoffId?: string
+  createdAt?: number
+  returnPath?: string
+}
+
+export type WatchlistChatHandoffPayload =
+  | WatchlistArticlesHandoffPayload
+  | WatchlistDiscoveryHandoffPayload
+
 const toNonEmptyString = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined
   const trimmed = value.trim()
@@ -136,6 +152,28 @@ export const sanitizeWatchlistReturnPath = (value: unknown): string | undefined 
   if (!raw) return undefined
   if (!raw.startsWith("/") || raw.startsWith("//")) return undefined
   return raw
+}
+
+const isValidHttpUrl = (value: string): boolean => {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+const normalizeVerifiedUrls = (raw: unknown): string[] | undefined => {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const urls: string[] = []
+  for (const entry of raw) {
+    const trimmed = toNonEmptyString(entry)
+    if (!trimmed || !isValidHttpUrl(trimmed) || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    urls.push(trimmed)
+  }
+  return urls.length > 0 ? urls : undefined
 }
 
 const normalizeArticle = (raw: unknown): WatchlistChatArticle | undefined => {
@@ -166,13 +204,37 @@ export const normalizeWatchlistChatHandoffPayload = (
 ): WatchlistChatHandoffPayload | undefined => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const obj = value as Record<string, unknown>
+  if (obj.kind === "discovery") {
+    const customPrompt = toNonEmptyString(obj.customPrompt)
+    if (!customPrompt) return undefined
+    const sessionTitle = toNonEmptyString(obj.sessionTitle)
+    const watchlistName = toNonEmptyString(obj.watchlistName)
+    const verifiedUrls = normalizeVerifiedUrls(obj.verifiedUrls)
+    const normalized: WatchlistDiscoveryHandoffPayload = {
+      kind: "discovery",
+      customPrompt
+    }
+    if (sessionTitle) normalized.sessionTitle = sessionTitle
+    if (watchlistName) normalized.watchlistName = watchlistName
+    if (verifiedUrls) normalized.verifiedUrls = verifiedUrls
+    const handoffId = toNonEmptyString(obj.handoffId)
+    if (handoffId) normalized.handoffId = handoffId
+    if (typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) && obj.createdAt > 0) {
+      normalized.createdAt = obj.createdAt
+    }
+    const returnPath = sanitizeWatchlistReturnPath(obj.returnPath)
+    if (returnPath) normalized.returnPath = returnPath
+    return normalized
+  }
+
   if (!Array.isArray(obj.articles)) return undefined
   const articles = obj.articles
     .map((a: unknown) => normalizeArticle(a))
     .filter((a): a is WatchlistChatArticle => a != null)
   if (articles.length === 0) return undefined
 
-  const normalized: WatchlistChatHandoffPayload = { articles }
+  const normalized: WatchlistArticlesHandoffPayload =
+    obj.kind === "articles" ? { kind: "articles", articles } : { articles }
   const handoffId = toNonEmptyString(obj.handoffId)
   if (handoffId) normalized.handoffId = handoffId
   if (typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) && obj.createdAt > 0) {
@@ -188,6 +250,7 @@ export const normalizeWatchlistChatHandoffPayload = (
 export const getWatchlistChatMediaIds = (
   payload: WatchlistChatHandoffPayload
 ): number[] => {
+  if (payload.kind === "discovery") return []
   const ids = new Set<number>()
   const topLevel = toPositiveInt(payload.mediaId)
   if (topLevel != null) ids.add(topLevel)
@@ -225,6 +288,31 @@ const formatArticleBlock = (article: WatchlistChatArticle, index?: number): stri
 export const buildWatchlistChatHint = (
   payload: WatchlistChatHandoffPayload
 ): string => {
+  if (payload.kind === "discovery") {
+    const prompt = toNonEmptyString(payload.customPrompt) ?? ""
+    const sections: string[] = []
+    const headerLines: string[] = []
+    const watchlistName = toNonEmptyString(payload.watchlistName)
+    const sessionTitle = toNonEmptyString(payload.sessionTitle)
+    if (watchlistName) headerLines.push(`Watchlist: ${watchlistName}`)
+    if (sessionTitle) headerLines.push(`Session: ${sessionTitle}`)
+    if (headerLines.length > 0) {
+      sections.push(headerLines.join("\n"))
+    }
+    if (prompt) {
+      sections.push(prompt)
+    }
+    const extraUrls = (payload.verifiedUrls ?? []).filter(
+      (url) => !prompt.includes(url)
+    )
+    if (extraUrls.length > 0) {
+      sections.push(
+        ["Verified URLs:", ...extraUrls.map((url) => `- ${url}`)].join("\n")
+      )
+    }
+    return sections.join("\n\n")
+  }
+
   const { articles } = payload
   if (articles.length === 0) return ""
 
@@ -250,6 +338,13 @@ export const buildWatchlistChatHint = (
 export const getWatchlistChatTotalChars = (
   payload: WatchlistChatHandoffPayload
 ): number => {
+  if (payload.kind === "discovery") {
+    const urlsChars = (payload.verifiedUrls ?? []).reduce(
+      (sum, url) => sum + url.length,
+      0
+    )
+    return payload.customPrompt.length + urlsChars
+  }
   return payload.articles.reduce(
     (sum, a) => sum + (a.content?.length ?? 0),
     0

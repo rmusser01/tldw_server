@@ -14,6 +14,7 @@ class FileSyncChange:
     remote_revision: str | None = None
     remote_hash: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    replay_key: str | None = None
 
 
 @dataclass(slots=True)

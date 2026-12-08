@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
@@ -767,23 +768,8 @@ class PreviewItem(BaseModel):
     flagged: bool = False
 
 
-class SourcePreviewDiagnostics(BaseModel):
-    fetch_mode: str | None = None
-    fetch_status: int | None = None
-    fetch_error: str | None = None
-    selector_errors: list[str] = Field(default_factory=list)
-    selector_warnings: list[str] = Field(default_factory=list)
-    no_match_warnings: list[str] = Field(default_factory=list)
-    non_unique_warnings: list[str] = Field(default_factory=list)
-    fragile_selector_warnings: list[str] = Field(default_factory=list)
-    dedupe_preview_key: str | None = None
-    suggested_feed_urls: list[str] = Field(
-        default_factory=list,
-        description="Feeds the tested web page advertises, when the URL is a page rather than a feed",
-    )
-
-
 class PreviewResponse(BaseModel):
+    feed_title: str | None = None
     items: list[PreviewItem]
     total: int
     pagination: OffsetPaginationMeta
@@ -1675,3 +1661,66 @@ class TemplateComposerFlowCheckResponse(BaseModel):
     issues: list[TemplateComposerFlowIssue] = Field(default_factory=list)
     diff: str = ""
     sections: list[TemplateComposerFlowSection] = Field(default_factory=list)
+
+
+# --------------------
+# Curated Starter Lists
+# --------------------
+StarterListSchedulePreset = Literal["none", "hourly", "daily", "weekdays"]
+
+
+class StarterListFeedOut(BaseModel):
+    name: str
+    url: str
+    source_type: Literal["rss", "site"] = "rss"
+    description: str = ""
+    region: str | None = None
+    language: str = "en"
+    tags: list[str] = Field(default_factory=list)
+    paywall_free: bool = True
+    content_mode: Literal["full", "summary"] = "summary"
+    last_verified_at: str | None = None
+    already_subscribed: bool = False
+    already_in_watchlist: bool = False
+
+
+class StarterListPackOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    domain: WatchlistDomain
+    default_objective: str = ""
+    tags: list[str] = Field(default_factory=list)
+    recommended_schedule: StarterListSchedulePreset = "daily"
+    icon: str = "globe"
+    feed_count: int
+    subscribed_count: int = 0
+    in_watchlist_count: int = 0
+    feeds: list[StarterListFeedOut] = Field(default_factory=list)
+
+
+class StarterListsResponse(BaseModel):
+    schema_version: int = 1
+    packs: list[StarterListPackOut] = Field(default_factory=list)
+    total: int
+
+
+class StarterListApplyRequest(BaseModel):
+    selected_urls: list[str] | None = None
+    target_watchlist_id: int | None = Field(default=None, ge=1)
+    watchlist_name: str | None = Field(default=None, max_length=200)
+    objective: str | None = Field(default=None, max_length=1000)
+    priority: WatchlistPriority | None = None
+    reuse_existing_watchlist_by_name: bool = False
+    create_monitor: bool = False
+    schedule_preset: StarterListSchedulePreset | None = None
+    timezone: str = Field(default="UTC", max_length=100)
+
+
+class StarterListApplyResponse(BaseModel):
+    watchlist: WatchlistContainer
+    created_watchlist: bool
+    sources_created: int
+    sources_existing: int
+    sources: list[Source]
+    monitor_job: Job | None = None
