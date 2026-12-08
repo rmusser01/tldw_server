@@ -781,8 +781,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
-              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
-              tldw_Server_API/tests/perf/test_query_counting.py
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -2584,8 +2583,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
-              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
-              tldw_Server_API/tests/perf/test_query_counting.py
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -4198,8 +4196,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
-              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
-              tldw_Server_API/tests/perf/test_query_counting.py
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -5716,8 +5713,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
-              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
-              tldw_Server_API/tests/perf/test_query_counting.py
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -7225,8 +7221,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
-              tldw_Server_API/tests/perf/test_benchmarks_smoke.py
-              tldw_Server_API/tests/perf/test_query_counting.py
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils

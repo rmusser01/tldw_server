@@ -51,12 +51,14 @@ def test_performance_regressions_have_exactly_one_native_owner(
 ) -> None:
     """TASK-13260.278.18.83.63: prevent missing or duplicate native collection."""
     shards = native_shard_jobs[job_name]["strategy"]["matrix"]["shard"]
-    owners = [
+    target = f"tldw_Server_API/tests/{test_file}"
+    matches = [
         shard["name"]
         for shard in shards
-        if is_covered(f"tldw_Server_API/tests/{test_file}", shard["paths"].split())
+        for raw in (shard["paths"] if isinstance(shard["paths"], list) else str(shard["paths"]).split())
+        if is_covered(target, [raw.split("::", 1)[0]])
     ]
-    assert owners == [expected_owner], (job_name, test_file, owners)  # nosec B101
+    assert matches == [expected_owner], (job_name, test_file, matches)  # nosec B101
 
 
 def test_main_pr_has_an_unfiltered_distinct_release_check():
