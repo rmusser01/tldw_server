@@ -16,7 +16,8 @@ export const ANALYSIS_PRESETS: AnalysisPresetConfig[] = [
   {
     nameKey: 'mediaPage.presetBulletedNotes',
     nameDefault: 'Bulleted Notes',
-    systemPrompt: DEFAULT_ANALYSIS_SUMMARY_PROMPT
+    systemPrompt:
+      'Summarize the content as concise, well-structured bulleted notes organized by topic. Preserve concrete facts, dates, names, and action items without filler.'
   },
   {
     nameKey: 'mediaPage.presetExecutiveSummary',

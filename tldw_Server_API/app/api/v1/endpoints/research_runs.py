@@ -26,6 +26,8 @@ from tldw_Server_API.app.core.Research.streaming import (
     persisted_event_to_stream_event,
     synthetic_terminal_payload,
 )
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
+from tldw_Server_API.app.core.Research.artifact_store import ResearchCleanupPending
 from tldw_Server_API.app.core.Research.service import ResearchService
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.testing import is_test_mode
@@ -131,6 +133,10 @@ async def delete_research_run(
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
+    except ResearchCleanupPending:
+        raise HTTPException(status_code=503, detail="research_output_cleanup_pending") from None
+    except LockAcquisitionError:
+        raise HTTPException(status_code=503, detail="research_artifact_store_busy") from None
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     return ResearchRunDeleteResponse(deleted=bool(deleted))
@@ -390,6 +396,8 @@ async def patch_and_approve_research_checkpoint(
             checkpoint_id=checkpoint_id,
             patch_payload=payload.patch_payload,
         )
+    except LockAcquisitionError:
+        raise HTTPException(status_code=503, detail="research_artifact_store_busy") from None
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     with contextlib.suppress(Exception):

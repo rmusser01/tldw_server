@@ -256,6 +256,7 @@ class ReadingImportService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         skipped = sum(
             1
@@ -312,12 +313,15 @@ class ReadingImportService:
                     tags=tags,
                     merge_tags=merge_tags,
                     preserve_existing_on_null=True,
+                    connection=connection,
                 )
                 if row.is_new:
                     imported += 1
                 else:
                     updated += 1
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
+                if connection is not None and not isinstance(exc, ValueError):
+                    raise
                 errors.append(f"{url}: {exc}")
         return ReadingImportResult(imported=imported, updated=updated, skipped=skipped, errors=errors)
 
@@ -1002,9 +1006,11 @@ class ReadingService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         return self._import_service.import_items(
             items=items,
             merge_tags=merge_tags,
             origin_type=origin_type,
+            connection=connection,
         )
