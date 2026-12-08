@@ -128,6 +128,7 @@ _RAG_NEW_UNIT = [
     "test_batch_round2_flags",
     "test_evidence_chain_provider_isolation",
     "test_generation_executor",
+    "test_guardrail_evidence",
     "test_hyde",
     "test_knowledge_source_retrieval_coverage",
     "test_learned_fusion_simple",

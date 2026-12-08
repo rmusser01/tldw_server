@@ -73,8 +73,8 @@ def test_discord_actor_that_is_not_a_tldw_user_id_is_untouched(discord_policy_cl
 
 @pytest.mark.parametrize(
     ("actor_id", "looked_up"),
-    [("123456789012345678", []), ("0", []), ("78", [78])],
-    ids=["discord-snowflake", "zero", "user-id"],
+    [("123456789012345678", []), ("0", []), ("78", [78]), ("٧٨", []), ("²", [])],
+    ids=["discord-snowflake", "zero", "user-id", "non-ascii-digits", "superscript-digit"],
 )
 async def test_only_an_actor_id_in_the_user_id_range_is_looked_up(monkeypatch, actor_id, looked_up) -> None:
     """An unmapped Discord actor's snowflake does not fit users.id (int4 on PostgreSQL): no lookup, no 500."""

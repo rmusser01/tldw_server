@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Event
 
 import pytest
@@ -68,10 +69,10 @@ def _snooze(client, source, minutes=15):
     return response.json()["task_id"]
 
 
-def _deliver(db, task_id):
+def _deliver(db, task_id, scheduled_for=WHEN):
     return asyncio.run(
         handle_reminder_job(
-            {"owner_user_id": db.user_id, "payload": {"task_id": task_id, "scheduled_for": WHEN}},
+            {"owner_user_id": db.user_id, "payload": {"task_id": task_id, "scheduled_for": scheduled_for}},
             collections_db=db,
         )
     )
@@ -184,7 +185,8 @@ def test_cancel_racing_worker_publishes_only_before_committed_cancellation(store
     monkeypatch.setattr(worker, "get_reminder_task", pause_after_read)
     with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
         original = _snooze(client, source)
-        job = pool.submit(_deliver, worker, original)
+        scheduled_for = store.get_reminder_task(original).run_at
+        job = pool.submit(_deliver, worker, original, scheduled_for)
         assert loaded.wait(8)
         cancel = pool.submit(client.delete, f"{ROOT}/{source.id}/snooze")
         try:
@@ -308,6 +310,8 @@ def test_worker_reuses_legacy_delivered_notification_and_finishes_one_time_run(s
     source = _source(store)
     with TestClient(app) as client:
         task_id = _snooze(client, source)
+    scheduled_for = store.get_reminder_task(task_id).run_at
+    legacy_slot_key = datetime.fromisoformat(scheduled_for).replace(microsecond=0).isoformat()
     # A process running the earlier worker could stop after inserting the notification.
     previous = store.create_user_notification(
         kind="reminder_due",
@@ -315,11 +319,11 @@ def test_worker_reuses_legacy_delivered_notification_and_finishes_one_time_run(s
         message="Today",
         severity="info",
         source_task_id=task_id,
-        dedupe_key=f"task:{task_id}:{WHEN}",
+        dedupe_key=f"task:{task_id}:{legacy_slot_key}",
     )
-    result = _deliver(store, task_id)
+    result = _deliver(store, task_id, scheduled_for)
     assert result["notification_id"] == previous.id
-    assert _deliver(store, task_id)["deduped"] is True
+    assert _deliver(store, task_id, scheduled_for)["deduped"] is True
     assert store.list_user_notifications() == [previous]
     assert store.get_reminder_task(task_id).enabled is False
 

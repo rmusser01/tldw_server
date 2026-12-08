@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution
     effective_search_mode,
     serialize_index_plan,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_judgments import RetrievalJudgments
 from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_quality_execution import (
     execute_rag_answer_quality_recipe_run,
     run_live_retrieval_request,
@@ -60,6 +61,7 @@ from tldw_Server_API.app.core.Persona.robustness_eval import (
     PersonaRobustnessCase,
     PersonaRobustnessEval,
 )
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.rerank import capture_evaluation_stage_rankings
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _LOCAL_SUMMARIZATION_PROVIDERS = {
@@ -74,6 +76,10 @@ _LOCAL_SUMMARIZATION_PROVIDERS = {
     "aphrodite",
     "local",
 }
+
+
+class RetrievalStageRankingsUnavailable(ValueError):
+    """The pipeline did not observe both boundaries needed for live tuning."""
 
 
 class RecipeRunJobError(RuntimeError):
@@ -343,48 +349,6 @@ def _extract_rag_query(sample: dict[str, Any]) -> str:
     raise ValueError("RAG retrieval tuning samples must include a non-empty query.")
 
 
-def _normalize_rag_targets(sample: dict[str, Any]) -> dict[str, Any]:
-    targets = sample.get("targets") or {}
-    normalized = {
-        "media": {},
-        "notes": {},
-        "chunks": {},
-        "spans": [],
-    }
-
-    for item in targets.get("relevant_media_ids") or []:
-        try:
-            normalized["media"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_note_ids") or []:
-        try:
-            normalized["notes"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_chunk_ids") or []:
-        try:
-            normalized["chunks"][str(item.get("id")).strip()] = min(3, max(0, int(item.get("grade", 0))))
-        except (AttributeError, TypeError, ValueError):
-            continue
-    for item in targets.get("relevant_spans") or []:
-        if not isinstance(item, dict):
-            continue
-        try:
-            normalized["spans"].append(
-                {
-                    "source": str(item.get("source") or "").strip(),
-                    "record_id": str(item.get("record_id") or "").strip(),
-                    "start": int(item.get("start")),
-                    "end": int(item.get("end")),
-                    "grade": min(3, max(0, int(item.get("grade", 0)))),
-                }
-            )
-        except (TypeError, ValueError):
-            continue
-    return normalized
-
-
 async def _run_unified_rag_request(
     *,
     request: Any,
@@ -392,6 +356,8 @@ async def _run_unified_rag_request(
 ) -> dict[str, Any]:
     payload = request.model_dump(exclude_none=True) if hasattr(request, "model_dump") else dict(request)
     payload.update(
+        debug_mode=False,
+        enable_cache=False,
         enable_generation=False,
         enable_streaming=False,
         enable_intent_routing=False,
@@ -403,24 +369,22 @@ async def _run_unified_rag_request(
         adaptive_hybrid_weights=False,
         track_cost=False,
     )
-    return await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    with capture_evaluation_stage_rankings() as rankings:
+        response = await run_live_retrieval_request(request_payload=payload, user_id=user_id)
+    errors = response.get("errors") or response.get("error")
+    if errors:
+        raise ValueError("Live recipe retrieval reported a pipeline error")
+    return {**response, "metadata": rankings}
 
 
 def _extract_ranked_documents(response_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    documents = [
-        dict(doc)
-        for doc in (response_payload.get("documents") or [])
-        if isinstance(doc, dict)
-    ]
     metadata = response_payload.get("metadata") or {}
     first_pass_docs = metadata.get("pre_rerank_documents")
     if not isinstance(first_pass_docs, list):
         first_pass_docs = metadata.get("first_pass_documents")
     reranked_docs = metadata.get("reranked_documents")
-    if not isinstance(first_pass_docs, list):
-        first_pass_docs = documents
-    if not isinstance(reranked_docs, list):
-        reranked_docs = documents
+    if not isinstance(first_pass_docs, list) or not isinstance(reranked_docs, list):
+        raise RetrievalStageRankingsUnavailable("Live recipe retrieval stage rankings unavailable")
     return (
         [dict(doc) for doc in first_pass_docs if isinstance(doc, dict)],
         [dict(doc) for doc in reranked_docs if isinstance(doc, dict)],
@@ -467,33 +431,6 @@ def _extract_doc_identity(doc: dict[str, Any]) -> dict[str, Any]:
         "start": int(start) if start is not None else None,
         "end": int(end) if end is not None else None,
     }
-
-
-def _grade_rag_document(doc: dict[str, Any], normalized_targets: dict[str, Any]) -> int:
-    identity = _extract_doc_identity(doc)
-    grade = 0
-    media_id = identity.get("media_id")
-    note_id = identity.get("note_id")
-    if media_id is not None:
-        grade = max(grade, int(normalized_targets["media"].get(media_id, 0)))
-    if note_id is not None:
-        grade = max(grade, int(normalized_targets["notes"].get(note_id, 0)))
-    chunk_id = identity.get("chunk_id")
-    if chunk_id is not None:
-        grade = max(grade, int(normalized_targets["chunks"].get(chunk_id, 0)))
-    record_id = identity.get("record_id")
-    start = identity.get("start")
-    end = identity.get("end")
-    if record_id and start is not None and end is not None:
-        for span in normalized_targets["spans"]:
-            if span["record_id"] != record_id:
-                continue
-            if span["source"] and identity.get("source") and span["source"] != identity["source"]:
-                continue
-            overlaps = not (end <= span["start"] or start >= span["end"])
-            if overlaps:
-                grade = max(grade, int(span["grade"]))
-    return min(3, max(0, grade))
 
 
 def _aggregate_rag_candidate_metrics(query_results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -725,7 +662,9 @@ def _execute_embeddings_recipe_run(
         db_path=db_path,
         backend=backend,
     ) as media_db:
-        asyncio.run(run_abtest_full(db, config, test_id, resolved_user_id, media_db))
+        asyncio.run(run_abtest_full(
+            db, config, test_id, resolved_user_id, media_db, execution_id=f"recipe:{record.run_id}"
+        ))
     candidate_results = _collect_embeddings_candidate_results(
         db=db,
         test_id=test_id,
@@ -907,6 +846,7 @@ def _score_retrieval_tuning(
         owner_user_id=owner_user_id,
     )
 
+    judgments_by_query = [RetrievalJudgments(sample.get("targets") or {}) for sample in dataset]
     candidate_results: list[dict[str, Any]] = []
     indexes = CandidateIndexes(cleanup, owner_user_id, corpus_scope, candidates, index_plans)
     serialized_index_plans = {
@@ -973,25 +913,31 @@ def _score_retrieval_tuning(
                 )
                 continue
             first_pass_docs, reranked_docs = _extract_ranked_documents(response_payload)
-            normalized_targets = _normalize_rag_targets(sample)
+            judgments = judgments_by_query[index]
             first_pass_hits = [
-                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in first_pass_docs
+                judgments.grade_hit(_extract_doc_identity(doc)) for doc in first_pass_docs[: request.top_k]
             ]
-            reranked_hits = [
-                {**_extract_doc_identity(doc), "grade": _grade_rag_document(doc, normalized_targets)}
-                for doc in reranked_docs
-            ]
+            rerank_k = (response_payload.get("metadata") or {}).get("final_k")
+            if rerank_k is None:
+                reranking = request.enable_reranking and request.reranking_strategy != "none"
+                rerank_k = (request.rerank_top_k or request.top_k) if reranking else request.top_k
+            reranked_hits = [judgments.grade_hit(_extract_doc_identity(doc)) for doc in reranked_docs[:rerank_k]]
             query_results.append(
                 {
                     "query_id": sample_id,
                     "query": query,
                     "latency_ms": latency_ms,
+                    "judgments": judgments.records,
                     "metrics": recipe.summarize_candidate_metrics(
                         first_pass_hits=first_pass_hits,
                         reranked_hits=reranked_hits,
                         observed_rankings=True,
+                        target_grades=judgments.grades,
+                        first_pass_k=request.top_k,
+                        rerank_k=rerank_k,
                     )["metrics"],
+                    "first_pass_k": request.top_k,
+                    "rerank_k": rerank_k,
                     "first_pass_hits": first_pass_hits,
                     "reranked_hits": reranked_hits,
                 }
@@ -1010,6 +956,7 @@ def _score_retrieval_tuning(
                     if candidate_latency_values
                     else None
                 ),
+                "metrics_version": 2,
                 "metrics": _aggregate_rag_candidate_metrics(query_results),
                 "query_results": query_results,
                 "index_plan": serialized_index_plans[candidate_id],
