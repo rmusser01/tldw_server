@@ -795,9 +795,12 @@ describe('ViewMediaPage metadata search integration', () => {
     let routerNavigate!: ReturnType<typeof useNavigate>
     let latestLocationSearch = ''
     function RouterSpy() {
-      routerNavigate = useNavigate()
+      const nav = useNavigate()
       const loc = useLocation()
-      latestLocationSearch = loc.search
+      React.useEffect(() => {
+        routerNavigate = nav
+        latestLocationSearch = loc.search
+      }, [nav, loc.search])
       return null
     }
 

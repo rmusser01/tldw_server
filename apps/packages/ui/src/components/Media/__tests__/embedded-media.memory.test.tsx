@@ -118,7 +118,9 @@ it('refreshes expiring stream tokens proactively and on error while preserving c
     let latestModals: ReturnType<typeof useContentViewerModals> | null = null
     function StreamPreview() {
       const modals = useContentViewerModals(largeMediaDeps)
-      latestModals = modals
+      React.useEffect(() => {
+        latestModals = modals
+      }, [modals])
       return modals.embeddedMediaUrl ? (
         <video
           data-testid="stream-preview"
