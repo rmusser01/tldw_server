@@ -18,6 +18,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
+    replace_chunk_structure,
+)
 
 
 @contextmanager
@@ -84,6 +87,7 @@ def update_media_reprocess_state(
                 self.clear_unvectorized_chunks(media_id)
                 if replacement_chunks:
                     self.process_unvectorized_chunks(media_id, replacement_chunks)
+                replace_chunk_structure(self, conn, media_id, replacement_chunks, text_field="chunk_text")
 
             media_uuid = row["uuid"]
             current_version = row["version"]

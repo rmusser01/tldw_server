@@ -18,6 +18,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     get_auth_principal,
     get_db_transaction,
+    get_login_db_connection,
     get_org_policy_from_principal,
 )
 from tldw_Server_API.app.api.v1.schemas.connectors import (
@@ -230,17 +231,12 @@ def _derive_sync_state(sync_state: dict[str, Any] | None, active_job: dict[str, 
 def _summarize_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
     if not job:
         return None
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "type": str(job.get("job_type") or "import"),
         "status": str(job.get("status") or "queued"),
         "progress_pct": int(job.get("progress_percent") or 0),
-        "counts": {
-            "processed": int((result or {}).get("processed") or 0),
-            "skipped": int((result or {}).get("skipped") or 0),
-            "failed": int((result or {}).get("failed") or 0),
-        },
+        "counts": _connectors_service.connector_job_counts(job),
     }
 
 
@@ -455,7 +451,8 @@ async def start_authorize(
     request: Request,
     state: str | None = None,
     scopes: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> AuthorizeURLResponse:
     provider = _ensure_connector_provider_enabled(provider)
@@ -493,7 +490,8 @@ async def oauth_callback(
     oauth_token: str | None = None,
     oauth_verifier: str | None = None,
     state: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
 ) -> ConnectorAccount:
@@ -647,7 +645,9 @@ async def oauth_callback(
 
 @router.get("/accounts", response_model=list[ConnectorAccount])
 async def get_accounts(
-    db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> list[ConnectorAccount]:
     user_id = _get_user_id(principal)
     rows = await list_accounts(db, user_id)
@@ -656,7 +656,10 @@ async def get_accounts(
 
 @router.delete("/accounts/{account_id}")
 async def remove_account(
-    account_id: int, db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    account_id: int,
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict[str, Any]:
     user_id = _get_user_id(principal)
     await delete_account(db, user_id, account_id)
@@ -670,7 +673,8 @@ async def browse_provider_sources(
     parent_remote_id: str | None = None,
     page_size: int = Query(50, ge=1, le=200),
     cursor: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorBrowseResponse:
     provider = _ensure_connector_provider_enabled(provider)
@@ -723,7 +727,8 @@ async def browse_provider_sources(
 async def add_source(
     request: Request,
     payload: ConnectorSourceCreateRequest,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
 ) -> ConnectorSource:
@@ -833,7 +838,9 @@ async def add_source(
 
 @router.get("/sources", response_model=list[ConnectorSource])
 async def get_sources(
-    db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> list[ConnectorSource]:
     user_id = _get_user_id(principal)
     rows = await _connectors_service.list_sources_with_health(db, user_id)
@@ -862,7 +869,8 @@ async def get_sources(
 async def patch_source(
     source_id: int,
     payload: ConnectorSourcePatchRequest,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorSource:
     enabled = payload.enabled
@@ -894,7 +902,7 @@ async def patch_source(
 async def import_source(
     source_id: int,
     request: Request,
-    db=Depends(get_db_transaction),
+    # pattern 1: no request transaction; create_import_job commits its own (the org policy reads in autocommit)
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
     count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
@@ -912,7 +920,8 @@ async def import_source(
 @router.get("/sources/{source_id}/sync", response_model=ConnectorSourceSyncStatus)
 async def get_source_sync_status(
     source_id: int,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorSourceSyncStatus:
     user_id = _get_user_id(principal)
@@ -957,7 +966,8 @@ async def get_source_sync_status(
 async def trigger_source_sync(
     source_id: int,
     request: Request,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
     count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
@@ -1003,7 +1013,8 @@ async def provider_webhook_callback(
     provider: str,
     request: Request,
     validation_token: str | None = Query(None, alias="validationToken"),
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
 ) -> ConnectorWebhookCallbackResponse | PlainTextResponse:
     provider = _ensure_connector_provider_enabled(provider)
     if validation_token is not None:
@@ -1153,6 +1164,8 @@ async def get_job_status(
             raise HTTPException(status_code=404, detail="Job not found")
         # Trim payload if large
         job.pop("payload", None)
+        if job.get("error_code") == "gmail_sync_failed":
+            job["result"] = _connectors_service.connector_job_result(job)
         return job
     except HTTPException:
         raise

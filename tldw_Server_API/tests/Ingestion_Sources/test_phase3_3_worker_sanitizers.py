@@ -66,6 +66,8 @@ class _SQLitePool:
     async def transaction(self):
         yield self._db
 
+    acquire = transaction
+
 
 def _assert_safe_payload(value: object) -> None:
     text = json.dumps(value, sort_keys=True)
