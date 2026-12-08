@@ -251,7 +251,7 @@ def _fail_meetings_dispatches(user_id: int, stop: threading.Event) -> int:
             return 0
         # "processing" too: a lapsed lease is claimed again after the unlock, and a live lease's late settle needs
         # status "processing", so it changes nothing.
-        return meetings.fail_open_integration_dispatches(last_error=TAKEN_BACK_ERROR, user_id=user_id)
+        return meetings.fail_unfinished_integration_dispatches(last_error=TAKEN_BACK_ERROR, user_id=user_id)
     finally:
         meetings.close_connection()
 
