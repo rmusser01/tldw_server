@@ -1114,7 +1114,10 @@ class MeetingsDatabase:
             return int(cursor.rowcount or 0) > 0
 
     def fail_open_integration_dispatches(self, *, last_error: str, user_id: int | str | None = None) -> int:
-        """Fail the user's queued, retrying and leased dispatches; a leased attempt's late result is then ignored."""
+        """Fail the user's queued, retrying and processing (leased or lapsed) dispatches.
+
+        A live lease's late settle is then ignored.
+        """
         resolved_user_id = self._resolve_user_id(user_id)
         with self.transaction() as conn:
             cursor = conn.execute(
