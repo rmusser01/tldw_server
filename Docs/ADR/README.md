@@ -132,6 +132,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-103](103-quick-ingest-collection-plan-identity.md) | Proposed | Resume an authenticated Quick Ingest collection through durable draft and source identities. |
 | [ADR-104](104-account-security-lock.md) | Accepted | Let a user lock their own account: all credentials refused (423) until an emailed link unlocks it; the previous address can take the account back for 7 days. |
 | [ADR-106](106-dev-pr-sanity-only.md) | Proposed | Limit dev PRs to lightweight checks and run image builds and broader suites on the full CI routes. |
+| [ADR-097](097-moderation-killable-stdlib-regex-execution.md) | Accepted | Execute Moderation runtime matching/redaction with stdlib `re` in a parent-supervised killable child and fail closed with sanitized admin incidents. |
 | [ADR-107](107-chunker-execution-live-context-boundary.md) | Accepted | Delegate Chunker's three execution paths to an internal service with neutral helpers and a live context, without importing the facade or sibling pipelines. |
 | [ADR-109](109-watchlists-partial-runs.md) | Proposed | A Watchlists run with both failing and usable sources ends `partial`, briefs on what was collected, and is never presented as success. |
 | [ADR-110](110-embeddings-adapter-execution.md) | Proposed | Run default embeddings provider execution through the adapter registry (`aembed`), refuse unimplemented providers with 400, and keep one `create_embeddings_batch_async`. |
