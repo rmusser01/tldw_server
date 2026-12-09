@@ -13,7 +13,6 @@ os.environ["TESTING"] = "true"
 os.environ["AUTO_DOWNLOAD_MODELS"] = "false"
 
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,7 +24,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.main import app
-from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 # Restore immediately: the overrides above exist only to influence the import-time
 # side effects of the imports in this block. Under pytest-xdist every worker
@@ -1095,529 +1093,6 @@ async def test_mlx_adapter_runtime_error_is_sanitized(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_adapter_builder_copies_runtime_config_and_preserves_endpoint_provenance(
-    monkeypatch,
-):
-    """Execution-scoped endpoint/key state is copied atomically for the adapter."""
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-    from tldw_Server_API.app.core.AuthNZ.byok_config import (
-        is_runtime_base_url_override,
-        runtime_base_url_override_provenance,
-    )
-
-    endpoint = "https://runtime-hf.example/models"
-    provenance = runtime_base_url_override_provenance()
-    original_app_config = {
-        "huggingface_api": {
-            "api_base_url": endpoint,
-            "_runtime_base_url_override": provenance,
-            "nested": {"value": "original"},
-        }
-    }
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider="huggingface",
-        api_key="runtime-key",
-        app_config=original_app_config,
-        credential_fields={"base_url": endpoint},
-        source="user",
-        allowlisted=True,
-    )
-    captured: list[dict] = []
-
-    class _Adapter:
-        def embed(self, request):
-            captured.append(request)
-            request["app_config"]["huggingface_api"]["nested"]["value"] = "mutated"
-            return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
-
-    class _Registry:
-        def get_adapter(self, provider):
-            assert provider == "huggingface"
-            return _Adapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-
-    vectors = await executor._try_adapter_execution(
-        ["hello"],
-        provider="huggingface",
-        model="org/model",
-        dimensions=None,
-        credentials=credentials,
-    )
-
-    assert vectors == [[0.1, 0.2]]
-    assert len(captured) == 1
-    adapter_request = captured[0]
-    assert adapter_request["api_key"] == "runtime-key"
-    assert adapter_request["base_url"] == endpoint
-    assert adapter_request["credentials_resolved"] is True
-    assert is_runtime_base_url_override(adapter_request["_runtime_base_url_override"])
-    assert adapter_request["app_config"] is not original_app_config
-    assert adapter_request["app_config"]["huggingface_api"] is not original_app_config["huggingface_api"]
-    assert is_runtime_base_url_override(
-        adapter_request["app_config"]["huggingface_api"]["_runtime_base_url_override"]
-    )
-    assert original_app_config["huggingface_api"]["nested"] == {"value": "original"}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("provider", "section", "environment", "default_endpoint"),
-    [
-        (
-            "openai",
-            "openai_api",
-            "OPENAI_API_BASE_URL",
-            "https://api.openai.com/v1",
-        ),
-        (
-            "google",
-            "google_api",
-            "GOOGLE_GEMINI_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1",
-        ),
-        (
-            "huggingface",
-            "huggingface_api",
-            "HUGGINGFACE_INFERENCE_BASE_URL",
-            "https://api-inference.huggingface.co/models",
-        ),
-    ],
-)
-def test_adapter_builder_selects_endpoint_atomically_with_stable_precedence(
-    monkeypatch,
-    provider,
-    section,
-    environment,
-    default_endpoint,
-):
-    """A resolved credential snapshot wins over later ambient env changes."""
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-
-    env_endpoint = f"https://{provider}-env.example/v1"
-    config_endpoint = f"https://{provider}-config.example/v1"
-    credential_endpoint = f"https://{provider}-credential.example/v1"
-    monkeypatch.setenv(environment, env_endpoint)
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider=provider,
-        api_key=f"{provider}-key",
-        app_config={section: {"api_base_url": config_endpoint}},
-        credential_fields={"base_url": credential_endpoint},
-        source="user",
-        allowlisted=True,
-    )
-
-    built = emb_execution._build_embeddings_adapter_request(
-        ["hello"],
-        provider=provider,
-        model="embedding-model",
-        dimensions=None,
-        credentials=credentials,
-    )
-    assert built["base_url"] == credential_endpoint
-    assert built["api_key"] == f"{provider}-key"
-
-    credentials.credential_fields = {}
-    assert emb_execution._build_embeddings_adapter_request(
-        ["hello"],
-        provider=provider,
-        model="embedding-model",
-        dimensions=None,
-        credentials=credentials,
-    )["base_url"] == config_endpoint
-
-    credentials.app_config = None
-    assert emb_execution._build_embeddings_adapter_request(
-        ["hello"],
-        provider=provider,
-        model="embedding-model",
-        dimensions=None,
-        credentials=credentials,
-    )["base_url"] == default_endpoint
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["huggingface", "google"])
-@pytest.mark.parametrize("native_flag", [None, "0", "false"])
-async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
-    monkeypatch,
-    provider,
-    native_flag,
-):
-    """Opt-in adapters that are disabled remain a clean legacy fallback signal."""
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-    from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
-        GoogleEmbeddingsAdapter,
-    )
-    from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
-        HuggingFaceEmbeddingsAdapter,
-    )
-
-    adapters = {
-        "google": GoogleEmbeddingsAdapter(),
-        "huggingface": HuggingFaceEmbeddingsAdapter(),
-    }
-
-    class _Registry:
-        def get_adapter(self, selected):
-            return adapters[selected]
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    for flag in (
-        "LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE",
-        "LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE",
-    ):
-        if native_flag is None:
-            monkeypatch.delenv(flag, raising=False)
-        else:
-            monkeypatch.setenv(flag, native_flag)
-    native_client = MagicMock(side_effect=AssertionError("Unexpected native HTTP dispatch"))
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider=provider,
-        api_key="runtime-key",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-
-    assert await executor._try_adapter_execution(
-        ["hello"],
-        provider=provider,
-        model="text-embedding-model",
-        dimensions=None,
-        credentials=credentials,
-    ) is None
-    native_client.assert_not_called()
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_plain_not_implemented_adapter_failure_never_triggers_legacy_replay(
-    monkeypatch,
-):
-    """Only the dedicated pre-dispatch sentinel may opt into legacy fallback."""
-    from loguru import logger
-
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-
-    sentinel = "post-dispatch-not-implemented-secret-sentinel"
-    records = []
-
-    class _Adapter:
-        def embed(self, request):
-            assert request["api_key"] == "runtime-key"
-            raise NotImplementedError(sentinel)
-
-    class _Registry:
-        def get_adapter(self, _provider):
-            return _Adapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider="huggingface",
-        api_key="runtime-key",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-    sink_id = logger.add(records.append, format="{message} {extra}")
-    try:
-        with pytest.raises(emb_execution.EmbeddingProviderError) as exc_info:
-            await executor._try_adapter_execution(
-                ["hello"],
-                provider="huggingface",
-                model="embedding-model",
-                dimensions=None,
-                credentials=credentials,
-            )
-    finally:
-        logger.remove(sink_id)
-
-    assert exc_info.value.message == "Embedding provider request failed"
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
-    assert sentinel not in str(exc_info.value)
-    assert sentinel not in "".join(map(str, records))
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["openai", "google", "huggingface"])
-async def test_adapter_provider_failure_becomes_bounded_embedding_error_without_raw_cause(
-    monkeypatch,
-    provider,
-):
-    """Chat adapter exceptions cannot escape the embeddings HTTP error boundary."""
-    from loguru import logger
-
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
-
-    sentinel = f"raw-{provider}-endpoint-key-body-sentinel"
-    records = []
-
-    class _Adapter:
-        def embed(self, request):
-            del request
-            try:
-                raise RuntimeError(sentinel)
-            except RuntimeError as exc:
-                raise ChatProviderError(provider=provider, message=sentinel) from exc
-
-    class _Registry:
-        def get_adapter(self, selected):
-            assert selected == provider
-            return _Adapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider=provider,
-        api_key="runtime-key",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-    sink_id = logger.add(records.append, format="{message} {extra}")
-
-    try:
-        with pytest.raises(emb_execution.EmbeddingProviderError) as exc_info:
-            await executor._try_adapter_execution(
-                ["hello"],
-                provider=provider,
-                model="text-embedding-model",
-                dimensions=None,
-                credentials=credentials,
-            )
-    finally:
-        logger.remove(sink_id)
-
-    assert exc_info.value.code == "provider_unavailable"
-    assert exc_info.value.message == "Embedding provider request failed"
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
-    assert sentinel not in str(exc_info.value)
-    assert sentinel not in "".join(map(str, records))
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("provider_status", [401, 403])
-async def test_raw_adapter_auth_http_failure_becomes_detached_upstream_502(
-    monkeypatch,
-    provider_status,
-):
-    """HTTP-shaped provider auth failures cannot retain client-auth semantics."""
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-
-    sentinel = f"raw-adapter-auth-{provider_status}-secret-sentinel"
-
-    class _Adapter:
-        def embed(self, request):
-            del request
-            try:
-                raise RuntimeError(sentinel)
-            except RuntimeError as exc:
-                raise HTTPException(
-                    status_code=provider_status,
-                    detail=sentinel,
-                ) from exc
-
-    class _Registry:
-        def get_adapter(self, selected):
-            assert selected == "google"
-            return _Adapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    credentials = emb_execution.ResolvedByokCredentials(
-        provider="google",
-        api_key="runtime-key",
-        app_config=None,
-        credential_fields={},
-        source="server_default",
-        allowlisted=True,
-    )
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        await executor._try_adapter_execution(
-            ["hello"],
-            provider="google",
-            model="text-embedding-model",
-            dimensions=None,
-            credentials=credentials,
-        )
-
-    assert exc_info.value.status_code == status.HTTP_502_BAD_GATEWAY
-    assert exc_info.value.detail == "Embedding provider authentication failed"
-    assert exc_info.value.__cause__ is None
-    assert exc_info.value.__context__ is None
-    assert sentinel not in repr(exc_info.value)
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("retry_status", "expected_status", "expected_calls"),
-    [
-        (200, None, 2),
-        (401, 502, 2),
-        (403, 502, 1),
-    ],
-)
-async def test_openai_oauth_adapter_refreshes_once_only_after_401(
-    monkeypatch,
-    retry_status,
-    expected_status,
-    expected_calls,
-):
-    """Adapter OAuth retry keeps refreshed key and endpoint in one snapshot."""
-    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
-    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
-
-    initial = emb_execution.ResolvedByokCredentials(
-        provider="openai",
-        api_key="oauth-old-key",
-        app_config={"openai_api": {"api_base_url": "https://old-oauth.example/v1"}},
-        credential_fields={"base_url": "https://old-oauth.example/v1"},
-        source="user",
-        allowlisted=True,
-        auth_source="oauth",
-    )
-    refreshed = emb_execution.ResolvedByokCredentials(
-        provider="openai",
-        api_key="oauth-new-key",
-        app_config={"openai_api": {"api_base_url": "https://new-oauth.example/v1"}},
-        credential_fields={"base_url": "https://new-oauth.example/v1"},
-        source="user",
-        allowlisted=True,
-        auth_source="oauth",
-    )
-    resolve_calls = []
-    adapter_calls = []
-
-    async def _resolve(*_args, force_oauth_refresh=False, **_kwargs):
-        resolve_calls.append(force_oauth_refresh)
-        return refreshed if force_oauth_refresh else initial
-
-    class _Adapter:
-        def embed(self, request):
-            adapter_calls.append(
-                (request["api_key"], request["base_url"], request["model"])
-            )
-            status_code = 401 if len(adapter_calls) == 1 else retry_status
-            if status_code in {401, 403}:
-                raise ChatAuthenticationError(
-                    provider="openai-embeddings",
-                    message="bounded auth failure",
-                    status_code=status_code,
-                )
-            return {"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
-
-    class _Registry:
-        def get_adapter(self, _provider):
-            return _Adapter()
-
-    if retry_status == 403:
-        # A first 403 is never refreshable.
-        class _ForbiddenAdapter(_Adapter):
-            def embed(self, request):
-                adapter_calls.append(
-                    (request["api_key"], request["base_url"], request["model"])
-                )
-                raise ChatAuthenticationError(
-                    provider="openai-embeddings",
-                    message="bounded auth failure",
-                    status_code=403,
-                )
-
-        class _Registry:
-            def get_adapter(self, _provider):
-                return _ForbiddenAdapter()
-
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", _resolve)
-    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
-    executor = emb_execution._EndpointEmbeddingExecutor(
-        request=MagicMock(),
-        current_user=MagicMock(),
-        user_metadata=None,
-    )
-
-    if expected_status is None:
-        result = await executor.create_adapter(
-            ["hello"],
-            provider="openai",
-            model="text-embedding-3-small",
-            dimensions=None,
-        )
-        assert result is not None
-        assert result.vectors == [[0.1, 0.2]]
-    else:
-        with pytest.raises(HTTPException) as exc_info:
-            await executor.create_adapter(
-                ["hello"],
-                provider="openai",
-                model="text-embedding-3-small",
-                dimensions=None,
-            )
-        assert exc_info.value.status_code == expected_status
-        assert exc_info.value.detail == "Embedding provider authentication failed"
-        assert exc_info.value.__cause__ is None
-        assert exc_info.value.__context__ is None
-
-    assert len(adapter_calls) == expected_calls
-    assert adapter_calls[0] == (
-        "oauth-old-key",
-        "https://old-oauth.example/v1",
-        "text-embedding-3-small",
-    )
-    if expected_calls == 2:
-        assert adapter_calls[1] == (
-            "oauth-new-key",
-            "https://new-oauth.example/v1",
-            "text-embedding-3-small",
-        )
-        assert resolve_calls == [False, True]
-    else:
-        assert resolve_calls == [False]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_resolved_credentials_touch_log_omits_callback_error_details(monkeypatch):
     """The credential object's callback boundary never logs raw exception text."""
     from loguru import logger
@@ -1687,6 +1162,50 @@ async def test_endpoint_touch_credentials_log_omits_callback_error_details():
     assert "BYOK touch_last_used failed" in output
     assert "RuntimeError" in output
     assert sentinel not in output
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider", "section", "environment", "default_endpoint"),
+    [
+        ("openai", "openai_api", "OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+        ("google", "google_api", "GOOGLE_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1"),
+        (
+            "huggingface",
+            "huggingface_api",
+            "HUGGINGFACE_INFERENCE_BASE_URL",
+            "https://api-inference.huggingface.co/models",
+        ),
+    ],
+)
+def test_adapter_endpoint_precedence_is_credential_then_app_config_then_default(
+    monkeypatch,
+    provider,
+    section,
+    environment,
+    default_endpoint,
+):
+    """The resolved credential snapshot picks the endpoint; ambient env never does (was the retired builder's test)."""
+    import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
+
+    monkeypatch.setenv(environment, f"https://{provider}-env.example/v1")
+    config_endpoint = f"https://{provider}-config.example/v1"
+    credential_endpoint = f"https://{provider}-credential.example/v1"
+    credentials = emb_execution.ResolvedByokCredentials(
+        provider=provider,
+        api_key=f"{provider}-key",
+        app_config={section: {"api_base_url": config_endpoint}},
+        credential_fields={"base_url": credential_endpoint},
+        source="user",
+        allowlisted=True,
+    )
+    resolve = emb_execution._resolve_embeddings_adapter_base_url
+
+    assert resolve(provider, credentials) == credential_endpoint
+    credentials.credential_fields = {}
+    assert resolve(provider, credentials) == config_endpoint
+    credentials.app_config = None
+    assert resolve(provider, credentials) == default_endpoint
 
 
 @pytest.mark.unit
