@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
@@ -175,6 +176,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_name,
     iter_custom_openai_provider_numbers,
 )
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import (
     ChatModelNotAvailableError,
     LLMPolicyRefusal,
@@ -191,6 +193,8 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
     resolve_provider_api_key,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 
 # isort: split
 from tldw_Server_API.app.core.LLM_Calls.gateway import (  # used by build_call_params_from_request and the known-models helpers
@@ -636,7 +640,10 @@ def _coerce_int_bounded(
 _TOOL_ALLOW_CATALOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+(?:\*)?$")
 _TOOL_ALLOW_CATALOG_DEFAULT = ""
 _CHAT_TOOL_CALLS_MIN = 1
-_CHAT_TOOL_CALLS_MAX = 20
+_CHAT_TOOL_CALLS_DEFAULT = 250
+_CHAT_TOOL_CALLS_CAP_DEFAULT = 1000
+_CHAT_TOOL_CALLS_CAP_MAX = 10_000
+_CHAT_TOOL_CALLS_MAX = _CHAT_TOOL_CALLS_CAP_MAX
 _CHAT_TOOL_TIMEOUT_MS_MIN = 1000
 _CHAT_TOOL_TIMEOUT_MS_MAX = 120_000
 
@@ -1092,11 +1099,27 @@ if _env_chat_auto_execute_tools is not None:
     _chat_auto_execute_tools = _coerce_bool(_env_chat_auto_execute_tools, _chat_auto_execute_tools)
 CHAT_AUTO_EXECUTE_TOOLS = _chat_auto_execute_tools
 
+_chat_max_tool_calls_cap = _coerce_int_bounded(
+    _chat_config.get("chat_max_tool_calls_cap"),
+    _CHAT_TOOL_CALLS_CAP_DEFAULT,
+    minimum=_CHAT_TOOL_CALLS_MIN,
+    maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+)
+_env_chat_max_tool_calls_cap = chat_max_tool_calls_cap_env()
+if _env_chat_max_tool_calls_cap is not None:
+    _chat_max_tool_calls_cap = _coerce_int_bounded(
+        _env_chat_max_tool_calls_cap,
+        _chat_max_tool_calls_cap,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+    )
+CHAT_MAX_TOOL_CALLS_CAP = _chat_max_tool_calls_cap
+
 _chat_max_tool_calls = _coerce_int_bounded(
     _chat_config.get("chat_max_tool_calls"),
-    3,
+    _CHAT_TOOL_CALLS_DEFAULT,
     minimum=_CHAT_TOOL_CALLS_MIN,
-    maximum=_CHAT_TOOL_CALLS_MAX,
+    maximum=CHAT_MAX_TOOL_CALLS_CAP,
 )
 _env_chat_max_tool_calls = os.getenv("CHAT_MAX_TOOL_CALLS")
 if _env_chat_max_tool_calls is not None:
@@ -1104,7 +1127,7 @@ if _env_chat_max_tool_calls is not None:
         _env_chat_max_tool_calls,
         _chat_max_tool_calls,
         minimum=_CHAT_TOOL_CALLS_MIN,
-        maximum=_CHAT_TOOL_CALLS_MAX,
+        maximum=CHAT_MAX_TOOL_CALLS_CAP,
     )
 CHAT_MAX_TOOL_CALLS = _chat_max_tool_calls
 
@@ -1169,17 +1192,45 @@ def should_run_legacy_tool_autoexec(cleaned_args: dict[str, Any] | None) -> bool
     return should_auto_execute_tools()
 
 
+def get_chat_max_tool_calls_cap() -> int:
+    """Return configured hard server ceiling for per-response auto-executed tool calls."""
+    raw = chat_max_tool_calls_cap_env()
+    if raw is not None:
+        return _coerce_int_bounded(
+            raw,
+            CHAT_MAX_TOOL_CALLS_CAP,
+            minimum=_CHAT_TOOL_CALLS_MIN,
+            maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+        )
+    return CHAT_MAX_TOOL_CALLS_CAP
+
+
 def get_chat_max_tool_calls() -> int:
-    """Return configured per-response cap for auto-executed tool calls."""
+    """Return configured default per-response cap for auto-executed tool calls."""
+    cap = get_chat_max_tool_calls_cap()
     raw = os.getenv("CHAT_MAX_TOOL_CALLS")
     if raw is not None:
         return _coerce_int_bounded(
             raw,
             CHAT_MAX_TOOL_CALLS,
             minimum=_CHAT_TOOL_CALLS_MIN,
-            maximum=_CHAT_TOOL_CALLS_MAX,
+            maximum=cap,
         )
-    return CHAT_MAX_TOOL_CALLS
+    return max(_CHAT_TOOL_CALLS_MIN, min(cap, CHAT_MAX_TOOL_CALLS))
+
+
+def resolve_chat_max_tool_calls(requested: Any = None) -> int:
+    """Resolve effective per-response tool-call cap, honoring an optional request override."""
+    if requested is None:
+        return get_chat_max_tool_calls()
+    cap = get_chat_max_tool_calls_cap()
+    default_value = get_chat_max_tool_calls()
+    return _coerce_int_bounded(
+        requested,
+        default_value,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=cap,
+    )
 
 
 def get_chat_tool_timeout_ms() -> int:
@@ -1666,6 +1717,7 @@ def build_call_params_from_request(
             "tldw_history_admission_v1",
             "history_message_limit",
             "history_message_order",
+            "max_tool_calls",
             "research_context",
             "slash_command_injection_mode",
             "persona_exemplar_budget_tokens",
@@ -1694,6 +1746,9 @@ def build_call_params_from_request(
     request_metadata = getattr(request_data, "metadata", None)
     if isinstance(request_metadata, dict) and request_metadata.get("tldw_moonshot_reasoning_history_v1") is True:
         call_params["_chat_moonshot_reasoning_history"] = True
+    requested_max_tool_calls = getattr(request_data, "max_tool_calls", None)
+    if requested_max_tool_calls is not None:
+        call_params["_chat_max_tool_calls"] = requested_max_tool_calls
 
     call_model = resolved_model if resolved_model is not None else call_params.get("model")
     if isinstance(call_model, str) and call_model.strip():
@@ -2764,6 +2819,13 @@ async def _moderation_resend_boundary(
         return 0
 
 
+def _moderation_unavailable_http_error() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+    )
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2808,6 +2870,8 @@ async def moderate_input_messages(
             eff_policy = supervised_policy_engine.build_moderation_policy_overlay(
                 dependent_user_id, eff_policy, chat_type=chat_type,
             )
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian policy overlay skipped: {}", exception_summary(e))
         # Guardian notification dispatch: check supervised policies directly
@@ -2826,13 +2890,18 @@ async def moderate_input_messages(
                             _first_text = _mt
                             break
             if _first_text:
-                _sup_result = supervised_policy_engine.check_text(
-                    _first_text, dependent_user_id, phase="input", chat_type=chat_type,
+                _sup_result = await supervised_policy_engine.check_text_async(
+                    _first_text,
+                    dependent_user_id,
+                    phase="input",
+                    chat_type=chat_type,
                 )
                 if _sup_result.rule_name_visible:
                     _guardian_rule_name_visible = _sup_result.rule_name_visible
                 if _sup_result.notify_guardian and _sup_result.action != "pass":
                     dispatch_guardian_notification(_sup_result, dependent_user_id)
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian notification dispatch skipped: {}", exception_summary(e))
     conv_id = None
@@ -2842,6 +2911,10 @@ async def moderate_input_messages(
         conv_id = None
 
     async def _moderate_text_in_place(text: str) -> str:
+        with execution_scope():
+            return await _moderate_text_in_place_scoped(text)
+
+    async def _moderate_text_in_place_scoped(text: str) -> str:
         # Topic monitoring (non-blocking)
         try:
             mon = topic_monitoring_service
@@ -2904,42 +2977,65 @@ async def moderate_input_messages(
         match_span = None
         if hasattr(moderation_service, "evaluate_action_with_match"):
             try:
-                eval_res = moderation_service.evaluate_action_with_match(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action_with_match(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                     match_span = eval_res[4] if len(eval_res) >= 5 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if match_span and hasattr(moderation_service, "build_sanitized_snippet"):
                 try:
                     sample = moderation_service.build_sanitized_snippet(text, eff_policy, match_span, matched_pattern)
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         elif hasattr(moderation_service, "evaluate_action"):
             try:
-                eval_res = moderation_service.evaluate_action(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if resolved_action and resolved_action != "pass" and sample is None:
                 try:
-                    _, sample = moderation_service.check_text(text, eff_policy, "input")
+                    _, sample = await run_moderation_async(
+                        lambda: moderation_service.check_text(text, eff_policy, "input"),
+                        metadata=FailureMetadata("evaluate", "input", len(text)),
+                    )
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         if not resolved_action:
-            flagged, sample = moderation_service.check_text(text, eff_policy, "input")
+            flagged, sample = await run_moderation_async(
+                lambda: moderation_service.check_text(text, eff_policy, "input"),
+                metadata=FailureMetadata("evaluate", "input", len(text)),
+            )
             if not flagged:
                 return text
             resolved_action = eff_policy.input_action
             redacted = (
-                moderation_service.redact_text(text, eff_policy)
+                await run_moderation_async(
+                    lambda: moderation_service.redact_text(text, eff_policy),
+                    metadata=FailureMetadata("redact", "input", len(text)),
+                )
                 if resolved_action == "redact"
                 else None
             )
@@ -2977,7 +3073,12 @@ async def moderate_input_messages(
                 block_detail = f"[{_guardian_rule_name_visible}] {block_detail}"
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=block_detail)
         if resolved_action == "redact":
-            return redacted if isinstance(redacted, str) else moderation_service.redact_text(text, eff_policy)
+            if isinstance(redacted, str):
+                return redacted
+            return await run_moderation_async(
+                lambda: moderation_service.redact_text(text, eff_policy),
+                metadata=FailureMetadata("redact", "input", len(text)),
+            )
         return text
 
     # Apply moderation across request messages
@@ -3020,6 +3121,8 @@ async def moderate_input_messages(
         raise
     except MandatoryAuditWriteError:
         raise
+    except ModerationExecutionError:
+        raise _moderation_unavailable_http_error() from None
     except _CHAT_NONCRITICAL_EXCEPTIONS as e:
         logger.warning("Moderation input processing error: {}", exception_summary(e))
 

@@ -94,14 +94,11 @@ def test_manual_sync_endpoint_enqueues_job(ingestion_sources_client, monkeypatch
             return False
 
     class _FakePool:
-        def transaction(self):
+        def acquire(self):
             return _FakeTx()
 
     async def _fake_get_db_pool():
         return _FakePool()
-
-    async def _fake_ensure_schema(_db):
-        return None
 
     async def _fake_get_source_by_id(_db, *, source_id, user_id=None):
         return {
@@ -122,7 +119,6 @@ def test_manual_sync_endpoint_enqueues_job(ingestion_sources_client, monkeypatch
         return {"id": "job-17", "status": "queued"}
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
-    monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.ensure_ingestion_sources_schema", _fake_ensure_schema)
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.service.get_source_by_id", _fake_get_source_by_id)
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Sources.jobs.enqueue_ingestion_source_job", _fake_enqueue_ingestion_source_job)
 
@@ -272,6 +268,8 @@ def test_archive_upload_endpoint_stages_snapshot_and_enqueues_job(tmp_path, inge
         def transaction(self):
             return self._Tx(self._db)
 
+        acquire = transaction
+
     async def _run_test() -> None:
         meta_db_path = tmp_path / "ingestion_sources.sqlite3"
         async with aiosqlite.connect(str(meta_db_path)) as db:
@@ -300,6 +298,7 @@ def test_archive_upload_endpoint_stages_snapshot_and_enqueues_job(tmp_path, inge
                         "idempotency_key": idempotency_key,
                     }
                 )
+                queued_jobs[-1]["payload"] = payload
                 return {"id": "job-29", "status": "queued"}
 
             monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", _fake_get_db_pool)
@@ -355,6 +354,9 @@ def test_archive_upload_endpoint_stages_snapshot_and_enqueues_job(tmp_path, inge
             with open(artifact_path, "rb") as stored_handle:
                 assert stored_handle.read() == archive_bytes
             assert queued_jobs[0]["source_id"] == int(source["id"])
+            assert queued_jobs[0]["payload"] == {"snapshot_id": int(snapshot_row["id"])}
+            assert queued_jobs[0]["idempotency_key"] == f"archive-upload:{source['id']}:{snapshot_row['id']}"
+
 
     import asyncio
 
@@ -396,6 +398,8 @@ def test_archive_upload_endpoint_rejects_unsupported_archive_type(
 
         def transaction(self):
             return self._Tx(self._db)
+
+        acquire = transaction
 
     async def _run_test() -> None:
         meta_db_path = tmp_path / "ingestion_sources.sqlite3"
@@ -488,6 +492,8 @@ def test_archive_upload_endpoint_rejects_oversized_archive(
         def transaction(self):
             return self._Tx(self._db)
 
+        acquire = transaction
+
     async def _run_test() -> None:
         meta_db_path = tmp_path / "ingestion_sources.sqlite3"
         async with aiosqlite.connect(str(meta_db_path)) as db:
@@ -575,6 +581,8 @@ def test_archive_upload_endpoint_accepts_tar_gz(tmp_path, ingestion_sources_clie
 
         def transaction(self):
             return self._Tx(self._db)
+
+        acquire = transaction
 
     async def _run_test() -> None:
         meta_db_path = tmp_path / "ingestion_sources.sqlite3"
@@ -672,7 +680,7 @@ def test_list_source_items_endpoint_returns_tracked_items(tmp_path, ingestion_so
             async def __aexit__(self, exc_type, exc, tb):
                 return False
 
-        def transaction(self):
+        def acquire(self):
             return self._Tx(self._db)
 
     async def _run_test() -> None:
@@ -749,7 +757,7 @@ def test_source_responses_include_last_successful_sync_summary(tmp_path, ingesti
             async def __aexit__(self, exc_type, exc, tb):
                 return False
 
-        def transaction(self):
+        def acquire(self):
             return self._Tx(self._db)
 
     async def _run_test() -> None:

@@ -188,6 +188,39 @@ def _set_reuse_mapping(
         conn.commit()
 
 
+@pytest.mark.parametrize("endpoint", ["validate-dataset", "runs"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["cartesian", "explicit"])
+async def test_persona_admission_precedes_expansion_and_enqueue(
+    async_api_client, auth_headers, monkeypatch, endpoint, explicit
+):
+    from tldw_Server_API.app.core.Evaluations.recipes import persona_dialogue_tree_robustness as persona
+    from tldw_Server_API.app.main import app
+
+    targets = {"personas": [{"id": "a"}, {"id": "b"}], "character_targets": [{"id": "c"}, {"id": "d"}]}
+    if explicit:
+        targets = {"targets": [{"persona": {"id": str(i)}} for i in range(4)]}
+    rows = [{"prompt": "A short greeting", "candidates": [{"text": "Hello"}, {"text": "Welcome"}]}]
+    monkeypatch.setenv("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "11")
+    monkeypatch.setattr(persona, "_normalize_targets", lambda *_: pytest.fail("materialized rejected targets"))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_recipe_run_job_enqueuer,
+        lambda: lambda **_: pytest.fail("enqueued rejected work"),
+    )
+
+    response = await async_api_client.post(
+        f"/api/v1/evaluations/recipes/persona_dialogue_tree_robustness/{endpoint}",
+        json={"dataset": rows, "run_config": targets},
+        headers=auth_headers,
+    )
+    if endpoint == "validate-dataset":
+        assert response.status_code == 200 and response.json()["valid"] is False
+        assert "11" in " ".join(response.json()["errors"])
+    else:
+        assert response.status_code == 400
+        assert "11" in response.json()["detail"]
+
+
 def test_evaluations_unified_router_registers_recipe_routes_before_eval_id_routes() -> None:
     paths = [route.path for route in iter_served_routes(evaluations_unified_router.routes) if hasattr(route, "path")]
 
@@ -524,7 +557,8 @@ async def test_embedding_launch_and_worker_share_the_effective_abtest_config(
 
     observed = []
 
-    async def score(_db, config, test_id, _owner, _media):
+    async def score(_db, config, test_id, _owner, _media, *, execution_id=None):
+        del execution_id
         observed.append((config, test_id))
 
     monkeypatch.setattr(worker, "run_abtest_full", score)
@@ -1400,3 +1434,27 @@ async def test_recipe_run_endpoint_reuses_legacy_completed_run_without_owner_in_
     reused = response.json()
     assert reused["run_id"] == legacy_run_id
     assert reused["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_persisted_dataset_launch_exposes_hash_and_keeps_samples_private(async_api_client, auth_headers):
+    from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
+
+    owner = get_single_user_instance().id_str
+    db = EvaluationsDatabase(os.environ["EVALUATIONS_TEST_DB_PATH"])
+    approved = _inline_dataset()
+    draft = {**approved[0], "synthetic_eval": {"review_state": "draft"}}
+    dataset_id = db.create_dataset("mixed", [draft, *approved], created_by=owner)
+    path = "/api/v1/evaluations/recipes/summarization_quality"
+    body = {"dataset_id": dataset_id, "run_config": _run_config()}
+    checked = await async_api_client.post(f"{path}/validate-dataset", json=body, headers=auth_headers)
+    assert checked.status_code == 200
+    assert checked.json()["sample_count"] == len(approved)
+    launch = await async_api_client.post(f"{path}/runs", json=body, headers=auth_headers)
+    assert launch.status_code == 202
+    record = launch.json()
+    assert (
+        record["dataset_content_hash"] == checked.json()["dataset_content_hash"] == build_dataset_content_hash(approved)
+    )
+    assert record["metadata"]["inline_dataset"] is None
+    assert db.get_recipe_run(record["run_id"]).metadata["inline_dataset"] == approved

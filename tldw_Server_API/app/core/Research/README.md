@@ -75,6 +75,10 @@ Research implements deep research run orchestration and provider-backed collecti
 - Provider-backed collection and synthesis fall back to test-mode simulations only when test mode is active.
 
 
+### Retrying a run deletion
+
+A successful `DELETE /api/v1/research/runs/{id}` removes the run's registered reports, source inventories and bundles from its owned output directories. A 503 with `research_output_cleanup_pending` means the run has been removed from listings and its remaining files are still tracked. Retry the same DELETE as the run owner, including after a server restart. A shared output remains readable until its last referencing run is deleted. External source files keep their original lifetime.
+
 ### Local FTS without embedding models
 
 Set `[Search-Agent] deep_research_local_use_vector = false` in config.txt to collect local full-text evidence without constructing a Media vector adapter or generating query embeddings. The default is `true`; standard ConfigParser boolean spellings are accepted and invalid values fail explicitly. Per-run provider overrides cannot override this operator choice. FTS remains enabled. See `Docs/Design/RESEARCH_FTS_ONLY_CONFIGURATION_20261030.md`.

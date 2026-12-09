@@ -331,7 +331,7 @@ export const ROUTE_METADATA = [
     availability: ["web", "extension_options", "extension_sidepanel"],
     nav: "secondary",
     requiresBackend: true,
-    rationale: "Companion route shared by WebUI and sidepanel."
+    rationale: "Companion Memory & Goals spoke (goals, reflections, knowledge cards, and explicit activity)."
   }),
   defineRoute({
     path: "/agents",
@@ -551,12 +551,12 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/media-multi",
-    label: "Media Multi Select",
+    label: "Compare & Batch Review",
     group: "media_library",
     surface: "advanced_self_hosted",
     availability: webAndExtension,
     requiresBackend: true,
-    rationale: "Bulk media selection and review route."
+    rationale: "Compatibility redirect to /media?view=compare for multi-item comparison and batch review."
   }),
   defineRoute({
     path: "/review",
@@ -582,17 +582,17 @@ export const ROUTE_METADATA = [
     group: "media_library",
     surface: "advanced_self_hosted",
     requiresBackend: true,
-    rationale: "Item workspace route for library objects."
+    rationale: "Compatibility redirect folded into Reading List (/reading)."
   }),
   defineRoute({
     path: "/collections",
-    label: "Collections",
+    label: "Reading List",
     group: "media_library",
     surface: "default_self_hosted",
     availability: webAndExtension,
     nav: "secondary",
     requiresBackend: true,
-    rationale: "Collection organization route."
+    rationale: "Reading list, highlights, templates, and digest workspace."
   }),
   defineRoute({
     path: "/reading",
@@ -1111,8 +1111,8 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/content-review",
-    label: "Content Review",
-    group: "safety",
+    label: "Ingest Drafts",
+    group: "media_library",
     surface: "advanced_self_hosted",
     smoke: "manual",
     requiresBackend: true,

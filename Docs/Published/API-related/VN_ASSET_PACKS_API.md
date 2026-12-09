@@ -15,6 +15,8 @@ All endpoints require the normal tldw_server API authentication:
 
 Pack metadata is owned by the authenticated user and stored in that user's `ChaChaNotes.db`, beside character cards and world-book data. Image bytes are stored through AuthNZ generated-file storage with `source_feature=vn_assets`; API responses expose `generated_file_id` and VN item metadata, not raw storage paths.
 
+Clients that captured an account for a request can send `X-TLDW-Expected-User-ID`. The server returns `412` if the current authenticated user differs from that ID.
+
 ## Limits
 
 - A pack may contain up to 300 item records.
@@ -37,6 +39,24 @@ The older `request_id` field remains a compatibility alias for export/import por
 
 Dry-run cleanup requests are intentionally not persisted as idempotent mutations.
 
+## Portability in the workbench
+
+In **VN asset packs**, open **Portability** to export the selected pack, validate a `.tldw-vnpack` archive, or restore a validated preview. The panel shows the job's progress and enables **Download export** when the backup is ready. **Open imported pack** opens the restored pack once the import journal records completion.
+
+Each browser tab saves the most recent portability requests for the verified server and account through reloads. If a start response is lost, recover the request to reuse its original idempotency key and options. For an unconfirmed upload, choose the same archive again.
+
+If a new-pack import fails its storage quota check before any attempt starts writing data, free space or have an administrator raise the quota, then use **Retry import**. Retries from copies of the same failed job share an idempotency key. For other import failures, review the pack and job details before starting another restore.
+
+Use **Remove staged archive** after validation or restore finishes to free the server's staging copy before uploading a replacement. The server blocks removal during an active restore and returns `vn_status: deleted` once the staged copy is removed.
+
+## Interrupted imports
+
+Redelivery of an interrupted import reuses its journal and staged pack and item IDs. The importer stages hidden items and records their IDs before registering images. It publishes their review state and completes the journal together after the images are attached. The Storage API protects staged files from deletion until publication or restore cleanup. An update keeps the target's existing assets and preferred variants.
+
+The status API reports `import_interrupted` when a terminal job still has staged assets. Job redelivery can resume the restore. To abandon it, call `POST /portability/imports/{import_id}/cleanup` as the owner. Cleanup removes the journal's staged items, registrations and bytes and can resume after another interruption. Earlier imports with incomplete ownership records may require manual recovery.
+
+The preview's `expires_at` timestamp is the deadline for starting a new restore. An already accepted restore can resume while its archive remains staged. Cleanup of the related interrupted restore and subsequent uploads for the same owner remove eligible expired archives. Replaying an accepted commit request returns its original receipt after preview expiry.
+
 ## Endpoint Summary
 
 | Method | Path | Purpose |
@@ -49,6 +69,7 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `DELETE` | `/packs/{pack_id}` | Soft-delete pack metadata only. |
 | `POST` | `/packs/{pack_id}/cleanup` | Preview or execute generated-file cleanup. |
 | `GET` | `/packs/{pack_id}/cleanup/history` | Read confirmed cleanup attempts for an owned pack. |
+| `GET` | `/storage/orphans` | Inspect the current owner's VN item, registration, or file storage for discrepancies. |
 | `POST` | `/packs/{pack_id}/export` | Start a pack export job. |
 | `GET` | `/portability/exports/{job_id}` | Read export status. |
 | `GET` | `/portability/exports/{job_id}/download` | Download a completed export archive. |
@@ -56,10 +77,11 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `POST` | `/import/previews` | Upload an import archive and start preview validation. |
 | `GET` | `/import/previews/{preview_id}` | Read import preview status and proposed plan. |
 | `POST` | `/import/previews/{preview_id}/cancel` | Cancel import preview validation. |
-| `DELETE` | `/import/previews/{preview_id}` | Delete a cancellable import preview and staged archive. |
+| `DELETE` | `/import/previews/{preview_id}` | Remove the staged archive when validation and restore are inactive. |
 | `POST` | `/import/commit` | Start an import commit job from a completed preview. |
 | `GET` | `/portability/imports/{job_id}` | Read import commit status. |
 | `POST` | `/portability/imports/{job_id}/cancel` | Cancel an import commit job. |
+| `POST` | `/portability/imports/{import_id}/cleanup` | Discard staged assets from a failed, cancelled, or quarantined restore owned by the authenticated user. |
 | `POST` | `/packs/{pack_id}/matrix/apply` | Expand a starter matrix into slots. |
 | `GET` | `/packs/{pack_id}/slots` | List slots. |
 | `POST` | `/packs/{pack_id}/slots` | Create a custom slot. |
@@ -474,6 +496,8 @@ Response:
   "blocked_count": 0,
   "cleanup_blocked": [],
   "reclaimed_bytes": 1536000,
+  "candidate_item_ids": [12, 19, 24],
+  "retention_deferred": false,
   "audit_id": null,
   "unregistered_file_ids": [],
   "unlinked_file_ids": [],
@@ -524,6 +548,42 @@ Use `GET /packs/{pack_id}/cleanup/history` for the authenticated owner's history
 - `in_progress` means the run may still be active or may have been interrupted. `selection` and `result` are null until the first checkpoint. If `active_file` is set, verify that file's final state before taking further action. Replaying the original key returns `409` with `idempotency_key_in_progress`.
 
 Dry runs leave no history entry. Older completed receipts retain their recorded totals and may have no selection or per-file details. History omits confirmation strings, idempotency keys, storage paths, and internal errors.
+
+### Retention preview
+
+Send `{"retention_only": true}` to the same cleanup endpoint for an age-aware
+dry run. After the last item update, rejected assets wait 30 days and hidden
+assets wait 7 days. The creation time is used when the update time is absent.
+Approved and draft assets, items with invalid dates, and existing references
+remain protected. If generation, import, or export is active for the pack,
+the response sets `retention_deferred`. Wait for the work to finish and retry.
+
+The preview lists eligible `candidate_item_ids`. Existing manual cleanup
+accepts explicit item IDs after review. A retention request with
+`dry_run: false` returns `retention_preview_requires_dry_run`.
+
+### Orphan detection
+
+`GET /storage/orphans?source=registrations&limit=50` scans one page for the
+authenticated owner. The source controls which discrepancy the report checks.
+
+| Source | Findings |
+| --- | --- |
+| `items` | `missing_registration` flags a published item without a matching, owner-attributed VN registration. |
+| `registrations` | `missing_bytes` flags a registration whose file is missing. `unreferenced_registration` flags a registration with bytes and no known VN item or runtime reference. |
+| `files` | `unregistered_bytes` flags a managed VN image without an owned registration or VN item reference. |
+
+The report uses a 24-hour settling period and defers while the owner has active
+generation, import, or export work. The scan checks bound portability activity
+against the owner's Jobs queue. Disk scans recognize the image writer's
+filenames under the owner's VN outputs directory. Symbolic links, preview
+archives, and unrecognized names are skipped. Owned registrations from any
+feature, restorable trash, and retained pack references keep paths protected.
+
+Continue with `offset=next_offset` until `next_offset` is `null`. A page with
+zero findings can still have a next page. When `scan_deferred` is true, retry
+the same page after active work settles. Findings describe storage at the time
+of the scan. The report never removes files or metadata.
 
 ## Worker And Backend Configuration
 
