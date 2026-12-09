@@ -1,0 +1,67 @@
+# ADR-152: Connection-config lifecycle is a narrow service below the API client
+
+**Status:** Proposed
+**Date:** 2026-12-08
+**Backfilled from:** not backfilled
+**Decision owner:** Repository owner (direction given via TASK-13526 remainder burndown)
+**Related task:** TASK-13526
+**Related spec/plan:** `Docs/Plans/2026-12-08-config-service-extraction-13526-implementation-plan.md`
+
+## Decision
+
+In `packages/ui`, the tldw connection-config lifecycle (load, hydrate, commit, clear and
+pre-flight-check `tldwConfig`) lives in one narrow module,
+`services/tldw/config-service.ts` (`TldwConfigService`), which `TldwApiClient` composes and
+delegates to. Modules that load with the shared bundle (UI stores, bootstrap code) depend on
+that service for connection config and never statically import `TldwApiClient` or its domain
+mixins. The import-cycle ratchet enforces this as an import boundary.
+
+## Context
+
+`TldwApiClient.ts` statically imports all 13 API domain mixins, so any static import of it
+brings the whole API surface into the importing chunk. The connection store is reachable from
+`_app` and needed only `initialize`, `getConfig`, `updateConfig` and
+`clearManualSingleUserCredentials`; to keep the client out of the bundle every page downloads,
+it lazy-imported the client through a `getTldwClient()` helper. That workaround was a comment
+and a convention with nothing enforcing it, and it forced an async dynamic import for
+synchronous-intent config reads.
+
+The lifecycle was already self-contained inside the client: one contiguous block owns the
+config cache, its storage handles and the initialization counters, and the domain mixins reach
+it only through public methods. Its own dependencies never import the client at runtime.
+
+## Alternatives considered
+
+| Option | Why rejected |
+| --- | --- |
+| Keep the dynamic-import workaround | Unenforced convention; every future shared-bundle consumer of connection config must rediscover and re-apply the trick. |
+| Convert the store to a static import of the client | Pulls the client and every domain mixin into the shared bundle, the regression the workaround exists to prevent. |
+| One module-level singleton for all config state | Tests construct `new TldwApiClient()` hundreds of times and rely on a fresh config cache per instance; a global cache would bleed state between them and change ad-hoc client semantics. |
+| Service that calls only its own methods internally | The auth-commit and configuration suites steer the real lifecycle by replacing the client's public `initialize` and `getConfig`; bypassing them would leave those suites asserting against methods the lifecycle no longer calls. |
+| Put the lifecycle in a new domain mixin | Mixins are applied to the client prototype and typed by the merged client interface; the store would still have to import the client module to reach them. |
+
+## Consequences
+
+- `TldwConfigService` is created per client by default, preserving per-instance config caches
+  for ad-hoc clients. The exported `tldwClient` is constructed with the exported
+  `tldwConfigService` singleton so that the client and its non-client consumers share one
+  state.
+- The service keeps a host back-reference to the client it serves, so its internal
+  `initialize` / `getConfig` / credential steps still go through the client's public methods.
+  In production that is the same call; it keeps the client's public methods the seam that
+  overrides and tests observe.
+- `services/tldw/config-service.ts` and `store/connection.tsx` must not statically reach
+  `services/tldw/TldwApiClient.ts`, `services/tldw/index.ts` or `services/tldw/domains/`.
+  `scripts/check-ui-import-cycles.mjs` reports a violation as a failure; adding a static import
+  of the client to either module fails the `frontend-required` gate.
+- `TldwConfig` is defined in the service module and re-exported by the client module, so
+  existing type imports keep resolving. New code should import it from the service module.
+- The store's RAG health read goes through `apiSend` rather than a client domain method, since
+  a single domain call is not a reason to load every domain.
+
+## Follow-up
+
+- `tldw-server.ts` still imports the client for `healthCheck` and provider config; moving those
+  onto narrow modules would let its three lazy importers become static.
+- `getCurrentBrowserSurface` / `getQuickstartWebUiServerUrl` are still duplicated in six other
+  modules outside this decision's scope.
