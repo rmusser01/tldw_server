@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+SignificanceMetric = Literal["ndcg", "recall_at_k", "mrr", "hit_at_k"]
+
 
 class ABTestArm(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -70,3 +72,13 @@ class EmbeddingsABTestConfig(BaseModel):
     limits: ABTestLimits | None = None
     reuse_existing: bool | None = Field(default=True, description="Reuse matching collections if available")
     cleanup_policy: ABTestCleanupPolicy | None = None
+
+    def with_default_chunking(self) -> EmbeddingsABTestConfig:
+        """Apply the chunking used by HTTP creation and historical Jobs payloads."""
+        if self.chunking is not None:
+            return self
+        return self.model_copy(update={"chunking": ABTestChunking(method="sentences", size=200, overlap=20)})
+
+
+class ABTestDefinitionConflict(ValueError):
+    """The requested definition disagrees with a saved experiment or key."""

@@ -27,6 +27,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from dataclasses import asdict
 from typing import Any, Literal
 
 from loguru import logger
@@ -227,21 +228,76 @@ def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
     return "chunk" if str(level).lower() == "chunk" else "media"
 
 
-# Compatibility re-exports for callers and tests that still import the old names
-# from agentic_chunker.py while execution now lives in agentic_execution.py.
+def _apply_agentic_citation_gate(
+    result: UnifiedSearchResult,
+    synthetic: Document,
+    candidate_answer: str,
+    claims_payload: Any,
+    require_hard_citations: bool,
+    low_confidence_behavior: str,
+    answer_declined: bool,
+) -> None:
+    """Map quote/hard citations on the pre-disclaimer candidate and enforce strict gating."""
+    try:
+        from .guardrails import build_hard_citations, build_quote_citations
+
+        result.metadata["quote_citations"] = build_quote_citations(candidate_answer, [synthetic])
+        hc = build_hard_citations(candidate_answer, [synthetic], claims_payload=claims_payload)
+        if isinstance(hc, dict):
+            result.metadata["hard_citations"] = hc
+            cov = float(hc.get("coverage") or 0.0)
+            if require_hard_citations and not answer_declined and (cov < 1.0 or hc.get("truncated")):
+                result.metadata.setdefault("generation_gate", {})
+                result.metadata["generation_gate"].update({
+                    "reason": "missing_hard_citations",
+                    "coverage": cov,
+                    "at": time.time(),
+                })
+                if low_confidence_behavior == "ask":
+                    result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
+                elif low_confidence_behavior == "decline":
+                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        result.errors.append("hard_citations_failed")
 
 
-def _agentic_cache_key(user_id: Any, namespace: Any, query: str, docs: list[Document]) -> str:
-    """Hash the owning principal, namespace, query and document fingerprints into the cache key."""
+def _build_ephemeral_cache_key(
+    *,
+    user_id: str | None,
+    index_namespace: str | None,
+    query: str,
+    cfg: AgenticConfig,
+    docs: list[Document],
+) -> str | None:
+    # Timed work enters its deadline before source hashing. Provider and planner
+    # calls resolve request-owned model/credential state inside the tool loop.
+    if cfg.enable_tools and (
+        cfg.time_budget_sec is not None
+        or cfg.agentic_use_provider_embeddings_within
+        or cfg.use_llm_planner
+    ):
+        return None
 
-    def _hashable_doc(d: Document) -> str:
+    def _hashable_doc(d: Document) -> tuple:
         md = d.metadata or {}
         created = str(md.get("created_at") or md.get("ingestion_date") or "")
         length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
+        return (d.id, created, length, hash(d.content or ""), str(md.get("title", "")))
 
-    key_raw = json.dumps([user_id, namespace, query.strip().lower(), sorted(_hashable_doc(d) for d in docs)])
+    key_raw = json.dumps(
+        [
+            user_id,
+            index_namespace,
+            query,
+            asdict(cfg),
+            [_hashable_doc(d) for d in docs[: cfg.top_k_docs]],
+        ]
+    )
     return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+
+
+# Compatibility re-exports for callers and tests that still import the old names
+# from agentic_chunker.py while execution now lives in agentic_execution.py.
 
 
 async def agentic_rag_pipeline(
@@ -389,7 +445,8 @@ async def agentic_rag_pipeline(
         and effective_search_mode in ("fts", "hybrid")
     ):
         try:
-            from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
+            from .database_retrievers import MediaDBRetriever as _MDBR
+            from .database_retrievers import RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
@@ -532,15 +589,15 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    cache_key = _agentic_cache_key(
-        resolved_request.user_id, effective_index_namespace, effective_query, docs[: cfg.top_k_docs]
-    )
     agentic_embedding_metadata: dict[str, Any] = {}
-    use_ephemeral_cache = not (
-        credential_runtime is not None
-        and cfg.agentic_use_provider_embeddings_within
+    cache_key = _build_ephemeral_cache_key(
+        user_id=resolved_request.user_id,
+        index_namespace=effective_index_namespace,
+        query=effective_query,
+        cfg=cfg,
+        docs=docs,
     )
-    cached = _cache_get(cache_key) if use_ephemeral_cache else None
+    cached = _cache_get(cache_key) if cache_key is not None else None
     if cached:
         chunk_text = cached.get("chunk_text", "")
         prov = cached.get("provenance", [])
@@ -566,7 +623,7 @@ async def agentic_rag_pipeline(
         else:
             chunk_text, prov = _assemble_ephemeral_chunk(docs, effective_query, cfg)
             tool_trace = []
-        if use_ephemeral_cache:
+        if cache_key is not None and "tool_status" not in agentic_embedding_metadata:
             _cache_set(cache_key, {"chunk_text": chunk_text, "provenance": prov}, cfg.cache_ttl_sec)
 
     # Represent the ephemeral chunk as a Document so the existing
@@ -640,6 +697,9 @@ async def agentic_rag_pipeline(
         security_report=None,
         total_time=0.0,
     )
+    tool_status = agentic_embedding_metadata.pop("tool_status", None)
+    if tool_status:
+        result.metadata["agentic_tool_status"] = tool_status
     planner_metadata = agentic_embedding_metadata.get("planner")
     embedding_metadata = {
         key: value
@@ -747,7 +807,7 @@ async def agentic_rag_pipeline(
 
     # Guardrails and verification: hard citations + numeric fidelity + optional claims/NLI
     if result.generated_answer:
-        claims_payload = None
+        candidate_answer, answer_declined, claims_payload = result.generated_answer, False, None
         # Optional claims verification (NLI/LLM) constrained to assembled spans
         if enable_claims:
             try:
@@ -883,25 +943,6 @@ async def agentic_rag_pipeline(
                 else:
                     logger.debug("Agentic claims verification skipped")
 
-        # Hard citations using assembled spans
-        try:
-            from .guardrails import build_hard_citations
-            hc = build_hard_citations(result.generated_answer, [synthetic], claims_payload=claims_payload)
-            if isinstance(hc, dict):
-                result.metadata["hard_citations"] = hc
-                cov = float(hc.get("coverage") or 0.0)
-                if require_hard_citations and cov < 1.0:
-                    result.metadata.setdefault("generation_gate", {})
-                    result.metadata["generation_gate"].update({
-                        "reason": "missing_hard_citations",
-                        "coverage": cov,
-                        "at": time.time(),
-                    })
-                    # Abstain if strict
-                    result.generated_answer = "Insufficient evidence: missing citations for some statements."
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
-            result.errors.append("hard_citations_failed")
-
     # Numeric fidelity check and optional mitigation
         try:
             from .guardrails import check_numeric_fidelity
@@ -920,6 +961,7 @@ async def agentic_rag_pipeline(
                             result.generated_answer = (result.generated_answer or "") + note
                         elif numeric_fidelity_behavior == "decline":
                             result.generated_answer = "Insufficient evidence to verify numeric claims in the current context."
+                            answer_declined = True
                         elif numeric_fidelity_behavior == "retry":
                             try:
                                 if media_db_path:
@@ -1077,6 +1119,7 @@ async def agentic_rag_pipeline(
                         result.generated_answer = (result.generated_answer or "") + note
                     elif low_confidence_behavior == "decline":
                         result.generated_answer = "Insufficient evidence found to answer confidently."
+                        answer_declined = True
         except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError):
             if credential_runtime is not None:
                 result.metadata["post_verification"] = {
@@ -1086,6 +1129,11 @@ async def agentic_rag_pipeline(
                 logger.warning("Agentic NLI verification provider unavailable")
             else:
                 result.errors.append("nli_verification_failed")
+
+        _apply_agentic_citation_gate(
+            result, synthetic, candidate_answer, claims_payload,
+            require_hard_citations, low_confidence_behavior, answer_declined,
+        )
 
     # Include tool trace on debug
     if (debug_mode or cfg.debug_trace) and (not cached_hit) and cfg.enable_tools:

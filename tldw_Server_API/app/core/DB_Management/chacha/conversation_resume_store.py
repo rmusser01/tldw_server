@@ -388,6 +388,21 @@ class ConversationResumeStore:
             ),
         )
 
+    def put_behavior_snapshot_json(
+        self,
+        conversation_id: str,
+        snapshot_json: str,
+        *,
+        conn: Any,
+    ) -> None:
+        """Build and persist one valid behavior snapshot from canonical JSON bytes."""
+        try:
+            payload = json.loads(snapshot_json)
+        except (TypeError, ValueError) as exc:
+            raise InputError("snapshot_json must be valid JSON") from exc
+        snapshot = build_behavior_snapshot(payload)
+        self.put_behavior_snapshot(conversation_id, snapshot, conn=conn)
+
     def put_creation_settings(
         self,
         conversation_id: str,

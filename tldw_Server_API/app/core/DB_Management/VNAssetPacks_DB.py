@@ -609,6 +609,60 @@ class VNAssetPacksRepository:
                 raise ValueError("idempotency_key_conflict")
             return record
 
+    def save_cleanup_checkpoint(
+        self,
+        *,
+        audit_id: int,
+        owner_user_id: int,
+        pack_id: int,
+        snapshot: Mapping[str, Any],
+        complete: bool = False,
+    ) -> None:
+        """Persist progress for an admitted cleanup or finalize its replay result."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE vn_asset_idempotency_records
+                SET response_json = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND owner_user_id = ? AND resource_id = ?
+                  AND scope = 'vn_asset_cleanup' AND status = 'in_progress'
+                  AND batch_id IS NULL
+                """,
+                (
+                    _json_dump(dict(snapshot)),
+                    "completed" if complete else "in_progress",
+                    audit_id,
+                    owner_user_id,
+                    f"pack:{pack_id}",
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("cleanup_audit_claim_not_found")
+
+    def list_cleanup_receipts(
+        self,
+        *,
+        owner_user_id: int,
+        pack_id: int,
+        before_id: int | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Read a page of durable cleanup receipts without returning key material."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT id, status, response_json, created_at, updated_at
+            FROM vn_asset_idempotency_records
+            WHERE owner_user_id = ? AND scope = 'vn_asset_cleanup' AND resource_id = ?
+              AND (? IS NULL OR id < ?)
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (owner_user_id, f"pack:{pack_id}", before_id, before_id, limit),
+        )
+        return [dict(row) for row in cursor.fetchall()]
+
     def release_idempotency_claim(
         self,
         *,
@@ -617,7 +671,7 @@ class VNAssetPacksRepository:
         resource_id: str,
         idempotency_key: str,
     ) -> None:
-        """Remove an in-progress idempotency claim after a failed side effect."""
+        """Release a failed claim while retaining started cleanup receipts."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
             conn.execute(
@@ -629,6 +683,7 @@ class VNAssetPacksRepository:
                   AND idempotency_key = ?
                   AND status = 'in_progress'
                   AND batch_id IS NULL
+                  AND (scope <> 'vn_asset_cleanup' OR response_json = '{}')
                 """,
                 (owner_user_id, scope, resource_id, idempotency_key),
             )
@@ -882,20 +937,21 @@ class VNAssetPacksRepository:
         owner_user_id: int | None = None,
     ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        current = self.get_import_preview(preview_id, owner_user_id=owner_user_id)
-        if current is None:
-            return None
-
         update_values = _portability_update_values(
             fields,
             _IMPORT_PREVIEW_UPDATE_COLUMNS,
             _IMPORT_PREVIEW_JSON_DEFAULTS,
         )
         if not update_values:
-            return current
+            return self.get_import_preview(preview_id, owner_user_id=owner_user_id)
 
         with self.db.transaction() as conn:
-            where_clause = "id = ?"
+            # Polling and workers must respect a concurrent archive removal.
+            where_clause = "id = ? AND status <> 'deleted'"
+            if fields.get("status") != "deleted":
+                where_clause += " AND status <> 'deleting'"
+            if fields.get("status") not in {"expired", "deleting", "deleted"}:
+                where_clause += " AND status <> 'expired'"
             where_params: list[Any] = [preview_id]
             if owner_user_id is not None:
                 where_clause += " AND owner_user_id = ?"
@@ -907,7 +963,57 @@ class VNAssetPacksRepository:
                 where_clause=where_clause,
                 where_params=where_params,
             )
-        return self.get_import_preview(preview_id, owner_user_id=owner_user_id)
+            return self.get_import_preview(preview_id, owner_user_id=owner_user_id)
+
+    def list_import_jobs_for_preview(self, preview_id: int, *, owner_user_id: int) -> list[dict[str, Any]]:
+        """Find restore jobs that may still need the staged archive."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT id, job_id, status FROM vn_pack_import_journal
+            WHERE preview_id = ? AND owner_user_id = ? AND status <> 'completed'
+            """,
+            (preview_id, owner_user_id),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_expired_import_previews(self, *, owner_user_id: int, limit: int = 20) -> list[dict[str, Any]]:
+        """Return staged archives due for removal within the owner's database."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT * FROM vn_pack_import_previews
+            WHERE owner_user_id = ? AND archive_path <> '' AND status NOT IN ('deleting', 'deleted')
+              AND COALESCE(datetime(expires_at), datetime(created_at, '+7 days')) <= CURRENT_TIMESTAMP
+            ORDER BY COALESCE(datetime(expires_at), datetime(created_at, '+7 days')), id LIMIT ?
+            """,
+            (owner_user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def import_staging_ids(self, *, pack_id: int | None = None) -> dict[str, set[int]]:
+        """Read local row IDs that remain private until their import journal commits."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT target_mode, created_records_json FROM vn_pack_import_journal
+            WHERE completed_at IS NULL
+              AND json_extract(created_records_json, '$.checkpoint_version') = 1
+              AND COALESCE(json_extract(cleanup_status_json, '$.status'), '') NOT IN ('completed', 'discarded')
+              AND (? IS NULL OR json_extract(created_records_json, '$.pack_id') = ?)
+            """,
+            (pack_id, pack_id),
+        ).fetchall()
+        staging: dict[str, set[int]] = {"packs": set(), "slots": set(), "items": set(), "targets": set()}
+        for row in rows:
+            records = json.loads(row["created_records_json"])
+            target_id = int(records["pack_id"])
+            staging["targets"].add(target_id)
+            if row["target_mode"] == "create_new":
+                staging["packs"].add(target_id)
+            staging["slots"].update(records["slot_ids"])
+            staging["items"].update(records["item_ids"])
+        return staging
 
     def create_import_journal(
         self,
@@ -933,6 +1039,9 @@ class VNAssetPacksRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
+            preview = self.get_import_preview(preview_id, owner_user_id=owner_user_id)
+            if preview is None or preview["status"] in {"expired", "deleting", "deleted"}:
+                raise ValueError("import_preview_unavailable")
             cursor = conn.execute(
                 """
                 INSERT INTO vn_pack_import_journal (
@@ -980,10 +1089,10 @@ class VNAssetPacksRepository:
             )
             import_id = cursor.lastrowid
 
-        journal = self.get_import_journal(import_id, owner_user_id=owner_user_id)
-        if journal is None:
-            raise RuntimeError("created_import_journal_not_found")
-        return journal
+            journal = self.get_import_journal(import_id, owner_user_id=owner_user_id)
+            if journal is None:
+                raise RuntimeError("created_import_journal_not_found")
+            return journal
 
     def get_import_journal(
         self,
@@ -1016,20 +1125,24 @@ class VNAssetPacksRepository:
         owner_user_id: int | None = None,
     ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        current = self.get_import_journal(import_id, owner_user_id=owner_user_id)
-        if current is None:
-            return None
-
-        update_values = _portability_update_values(
-            fields,
-            _IMPORT_JOURNAL_UPDATE_COLUMNS,
-            _IMPORT_JOURNAL_JSON_DEFAULTS,
-        )
-        if not update_values:
-            return current
-
         with self.db.transaction() as conn:
-            where_clause = "id = ?"
+            current = self.get_import_journal(import_id, owner_user_id=owner_user_id)
+            if current is None or current["status"] == "completed":
+                return current
+            if "created_records" in fields and json.loads(current["created_records_json"]).get("writes_started") is True:
+                # Keep evidence of writes across worker attempts and stale failure reports.
+                fields = {**fields, "created_records": {**(fields["created_records"] or {}), "writes_started": True}}
+            update_values = _portability_update_values(
+                fields,
+                _IMPORT_JOURNAL_UPDATE_COLUMNS,
+                _IMPORT_JOURNAL_JSON_DEFAULTS,
+            )
+            if not update_values:
+                return current
+            # A concurrent completion must survive stale status and cancel writes.
+            where_clause = "id = ? AND status <> 'completed'"
+            if fields.get("status") != "completed":
+                where_clause += " AND completed_at IS NULL"
             where_params: list[Any] = [import_id]
             if owner_user_id is not None:
                 where_clause += " AND owner_user_id = ?"
@@ -1041,7 +1154,8 @@ class VNAssetPacksRepository:
                 where_clause=where_clause,
                 where_params=where_params,
             )
-        return self.get_import_journal(import_id, owner_user_id=owner_user_id)
+            # A failed readback must roll back the same update.
+            return self.get_import_journal(import_id, owner_user_id=owner_user_id)
 
     def create_pack(
         self,
@@ -1137,7 +1251,8 @@ class VNAssetPacksRepository:
                 """,
                 (owner_user_id,),
             )
-        return [dict(row) for row in cursor.fetchall()]
+        staged = self.import_staging_ids()["packs"]
+        return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
 
     def list_packs_for_setup(
         self,
@@ -1154,6 +1269,11 @@ class VNAssetPacksRepository:
 
         filters = ["deleted = 0", "owner_user_id = ?"]
         params: list[Any] = [owner_user_id]
+        hidden_packs = self.import_staging_ids()["packs"]
+        if hidden_packs:
+            placeholders = ",".join("?" for _ in hidden_packs)
+            filters.append(f"id NOT IN ({placeholders})")
+            params.extend(hidden_packs)
         normalized_query = (query or "").strip().lower()
         if normalized_query:
             like_value = f"%{normalized_query}%"
@@ -1444,13 +1564,14 @@ class VNAssetPacksRepository:
         row = cursor.fetchone()
         return dict(row) if row is not None else None
 
-    def list_slots(self, pack_id: int) -> list[dict[str, Any]]:
+    def list_slots(self, pack_id: int, *, include_import_staging: bool = False) -> list[dict[str, Any]]:
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             "SELECT * FROM vn_asset_slots WHERE pack_id = ? ORDER BY id ASC",
             (pack_id,),
         )
-        return [dict(row) for row in cursor.fetchall()]
+        staged = set() if include_import_staging else self.import_staging_ids(pack_id=pack_id)["slots"]
+        return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
 
     def existing_slot_keys(self, pack_id: int, slot_keys: list[str]) -> set[str]:
         self._ensure_schema_initialized()
@@ -1698,7 +1819,7 @@ class VNAssetPacksRepository:
         return dict(row) if row is not None else None
 
     def item_is_unpublished(self, item_id: int) -> bool:
-        """Return whether item_id is linked to any non-completed recipe.
+        """Return whether item_id belongs to a generation or import awaiting publication.
 
         Planned, failed and cancelled reservations are not reviewable, even if
         file metadata is attached. False does not establish item existence or
@@ -1710,10 +1831,17 @@ class VNAssetPacksRepository:
             """
             SELECT 1 FROM vn_asset_generation_recipes
             WHERE item_id = ? AND outcome_status != 'completed'
-            UNION ALL SELECT 1 FROM vn_asset_legacy_variant_outcomes
-            WHERE item_id = ? AND outcome_status != 'completed' LIMIT 1
+            UNION ALL
+            SELECT 1 FROM vn_asset_legacy_variant_outcomes
+            WHERE item_id = ? AND outcome_status != 'completed'
+            UNION ALL
+            SELECT 1 FROM vn_asset_items AS item
+            JOIN vn_pack_import_journal AS journal ON journal.id = CASE WHEN json_valid(item.source_context_snapshot_json)
+                THEN json_extract(item.source_context_snapshot_json, '$.vnpack_import.import_id') END
+            WHERE item.id = ? AND journal.completed_at IS NULL
+            LIMIT 1
             """,
-            (item_id, item_id),
+            (item_id, item_id, item_id),
         ).fetchone()
         return row is not None
 
@@ -1858,7 +1986,7 @@ class VNAssetPacksRepository:
             )
         return self.get_item(item_id)
 
-    def list_items(self, pack_id: int) -> list[dict[str, Any]]:
+    def list_items(self, pack_id: int, *, include_import_staging: bool = False) -> list[dict[str, Any]]:
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             """
@@ -1873,7 +2001,81 @@ class VNAssetPacksRepository:
             """,
             (pack_id,),
         )
-        return [dict(row) for row in cursor.fetchall()]
+        staged = set() if include_import_staging else self.import_staging_ids(pack_id=pack_id)["items"]
+        return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
+
+    def storage_work_is_active(
+        self, *, owner_user_id: int, pack_id: int | None = None, include_bound_portability: bool = True,
+    ) -> bool:
+        """Detect generation and the local side of pending portability admission."""
+        self._ensure_schema_initialized()
+        row = self.db.execute_query(
+            """
+            SELECT 1
+            FROM vn_asset_batches AS batch
+            JOIN vn_asset_packs AS pack ON pack.id = batch.pack_id
+            WHERE pack.owner_user_id = ? AND (? IS NULL OR pack.id = ?)
+              AND batch.status IN ('planned', 'queued', 'enqueued', 'processing')
+            UNION ALL
+            SELECT 1 FROM vn_pack_portability_jobs
+            WHERE owner_user_id = ? AND (? IS NULL OR pack_id = ?) AND operation = 'export'
+              AND status IN ('queued', 'enqueued', 'processing')
+              AND (? OR (job_id GLOB '*[^0-9]*' AND datetime(updated_at) > datetime('now', '-1 day')))
+            UNION ALL
+            SELECT 1 FROM vn_pack_import_journal
+            WHERE owner_user_id = ? AND status IN ('queued', 'enqueued', 'processing')
+              AND completed_at IS NULL
+              AND (? IS NULL OR target_pack_id = ? OR
+                   (target_pack_id IS NULL AND target_mode = 'update_existing'))
+              AND (? OR (job_id GLOB '*[^0-9]*' AND datetime(updated_at) > datetime('now', '-1 day')))
+            LIMIT 1
+            """,
+            (
+                owner_user_id, pack_id, pack_id,
+                owner_user_id, pack_id, pack_id, include_bound_portability,
+                owner_user_id, pack_id, pack_id, include_bound_portability,
+            ),
+        ).fetchone()
+        return row is not None
+
+    def list_storage_items(self, *, owner_user_id: int, offset: int, limit: int) -> list[dict[str, Any]]:
+        """Page through published file pointers in the owner's packs, including retained packs."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT item.id, item.pack_id, item.generated_file_id, item.storage_ref, item.created_at, item.updated_at
+            FROM vn_asset_items AS item
+            JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
+            WHERE pack.owner_user_id = ? AND item.generated_file_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM vn_asset_generation_recipes AS recipe
+                  WHERE recipe.item_id = item.id AND recipe.outcome_status != 'completed'
+              )
+            ORDER BY item.id
+            LIMIT ? OFFSET ?
+            """,
+            (owner_user_id, limit, offset),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def storage_reference_exists(
+        self, *, owner_user_id: int, item_id: int, storage_ref: str, generated_file_id: int | None = None,
+    ) -> bool:
+        """Protect all pointers in this content database, including unpublished and soft-deleted packs."""
+        self._ensure_schema_initialized()
+        row = self.db.execute_query(
+            """
+            SELECT 1 FROM vn_asset_items AS item
+            JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
+            WHERE pack.owner_user_id = ? AND (
+                (item.id = ? AND (item.generated_file_id IS NULL OR COALESCE(item.storage_ref, '') = ''))
+                OR item.storage_ref IN (?, ?) OR item.generated_file_id = ?
+            )
+            LIMIT 1
+            """,
+            (owner_user_id, item_id, storage_ref, storage_ref.replace("/", "\\"), generated_file_id),
+        ).fetchone()
+        return row is not None
 
     def count_items_for_generation(self, pack_id: int) -> int:
         """Count visible items and active reservations, excluding terminal reservations."""

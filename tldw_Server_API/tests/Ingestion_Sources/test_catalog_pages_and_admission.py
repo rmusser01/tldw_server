@@ -159,8 +159,8 @@ async def admission(pool, monkeypatch, tmp_path):
     app.dependency_overrides[api.check_rate_limit] = lambda: None
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("JOBS_SQLITE_ARCHIVE_MIGRATION_BUSY_TIMEOUT_MS", "1000")
-    # Exercise supported co-location: queue I/O must start after the catalog writer is released.
-    jobs_path = tmp_path / "jobs.db" if pool.pool is not None else pool.db_path
+    # Match production SQLite layout: Jobs uses its own database file while catalog uses AuthNZ.
+    jobs_path = tmp_path / "jobs.db"
     monkeypatch.setenv("JOBS_DB_PATH", str(jobs_path))
     monkeypatch.setenv("TLDW_USER_DB_BACKEND", "sqlite")
     jobs = JobManager()
@@ -208,7 +208,7 @@ async def admission(pool, monkeypatch, tmp_path):
         assert accepted.status_code == 202, accepted.text
         assert len(jobs.list_jobs(domain=worker.DOMAIN)) == 1
 
-        async def process():
+        async def process(target_source_id: int):
             async with asyncio.timeout(10):
                 while not (
                     job := jobs.acquire_next_job(
@@ -221,37 +221,89 @@ async def admission(pool, monkeypatch, tmp_path):
                     # Jobs may defer the first claim until its blocked-owner read completes.
                     await asyncio.sleep(0.02)
             assert job["owner_user_id"] == "123"
-            await worker._process_sync_job(jobs, job["id"], job["lease_id"], "worker", source_id, 123)
+            payload = job.get("payload") or {}
+            await worker._process_sync_job(
+                jobs,
+                job["id"],
+                job["lease_id"],
+                "worker",
+                target_source_id,
+                123,
+                snapshot_id=payload.get("snapshot_id"),
+            )
             return jobs.get_job(job["id"])
 
         # Disable between admission and claim, then during extraction before publication.
-        original_load = worker._load_current_source_snapshot
-        for during_load in [False, True]:
-            if during_load:
+        original_extract = worker._extract_archive_for_job
+        for during_extract in [False, True]:
+            if during_extract:
                 assert (await client.patch(path, json={"enabled": True})).status_code == 200
-                assert (await client.post(f"{path}/sync")).status_code == 202
+                assert (await client.post(f"{path}/archive", files=files)).status_code == 202
             else:
                 assert (await client.patch(path, json={"enabled": False})).status_code == 200
 
-            async def load_then_disable(**kwargs):
-                result = await original_load(**kwargs)
+            async def extract_then_disable(*args, **kwargs):
+                result = await original_extract(*args, **kwargs)
                 assert (await client.patch(path, json={"enabled": False})).status_code == 200
                 return result
 
             with monkeypatch.context() as patch:
-                patch.setattr(worker, "_load_current_source_snapshot", load_then_disable)
-                result = await process()
+                patch.setattr(worker, "_extract_archive_for_job", extract_then_disable)
+                result = await process(source_id)
             assert result["status"] == "failed" and "disabled" in result["error_message"].lower()
             state = (await client.get(path)).json()
             assert state["active_job_id"] is None and state["last_successful_snapshot_id"] is None
             async with pool.transaction() as db:
-                (snapshot,) = await service.list_source_snapshots(db, source_id=source_id)
-                (artifact,) = await service.list_source_artifacts(db, source_id=source_id)
-                assert (snapshot["status"], artifact["status"]) == ("staged", "staged")
+                snapshots = await service.list_source_snapshots(db, source_id=source_id)
+                artifacts = await service.list_source_artifacts(db, source_id=source_id)
+                assert len(snapshots) == (2 if during_extract else 1)
+                assert all(snap["status"] == "staged" for snap in snapshots)
+                assert all(art["status"] == "staged" for art in artifacts)
                 assert await service.list_source_items(db, source_id=source_id) == []
         assert (await client.patch(path, json={"enabled": True})).status_code == 200
-        assert (await client.post(f"{path}/sync")).status_code == 202
-        assert (await process())["result"]["processed"] == 1
+        assert (await client.post(f"{path}/archive", files=files)).status_code == 202
+        assert (await process(source_id))["result"]["processed"] == 1
+
+        # Also exercise non-archive manual sync disabled before claim and during load.
+        source_dir = tmp_path / "local_notes"
+        source_dir.mkdir()
+        (source_dir / "two.md").write_text("# Two", encoding="utf-8")
+        monkeypatch.setenv("INGESTION_SOURCE_ALLOWED_ROOTS", str(source_dir.resolve()))
+        local_created = await client.post(
+            "/ingestion-sources/",
+            json={
+                "source_type": "local_directory",
+                "sink_type": "notes",
+                "config": {"path": str(source_dir.resolve())},
+                "enabled": True,
+            },
+        )
+        assert local_created.status_code == 201, local_created.text
+        local_id = local_created.json()["id"]
+        local_path = f"/ingestion-sources/{local_id}"
+        original_load = worker._load_current_source_snapshot
+        for during_load in [False, True]:
+            assert (await client.patch(local_path, json={"enabled": True})).status_code == 200
+            assert (await client.post(f"{local_path}/sync")).status_code == 202
+            if not during_load:
+                assert (await client.patch(local_path, json={"enabled": False})).status_code == 200
+
+            async def load_then_disable(**kwargs):
+                result = await original_load(**kwargs)
+                assert (await client.patch(local_path, json={"enabled": False})).status_code == 200
+                return result
+
+            with monkeypatch.context() as patch:
+                patch.setattr(worker, "_load_current_source_snapshot", load_then_disable)
+                result = await process(local_id)
+            assert result["status"] == "failed" and "disabled" in result["error_message"].lower()
+            state = (await client.get(local_path)).json()
+            assert state["active_job_id"] is None and state["last_successful_snapshot_id"] is None
+            async with pool.transaction() as db:
+                assert await service.list_source_items(db, source_id=local_id) == []
+        assert (await client.patch(local_path, json={"enabled": True})).status_code == 200
+        assert (await client.post(f"{local_path}/sync")).status_code == 202
+        assert (await process(local_id))["result"]["processed"] == 1
 
 
 async def test_admission_sqlite(sqlite_pool, monkeypatch, tmp_path):

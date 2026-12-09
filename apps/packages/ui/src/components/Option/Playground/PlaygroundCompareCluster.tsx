@@ -84,8 +84,9 @@ type PlaygroundCompareClusterProps = {
   deleteMessage: (index: number) => void | boolean | Promise<void | boolean>
   toggleMessagePinned: (index: number) => Promise<void> | void
   createChatBranch: (messageId: string, comparison?: {model_id: string; cluster_id: string | null}, onOpened?: (childId: string) => void) => Promise<ForkResultV1>
+  canNativeServerFork?: boolean
   stopStreamingRequest: (...args: any[]) => void
-  runContinue: () => void
+  runContinue?: () => void
   runSteeredContinue: (mode: "continue_as_user" | "impersonate_user") => void
   buildMessageResearchActions: (metadataExtra?: Record<string, unknown>) => any
   handleVariantSwipe: (messageId: string | undefined, direction: "prev" | "next") => void
@@ -221,6 +222,7 @@ export const PlaygroundCompareCluster = ({
   deleteMessage,
   toggleMessagePinned,
   createChatBranch,
+  canNativeServerFork = true,
   stopStreamingRequest,
   runContinue,
   runSteeredContinue,
@@ -460,9 +462,13 @@ export const PlaygroundCompareCluster = ({
         onTogglePinned={() => {
           void toggleMessagePinned(block.userIndex)
         }}
-        onNewBranch={() => {
-          void createChatBranch(userMessage.id ?? "")
-        }}
+        onNewBranch={
+          canNativeServerFork
+            ? () => {
+                void createChatBranch(userMessage.id ?? "")
+              }
+            : undefined
+        }
         isTTSEnabled={ttsEnabled}
         generationInfo={userMessage?.generationInfo}
         toolCalls={userMessage?.toolCalls}
@@ -521,7 +527,7 @@ export const PlaygroundCompareCluster = ({
         onMessageSteeringForceNarrateChange={messageSteeringEnabled ? setMessageSteeringForceNarrate : undefined}
         onClearMessageSteering={messageSteeringEnabled ? clearMessageSteering : undefined}
       />
-      <div className="ml-10 space-y-2 border-l border-dashed border-border pl-4">
+      <div className="ml-0 space-y-2 border-l border-dashed border-border pl-2 sm:ml-10 sm:pl-4">
         <div className="mb-1 flex items-center justify-between text-[11px] text-text-muted">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center rounded-full bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text">
@@ -1011,17 +1017,21 @@ export const PlaygroundCompareCluster = ({
                 onTogglePinned={() => {
                   void toggleMessagePinned(index)
                 }}
-                onNewBranch={() => {
-                  void createChatBranch(
-                    message.id ?? "",
-                    { model_id: modelKey, cluster_id: block.clusterId },
-                    () => {
-                      setCompareMode(false)
-                      setSelectedModel(modelKey)
-                      setCompareSelectedModels([modelKey])
-                    }
-                  )
-                }}
+                onNewBranch={
+                  canNativeServerFork
+                    ? () => {
+                        void createChatBranch(
+                          message.id ?? "",
+                          { model_id: modelKey, cluster_id: block.clusterId },
+                          () => {
+                            setCompareMode(false)
+                            setSelectedModel(modelKey)
+                            setCompareSelectedModels([modelKey])
+                          }
+                        )
+                      }
+                    : undefined
+                }
                 isTTSEnabled={ttsEnabled}
                 generationInfo={message?.generationInfo}
                 toolCalls={message?.toolCalls}
@@ -1267,7 +1277,7 @@ export const PlaygroundCompareCluster = ({
                         "Continue with winner"
                       ) as string
                     }
-                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-white hover:bg-primaryStrong">
+                    className="rounded border border-primary bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground">
                     {t("playground:composer.compareContinueWinner", "Continue with winner")}
                   </button>
                 ) : (

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from tldw_Server_API.app.core.VN_Assets.constants import (
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
@@ -346,6 +346,7 @@ class VNAssetCleanupRequest(BaseModel):
     """Request body for VN asset generated-file cleanup previews or execution."""
 
     dry_run: bool = True
+    retention_only: StrictBool = False
     statuses: list[ReviewStatus] = Field(default_factory=lambda: ["rejected", "hidden"])
     item_statuses: list[ReviewStatus] | None = None
     item_ids: list[int] | None = None
@@ -353,6 +354,27 @@ class VNAssetCleanupRequest(BaseModel):
     confirmation_text: str | None = None
     confirmation_token: str | None = None
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @property
+    def effective_statuses(self) -> list[ReviewStatus]:
+        """Return the status filter, including the legacy field override."""
+        return self.item_statuses if self.item_statuses is not None else self.statuses
+
+
+class VNAssetCleanupFile(BaseModel):
+    """Pack item and generated-file identities for a cleanup operation."""
+
+    item_id: int
+    file_id: int
+
+
+VNAssetCleanupStage = Literal["resolve_path", "unregister", "remove_item", "unlink"]
+
+
+class VNAssetCleanupFailure(VNAssetCleanupFile):
+    """The cleanup stage that failed for the specified file."""
+
+    stage: VNAssetCleanupStage
 
 
 class VNAssetCleanupResponse(BaseModel):
@@ -367,6 +389,66 @@ class VNAssetCleanupResponse(BaseModel):
     blocked_count: int = 0
     cleanup_blocked: list[dict[str, Any]] = Field(default_factory=list)
     reclaimed_bytes: int = 0
+    candidate_item_ids: list[int] = Field(default_factory=list)
+    retention_deferred: bool = False
+    audit_id: int | None = None
+    unregistered_file_ids: list[int] = Field(default_factory=list)
+    unlinked_file_ids: list[int] = Field(default_factory=list)
+    failed_step: VNAssetCleanupFailure | None = None
+
+
+class VNAssetCleanupSelection(BaseModel):
+    """Cleanup filters safe to show in history."""
+
+    statuses: list[ReviewStatus]
+    item_ids: list[int] | None
+    include_approved: bool
+    item_ids_truncated: bool = False
+
+
+class VNAssetCleanupAuditEntry(BaseModel):
+    """Last durable progress or terminal result for a confirmed cleanup."""
+
+    id: int
+    owner_user_id: int
+    pack_id: int
+    created_at: str
+    updated_at: str
+    status: Literal["in_progress", "completed", "partial_failure"]
+    selection: VNAssetCleanupSelection | None
+    result: VNAssetCleanupResponse | None
+    active_file: VNAssetCleanupFile | None
+
+
+class VNAssetCleanupHistoryResponse(BaseModel):
+    """Owner-visible audit entries in descending receipt ID order."""
+
+    entries: list[VNAssetCleanupAuditEntry]
+    next_before_id: int | None = None
+
+
+VNStorageScanSource = Literal["items", "registrations", "files"]
+
+
+class VNAssetStorageFinding(BaseModel):
+    """An owner-local discrepancy observed during a storage scan."""
+
+    kind: Literal["missing_registration", "missing_bytes", "unreferenced_registration", "unregistered_bytes"]
+    item_id: int
+    pack_id: int | None = None
+    generated_file_id: int | None = None
+    storage_ref: str | None = None
+    bytes: int | None = None
+
+
+class VNAssetStorageOrphanReport(BaseModel):
+    """One read-only batch of observations from the requested storage source."""
+
+    source: VNStorageScanSource
+    findings: list[VNAssetStorageFinding] = Field(default_factory=list)
+    scanned_count: int = 0
+    next_offset: int | None = None
+    scan_deferred: bool = False
 
 
 VALID_REVIEW_STATUSES = {

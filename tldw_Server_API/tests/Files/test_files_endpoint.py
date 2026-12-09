@@ -618,3 +618,18 @@ def test_create_and_export_ical(client_with_user):
     assert download.status_code == 200, download.text
     assert "BEGIN:VCALENDAR" in download.text
     assert "BEGIN:VEVENT" in download.text
+
+
+def test_async_file_request_replay_returns_the_same_artifact(client_with_user):
+    payload = {
+        "file_type": "markdown_table",
+        "payload": {"columns": ["Name"], "rows": [["Ada"]]},
+        "export": {"format": "md", "mode": "url", "async_mode": "async"},
+        "options": {"persist": True},
+    }
+    headers = {"Idempotency-Key": "one-async-file"}
+    first = client_with_user.post("/api/v1/files/create", json=payload, headers=headers)
+    replay = client_with_user.post("/api/v1/files/create", json=payload, headers=headers)
+    assert first.status_code == replay.status_code == 202  # nosec B101
+    assert replay.json()["artifact"]["file_id"] == first.json()["artifact"]["file_id"]  # nosec B101
+    assert replay.json()["artifact"]["export"]["job_id"] == first.json()["artifact"]["export"]["job_id"]  # nosec B101

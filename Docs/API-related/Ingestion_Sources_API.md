@@ -234,9 +234,10 @@ Response:
 
 Both manual sync and archive upload return HTTP 409 for a disabled source and
 HTTP 404 for an unknown or unowned source. Re-enable the source with
-`PATCH {"enabled": true}` before retrying. HTTP 202 means Jobs accepted the work. Manual sync decides eligibility at the
-locked owner read and then releases the catalog transaction for Jobs. A disable
-after that decision is enforced by the worker.
+`PATCH {"enabled": true}` before retrying. HTTP 202 means Jobs accepted the work.
+Manual sync checks source status on a non-blocking owner read before enqueueing
+for Jobs; a disable after that decision is enforced by the worker under the
+source lock before claiming work and before sink publication.
 
 ## Archive refresh
 
@@ -256,12 +257,36 @@ Response:
 }
 ```
 
-Notes:
-- archive upload is only valid for `archive_snapshot` sources
-- the uploaded archive is persisted as a source artifact
-- an upload disabled during transfer receives HTTP 409 before its snapshot or artifact is committed
-- if the source is disabled after acceptance, the worker checks again before claiming work and before writing to the sink. The job fails with a disabled-source message. An already staged snapshot and artifact remain staged and the last successful snapshot stays available. Re-enable and trigger manual sync to process the latest staged archive without uploading it again
-- a failed candidate refresh does not replace the prior successful snapshot
+The upload returns HTTP 202. Each accepted archive has its own staged snapshot
+and queue request. An upload disabled during transfer receives HTTP 409 before
+its snapshot or artifact is committed. If the source is disabled after
+acceptance, the worker checks again before extracting and before writing to the
+sink, failing the job with a disabled-source message while leaving the staged
+snapshot and last successful snapshot intact. When the queue acknowledgement is
+unavailable, both `status` and `snapshot_status` are `pending_enqueue` and
+`job_id` is null. The ingestion worker retries the handoff using the same
+request key. A completed job reports its `snapshot_id`. If a newer snapshot has
+already published, the older job reports `superseded` and leaves the newer
+contents in place. Manual sync handles staged uploads from earlier server
+versions.
+
+If Jobs cancels an upload before it publishes, cleanup records the cancellation
+and removes its raw file after the failed-upload retention interval. Unconfirmed
+or active Jobs keep their files. A recorded publication remains available for replay.
+
+Long-running syncs renew their Jobs lease. If a worker stops after changing a
+note or media item, the next delivery repairs its source binding before applying
+the current diff. A retry after a committed snapshot returns the recorded job
+result. Cancellation stops new item writes. An item whose write had already
+started can become visible before the catalog records its binding.
+
+The server limits each archive to 10,000 entries, 50 MiB per regular member
+and 250 MiB total expanded member bytes by default. Configure these limits with
+`INGESTION_SOURCES_ARCHIVE_MAX_MEMBERS`, `INGESTION_SOURCES_ARCHIVE_MEMBER_MAX_BYTES`
+and `INGESTION_SOURCES_ARCHIVE_TOTAL_MAX_BYTES`. Unsupported file formats count
+toward the limits. Their contents are skipped for extraction. TAR readers still
+advance through the underlying stream. A rejected refresh preserves the last
+successful snapshot and its bindings.
 
 ## Items
 

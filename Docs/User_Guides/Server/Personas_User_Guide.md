@@ -359,7 +359,7 @@ Useful endpoints:
 - `POST /api/v1/persona/profiles/{persona_id}/exemplars`
 - `POST /api/v1/persona/profiles/{persona_id}/exemplars/import`
 
-Transcript import can create candidate exemplars from a bounded transcript:
+Transcript import returns up to ten disabled drafts in transcript order. If saving or reading back any draft fails, the whole batch rolls back and you can retry the request. Submitting the transcript again after a successful import creates a new batch.
 
 ```bash
 curl -s -X POST "$BASE_URL/api/v1/persona/profiles/$PERSONA_ID/exemplars/import" \
