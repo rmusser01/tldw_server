@@ -15,6 +15,7 @@ import os
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
@@ -24,6 +25,10 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+    ABTestDefinitionConflict,
+    EmbeddingsABTestConfig,
+)
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -1411,6 +1416,110 @@ class EvaluationsDatabase:
 
     # ============= Embeddings A/B Test Operations =============
 
+    @staticmethod
+    def _saved_abtest_config(raw: Any) -> EmbeddingsABTestConfig:
+        """Normalize both text and native JSON, including historical defaults."""
+        try:
+            value = EvaluationsDatabase._decode_abtest_json(raw)
+            return EmbeddingsABTestConfig.model_validate(value).with_default_chunking()
+        except ValueError as exc:
+            raise ABTestDefinitionConflict("Stored A/B definition is incomplete or invalid") from exc
+
+    def create_or_get_abtest(
+        self, *, name: str, config: EmbeddingsABTestConfig, created_by: str,
+        idempotency_key: str | None = None, recipe_run_id: str | None = None,
+        validate_new: collections.abc.Callable[[EmbeddingsABTestConfig], None] | None = None,
+    ) -> tuple[str, bool]:
+        """Publish definition and owner-scoped claim together. Return (test_id, replayed)."""
+        config = config.with_default_chunking()
+        entity_type = "emb_abtest_recipe" if recipe_run_id else "emb_abtest"
+        key = recipe_run_id or idempotency_key
+        with self._abtest_collection_transaction(created_by) as conn:
+            if key:
+                prior = conn.execute(
+                    """SELECT k.entity_id, t.name, t.config_json FROM idempotency_keys k
+                       LEFT JOIN embedding_abtests t ON t.test_id = k.entity_id AND t.created_by = k.user_id
+                       WHERE k.user_id = ? AND k.entity_type = ? AND k.idempotency_key = ?""",
+                    (created_by, entity_type, key),
+                ).fetchone()
+                if prior:
+                    if prior["name"] != name or self._saved_abtest_config(prior["config_json"]) != config:
+                        raise ABTestDefinitionConflict("Idempotency key already belongs to a different A/B definition")
+                    return prior["entity_id"], True
+
+            if validate_new is not None:
+                validate_new(config)
+            test_id = f"abtest_{uuid.uuid4().hex[:12]}"
+            inserted = conn.execute(
+                """INSERT INTO embedding_abtests (test_id, name, created_by, created_at, status, config_json)
+                   VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'pending', ?)""",
+                (test_id, name, created_by, config.model_dump_json()),
+            )
+            inserted_arms = conn.executemany(
+                """INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions, status)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending')""",
+                [(f"arm_{test_id}_{i}", test_id, i, arm.provider, arm.model, arm.dimensions)
+                 for i, arm in enumerate(config.arms)],
+            )
+            inserted_queries = conn.executemany(
+                """INSERT INTO embedding_abtest_queries (query_id, test_id, text, ground_truth_ids, metadata_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                [(f"q_{uuid.uuid4().hex[:12]}", test_id, query.text,
+                  json.dumps(query.expected_ids) if query.expected_ids is not None else None,
+                  json.dumps(query.metadata) if query.metadata is not None else None)
+                 for query in config.queries],
+            )
+            if (inserted.rowcount, inserted_arms.rowcount, inserted_queries.rowcount) != (
+                1, len(config.arms), len(config.queries)
+            ):
+                raise DatabaseError("Incomplete A/B definition write")
+            if key:
+                claim = conn.execute(
+                    """INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id)
+                       VALUES (?, ?, ?, ?)""",
+                    (created_by, entity_type, key, test_id),
+                )
+                if claim.rowcount != 1:
+                    raise DatabaseError("A/B idempotency claim was not recorded")
+            return test_id, False
+
+    def resolve_abtest_run_config(
+        self, row: dict[str, Any], requested: EmbeddingsABTestConfig | None,
+    ) -> EmbeddingsABTestConfig:
+        """Require the saved definition and its historical arm and query rows to agree."""
+        saved = self._saved_abtest_config(row.get("config_json"))
+        if requested is not None and saved != requested.with_default_chunking():
+            raise ABTestDefinitionConflict("Run configuration differs from the saved A/B definition")
+        test_id = row["test_id"]
+        arms = self.get_abtest_arms(test_id)
+        # A built arm can carry its actual embedding dimensions.
+        if [(arm["arm_index"], arm["provider"], arm["model_id"]) for arm in arms] != [
+            (i, arm.provider, arm.model) for i, arm in enumerate(saved.arms)
+        ]:
+            raise ABTestDefinitionConflict("Saved A/B arm rows differ from the definition")
+        # Query IDs predate the definition transaction and have no ordinal.
+        # Compare the multiset, retaining duplicate observations and their labels.
+        def query_key(text: str, expected_ids: Any, metadata: Any) -> str:
+            return json.dumps([text, expected_ids or [], metadata or {}], sort_keys=True)
+
+        expected = Counter(query_key(q.text, q.expected_ids, q.metadata) for q in saved.queries)
+        try:
+            actual = Counter(
+                query_key(q["text"], self._decode_abtest_json(q["ground_truth_ids"]),
+                          self._decode_abtest_json(q["metadata_json"]))
+                for q in self.get_abtest_queries(test_id)
+            )
+        except ValueError as exc:
+            raise ABTestDefinitionConflict("Saved A/B query rows are invalid") from exc
+        if actual != expected:
+            raise ABTestDefinitionConflict("Saved A/B query rows differ from the definition")
+        return saved
+
+    @staticmethod
+    def _decode_abtest_json(value: Any) -> Any:
+        """Decode SQLite JSON text or pass through a native PostgreSQL JSON value."""
+        return json.loads(value) if isinstance(value, str) else value
+
     def create_abtest(self, name: str, config: dict[str, Any], created_by: Optional[str] = None) -> str:
         if self._abtest_store:
             return self._abtest_store.create_abtest(name=name, config=config, created_by=created_by)
@@ -1517,7 +1626,7 @@ class EvaluationsDatabase:
 
     @contextmanager
     def _abtest_collection_transaction(self, owner: str | None):
-        """Serialize reference changes for this actor, including final Chroma deletion."""
+        """Serialize definition and collection changes for this actor, including final Chroma deletion."""
         with self.get_connection() as conn:
             if self.backend_type == BackendType.SQLITE:
                 with conn:
@@ -2063,6 +2172,9 @@ class EvaluationsDatabase:
                     (test_id, limit, offset)
                 )
             rows = [dict(r) for r in cursor.fetchall()]
+            for result in rows:
+                if isinstance(result.get("created_at"), datetime):
+                    result["created_at"] = result["created_at"].isoformat()
         return rows, total
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
@@ -2140,12 +2252,7 @@ class EvaluationsDatabase:
                         """,
                         (uid, entity_type, key, entity_id),
                     )
-                conn = getattr(cursor, "connection", None)
-                try:
-                    if conn:
-                        conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
+                conn.commit()
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass
@@ -2271,7 +2378,7 @@ class EvaluationsDatabase:
                     cursor.execute(
                         """
                         DELETE FROM idempotency_keys
-                        WHERE created_at < (NOW() - (INTERVAL '1 hour' * %s))
+                        WHERE entity_type <> 'emb_abtest_recipe' AND created_at < (NOW() - (INTERVAL '1 hour' * %s))
                         """,
                         (ttl_hours,),
                     )
@@ -2282,7 +2389,8 @@ class EvaluationsDatabase:
                     cursor = conn.cursor()
                     # SQLite: datetime('now', '-{ttl} hours')
                     cursor.execute(
-                        "DELETE FROM idempotency_keys WHERE datetime(created_at) < datetime('now', ?)",
+                        "DELETE FROM idempotency_keys WHERE entity_type <> 'emb_abtest_recipe' "
+                        "AND datetime(created_at) < datetime('now', ?)",
                         (f"-{int(ttl_hours)} hours",),
                     )
                     conn.commit()
