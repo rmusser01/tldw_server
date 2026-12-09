@@ -607,6 +607,7 @@ function OwnedAnalysisModal({
           {(['summary', 'claims', 'custom'] as const).map((choice) => (
             <Button
               key={choice}
+              type={outcome === choice ? 'primary' : 'default'}
               aria-pressed={outcome === choice}
               onClick={() => {
                 setOutcome(choice)
@@ -616,7 +617,7 @@ function OwnedAnalysisModal({
                 }
                 if (choice === 'claims') {
                   setSystemPrompt(
-                    'Extract the key claims from the source. For each claim, quote supporting evidence, identify uncertainty, and distinguish claims from conclusions.',
+                    'Extract the key takeaways and verifiable assertions from the source. For each point, quote supporting evidence, note uncertainty, and distinguish evidence from conclusions.',
                   )
                   setUserPrefix('')
                 }
@@ -626,7 +627,7 @@ function OwnedAnalysisModal({
               {choice === 'summary'
                 ? t('mediaPage.summaryOutcome', { defaultValue: 'Summary' })
                 : choice === 'claims'
-                  ? t('mediaPage.claimsOutcome', { defaultValue: 'Key claims' })
+                  ? t('mediaPage.claimsOutcome', { defaultValue: 'Key takeaways' })
                   : t('mediaPage.customOutcome', {
                       defaultValue: 'Custom analysis',
                     })}
@@ -634,7 +635,7 @@ function OwnedAnalysisModal({
           ))}
         </div>
         {savedAnalysisVersion && (
-          <p role="status">
+          <p role="status" className="rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-xs text-success">
             {t('mediaPage.savedAnalysisVersion', {
               defaultValue: 'Saved analysis · version {{version}}',
               version: savedAnalysisVersion,
@@ -642,7 +643,7 @@ function OwnedAnalysisModal({
           </p>
         )}
         {cancelledGeneration && !generating && (
-          <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
+          <div className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
             {t('mediaPage.analysisGenerationCancelled', 'Analysis generation cancelled')}
           </div>
         )}

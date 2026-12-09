@@ -81,7 +81,7 @@ describe('ContentViewer version history lazy host', () => {
       />
     )
 
-    const openButton = screen.getByRole('button', { name: 'Version History' })
+    const openButton = screen.getByRole('tab', { name: 'Version History' })
     expect(openButton).toBeInTheDocument()
     expect(screen.queryByTestId('mock-version-history-panel')).not.toBeInTheDocument()
 

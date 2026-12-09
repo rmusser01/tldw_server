@@ -31,6 +31,8 @@ from mcp_unified.lsp.pylsp import (
 )
 from mcp_unified.lsp.ruff import RuffLspBackend
 
+pytestmark = pytest.mark.integration
+
 FAKE_SERVER = Path(__file__).parent / "fixtures" / "fake_lsp_stdio_server.py"
 
 

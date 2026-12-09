@@ -30,6 +30,8 @@ export interface VoiceOptions {
   utterance: string
   saveClip?: boolean
   clipMeta?: TtsClipMeta
+  /** Optional revision guard; returning false invalidates playback immediately (M07). */
+  isRevisionCurrent?: () => boolean
 }
 
 export const useTTS = () => {
@@ -49,10 +51,17 @@ export const useTTS = () => {
   const notification = useAntdNotification()
   const { t } = useTranslation("playground")
 
-  const speak = async ({ utterance, saveClip, clipMeta }: VoiceOptions) => {
+  const speak = async ({
+    utterance,
+    saveClip,
+    clipMeta,
+    isRevisionCurrent
+  }: VoiceOptions) => {
     cancel()
     const generation = speechGenerationRef.current
-    const isCurrent = () => generation === speechGenerationRef.current
+    const isCurrent = () =>
+      generation === speechGenerationRef.current &&
+      (isRevisionCurrent ? isRevisionCurrent() : true)
     let debugMeta: {
       provider?: string
       mimeType?: string

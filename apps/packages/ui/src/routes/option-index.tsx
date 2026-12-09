@@ -355,86 +355,89 @@ const OptionIndex = () => {
     )
   }
 
+  const firstSourcePromptNode = showFirstSourcePrompt ? (
+    <FirstSourceMilestonePrompt
+      readinessStatus={firstSourcePromptStatus}
+      lastSourceLabel={firstSourceRunSummary?.primarySourceLabel}
+      errorMessage={firstSourceRunSummary?.errorMessage}
+      onAddSource={(kind) => {
+        setLastFirstSourceKind(kind)
+        openFirstSourceQuickIngest(kind, homeScope)
+      }}
+      onRetry={() =>
+        openFirstSourceQuickIngest(
+          firstSourceSession?.firstSourceAddMode ??
+            (isFirstSourceQuickIngestKind(
+              firstSourceOpenDetail?.firstSourceKind
+            )
+              ? firstSourceOpenDetail.firstSourceKind
+              : null) ??
+            lastFirstSourceKind,
+          homeScope
+        )
+      }
+      onAskAboutSource={
+        firstSourceMediaId && firstSourceAskReady
+          ? () =>
+              discussFirstSource({
+                mediaId: firstSourceMediaId,
+                title: firstSourceRunSummary?.primarySourceLabel ?? null
+              })
+          : undefined
+      }
+      starterQuestions={
+        firstSourceAskReady ? [...FIRST_SOURCE_STARTER_QUESTIONS] : []
+      }
+      onAskStarterQuestion={
+        firstSourceMediaId && firstSourceAskReady
+          ? (question) =>
+              discussFirstSource({
+                mediaId: firstSourceMediaId,
+                title: firstSourceRunSummary?.primarySourceLabel ?? null,
+                question
+              })
+          : undefined
+      }
+      onDismiss={dismissFirstSourcePrompt}
+    />
+  ) : null
+
   return (
     <OptionLayout>
       {handoffError ? (
-        <p role="alert" className="mx-4 mt-4 text-destructive">
+        <p role="alert" className="mx-auto w-full max-w-7xl px-4 pt-4 text-sm text-destructive sm:px-6">
           {handoffError}
         </p>
       ) : null}
       {setupBannerRequired && connectionReady && !setupBannerDismissed ? (
-        <div
-          role="status"
-          data-testid="resume-setup-banner"
-          className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface px-4 py-3"
-        >
-          <p className="m-0 text-sm text-text">
-            Server setup isn&apos;t finished. Everything is connected, so you
-            can keep working — resume setup whenever you like.
-          </p>
-          <span className="flex items-center gap-2">
-            <button
-              type="button"
-              className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primaryStrong"
-              onClick={() => navigate("/setup")}
-            >
-              Resume setup
-            </button>
-            <button
-              type="button"
-              className="rounded-md px-3 py-1.5 text-sm text-text-muted hover:bg-surface2"
-              onClick={dismissSetupBanner}
-            >
-              Dismiss
-            </button>
-          </span>
+        <div className="mx-auto w-full max-w-7xl px-4 pt-4 sm:px-6">
+          <div
+            role="status"
+            data-testid="resume-setup-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3"
+          >
+            <p className="m-0 text-sm text-text">
+              Server setup isn&apos;t finished. Everything is connected, so you
+              can keep working — resume setup whenever you like.
+            </p>
+            <span className="flex items-center gap-2">
+              <button
+                type="button"
+                className="rounded-md bg-primaryStrong px-3 py-1.5 text-sm font-medium text-primary-strong-foreground transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                onClick={() => navigate("/setup")}
+              >
+                Resume setup
+              </button>
+              <button
+                type="button"
+                className="rounded-md px-3 py-1.5 text-sm text-text-muted hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                onClick={dismissSetupBanner}
+              >
+                Dismiss
+              </button>
+            </span>
+          </div>
         </div>
-      ) : null}
-      {showFirstSourcePrompt ? (
-        <FirstSourceMilestonePrompt
-          readinessStatus={firstSourcePromptStatus}
-          lastSourceLabel={firstSourceRunSummary?.primarySourceLabel}
-          errorMessage={firstSourceRunSummary?.errorMessage}
-          onAddSource={(kind) => {
-            setLastFirstSourceKind(kind)
-            openFirstSourceQuickIngest(kind, homeScope)
-          }}
-          onRetry={() =>
-            openFirstSourceQuickIngest(
-              firstSourceSession?.firstSourceAddMode ??
-                (isFirstSourceQuickIngestKind(
-                  firstSourceOpenDetail?.firstSourceKind
-                )
-                  ? firstSourceOpenDetail.firstSourceKind
-                  : null) ??
-                lastFirstSourceKind,
-              homeScope
-            )
-          }
-          onAskAboutSource={
-            firstSourceMediaId && firstSourceAskReady
-              ? () =>
-                  discussFirstSource({
-                    mediaId: firstSourceMediaId,
-                    title: firstSourceRunSummary?.primarySourceLabel ?? null
-                  })
-              : undefined
-          }
-          starterQuestions={
-            firstSourceAskReady ? [...FIRST_SOURCE_STARTER_QUESTIONS] : []
-          }
-          onAskStarterQuestion={
-            firstSourceMediaId && firstSourceAskReady
-              ? (question) =>
-                  discussFirstSource({
-                    mediaId: firstSourceMediaId,
-                    title: firstSourceRunSummary?.primarySourceLabel ?? null,
-                    question
-                  })
-              : undefined
-          }
-          onDismiss={dismissFirstSourcePrompt}
-        />
       ) : null}
       <React.Suspense
         fallback={
@@ -445,7 +448,10 @@ const OptionIndex = () => {
           />
         }
       >
-        <LazyCompanionHomeShell surface="options" />
+        <LazyCompanionHomeShell
+          surface="options"
+          advisorySlot={firstSourcePromptNode}
+        />
       </React.Suspense>
     </OptionLayout>
   )

@@ -57,14 +57,25 @@ def evaluation_db(request, tmp_path, monkeypatch):
             backend.get_pool().close_all()
 
 
-def _seed(db):
+def _seed(db, *, result_prefix: str | None = None):
     test_id = db.create_abtest("paired", {}, created_by="alice")
     a, b, c = [db.upsert_abtest_arm(test_id, i, "precomputed", str(i)) for i in range(3)]
     queries = db.insert_abtest_queries(test_id, [{"text": f"query {i}"} for i in range(7)])
+    next_id = 0
 
     def add(arm, query, **metrics):
+        nonlocal next_id
+        next_id += 1
+        result_id = f"{result_prefix}{next_id}" if result_prefix else None
         return db.insert_abtest_result(
-            test_id, arm, query, ["doc"], metrics=metrics, ranked_documents=["bulky document"], scores=[0.1]
+            test_id,
+            arm,
+            query,
+            ["doc"],
+            metrics=metrics,
+            ranked_documents=["bulky document"],
+            scores=[0.1],
+            result_id=result_id,
         )
 
     # A rerun writes a replacement observation for this arm and query.
@@ -156,7 +167,8 @@ def test_sqlite_significance_reads_only_the_metric_projection(evaluation_db, mon
 @pytest.mark.asyncio
 async def test_run_abtest_full_persists_paired_significance(evaluation_db, monkeypatch):
     db = evaluation_db
-    test_id, (a, b, _) = _seed(db)
+    execution_id = "paired-significance-run"
+    test_id, (a, b, _) = _seed(db, result_prefix=service.abtest_result_prefix(execution_id))
     cfg = EmbeddingsABTestConfig.model_validate(
         {
             "arms": [{"provider": "local", "model": "small"}],
@@ -167,12 +179,12 @@ async def test_run_abtest_full_persists_paired_significance(evaluation_db, monke
     )
     monkeypatch.setenv("EMBEDDINGS_ENFORCE_POLICY", "false")
 
-    async def precomputed(*_args):
+    async def precomputed(*_args, **_kwargs):
         return {}
 
     monkeypatch.setattr(service, "build_collections_vector_only", precomputed)
     monkeypatch.setattr(service, "run_vector_search_and_score", precomputed)
-    await service.run_abtest_full(db, cfg, test_id, "alice", None)
+    await service.run_abtest_full(db, cfg, test_id, "alice", None, execution_id=execution_id)
     saved = db.get_abtest(test_id)
     stats = saved["stats_json"]
     if isinstance(stats, str):

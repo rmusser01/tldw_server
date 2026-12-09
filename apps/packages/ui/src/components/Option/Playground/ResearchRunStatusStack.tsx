@@ -68,7 +68,7 @@ export const ResearchRunStatusStack: React.FC<ResearchRunStatusStackProps> = ({
               <div
                 key={run.run_id}
                 data-testid="research-run-status-row"
-                className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background/70 px-3 py-2"
+                className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-bg/70 px-3 py-2"
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-text">{run.query}</div>

@@ -128,6 +128,17 @@ export const isServicePromptRequestPath = (
   const tablePath = /^\/api\/v1\/data-tables\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/regenerate)?$/i.exec(pathname)
   if (tablePath) return requestMethod === (tablePath[1] ? "POST" : "GET")
   if (/^\/api\/v1\/media\/[1-9][0-9]*\/progress$/.test(pathname)) return ["GET", "PUT", "DELETE"].includes(requestMethod)
+  if (pathname === "/api/v1/media/progress/batch") return requestMethod === "POST"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/file-token$/.test(pathname)) return requestMethod === "POST"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/embeddings\/status$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/media\/[1-9][0-9]*\/embeddings$/.test(pathname)) return requestMethod === "POST"
+  if (pathname === "/api/v1/media/embeddings/batch" || pathname === "/api/v1/media/embeddings/search") {
+    return requestMethod === "POST"
+  }
+  if (/^\/api\/v1\/claims\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/claims\/[1-9][0-9]*\/rebuild$/.test(pathname)) return requestMethod === "POST"
+  if (pathname === "/api/v1/claims/verify/fva") return requestMethod === "POST"
+  if (pathname === "/api/v1/media/ingest/jobs/events/stream") return requestMethod === "GET"
   const documentChatsPath = /^\/api\/v1\/media\/[1-9][0-9]*\/chat-conversations(\/[^/]+)?$/.exec(pathname)
   if (documentChatsPath) return requestMethod === (documentChatsPath[1] ? "PUT" : "GET")
   if (pathname === "/api/v1/chats/import" && requestMethod === "POST") return true
@@ -256,7 +267,9 @@ export const isServicePromptRequestPath = (
     if (plan[2]) return requestMethod === "POST"
     return requestMethod === (plan[1] ? "GET" : "PUT")
   }
-  if (requestMethod === "PATCH" && /^\/api\/v1\/media\/collections\/[0-9]+\/items\/[0-9]+$/.test(pathname)) return true
+  if (pathname === "/api/v1/media/collections") return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/media\/collections\/[1-9][0-9]*$/.test(pathname)) return ["GET", "PATCH", "DELETE"].includes(requestMethod)
+  if (/^\/api\/v1\/media\/collections\/[1-9][0-9]*\/items\/[1-9][0-9]*$/.test(pathname)) return ["PATCH", "DELETE"].includes(requestMethod)
   if (pathname === "/api/v1/notes/collections" || pathname === "/api/v1/notes/keywords") return ["GET", "POST"].includes(requestMethod)
   if (pathname === "/api/v1/notes/collections/keyword-links" || pathname === "/api/v1/notes/conversations/keyword-links") return requestMethod === "GET"
   if (/^\/api\/v1\/notes\/collections\/[0-9]+$/.test(pathname)) return ["PATCH", "DELETE"].includes(requestMethod)

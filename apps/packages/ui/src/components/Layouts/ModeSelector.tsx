@@ -190,7 +190,7 @@ export function ModeSelector({ currentMode, onModeChange }: ModeSelectorProps) {
         className={classNames(
           "core-mode-button rounded-full px-3 py-1 text-xs font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
           isSelected
-            ? "core-mode-button--active active bg-primary text-white shadow-sm"
+            ? "core-mode-button--active active bg-primary text-primary-foreground shadow-sm"
             : "bg-surface2 text-text-muted hover:bg-surface"
         )}
         data-active={isSelected ? "true" : undefined}

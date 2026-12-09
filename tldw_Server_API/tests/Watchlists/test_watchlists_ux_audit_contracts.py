@@ -604,3 +604,385 @@ def test_schedule_preview_returns_three_exact_next_runs(watchlists_test_ctx):
     assert all(day in {1, 15} for day in days), days
     assert data["next_runs"][0] == data["next_run_at"]
     assert data["next_runs"][1] == data["following_run_at"]
+
+
+def test_list_jobs_filters_by_active_status_before_pagination(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Jobs Active Filter Watchlist")
+    src_id = _create_source(wdb, name="Jobs Feed", url="https://example.test/jobs.xml", watchlist_id=wl_id)
+
+    inactive_1 = _create_job(wdb, name="Inactive Monitor 1", source_ids=[src_id], watchlist_id=wl_id, active=False)
+    inactive_2 = _create_job(wdb, name="Inactive Monitor 2", source_ids=[src_id], watchlist_id=wl_id, active=False)
+    active_1 = _create_job(wdb, name="Active Monitor 1", source_ids=[src_id], watchlist_id=wl_id, active=True)
+    active_2 = _create_job(wdb, name="Active Monitor 2", source_ids=[src_id], watchlist_id=wl_id, active=True)
+    active_3 = _create_job(wdb, name="Active Monitor 3", source_ids=[src_id], watchlist_id=wl_id, active=True)
+
+    # Active jobs span 2 pages at size=2 and report true filtered total=3.
+    resp_active_p1 = client.get(
+        "/api/v1/watchlists/jobs",
+        params={"watchlist_id": wl_id, "active": "true", "page": 1, "size": 2},
+    )
+    assert resp_active_p1.status_code == 200, resp_active_p1.text
+    p1_data = resp_active_p1.json()
+    assert p1_data["total"] == 3
+    assert len(p1_data["items"]) == 2
+    assert all(item["active"] is True for item in p1_data["items"])
+    assert p1_data["pagination"]["has_more"] is True
+
+    resp_active_p2 = client.get(
+        "/api/v1/watchlists/jobs",
+        params={"watchlist_id": wl_id, "active": "true", "page": 2, "size": 2},
+    )
+    assert resp_active_p2.status_code == 200, resp_active_p2.text
+    p2_data = resp_active_p2.json()
+    assert p2_data["total"] == 3
+    assert len(p2_data["items"]) == 1
+    assert p2_data["pagination"]["has_more"] is False
+    assert {item["id"] for item in p1_data["items"] + p2_data["items"]} == {active_1, active_2, active_3}
+
+    # Inactive jobs were created first (past page 1 when unfiltered at size=2) but are reachable on page 1-2.
+    resp_inactive_p1 = client.get(
+        "/api/v1/watchlists/jobs",
+        params={"watchlist_id": wl_id, "active": "false", "page": 1, "size": 1},
+    )
+    assert resp_inactive_p1.status_code == 200, resp_inactive_p1.text
+    in_p1 = resp_inactive_p1.json()
+    assert in_p1["total"] == 2
+    assert len(in_p1["items"]) == 1
+    assert in_p1["items"][0]["active"] is False
+    assert in_p1["pagination"]["has_more"] is True
+
+    resp_inactive_p2 = client.get(
+        "/api/v1/watchlists/jobs",
+        params={"watchlist_id": wl_id, "active": "false", "page": 2, "size": 1},
+    )
+    assert resp_inactive_p2.status_code == 200, resp_inactive_p2.text
+    in_p2 = resp_inactive_p2.json()
+    assert in_p2["total"] == 2
+    assert len(in_p2["items"]) == 1
+    assert in_p2["pagination"]["has_more"] is False
+    assert {item["id"] for item in in_p1["items"] + in_p2["items"]} == {inactive_1, inactive_2}
+
+
+def test_list_content_alerts_filters_by_item_id_past_page_one(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Alerts Item Filter Watchlist")
+    src_id = _create_source(wdb, name="Alerts Feed", url="https://example.test/alerts.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Alerts Monitor", source_ids=[src_id], watchlist_id=wl_id)
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+
+    rules = [
+        wdb.create_content_alert_rule(
+            watchlist_id=wl_id,
+            name=f"Rule {idx}",
+            rule_kind="keyword",
+            match_mode="contains",
+            pattern=f"term{idx}",
+        )
+        for idx in range(1, 5)
+    ]
+
+    item_target = wdb.record_scraped_item(
+        run_id=run.id,
+        job_id=job_id,
+        source_id=src_id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.test/target-item",
+        title="Target item",
+        summary="Target summary",
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+    item_other = wdb.record_scraped_item(
+        run_id=run.id,
+        job_id=job_id,
+        source_id=src_id,
+        media_id=None,
+        media_uuid=None,
+        url="https://example.test/other-item",
+        title="Other item",
+        summary="Other summary",
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+
+    # Create 3 alerts for item_target first (so they sit behind newer alerts on later pages when unfiltered).
+    target_alert_ids: set[int] = set()
+    for idx in range(3):
+        created = wdb.create_content_alert(
+            watchlist_id=wl_id,
+            rule_id=rules[idx].id,
+            item_id=item_target.id,
+            run_id=run.id,
+            job_id=job_id,
+            source_id=src_id,
+            severity="high",
+            title=f"Target alert {idx + 1}",
+            snippet="Target snippet",
+            matched_text=f"term{idx + 1}",
+            evidence={},
+            dedupe_key=f"target-{idx}",
+        )
+        target_alert_ids.add(int(created.id))
+
+    # Create 4 newer alerts for item_other to push item_target's alerts past page 1.
+    for idx in range(4):
+        wdb.create_content_alert(
+            watchlist_id=wl_id,
+            rule_id=rules[idx].id,
+            item_id=item_other.id,
+            run_id=run.id,
+            job_id=job_id,
+            source_id=src_id,
+            severity="medium",
+            title=f"Other alert {idx + 1}",
+            snippet="Other snippet",
+            matched_text=f"term{idx + 1}",
+            evidence={},
+            dedupe_key=f"other-{idx}",
+        )
+
+    resp_p1 = client.get(
+        f"/api/v1/watchlists/{wl_id}/alerts",
+        params={"item_id": item_target.id, "page": 1, "size": 2},
+    )
+    assert resp_p1.status_code == 200, resp_p1.text
+    p1 = resp_p1.json()
+    assert p1["total"] == 3
+    assert len(p1["items"]) == 2
+    assert all(entry["item_id"] == item_target.id for entry in p1["items"])
+    assert p1["pagination"]["has_more"] is True
+
+    resp_p2 = client.get(
+        f"/api/v1/watchlists/{wl_id}/alerts",
+        params={"item_id": item_target.id, "page": 2, "size": 2},
+    )
+    assert resp_p2.status_code == 200, resp_p2.text
+    p2 = resp_p2.json()
+    assert p2["total"] == 3
+    assert len(p2["items"]) == 1
+    assert p2["items"][0]["item_id"] == item_target.id
+    assert p2["pagination"]["has_more"] is False
+    assert {entry["id"] for entry in p1["items"] + p2["items"]} == target_alert_ids
+
+
+def test_list_outputs_filters_by_delivery_status_before_pagination(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    cdb: CollectionsDatabase = watchlists_test_ctx["cdb"]
+
+    wl_id = _create_watchlist(wdb, "Outputs Delivery Filter Watchlist")
+    src_id = _create_source(wdb, name="Outputs Feed", url="https://example.test/out.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Outputs Monitor", source_ids=[src_id], watchlist_id=wl_id)
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+    future_iso = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+
+    def _add_output(title: str, metadata: dict | str) -> int:
+        meta_json = metadata if isinstance(metadata, str) else json.dumps(metadata)
+        row = cdb.create_output_artifact(
+            type_="briefing_markdown",
+            title=title,
+            format_="md",
+            storage_path=f"{title.lower().replace(' ', '_')}.md",
+            metadata_json=meta_json,
+            job_id=job_id,
+            run_id=run.id,
+        )
+        return int(row.id)
+
+    # Older issue outputs (both list and dict delivery shapes) placed before newer healthy outputs.
+    out_failed_list = _add_output(
+        "Failed List Output",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": [{"channel": "email", "status": "failed"}],
+        },
+    )
+    out_partial_dict = _add_output(
+        "Partial Dict Output",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": {"email": {"status": "partial"}, "chatbook": {"status": "stored"}},
+        },
+    )
+    out_error_str = _add_output(
+        "Error String Output",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": {"email": "error"},
+        },
+    )
+    out_failed_2 = _add_output(
+        "Second Failed Output",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": [{"channel": "webhook", "status": "FAILED"}],
+        },
+    )
+    # Non-delivery "failed" metadata (must NOT match delivery_status=failed or issues).
+    _add_output(
+        "Audio Failed Only",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "audio_briefing_status": "failed",
+            "deliveries": [{"channel": "email", "status": "sent"}],
+        },
+    )
+    # Newer sent outputs push older issue outputs past page 1 when unfiltered at size=2.
+    out_sent_1 = _add_output(
+        "Sent Output 1",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": [{"channel": "email", "status": "sent"}],
+        },
+    )
+    out_sent_2 = _add_output(
+        "Sent Output 2",
+        {
+            "origin": "watchlists",
+            "expires_at": future_iso,
+            "deliveries": {"chatbook": {"status": "stored"}},
+        },
+    )
+    # Malformed metadata_json row must not break delivery_status queries.
+    _add_output("Malformed Meta", "{not valid json deliveries failed")
+
+    # 1. delivery_status=issues matches failed, partial, error across pages (total=4).
+    resp_issues_p1 = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "issues", "page": 1, "size": 2},
+    )
+    assert resp_issues_p1.status_code == 200, resp_issues_p1.text
+    issues_p1 = resp_issues_p1.json()
+    assert issues_p1["total"] == 4
+    assert len(issues_p1["items"]) == 2
+    assert issues_p1["pagination"]["has_more"] is True
+
+    resp_issues_p2 = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "issues", "page": 2, "size": 2},
+    )
+    assert resp_issues_p2.status_code == 200, resp_issues_p2.text
+    issues_p2 = resp_issues_p2.json()
+    assert issues_p2["total"] == 4
+    assert len(issues_p2["items"]) == 2
+    assert issues_p2["pagination"]["has_more"] is False
+    assert {item["id"] for item in issues_p1["items"] + issues_p2["items"]} == {
+        out_failed_list,
+        out_partial_dict,
+        out_error_str,
+        out_failed_2,
+    }
+
+    # 2. Exact status delivery_status=failed matches only the 2 failed outputs (not audio_briefing_status).
+    resp_failed = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "failed", "page": 1, "size": 1},
+    )
+    assert resp_failed.status_code == 200, resp_failed.text
+    failed_p1 = resp_failed.json()
+    assert failed_p1["total"] == 2
+    assert len(failed_p1["items"]) == 1
+    assert failed_p1["pagination"]["has_more"] is True
+
+    resp_failed_p2 = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "failed", "page": 2, "size": 1},
+    )
+    assert resp_failed_p2.status_code == 200, resp_failed_p2.text
+    failed_p2 = resp_failed_p2.json()
+    assert failed_p2["total"] == 2
+    assert len(failed_p2["items"]) == 1
+    assert failed_p2["pagination"]["has_more"] is False
+    assert {item["id"] for item in failed_p1["items"] + failed_p2["items"]} == {
+        out_failed_list,
+        out_failed_2,
+    }
+
+    # 3. Exact status delivery_status=stored matches only stored outputs (out_partial_dict + out_sent_2).
+    resp_stored = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "stored", "page": 1, "size": 10},
+    )
+    assert resp_stored.status_code == 200, resp_stored.text
+    stored_data = resp_stored.json()
+    assert stored_data["total"] == 2
+    assert {item["id"] for item in stored_data["items"]} == {out_partial_dict, out_sent_2}
+
+    # 4. Exact status delivery_status=sent matches both sent outputs (Audio Failed Only + Sent Output 1).
+    resp_sent = client.get(
+        "/api/v1/watchlists/outputs",
+        params={"watchlist_id": wl_id, "delivery_status": "sent", "page": 1, "size": 10},
+    )
+    assert resp_sent.status_code == 200, resp_sent.text
+    assert resp_sent.json()["total"] == 2
+    assert out_sent_1 in {item["id"] for item in resp_sent.json()["items"]}
+
+
+def test_overview_source_error_runs_exact_count_above_500_without_truncation(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "High Volume Source Errors")
+    src_id = _create_source(wdb, name="Bulk Feed", url="https://example.test/bulk.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="High Volume Monitor", source_ids=[src_id], watchlist_id=wl_id)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    err_count_json = json.dumps({"source_errors": 1})
+    err_status_json = json.dumps({"source_statuses": [{"source_id": src_id, "status": "error:503"}]})
+    partial_status_json = json.dumps({"source_statuses": [{"source_id": src_id, "status": "partial:1/2"}]})
+    clean_json = json.dumps({"source_errors": 0, "source_statuses": [{"source_id": src_id, "status": "ok"}]})
+
+    # Insert 525 runs with source errors (well above the legacy LIMIT 500 cap), 1 malformed stats row,
+    # and 15 recent clean succeeded runs so the latest 10 runs have zero source errors.
+    rows_to_insert: list[tuple[int, str, str, str, str]] = []
+    for idx in range(525):
+        if idx % 3 == 0:
+            stats = err_count_json
+        elif idx % 3 == 1:
+            stats = err_status_json
+        else:
+            stats = partial_status_json
+        rows_to_insert.append((job_id, "partial", now_iso, now_iso, stats))
+    rows_to_insert.append((job_id, "succeeded", now_iso, now_iso, "{malformed json"))
+    for _ in range(15):
+        rows_to_insert.append((job_id, "succeeded", now_iso, now_iso, clean_json))
+
+    with wdb.backend.transaction() as conn:
+        wdb.backend.execute_many(
+            """
+            INSERT INTO scrape_runs (job_id, status, started_at, finished_at, stats_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            rows_to_insert,
+            connection=conn,
+        )
+
+    resp = client.get("/api/v1/watchlists/overview", params={"watchlist_id": wl_id})
+    assert resp.status_code == 200, resp.text
+    runs_summary = resp.json()["runs"]
+    assert runs_summary["total"] == 541
+    assert runs_summary["source_error_runs"] == 525
+    assert runs_summary["recent_source_error_runs"] == 0
+    assert runs_summary["recent_partial"] == 0
+
+    # Also verify the keyset-batched fallback path (used on PostgreSQL) yields the exact same count.
+    batched_count = wdb._count_source_error_runs_batched(
+        "j.user_id = ? AND j.watchlist_id = ?",
+        [wdb.user_id, wl_id],
+        batch_size=100,
+    )
+    assert batched_count == 525

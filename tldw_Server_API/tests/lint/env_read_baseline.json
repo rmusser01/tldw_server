@@ -145,7 +145,7 @@
     "reason": null
   },
   "api/v1/endpoints/embeddings_v5_production_enhanced.py": {
-    "reads": 8,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -355,7 +355,7 @@
     "reason": null
   },
   "api/v1/utils/embeddings_requests.py": {
-    "reads": 13,
+    "reads": 10,
     "import_time": 5,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
@@ -945,12 +945,12 @@
     "reason": null
   },
   "core/Embeddings/request_execution.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
   "core/Embeddings/request_policy.py": {
-    "reads": 4,
+    "reads": 3,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR D)"
   },
@@ -1614,6 +1614,11 @@
     "import_time": 0,
     "reason": null
   },
+  "core/Moderation/execution_runner.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15477 / PR3437: copy only native Windows startup variables from the parent process into the isolated worker environment. These are OS values, not app configuration."
+  },
   "core/Moderation/moderation_service.py": {
     "reads": 11,
     "import_time": 0,
@@ -1794,25 +1799,25 @@
     "import_time": 0,
     "reason": null
   },
-  "core/RAG/rag_service/pipeline/query_prep.py": {
-    "reads": 2,
-    "import_time": 0,
-    "reason": "TASK-13950.24 PR K: env reads moved from unified_pipeline.py"
-  },
-  "core/RAG/rag_service/pipeline/research.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": "TASK-13950.24 PR K: env read moved from unified_pipeline.py"
-  },
   "core/RAG/rag_service/pipeline/claims.py": {
     "reads": 2,
     "import_time": 0,
     "reason": "TASK-13950.24 PR F: RAG_NLI_MODEL(_PATH) reads moved from unified_pipeline.py"
   },
+  "core/RAG/rag_service/pipeline/query_prep.py": {
+    "reads": 2,
+    "import_time": 0,
+    "reason": "TASK-13950.24 PR K: env reads moved from unified_pipeline.py"
+  },
   "core/RAG/rag_service/pipeline/rerank.py": {
     "reads": 3,
     "import_time": 0,
     "reason": "TASK-13950.24 PR H: RAG_RERANK_CALIB_* and RAG_MIN_RELEVANCE_PROB reads moved from unified_pipeline.py"
+  },
+  "core/RAG/rag_service/pipeline/research.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-13950.24 PR K: env read moved from unified_pipeline.py"
   },
   "core/RAG/rag_service/pipeline/verification.py": {
     "reads": 1,
