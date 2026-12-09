@@ -1,13 +1,8 @@
 import fs from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
-import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { validateNetworkingConfig } from './scripts/validate-networking-config.mjs';
-
-const require = createRequire(import.meta.url);
-const frontendReactDir = path.dirname(require.resolve('react/package.json'));
-const frontendReactDomDir = path.dirname(require.resolve('react-dom/package.json'));
 
 /** @type {import('next').NextConfig} */
 const __filename = fileURLToPath(import.meta.url);
@@ -248,9 +243,7 @@ const nextConfig = {
   },
   transpilePackages: ['@tldw/ui'],
   webpack: (config) => {
-    // Support extension-aligned aliases + shims and ensure single React instance across workspace packages
-    config.resolve.alias['react'] = frontendReactDir;
-    config.resolve.alias['react-dom'] = frontendReactDomDir;
+    // Support extension-aligned aliases + shims
     config.resolve.alias['@tldw/ui'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['@'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['~'] = path.resolve(__dirname, '../packages/ui/src');
