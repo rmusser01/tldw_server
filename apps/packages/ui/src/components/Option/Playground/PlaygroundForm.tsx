@@ -3648,6 +3648,13 @@ export const PlaygroundForm = ({
         setChatMode("normal");
         setRagMediaIds(null);
       }
+      if (payload.personaId) {
+        void setSelectedAssistant({
+          kind: "persona",
+          id: payload.personaId,
+          name: payload.personaName || payload.personaId
+        });
+      }
       if (!message) return;
       setMessageValue(message, { collapseLarge: true, forceCollapse: true });
       textAreaFocus();
