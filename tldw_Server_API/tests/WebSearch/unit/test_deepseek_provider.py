@@ -84,3 +84,243 @@ def test_load_and_log_configs_populates_deepseek_search_settings() -> None:
     assert alias_cfg is not None
     assert alias_cfg["search_engines"]["deepseek_search_api_key"] == "sk-ds-alias"
 
+
+import math
+from unittest.mock import Mock
+
+from hypothesis import given, settings, strategies as st
+
+
+def test_build_deepseek_query_assembles_operators_and_enforces_128_unicode_chars() -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        build_deepseek_query,
+    )
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    assembled = build_deepseek_query(
+        search_query="  python\nasyncio\tguide ",
+        exact_terms='"event loop"',
+        site_whitelist="docs.python.org, peps.python.org",
+        site_blacklist=["spam.example"],
+        exclude_terms="-legacy deprecated",
+    )
+    assert assembled == (
+        'python asyncio guide "event loop" site:docs.python.org site:peps.python.org '
+        "-site:spam.example -legacy -deprecated"
+    )
+
+    exact_128 = "é" * 128
+    assert build_deepseek_query(search_query=exact_128) == exact_128
+
+    with pytest.raises(WebSearchValidationError, match="128-character limit"):
+        build_deepseek_query(search_query="é" * 129)
+
+    with pytest.raises(WebSearchValidationError, match="must not be empty"):
+        build_deepseek_query(search_query="   \n\t ")
+
+
+def test_search_web_deepseek_key_url_and_need_content_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+
+    for env_key in (
+        "DEEPSEEK_SEARCH_API_KEY",
+        "SEARCH_ENGINE_API_KEY_DEEPSEEK",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_SEARCH_API_URL",
+        "SEARCH_ENGINE_API_URL_DEEPSEEK",
+        "DEEPSEEK_SEARCH_NEED_CONTENT",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
+    monkeypatch.setattr(
+        ds,
+        "get_loaded_config",
+        lambda: {
+            "search_engines": {
+                "deepseek_search_api_key": "<deepseek_api_key>",
+                "deepseek_search_need_content": "False",
+            },
+            "deepseek_api": {"api_key": "sk-llm-fallback"},
+        },
+    )
+
+    fetch = Mock(return_value={"results": []})
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    ds.search_web_deepseek("hello world", result_count=5)
+    kwargs = fetch.call_args.kwargs
+    assert kwargs["url"] == "https://api.deepseek.com/v1/tools/search"
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-llm-fallback"
+    assert kwargs["json"] == {"query": "hello world", "count": 5, "need_content": False}
+    assert kwargs["timeout"] == 20.0
+    assert kwargs["max_bytes"] == 2 * 1024 * 1024
+
+    # Dedicated env key overrides fallback; need_content=True raises timeout & max_bytes
+    monkeypatch.setenv("DEEPSEEK_SEARCH_API_KEY", "sk-search-env")
+    monkeypatch.setenv("DEEPSEEK_SEARCH_NEED_CONTENT", "true")
+    fetch.reset_mock()
+    ds.search_web_deepseek("hello world", result_count=3)
+    kwargs = fetch.call_args.kwargs
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-search-env"
+    assert kwargs["json"]["need_content"] is True
+    assert kwargs["timeout"] == 30.0
+    assert kwargs["max_bytes"] == 10 * 1024 * 1024
+
+
+def test_search_web_deepseek_missing_key_raises_plain_value_error_not_validation_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    for env_key in ("DEEPSEEK_SEARCH_API_KEY", "SEARCH_ENGINE_API_KEY_DEEPSEEK", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
+
+    with pytest.raises(ValueError, match="DeepSeek API key") as exc_info:
+        ds.search_web_deepseek("hello")
+    assert not isinstance(exc_info.value, WebSearchValidationError)
+
+
+def test_search_web_deepseek_validates_count_ori_question_and_localization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
+    fetch = Mock(return_value={"results": []})
+    monkeypatch.setattr(http_client, "fetch_json", fetch)
+
+    with pytest.raises(WebSearchValidationError, match="between 1 and 50"):
+        ds.search_web_deepseek("ok", result_count=True, deepseek_api_key="sk-test")  # type: ignore[arg-type]
+    with pytest.raises(WebSearchValidationError, match="between 1 and 50"):
+        ds.search_web_deepseek("ok", result_count=51, deepseek_api_key="sk-test")
+    with pytest.raises(WebSearchValidationError, match="ori_question"):
+        ds.search_web_deepseek("ok", ori_question="x" * 129, deepseek_api_key="sk-test")
+    with pytest.raises(WebSearchValidationError, match="IP address"):
+        ds.search_web_deepseek("ok", localization="US", deepseek_api_key="sk-test")
+
+    ds.search_web_deepseek(
+        "ok",
+        result_count=4,
+        ori_question="What is ok?",
+        localization="2001:db8::1",
+        deepseek_api_key="sk-test",
+    )
+    assert fetch.call_args.kwargs["json"] == {
+        "query": "ok",
+        "count": 4,
+        "need_content": False,
+        "ori_question": "What is ok?",
+        "localization": "2001:db8::1",
+    }
+
+
+def test_parse_deepseek_results_maps_summary_snippet_content_and_scores() -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        parse_deepseek_results,
+    )
+
+    raw = {
+        "results": [
+            {
+                "title": "DeepSeek Docs",
+                "url": "https://api-docs.deepseek.com/guides/search",
+                "snippet": "Short UI snippet",
+                "summary": "Longer LLM summary text",
+                "content": "",
+                "rerank_score": 2.75,
+            },
+            {
+                "title": "Full Content Page",
+                "url": "https://example.org/page",
+                "snippet": "Brief snippet",
+                "summary": "Medium summary",
+                "content": "# Full Markdown Content",
+                "rerank_score": float("nan"),
+            },
+        ]
+    }
+    out: dict = {"results": []}
+    parse_deepseek_results(raw, out)
+    assert out["total_results_found"] == 2
+    assert out["results"][0]["content"] == "Longer LLM summary text"
+    assert out["results"][0]["metadata"]["snippet"] == "Short UI snippet"
+    assert out["results"][0]["metadata"]["relevance_score"] == 2.75
+    assert out["results"][0]["metadata"]["source"] == "api-docs.deepseek.com"
+    assert out["results"][1]["content"] == "# Full Markdown Content"
+    assert out["results"][1]["metadata"]["summary"] == "Medium summary"
+    assert out["results"][1]["metadata"]["relevance_score"] is None
+
+    malformed_out: dict = {"results": []}
+    parse_deepseek_results({"results": "not-a-list"}, malformed_out)
+    assert malformed_out["processing_error"] is not None
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    query=st.text(max_size=160),
+    exact=st.one_of(st.none(), st.text(max_size=40)),
+    exclude=st.one_of(st.none(), st.text(max_size=40)),
+)
+def test_hypothesis_build_deepseek_query_invariants(
+    query: str, exact: str | None, exclude: str | None
+) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        build_deepseek_query,
+    )
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    try:
+        built = build_deepseek_query(
+            search_query=query, exact_terms=exact, exclude_terms=exclude
+        )
+    except WebSearchValidationError:
+        return
+    assert 1 <= len(built) <= 128
+    assert built == built.strip()
+    assert "\r" not in built and "\n" not in built
+
+
+@settings(max_examples=50, deadline=None)
+@given(
+    payload=st.one_of(
+        st.none(),
+        st.text(),
+        st.integers(),
+        st.dictionaries(
+            st.text(max_size=20),
+            st.one_of(
+                st.none(),
+                st.text(max_size=40),
+                st.lists(
+                    st.one_of(
+                        st.none(),
+                        st.text(max_size=20),
+                        st.dictionaries(
+                            st.sampled_from(["title", "url", "snippet", "summary", "content", "rerank_score"]),
+                            st.one_of(st.none(), st.text(max_size=40), st.floats(), st.booleans()),
+                        ),
+                    ),
+                    max_size=5,
+                ),
+            ),
+            max_size=5,
+        ),
+    )
+)
+def test_hypothesis_parse_deepseek_results_never_crashes(payload: object) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        parse_deepseek_results,
+    )
+
+    out: dict = {"results": []}
+    parse_deepseek_results(payload, out)
+    for item in out.get("results", []):
+        score = item["metadata"]["relevance_score"]
+        assert score is None or (isinstance(score, float) and math.isfinite(score))
+
