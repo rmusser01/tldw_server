@@ -4810,6 +4810,25 @@ def _build_and_log_configs(
         # Firecrawl Search Settings
         firecrawl_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_firecrawl', fallback='')
         firecrawl_search_api_url = config_parser_object.get('Search-Engines', 'search_engine_api_url_firecrawl', fallback='https://api.firecrawl.dev/v2/search')
+        # DeepSeek Search Settings
+        deepseek_search_api_key = (
+            env.get('DEEPSEEK_SEARCH_API_KEY')
+            or env.get('SEARCH_ENGINE_API_KEY_DEEPSEEK')
+            or config_parser_object.get('Search-Engines', 'search_engine_api_key_deepseek', fallback='')
+        )
+        deepseek_search_api_url = (
+            env.get('DEEPSEEK_SEARCH_API_URL')
+            or env.get('SEARCH_ENGINE_API_URL_DEEPSEEK')
+            or config_parser_object.get(
+                'Search-Engines',
+                'search_engine_api_url_deepseek',
+                fallback='https://api.deepseek.com/v1/tools/search',
+            )
+        )
+        deepseek_search_need_content = (
+            env.get('DEEPSEEK_SEARCH_NEED_CONTENT')
+            or config_parser_object.get('Search-Engines', 'search_engine_deepseek_need_content', fallback='False')
+        )
         # Yandex Search Settings
         yandex_search_api_key = config_parser_object.get('Search-Engines', 'search_engine_api_key_yandex', fallback='')
         yandex_search_engine_id = config_parser_object.get('Search-Engines', 'search_engine_id_yandex', fallback='')
@@ -5606,6 +5625,9 @@ def _build_and_log_configs(
                 'exa_search_api_url': exa_search_api_url,
                 'firecrawl_api_key': firecrawl_api_key,
                 'firecrawl_search_api_url': firecrawl_search_api_url,
+                'deepseek_search_api_key': deepseek_search_api_key,
+                'deepseek_search_api_url': deepseek_search_api_url,
+                'deepseek_search_need_content': deepseek_search_need_content,
                 'yandex_search_api_key': yandex_search_api_key,
                 'yandex_search_engine_id': yandex_search_engine_id
             },

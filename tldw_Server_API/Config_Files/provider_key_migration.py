@@ -42,6 +42,7 @@ _SEARCH = {
     "search_engine_api_key_tavily": "TAVILY_API_KEY",
     "search_engine_api_key_serper": "SERPER_API_KEY",
     "search_engine_api_key_baidu": "BAIDU_API_KEY",
+    "search_engine_api_key_deepseek": "DEEPSEEK_SEARCH_API_KEY",
     "search_engine_api_key_yandex": "YANDEX_API_KEY",
     "search_engine_id_yandex": "YANDEX_SEARCH_ID",
 }
