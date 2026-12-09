@@ -4,6 +4,8 @@
 # Imports
 import asyncio
 import contextlib
+import time
+from datetime import datetime, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
 
@@ -485,6 +487,17 @@ def _enforce_account_state(
         raise credentials_exception from exc
 
 
+def credential_checked_at(request: Request) -> Optional[datetime]:
+    """When this request's credential check began, as a timezone-aware UTC ``iat`` for a token it mints.
+
+    ``verify_jwt_and_fetch_user`` and ``authenticate_api_key_user`` store the whole second before they read
+    the account. A take-back that completes after that read sets ``credentials_valid_after`` past it, so such a
+    token is refused. ``None`` (mint at now) when no check ran in this request, e.g. an overridden principal.
+    """
+    value = getattr(getattr(request, "state", None), "credential_checked_at", None)
+    return datetime.fromtimestamp(value, tz=timezone.utc) if isinstance(value, int) else None
+
+
 async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth2_scheme)) -> User:
     """
     Dependency to verify JWT and fetch user details.
@@ -493,6 +506,8 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
     AUTH_MODE; callers decide whether JWTs are appropriate for their
     deployment via configuration and routing, not via this helper.
     """
+    if getattr(request, "state", None) is not None:  # before the account read: see credential_checked_at
+        request.state.credential_checked_at = int(time.time())
 
     # Resolve users via the AuthNZ repository to keep backend differences localized.
     try:
@@ -982,6 +997,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
     it also supports the bootstrapped SINGLE_USER_API_KEY without requiring a
     backing AuthNZ database row.
     """
+    if getattr(request, "state", None) is not None:  # before the account read: see credential_checked_at
+        request.state.credential_checked_at = int(time.time())
     settings = get_settings()
 
     # Single-user compatibility: treat the configured single-user API key(s)

@@ -131,6 +131,7 @@ def test_resume_after_partial_page_replays_its_unfinished_revisions(setup, tmp_p
             store_to_vector_db=False,
             allowed_dir=tmp_path,
             media_writer=setup,
+            checkpoint_identity_scope="history-owner",
             progress_callback=lambda p, m: callbacks.append(p),
         )
 
@@ -139,12 +140,14 @@ def test_resume_after_partial_page_replays_its_unfinished_revisions(setup, tmp_p
             assert next(first)["total_pages"] is None  # nosec B101
             assert next(first)["data"]["revision_id"] == 10  # nosec B101
             assert next(first)["data"]["revision_id"] == 20  # nosec B101
-        checkpoint = wiki.get_safe_checkpoint_path("History")
-        assert wiki.load_checkpoint(str(checkpoint)) == 1  # nosec B101 -- only the completed page can be skipped.
+        (checkpoint,) = (tmp_path / "checkpoints").glob("*.json")
+        assert (
+            wiki.load_checkpoint(str(checkpoint), position_field="completed_revisions") == 2
+        )  # nosec B101 -- completed revisions are skipped; unfinished revisions resume strictly after them.
         callbacks.clear()
         resumed = list(events())
-        assert [r["data"]["revision_id"] for r in resumed if r["type"] == "item_result"] == [20, 21, 22, 30]  # nosec B101
-        assert [r["page_id"] for r in resumed if r["type"] == "progress_item"] == [1]  # nosec B101
+        assert [r["data"]["revision_id"] for r in resumed if r["type"] == "item_result"] == [21, 22, 30]  # nosec B101
+        assert [r["page_id"] for r in resumed if r["type"] == "progress_item"] == [1, 2]  # nosec B101
         assert callbacks == [None, None, None, None, None]  # nosec B101
         assert resumed[-1]["total_pages"] == 3 and "Processed 3/3 pages" in resumed[-1]["message"] and not checkpoint.exists()  # nosec B101
     finally:

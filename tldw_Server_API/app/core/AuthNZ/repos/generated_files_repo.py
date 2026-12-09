@@ -189,6 +189,7 @@ class AuthnzGeneratedFilesRepo:
         is_transient: bool = False,
         expires_at: datetime | None = None,
         retention_policy: str = RETENTION_POLICY_USER_DEFAULT,
+        file_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Create a new generated file record.
@@ -215,7 +216,7 @@ class AuthnzGeneratedFilesRepo:
         Returns:
             Created file record as dict
         """
-        file_uuid = str(uuid_module.uuid4())
+        file_uuid = file_uuid or str(uuid_module.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
         tags_json = json.dumps(tags) if tags else None
 
@@ -334,6 +335,15 @@ class AuthnzGeneratedFilesRepo:
                 user_id=user_id, storage_path=storage_path,
             )
         return self._normalize_record(row) if row else None
+
+    async def registered_storage_paths(self, *, user_id: int, storage_paths: list[str]) -> set[str]:
+        """Match the owner's paths against registered files, including restorable trash."""
+        if not storage_paths:
+            return set()
+        async with self.db_pool.acquire() as conn:
+            return await VNGeneratedFilesQueries(conn, postgres=self._is_postgres()).registered_storage_paths(
+                user_id=user_id, storage_paths=storage_paths,
+            )
 
     async def get_files_by_ids(self, file_ids: list[int]) -> list[dict[str, Any]]:
         """Fetch generated file records for a bounded list of IDs."""
@@ -473,7 +483,7 @@ class AuthnzGeneratedFilesRepo:
                     select_sql_template = """
                         SELECT * FROM generated_files
                         WHERE {where_clause}
-                        ORDER BY created_at DESC
+                        ORDER BY created_at DESC, id DESC
                         OFFSET {offset_param} LIMIT {limit_param}
                     """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608
@@ -483,7 +493,7 @@ class AuthnzGeneratedFilesRepo:
                     select_sql_template = """
                         SELECT * FROM generated_files
                         WHERE {where_clause}
-                        ORDER BY created_at DESC
+                        ORDER BY created_at DESC, id DESC
                         LIMIT ? OFFSET ?
                     """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608

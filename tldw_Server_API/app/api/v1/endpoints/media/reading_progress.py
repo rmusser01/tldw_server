@@ -11,6 +11,8 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.reading_progress import (
+    BatchReadingProgressRequest,
+    BatchReadingProgressResponse,
     ReadingProgressNotFound,
     ReadingProgressResponse,
     ReadingProgressUpdate,
@@ -41,6 +43,76 @@ def _log_missing_media_context(
         user_id,
         db_path,
     )
+
+
+@router.post(
+    "/progress/batch",
+    status_code=status.HTTP_200_OK,
+    summary="Batch Get Reading Progress",
+    response_model=BatchReadingProgressResponse,
+)
+async def get_reading_progress_batch(
+    body: BatchReadingProgressRequest,
+    db: Any = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
+) -> BatchReadingProgressResponse:
+    """Retrieve reading progress for multiple active media items in one query.
+
+    Args:
+        body: Request payload containing ``media_ids``; only positive integer IDs
+            are queried and non-positive values are ignored.
+        db: Per-user Media DB session injected by FastAPI dependencies.
+        current_user: Authenticated user making the request.
+
+    Returns:
+        BatchReadingProgressResponse: Mapping of ``media_id`` to saved reading
+        progress, omitting deleted, trashed, or unread media items.
+    """
+    user_id = str(getattr(current_user, "id", current_user))
+    clean_ids = [int(mid) for mid in body.media_ids if isinstance(mid, int) and mid > 0]
+    if not clean_ids:
+        return BatchReadingProgressResponse(progress={})
+
+    repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
+    try:
+        rows_by_id = repo.get_reading_progress_batch(media_ids=clean_ids, user_id=user_id)
+    except Exception as e:
+        logger.exception(
+            "Failed to fetch batch reading progress: user_id={} media_count={}",
+            user_id,
+            len(clean_ids),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to fetch batch reading progress",
+        ) from e
+
+    progress_map: dict[int, ReadingProgressResponse] = {}
+    for mid, row_dict in rows_by_id.items():
+        try:
+            current_page = int(row_dict["current_page"])
+            total_pages = int(row_dict["total_pages"])
+            stored_percentage = row_dict.get("percentage")
+            percent_complete = (
+                float(stored_percentage)
+                if stored_percentage is not None
+                else (current_page / total_pages * 100) if total_pages > 0 else 0.0
+            )
+            progress_map[mid] = ReadingProgressResponse(
+                media_id=mid,
+                current_page=current_page,
+                total_pages=total_pages,
+                zoom_level=int(row_dict["zoom_level"]),
+                view_mode=ViewMode(row_dict["view_mode"]),
+                percent_complete=round(percent_complete, 1),
+                cfi=row_dict.get("cfi"),
+                last_read_at=datetime.fromisoformat(row_dict["last_read_at"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Ignoring corrupt batch reading progress row for media_id={}", mid)
+            continue
+
+    return BatchReadingProgressResponse(progress=progress_map)
 
 
 @router.get(

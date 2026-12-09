@@ -117,18 +117,17 @@ class LspJsonRpcClient:
             await self._write_payload(payload)
             response = await asyncio.wait_for(future, timeout=self.config.request_timeout_seconds)
         except asyncio.TimeoutError as exc:
-            self._pending.pop(request_id, None)
             raise LspToolError("backend_timeout", f"LSP request timed out: {method}") from exc
         except LspToolError:
-            self._pending.pop(request_id, None)
             raise
         except Exception as exc:
-            self._pending.pop(request_id, None)
             raise LspToolError(
                 "backend_unhealthy",
                 f"LSP request failed: {method}",
                 detail=f"{exc.__class__.__name__}: {exc}",
             ) from exc
+        finally:
+            self._pending.pop(request_id, None)
 
         if "error" in response:
             raise LspToolError("backend_unhealthy", f"LSP request failed: {method}", detail=str(response["error"]))
