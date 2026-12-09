@@ -331,7 +331,7 @@ export const ROUTE_METADATA = [
     availability: ["web", "extension_options", "extension_sidepanel"],
     nav: "secondary",
     requiresBackend: true,
-    rationale: "Companion route shared by WebUI and sidepanel."
+    rationale: "Companion Memory & Goals spoke (goals, reflections, knowledge cards, and explicit activity)."
   }),
   defineRoute({
     path: "/agents",

@@ -29,6 +29,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import (
     ensure_sqlite_fts_structures,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
+    ensure_sqlite_claims_delivery_receipts,
+)
 
 try:
     from loguru import logger
@@ -133,6 +136,7 @@ MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION = 22
 
 
 class _SupportsExecutescript(Protocol):
+    def execute(self, statement: str) -> Any: ...
     def executescript(self, script: str) -> Any: ...
 
 
@@ -164,12 +168,14 @@ def ensure_sqlite_post_core_structures(
     db._ensure_sqlite_claims_extensions(conn)
     db._ensure_sqlite_data_tables(conn)
     ensure_sqlite_fts_structures(db, conn)
-    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL)
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
+
+    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL + "\n" + SINK_RECEIPT_DDL + ";")
     conn.executescript(db._AUDIO_PRESETS_TABLE_SQL)
     ensure_sqlite_document_workspace_schema(conn)
+    ensure_sqlite_claims_delivery_receipts(db, conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
-    db._ensure_sqlite_claims_extensions(conn)
     for statement in CLAIM_VECTOR_WORK_DDL:
         conn.execute(statement)
     db._ensure_sqlite_email_schema(conn)
