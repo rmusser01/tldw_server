@@ -66,18 +66,39 @@ const coercePositiveTimeout = (
   return fallback
 }
 
+const hasNonEmptyStringField = (
+  record: Record<string, unknown> | null | undefined,
+  keys: readonly string[]
+): boolean => {
+  if (!record) return false
+  return keys.some((key) => {
+    const val = record[key]
+    return typeof val === "string" && val.length > 0
+  })
+}
+
 const hasReasoningProgress = (chunk: unknown): boolean => {
   if (!chunk || typeof chunk !== "object") return false
   const record = chunk as Record<string, unknown>
-  const reasoningDelta =
-    (record.choices as Array<Record<string, unknown>> | undefined)?.[0]?.delta &&
-    typeof (record.choices as Array<Record<string, unknown>>)[0]?.delta === "object"
-      ? (
-          (record.choices as Array<Record<string, unknown>>)[0]
-            ?.delta as Record<string, unknown>
-        )?.reasoning_content
-      : undefined
-  if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
+  const firstChoice = Array.isArray(record.choices)
+    ? (record.choices[0] as Record<string, unknown> | undefined)
+    : undefined
+  const delta =
+    firstChoice?.delta && typeof firstChoice.delta === "object"
+      ? (firstChoice.delta as Record<string, unknown>)
+      : null
+  if (
+    hasNonEmptyStringField(delta, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (Array.isArray(delta?.reasoning_details) && delta.reasoning_details.length > 0) {
     return true
   }
   const additionalKwargs =
@@ -85,10 +106,44 @@ const hasReasoningProgress = (chunk: unknown): boolean => {
     record.additional_kwargs !== null
       ? (record.additional_kwargs as Record<string, unknown>)
       : null
-  return Boolean(
-    typeof additionalKwargs?.reasoning_content === "string" &&
-      additionalKwargs.reasoning_content.length > 0
-  )
+  if (
+    hasNonEmptyStringField(additionalKwargs, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (
+    Array.isArray(additionalKwargs?.reasoning_details) &&
+    additionalKwargs.reasoning_details.length > 0
+  ) {
+    return true
+  }
+  if (
+    record.provider_continuation_v1 &&
+    typeof record.provider_continuation_v1 === "object" &&
+    !Array.isArray(record.provider_continuation_v1)
+  ) {
+    return true
+  }
+  if (
+    hasNonEmptyStringField(record, [
+      "response_id",
+      "previous_response_id",
+      "thread_id",
+      "state_token"
+    ])
+  ) {
+    return true
+  }
+  if (typeof record.id === "string" && record.id.startsWith("resp_")) {
+    return true
+  }
+  return false
 }
 
 // The native Chat display withholds typed reasoning; only answer text is visible.
@@ -252,10 +307,15 @@ const sanitizeMessages = (messages: ChatMessage[], preserveTextWhitespace = fals
         const hasFunctionCall =
           typeof message.function_call?.name === "string" &&
           message.function_call.name.trim().length > 0
+        const hasReasoning =
+          (typeof message.reasoning_content === "string" &&
+            message.reasoning_content.length > 0) ||
+          (Array.isArray(message.reasoning_details) &&
+            message.reasoning_details.length > 0)
         if (typeof content === "string" && content.length > 0) {
           return { ...message, content }
         }
-        if (hasToolCalls || hasFunctionCall) {
+        if (hasToolCalls || hasFunctionCall || hasReasoning) {
           return { ...message, content: null }
         }
         return null
