@@ -105,7 +105,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     authorityKey, readingActive, setReadingActive, readingIds,
     readingWindowStart, setReadingWindowStart, previewNavigationIds, setPreviewNavigationIds,
     selectedMetadata, isMobileViewport, setMobileTab,
-    query, page, pageSize, types, keywordTokens, includeContent, sortBy, dateRange,
+    query, page, pageSize, types, keywordTokens, excludeKeywordTokens, includeContent, sortBy, dateRange, collectionId, favoritesOnly, favoriteIds,
     selectedIds, setSelectedIds, focusedId, setFocusedId,
     previewedId, setPreviewedId,
     details, setDetails, setTotal, setAvailableTypes, availableTypes,
@@ -1020,17 +1020,27 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     if (!operation) throw createServicePromptScopeChangedError()
     const hasQuery = query.trim().length > 0
     const hasDateRange = Boolean(dateRange.startDate || dateRange.endDate)
+    const hasCollection = typeof collectionId === "number" && Number.isFinite(collectionId) && collectionId > 0
     const shouldUseSearchEndpoint =
-      hasQuery || types.length > 0 || keywordTokens.length > 0 || sortBy !== DEFAULT_SORT_BY || hasDateRange
+      hasQuery ||
+      types.length > 0 ||
+      keywordTokens.length > 0 ||
+      excludeKeywordTokens.length > 0 ||
+      sortBy !== DEFAULT_SORT_BY ||
+      hasDateRange
+    const favoriteIdSet = favoritesOnly ? new Set((favoriteIds || []).map((id) => String(id))) : null
+    const applyFavoritesFilter = (items: MediaItem[]): MediaItem[] =>
+      favoriteIdSet ? items.filter((item) => favoriteIdSet.has(String(item.id))) : items
 
     if (shouldUseSearchEndpoint) {
       const body = buildMediaSearchPayload({
         query,
         mediaTypes: types,
         includeKeywords: keywordTokens,
-        excludeKeywords: [],
+        excludeKeywords: excludeKeywordTokens,
         sortBy,
-        dateRange
+        dateRange,
+        collectionId: hasCollection ? collectionId : undefined
       })
       const res = await bgRequest<any>({
         path: `/api/v1/media/search?page=${page}&results_per_page=${pageSize}` as any,
@@ -1045,8 +1055,8 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
         ? res.items
         : Array.isArray(res?.results) ? res.results : []
       const pagination = res?.pagination
-      setTotal(Number(pagination?.total_items || items.length || 0))
-      const mapped = mapMediaItems(items)
+      const mapped = applyFavoritesFilter(mapMediaItems(items))
+      setTotal(favoriteIdSet ? mapped.length : Number(pagination?.total_items || items.length || 0))
       const typeSet = new Set(availableTypes)
       for (const it of mapped) if (it.type) typeSet.add(it.type)
       setAvailableTypes(Array.from(typeSet))
@@ -1060,6 +1070,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     if (sortBy !== DEFAULT_SORT_BY) params.set("sort_by", sortBy)
     if (dateRange.startDate) params.set("start_date", dateRange.startDate)
     if (dateRange.endDate) params.set("end_date", dateRange.endDate)
+    if (hasCollection) params.set("collection_id", String(Math.trunc(collectionId)))
     const res = await bgRequest<any>({
       path: `/api/v1/media/?${params.toString()}` as any,
       method: "GET" as any,
@@ -1069,13 +1080,13 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     if (!operation.isCurrent()) throw createServicePromptScopeChangedError()
     const items = Array.isArray(res?.items) ? res.items : []
     const pagination = res?.pagination
-    setTotal(Number(pagination?.total_items || items.length || 0))
-    const mapped = mapMediaItems(items)
+    const mapped = applyFavoritesFilter(mapMediaItems(items))
+    setTotal(favoriteIdSet ? mapped.length : Number(pagination?.total_items || items.length || 0))
     const typeSet = new Set(availableTypes)
     for (const it of mapped) if (it.type) typeSet.add(it.type)
     setAvailableTypes(Array.from(typeSet))
     return runContentFiltering(mapped, operation)
-  }, [captureOperation, query, page, pageSize, types, keywordTokens, sortBy, dateRange, availableTypes, mapMediaItems, runContentFiltering, setTotal, setAvailableTypes])
+  }, [captureOperation, query, page, pageSize, types, keywordTokens, excludeKeywordTokens, sortBy, dateRange, collectionId, favoritesOnly, favoriteIds, availableTypes, mapMediaItems, runContentFiltering, setTotal, setAvailableTypes])
 
   return {
     startSelectedReview, returnToPreview, changeReadingWindow,

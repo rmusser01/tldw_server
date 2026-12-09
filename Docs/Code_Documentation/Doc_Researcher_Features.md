@@ -168,6 +168,8 @@ The accumulator can assess evidence gaps using:
 1. **Heuristic mode** (default when LLM unavailable): Checks term coverage and document scores
 2. **LLM mode**: Uses an LLM to identify specific gaps and generate follow-up queries
 
+The `evidence_gap_assessment` prompt asks for a status, a reason, and follow-up queries when evidence is insufficient. The accumulator uses its term-coverage heuristic if the provider is unavailable or its reply lacks a required section.
+
 ---
 
 ## 3. Multi-Hop Evidence Chains
@@ -182,6 +184,8 @@ Tracks how facts from multiple source documents support claims in the generated 
 3. Facts are matched to claims based on text similarity
 4. Evidence chains are built showing the reasoning path
 5. Chain confidence is computed as product of node confidences
+
+The `evidence_fact_extraction` prompt requests bulleted facts. An unusable reply falls back to sentence extraction. Each supported claim keeps its own similarity-adjusted confidence for a fact. When several claims share the same fact from the same source and chunk, the shared chain counts it once and uses the weakest of those matches. Distinct source documents count as separate hops.
 
 ### Data Model
 
@@ -266,7 +270,7 @@ for chain in result.chains:
 
 ### Integration with Citations
 
-Evidence chains can be linked to citations for enhanced traceability:
+With chunk citations enabled, the search response annotates the matching source chunk with its supported claims and key facts. The citation generator also exposes this behavior directly.
 
 ```python
 from tldw_Server_API.app.core.RAG.rag_service.citations import CitationGenerator

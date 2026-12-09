@@ -25,6 +25,100 @@ EXPECTED_PERMISSIONS = {
     "pull-requests": "read",
     "statuses": "read",
 }
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "profile", "flag"),
+    [
+        ("backend-required", "backend", "backend_changed"),
+        ("frontend-required", "browser", "outbound_browser_changed"),
+    ],
+)
+def test_required_outbound_privacy_fails_closed(workflow_name: str, profile: str, flag: str) -> None:
+    """The protected job requires the result of a fresh, non-dev runner when its flag is true."""
+    jobs = yaml.safe_load((REPO_ROOT / f".github/workflows/{workflow_name}.yml").read_text())["jobs"]
+    worker_name = f"outbound-{profile}"
+    job = jobs.get(worker_name)
+    assert job is not None, "outbound preparation and verification need a dedicated runner"
+    assert worker_name in jobs[workflow_name]["needs"]
+    assert "needs" not in job
+    assert " ".join(job["if"].split()) == f"{NON_DEV_PR} && inputs.{flag} == 'true'"
+    assert job["runs-on"] == "ubuntu-latest"
+    assert not job.get("continue-on-error", False)
+    checkout, smoke = job["steps"]
+    assert checkout["uses"] == CHECKOUT_ACTION
+    assert smoke["uses"] == "./.github/actions/outbound-privacy"
+    assert smoke["with"] == {"profile": profile}
+    assert not smoke.get("continue-on-error", False)
+    assert not smoke.get("if")
+
+    steps = jobs[workflow_name]["steps"]
+    rollup = next(step for step in steps if step.get("name") == "Require outbound privacy to have passed")
+    assert rollup["if"] == NON_DEV_PR
+    assert rollup["env"] == {
+        "OUTBOUND_DUE": "${{ inputs." + flag + " }}",
+        "OUTBOUND_RESULT": "${{ needs." + worker_name + ".result }}",
+    }
+    for due, result, expected in [
+        ("true", "success", 0), ("false", "skipped", 0), ("true", "skipped", 1),
+        ("true", "cancelled", 1), ("true", "failure", 1), ("", "skipped", 1),
+    ]:
+        completed = subprocess.run(  # nosec B603
+            ["/bin/bash", "-e", "-c", rollup["run"]],
+            env={"OUTBOUND_DUE": due, "OUTBOUND_RESULT": result},
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert completed.returncode == expected, (due, result)
+
+
+@pytest.mark.parametrize(
+    ("step_name", "arguments"),
+    [
+        ("Prepare outbound image", "-m Helper_Scripts.ci.outbound_isolation prepare browser"),
+        ("Verify outbound privacy", "-m Helper_Scripts.ci.outbound_check browser"),
+    ],
+)
+def test_outbound_job_preserves_command_failure(tmp_path: Path, step_name: str, arguments: str) -> None:
+    action = REPO_ROOT / ".github/actions/outbound-privacy/action.yml"
+    assert action.is_file(), "the fresh runners share the same measured smoke action"
+    steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+    step = next(step for step in steps if step.get("name") == step_name)
+    assert not step.get("continue-on-error", False)
+
+    python = tmp_path / "python"
+    python.write_text(
+        f'#!/bin/sh\ncase "$*" in "{arguments} --report-dir "*)\n'
+        '  printf "%s\\n" "inventory fail (runner/container_timeout)"\n'
+        '  exit 37;;\nesac\nexit 99\n'
+    )
+    python.chmod(0o700)
+    timeout = tmp_path / "timeout"
+    timeout.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+    timeout.chmod(0o700)
+    disk = tmp_path / "df"
+    disk.write_text("#!/bin/sh\nprintf 'header\\n/dev/sda 24000 6000 18000 25%% /\\n'\n")
+    disk.chmod(0o700)
+    summary = tmp_path / "summary"
+    result = subprocess.run(  # nosec B603
+        ["/bin/bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}", "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_STEP_SUMMARY": str(summary), "OUTBOUND_PROFILE": "browser",
+        },
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode == 37
+    if step_name == "Prepare outbound image":
+        assert "Lowest sampled free disk" in summary.read_text()
+        assert "18000 KiB" in summary.read_text()
+    else:
+        assert "inventory fail (runner/container_timeout)" in summary.read_text()
+
+
 ORDINARY_WORKFLOW_NAMES = (
     "actionlint.yml",
     "ci.yml",
@@ -1141,6 +1235,9 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                         "needs.changes.result == 'success' && "
                         "needs.changes.outputs.tldw_frontend_changed == 'true'"
                     )
+                elif job_name in {"outbound-backend", "outbound-browser"}:
+                    flag = "backend_changed" if backend_direct else "outbound_browser_changed"
+                    extra_condition = f"needs.changes.result == 'success' && needs.changes.outputs.{flag} == 'true'"
                 # The gates with a `changes` job carry no `needs.changes.result == 'success'`
                 # term (TASK-13462): they run whenever change detection was started and fail
                 # in a guard step if it did not succeed, instead of being skipped.
@@ -1973,6 +2070,34 @@ def test_backend_required_enforces_layering_ratchets(ratchet: str) -> None:
     assert ratchet in shlex.split(gate["run"].replace("\\\n", " "), comments=True)  # nosec B101
     # The layering baseline's bump-with-reason check reads the PR base from this variable.
     assert "github.event.pull_request.base.sha" in str(gate.get("env", {}).get(BASE_ENV, ""))  # nosec B101
+
+
+@pytest.mark.unit
+def test_backend_required_runs_all_workspaces_api_tests() -> None:
+    """TASK-13950.85: keep coverage where the required job installs dependencies."""
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text())
+    job = workflow["jobs"]["backend-required"]
+    gates = [step for step in job["steps"] if step.get("name") == "Workspaces API tests"]
+    assert len(gates) == 1
+    gate = gates[0]
+    assert not job.get("continue-on-error", False)
+    assert not gate.get("continue-on-error", False)
+    setup = next(step for step in job["steps"] if step.get("name") == "Setup Python and dependencies")
+    assert gate["if"] == setup["if"] == "github.base_ref != 'dev' && inputs.backend_changed == 'true'"
+    assert gate["env"] == {
+        "PYTHONPATH": ".",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "TEST_MODE": "true",
+        "DISABLE_HEAVY_STARTUP": "1",
+    }
+    assert shlex.split(gate["run"].replace("\\\n", " "), comments=True) == [
+        "pytest",
+        "-q",
+        "--disable-warnings",
+        "-p",
+        "pytest_asyncio.plugin",
+        "tldw_Server_API/tests/Workspaces/test_workspaces_api.py",
+    ]
 
 
 @pytest.mark.unit

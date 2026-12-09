@@ -134,25 +134,10 @@ async def test_create_embeddings_abtest_uses_canonical_identity_for_storage_and_
     captured: dict[str, object] = {}
 
     class _DB:
-        def lookup_idempotency(self, _scope, _idempotency_key, user_id):
-            captured["lookup_user"] = user_id
-            return None
-
-        def create_abtest(self, *, name, config, created_by):
+        def create_or_get_abtest(self, *, name, config, created_by, idempotency_key, validate_new):
             captured["created_by"] = created_by
-            captured["name"] = name
-            captured["config"] = config
-            return "abtest_identity_1"
-
-        def upsert_abtest_arm(self, **kwargs):
-            captured.setdefault("arms", []).append(kwargs)
-
-        def insert_abtest_queries(self, test_id, queries):
-            captured["queries_test_id"] = test_id
-            captured["queries"] = queries
-
-        def record_idempotency(self, _scope, _idempotency_key, _resource_id, user_id):
-            captured["record_user"] = user_id
+            captured["idempotency_key"] = idempotency_key
+            return "abtest_identity_1", False
 
     class _Service:
         def __init__(self):
@@ -199,9 +184,8 @@ async def test_create_embeddings_abtest_uses_canonical_identity_for_storage_and_
 
     assert result.test_id == "abtest_identity_1"
     assert captured["service_user"] == "tenant-user"
-    assert captured["lookup_user"] == "tenant-user"
     assert captured["created_by"] == "tenant-user"
-    assert captured["record_user"] == "tenant-user"
+    assert captured["idempotency_key"] == "idem-abtest"
     assert captured["audit_user_id"] == "tenant-user"
 
 

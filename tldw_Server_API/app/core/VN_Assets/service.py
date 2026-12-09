@@ -6,7 +6,8 @@ import asyncio
 import inspect
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
@@ -67,11 +68,19 @@ from tldw_Server_API.app.core.VN_Assets.storage import (
     resolve_vn_asset_storage_path,
     unlink_vn_asset_storage_file,
 )
+from tldw_Server_API.app.core.VN_Assets.storage_inventory import (
+    VN_RETENTION_DAYS,
+    retention_has_elapsed,
+    storage_work_is_active,
+)
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
     VALID_REVIEW_STATUSES,
     VNAssetBulkReviewRequest,
+    VNAssetCleanupFailure,
+    VNAssetCleanupFile,
     VNAssetCleanupRequest,
     VNAssetCleanupResponse,
+    VNAssetCleanupStage,
     VNAssetGenerationRequest,
     VNAssetGenerationStatusResponse,
     VNAssetItemResponse,
@@ -416,11 +425,24 @@ class VNAssetPackService:
         files_repo: Any,
         unregister_generated_file: Any | None = None,
         blocker_provider: Any | None = None,
+        checkpoint: Callable[[VNAssetCleanupResponse, VNAssetCleanupFile | None], Awaitable[None]] | None = None,
     ) -> VNAssetCleanupResponse:
+        """Preview cleanup or checkpoint the confirmed effects of its execution."""
         self._require_pack(pack_id)
-        statuses = _cleanup_statuses(request)
+        statuses = set(request.effective_statuses)
         if invalid_statuses := sorted(statuses - VALID_REVIEW_STATUSES):
             raise ValueError(f"invalid_review_status:{','.join(invalid_statuses)}")
+
+        retention_now = None
+        if request.retention_only:
+            if not request.dry_run:
+                raise ValueError("retention_preview_requires_dry_run")
+            if await storage_work_is_active(
+                self.repo, owner_user_id=self.owner_user_id, pack_id=pack_id, jobs_manager=self.jobs_manager,
+            ):
+                return VNAssetCleanupResponse(dry_run=True, retention_deferred=True)
+            statuses.intersection_update(VN_RETENTION_DAYS)
+            retention_now = datetime.now(timezone.utc)
 
         includes_approved = ITEM_REVIEW_STATUS_APPROVED in statuses
         if includes_approved and not request.include_approved:
@@ -437,6 +459,8 @@ class VNAssetPackService:
             if item_ids and item_id not in item_ids:
                 continue
             if str(item["review_status"]) not in statuses:
+                continue
+            if retention_now is not None and not retention_has_elapsed(item, now=retention_now):
                 continue
             raw_file_id = item["generated_file_id"]
             if raw_file_id is None:
@@ -491,6 +515,10 @@ class VNAssetPackService:
 
         files_would_delete = len(candidates)
         if request.dry_run:
+            if request.retention_only and await storage_work_is_active(
+                self.repo, owner_user_id=self.owner_user_id, pack_id=pack_id, jobs_manager=self.jobs_manager,
+            ):
+                return VNAssetCleanupResponse(dry_run=True, retention_deferred=True)
             return VNAssetCleanupResponse(
                 dry_run=True,
                 removed_item_ids=[],
@@ -501,62 +529,77 @@ class VNAssetPackService:
                 blocked_count=len(cleanup_blocked),
                 cleanup_blocked=cleanup_blocked,
                 reclaimed_bytes=candidate_reclaimed_bytes,
+                candidate_item_ids=[int(item["id"]) for item, _, _ in candidates],
             )
 
-        removed_item_ids: list[int] = []
-        files_deleted = 0
-        reclaimed_bytes = 0
-        for item, record, byte_count in candidates:
-            file_id = int(record["id"])
-            storage_path = str(record.get("storage_path") or "")
-            if storage_path:
-                try:
-                    resolve_vn_asset_storage_path(
-                        user_id=self.owner_user_id,
-                        storage_path=storage_path,
-                    )
-                except ValueError:
-                    logger.warning(
-                        "Skipping VN asset cleanup with invalid storage path: pack_id={} item_id={} file_id={}",
-                        pack_id,
-                        item["id"],
-                        file_id,
-                    )
-                    skipped_file_ids.append(file_id)
-                    continue
-
-            if not await _hard_delete_generated_file(
-                files_repo,
-                file_id,
-                unregister_generated_file=unregister_generated_file,
-            ):
-                skipped_file_ids.append(file_id)
-                continue
-
-            item_id = int(item["id"])
-            self.repo.delete_item(item_id)
-            if storage_path:
-                await asyncio.to_thread(
-                    unlink_vn_asset_storage_file,
-                    user_id=self.owner_user_id,
-                    storage_path=storage_path,
-                )
-
-            removed_item_ids.append(item_id)
-            files_deleted += 1
-            reclaimed_bytes += byte_count
-
-        return VNAssetCleanupResponse(
+        result = VNAssetCleanupResponse(
             dry_run=False,
-            removed_item_ids=removed_item_ids,
-            removed_file_count=files_deleted,
             files_would_delete=files_would_delete,
-            files_deleted=files_deleted,
             skipped_file_ids=skipped_file_ids,
             blocked_count=len(cleanup_blocked),
             cleanup_blocked=cleanup_blocked,
-            reclaimed_bytes=reclaimed_bytes,
         )
+        if checkpoint is not None:
+            await checkpoint(result, None)
+
+        for item, record, byte_count in candidates:
+            item_id = int(item["id"])
+            file_id = int(record["id"])
+            storage_path = str(record.get("storage_path") or "")
+            target = VNAssetCleanupFile(item_id=item_id, file_id=file_id)
+            if checkpoint is not None:
+                await checkpoint(result, target)
+            stage: VNAssetCleanupStage = "resolve_path"
+            try:
+                if storage_path:
+                    try:
+                        resolve_vn_asset_storage_path(user_id=self.owner_user_id, storage_path=storage_path)
+                    except ValueError:
+                        logger.warning(
+                            "Skipping VN asset cleanup with invalid storage path: pack_id={} item_id={} file_id={}",
+                            pack_id,
+                            item_id,
+                            file_id,
+                        )
+                        result.skipped_file_ids.append(file_id)
+                        continue
+
+                stage = "unregister"
+                if not await _hard_delete_generated_file(
+                    files_repo,
+                    file_id,
+                    unregister_generated_file=unregister_generated_file,
+                ):
+                    result.skipped_file_ids.append(file_id)
+                    continue
+
+                result.files_deleted += 1
+                result.removed_file_count += 1
+                result.reclaimed_bytes += byte_count
+                result.unregistered_file_ids.append(file_id)
+                stage = "remove_item"
+                if self.repo.delete_item(item_id):
+                    result.removed_item_ids.append(item_id)
+                stage = "unlink"
+                if storage_path and await asyncio.to_thread(
+                    unlink_vn_asset_storage_file, user_id=self.owner_user_id, storage_path=storage_path,
+                ):
+                    result.unlinked_file_ids.append(file_id)
+            except Exception as exc:
+                if checkpoint is None:
+                    raise
+                logger.warning(
+                    "VN asset cleanup stopped at {} for pack_id={} item_id={} file_id={} ({})",
+                    stage,
+                    pack_id,
+                    item_id,
+                    file_id,
+                    type(exc).__name__,
+                )
+                result.failed_step = VNAssetCleanupFailure(item_id=item_id, file_id=file_id, stage=stage)
+                break
+
+        return result
 
     async def upload_item(
         self,
@@ -1154,13 +1197,14 @@ class VNAssetPackService:
             pack is None
             or bool(pack["deleted"])
             or int(pack["owner_user_id"]) != self.owner_user_id
+            or pack_id in self.repo.import_staging_ids(pack_id=pack_id)["packs"]
         ):
             raise ValueError("pack_not_found")
         return pack
 
     def _require_owned_slot(self, slot_id: int) -> dict[str, Any]:
         slot = self.repo.get_slot(slot_id)
-        if slot is None:
+        if slot is None or slot_id in self.repo.import_staging_ids(pack_id=int(slot["pack_id"]))["slots"]:
             raise ValueError("slot_not_found")
         try:
             self._require_pack(int(slot["pack_id"]))
@@ -1455,11 +1499,6 @@ def _planned_output_count_from_budget(value: Any) -> int | None:
     if planned is None:
         return None
     return _strict_int_count(planned, "invalid_generation_budget")
-
-
-def _cleanup_statuses(request: VNAssetCleanupRequest) -> set[str]:
-    statuses = request.item_statuses if request.item_statuses is not None else request.statuses
-    return {str(status) for status in statuses}
 
 
 def _validate_variant_index(slot: Mapping[str, Any], variant_index: int) -> None:

@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_password_service_dep,
     require_expected_user,
 )
+from tldw_Server_API.app.api.v1.endpoints import auth
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
 from tldw_Server_API.app.core.AuthNZ import api_key_audit
 from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
@@ -26,19 +27,21 @@ from tldw_Server_API.app.core.AuthNZ.email_change import authorize_own_email_cha
 from tldw_Server_API.app.core.AuthNZ.password_service import get_password_service
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist, reset_token_blacklist
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
-from tldw_Server_API.app.services import auth_service
+from tldw_Server_API.app.services import auth_service, registration_service
 from tldw_Server_API.app.services.auth_service import store_password_reset_token
+from tldw_Server_API.app.services.registration_service import get_registration_service
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (
     assert_locked,
     lock_user,
     take_back_before_the_next_session,
     unlock_user,
 )
-from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login, session_id_of
+from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login, session_id_of
 from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_login_sqlite import PASSWORD as MFA_PASSWORD, _mfa_user
 
 pytestmark = pytest.mark.asyncio
@@ -448,12 +451,119 @@ async def test_email_change_is_refused_while_locked(two_user_client) -> None:
 
 async def test_admin_cannot_impersonate_a_locked_user(two_user_client) -> None:
     ctx = two_user_client
-    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-
     await AuthnzUsersRepo(await get_db_pool()).assign_role_if_missing(user_id=ctx.bob_id, role_name="admin")
     admin = bearer(login(ctx.client, "bob", ctx.password))
     await lock_user(ctx.alice_id)
     assert_locked(ctx.client.post(f"/api/v1/admin/impersonate/{ctx.alice_id}/token", headers=admin))
+
+
+async def _move_alices_address(alice_id: int) -> str:
+    """alice's address moves, so a take-back can restore it; returns the old one, read from her row."""
+    pool = await get_db_pool()
+    users = AuthnzUsersRepo(pool)
+    old = (await users.get_user_by_id(alice_id))["email"]
+    backend = "postgres" if users._is_postgres_backend() else "sqlite"
+    async with pool.transaction() as conn:
+        await update_user_email(conn, backend=backend, user_id=alice_id, email="alice-new@example.com")
+    return old
+
+
+@pytest.mark.parametrize("credential", ["bearer", "x_api_key"])
+async def test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused(
+    two_user_client, monkeypatch, credential
+) -> None:
+    """The take-back completes after the mint request checked alice's credential and before it minted: the
+    minted token's iat is that check, not the mint."""
+    ctx = two_user_client
+    old = await _move_alices_address(ctx.alice_id)
+    tokens = login(ctx.client, "alice", ctx.password)  # sign-in builds scope claims too, so patch after it
+    headers = bearer(tokens) if credential == "bearer" else {"X-API-KEY": api_key_for(ctx.client, tokens)}
+    real_scope_claims = auth._build_scope_claims
+    took_back: list = []
+
+    async def _take_back_first(user_id):
+        if not took_back:
+            took_back.append(await clear_lock(ctx.alice_id, take_back=old))
+        return await real_scope_claims(user_id)
+
+    monkeypatch.setattr(auth, "_build_scope_claims", _take_back_first)
+    minted = ctx.client.post(
+        "/api/v1/auth/virtual-key", json={"scope": "workflows", "ttl_minutes": 5}, headers=headers
+    )
+    assert minted.status_code == 200, minted.text
+    assert took_back[0] is not None
+    used = ctx.client.get(VIRTUAL_KEY_ROUTE, headers={"Authorization": f"Bearer {minted.json()['token']}"})
+    assert used.status_code == 401 and used.json() == DEAD_TOKEN, used.text
+
+
+async def test_impersonation_token_minted_before_a_take_back_completed_is_refused(
+    two_user_client, monkeypatch
+) -> None:
+    """The take-back completes right after the mint read alice's row, so the row the mint checks is the one
+    before it."""
+    ctx = two_user_client
+    old = await _move_alices_address(ctx.alice_id)
+    await AuthnzUsersRepo(await get_db_pool()).assign_role_if_missing(user_id=ctx.bob_id, role_name="admin")
+    admin = bearer(login(ctx.client, "bob", ctx.password))
+    real_get = AuthnzUsersRepo.get_user_by_id
+    armed = {"on": False, "fired": False}
+    took_back: list = []
+
+    async def _take_back_after_the_target_read(self, user_id):
+        if armed["on"] and not armed["fired"] and int(user_id) == ctx.alice_id:
+            armed["fired"] = True  # first: clear_lock reads the same row
+            row = await real_get(self, user_id)
+            took_back.append(await clear_lock(ctx.alice_id, take_back=old))
+            return row
+        return await real_get(self, user_id)
+
+    monkeypatch.setattr(AuthnzUsersRepo, "get_user_by_id", _take_back_after_the_target_read)
+    armed["on"] = True
+    minted = ctx.client.post(f"/api/v1/admin/impersonate/{ctx.alice_id}/token", headers=admin)
+    armed["on"] = False
+    assert minted.status_code == 200, minted.text
+    assert took_back[0] is not None
+    used = ctx.client.get(PROFILE_ROUTE, headers={"Authorization": f"Bearer {minted.json()['token']}"})
+    assert used.status_code == 401 and used.json() == DEAD_TOKEN, used.text
+
+
+async def _users_with_email(address: str) -> int:
+    row = await (await get_db_pool()).fetchone(
+        "SELECT COUNT(*) AS n FROM users WHERE LOWER(email) = ?", address.lower()
+    )
+    return row["n"]
+
+
+async def test_registration_and_magic_link_refuse_an_address_another_account_just_released(
+    two_user_client, monkeypatch
+) -> None:
+    """Answered as an address in use, or an inactive account: an anonymous caller is not told why (TASK-15685).
+    An administrator still creates an account on it."""
+    ctx = two_user_client
+    monkeypatch.setenv("ENABLE_REGISTRATION", "true")
+    monkeypatch.setenv("REQUIRE_REGISTRATION_CODE", "false")
+    reset_settings()
+    monkeypatch.setattr(registration_service, "_registration_service", None)
+    old = ctx.client.portal.call(_move_alices_address, ctx.alice_id)
+
+    register = ctx.client.post(
+        "/api/v1/auth/register", json={"username": "carol", "email": old, "password": NEW_PASSWORD}
+    )
+    assert (register.status_code, register.json()) == (409, {"detail": "Username or email already exists."})
+    link = get_jwt_service().create_magic_link_token(email=old, expires_in_minutes=5)
+    verify = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert (verify.status_code, verify.json()) == (401, {"detail": "Invalid or inactive user"})
+    again = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert (again.status_code, again.json()) == (400, {"detail": "Invalid magic link token"})
+    assert ctx.client.portal.call(_users_with_email, old) == 0
+
+    async def _admin_creates() -> dict:
+        return await (await get_registration_service()).register_user(
+            username="dave", email=old, password=NEW_PASSWORD, created_by=ctx.bob_id
+        )
+
+    ctx.client.portal.call(_admin_creates)
+    assert ctx.client.portal.call(_users_with_email, old) == 1
 
 
 async def test_capped_insert_refuses_a_locked_user(two_user_client) -> None:

@@ -20,6 +20,15 @@ from tldw_Server_API.app.core.DB_Management.Users_DB import DatabaseError, UserN
 # (SQLite accepts FALSE since 3.23); a NULL is_active counts as inactive, as sign-in refuses a falsy is_active.
 _BLOCKED_USER_IDS_SQL = "SELECT id FROM users WHERE security_locked_at IS NOT NULL OR NOT COALESCE(is_active, FALSE)"
 
+# find_locked_user_by_previous_email's statement per backend, a constant so a test can read its plan
+# (idx_users_previous_email_lower serves it, TASK-15685).
+LOCKED_USER_BY_PREVIOUS_EMAIL_SQL: dict[str, str] = {
+    "postgres": "SELECT * FROM users WHERE security_locked_at IS NOT NULL AND LOWER(previous_email) = LOWER(?) "
+    "AND email_changed_at > ? LIMIT 2",
+    "sqlite": "SELECT * FROM users WHERE security_locked_at IS NOT NULL AND LOWER(previous_email) = LOWER(?) "
+    "AND datetime(email_changed_at) > datetime(?) LIMIT 2",
+}
+
 
 @dataclass
 class AuthnzUsersRepo:
@@ -222,13 +231,7 @@ class AuthnzUsersRepo:
 
     async def find_locked_user_by_previous_email(self, email: str, *, since: datetime) -> dict[str, Any] | None:
         """The one locked user whose previous address is ``email``, changed after ``since``; None when not exactly one."""
-        query = (
-            "SELECT * FROM users WHERE security_locked_at IS NOT NULL AND LOWER(previous_email) = LOWER(?) "
-            "AND email_changed_at > ? LIMIT 2"
-            if self._is_postgres_backend()
-            else "SELECT * FROM users WHERE security_locked_at IS NOT NULL AND LOWER(previous_email) = LOWER(?) "
-            "AND datetime(email_changed_at) > datetime(?) LIMIT 2"
-        )
+        query = LOCKED_USER_BY_PREVIOUS_EMAIL_SQL["postgres" if self._is_postgres_backend() else "sqlite"]
         rows = await self.db_pool.fetchall(query, email.strip(), self._bind_time(since))
         return self._normalize_user_record(rows[0]) if len(rows) == 1 else None
 

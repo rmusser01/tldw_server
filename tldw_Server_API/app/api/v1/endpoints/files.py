@@ -155,7 +155,9 @@ async def create_file_artifact(
     service = FileArtifactsService(cdb, user_id=current_user.id)
     request_id = getattr(getattr(http_request, "state", None), "request_id", None) or http_request.headers.get("X-Request-ID")
     try:
-        artifact, status_code = await service.create_artifact(request, request_id=request_id)
+        artifact, status_code = await service.create_artifact(
+            request, request_id=request_id, idempotency_key=http_request.headers.get("Idempotency-Key"),
+        )
     except FileArtifactsError as exc:
         raise _file_artifacts_http_exception(exc) from exc
     response.status_code = status_code
@@ -256,7 +258,10 @@ async def export_file_artifact(
     filename = path.name
     snapshot = None
     recover_at = max(now + timedelta(seconds=DEFAULT_EXPORT_TTL_SECONDS), expires_at or now).isoformat()
-    if re.fullmatch(rf"file_{file_id}_[0-9a-f]{{32}}\.{re.escape(format)}", filename):
+    if re.fullmatch(
+        rf"file_(?:{file_id}_[0-9a-f]{{32}}|[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}})\.{re.escape(format)}",
+        filename,
+    ):
         filename = f"file_{file_id}.{format}"
     else:
         # Historical producers reused the filename. Freeze those bytes before the conditional claim.
