@@ -324,3 +324,96 @@ def test_hypothesis_parse_deepseek_results_never_crashes(payload: object) -> Non
         score = item["metadata"]["relevance_score"]
         assert score is None or (isinstance(score, float) and math.isfinite(score))
 
+
+def test_dispatch_deepseek_propagates_validation_and_egress_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+    from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+
+    # Validation error preserves safe message + error_type
+    val_out = dispatch.perform_websearch("deepseek", "a" * 129, "US", "en", "en", 5)
+    assert val_out["error_type"] == "validation_error"
+    assert "128-character limit" in val_out["processing_error"]
+
+    # Transport-level EgressPolicyError maps cleanly to outbound policy message
+    monkeypatch.setattr(
+        dispatch,
+        "search_web_deepseek",
+        Mock(side_effect=EgressPolicyError("Private IP blocked")),
+    )
+    egress_out = dispatch.perform_websearch("deepseek", "valid query", "US", "en", "en", 5)
+    assert "Blocked by outbound policy:" in egress_out["processing_error"]
+
+    # HTTP 401 / 429 / 5xx NetworkError does not leak API key or crash
+    for status_msg in (
+        "HTTP 401 Unauthorized",
+        "HTTP 429 Too Many Requests",
+        "HTTP 502 Bad Gateway",
+    ):
+        monkeypatch.setattr(
+            dispatch,
+            "search_web_deepseek",
+            Mock(side_effect=NetworkError(status_msg)),
+        )
+        net_out = dispatch.perform_websearch("deepseek", "valid query", "US", "en", "en", 5)
+        assert net_out == {"processing_error": "Error performing web search"}
+
+
+def test_generate_and_search_passes_ori_question_without_mutating_caller_params(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
+
+    calls: list[dict] = []
+
+    def fake_perform_websearch(**kwargs):
+        calls.append(kwargs)
+        return {"results": [{"title": "T", "url": "https://example.com", "content": "C", "metadata": {}}]}
+
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "analyze_question", lambda *_a, **_kw: {"sub_questions": ["sub one"]})
+    monkeypatch.setattr(workflow.time, "sleep", lambda _s: None)
+
+    caller_params = {
+        "engine": "deepseek",
+        "content_country": "US",
+        "search_lang": "en",
+        "output_lang": "en",
+        "result_count": 5,
+        "subquery_generation": True,
+        "subquery_generation_llm": "openai",
+    }
+    workflow.generate_and_search("Short root question?", caller_params)
+
+    assert "deepseek_ori_question" not in caller_params
+    assert calls[0]["search_params"].get("deepseek_ori_question") is None
+    assert calls[1]["search_params"].get("deepseek_ori_question") == "Short root question?"
+
+
+def test_generate_and_search_marks_validation_error_type_when_all_queries_fail_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
+
+    monkeypatch.setattr(
+        workflow,
+        "perform_websearch",
+        lambda **_kwargs: {
+            "processing_error": "DeepSeek search query exceeds the 128-character limit (150 characters)",
+            "error_type": "validation_error",
+        },
+    )
+    out = workflow.generate_and_search(
+        "x" * 150,
+        {
+            "engine": "deepseek",
+            "content_country": "US",
+            "search_lang": "en",
+            "output_lang": "en",
+            "result_count": 5,
+            "subquery_generation": False,
+        },
+    )
+    assert out["web_search_results_dict"]["error_type"] == "validation_error"
+    assert "128-character limit" in out["web_search_results_dict"]["error"]
