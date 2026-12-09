@@ -50,9 +50,12 @@ async def test_feedback_idempotency_claim_finalize_roundtrip_sqlite(tmp_path: Pa
             ["missing_details", "incorrect_information"],
             "Merged note",
         )
+        character_id = db.add_character_card({"name": "Roundtrip Test", "description": "Fixture"})
+        conversation_id = db.add_conversation({"character_id": character_id, "title": "Roundtrip"})
+        feedback_id = await store.add_feedback(conversation_id, "query", [], [], issues=["missing_details"])
         issues, notes, has_pending_merge = await store.finalize_idempotency(
             "idem:test-key",
-            "fb_123",
+            feedback_id,
             ["missing_details"],
             "Initial note",
         )
@@ -67,7 +70,7 @@ async def test_feedback_idempotency_claim_finalize_roundtrip_sqlite(tmp_path: Pa
             ttl_seconds=300,
         )
         assert reserved_final is False
-        assert record_final["feedback_id"] == "fb_123"
+        assert record_final["feedback_id"] == feedback_id
         assert record_final["pending"] is False
     finally:
         db.close_connection()

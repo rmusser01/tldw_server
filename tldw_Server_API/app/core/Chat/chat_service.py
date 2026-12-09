@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
@@ -639,7 +640,10 @@ def _coerce_int_bounded(
 _TOOL_ALLOW_CATALOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+(?:\*)?$")
 _TOOL_ALLOW_CATALOG_DEFAULT = ""
 _CHAT_TOOL_CALLS_MIN = 1
-_CHAT_TOOL_CALLS_MAX = 20
+_CHAT_TOOL_CALLS_DEFAULT = 250
+_CHAT_TOOL_CALLS_CAP_DEFAULT = 1000
+_CHAT_TOOL_CALLS_CAP_MAX = 10_000
+_CHAT_TOOL_CALLS_MAX = _CHAT_TOOL_CALLS_CAP_MAX
 _CHAT_TOOL_TIMEOUT_MS_MIN = 1000
 _CHAT_TOOL_TIMEOUT_MS_MAX = 120_000
 
@@ -1095,11 +1099,27 @@ if _env_chat_auto_execute_tools is not None:
     _chat_auto_execute_tools = _coerce_bool(_env_chat_auto_execute_tools, _chat_auto_execute_tools)
 CHAT_AUTO_EXECUTE_TOOLS = _chat_auto_execute_tools
 
+_chat_max_tool_calls_cap = _coerce_int_bounded(
+    _chat_config.get("chat_max_tool_calls_cap"),
+    _CHAT_TOOL_CALLS_CAP_DEFAULT,
+    minimum=_CHAT_TOOL_CALLS_MIN,
+    maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+)
+_env_chat_max_tool_calls_cap = chat_max_tool_calls_cap_env()
+if _env_chat_max_tool_calls_cap is not None:
+    _chat_max_tool_calls_cap = _coerce_int_bounded(
+        _env_chat_max_tool_calls_cap,
+        _chat_max_tool_calls_cap,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+    )
+CHAT_MAX_TOOL_CALLS_CAP = _chat_max_tool_calls_cap
+
 _chat_max_tool_calls = _coerce_int_bounded(
     _chat_config.get("chat_max_tool_calls"),
-    3,
+    _CHAT_TOOL_CALLS_DEFAULT,
     minimum=_CHAT_TOOL_CALLS_MIN,
-    maximum=_CHAT_TOOL_CALLS_MAX,
+    maximum=CHAT_MAX_TOOL_CALLS_CAP,
 )
 _env_chat_max_tool_calls = os.getenv("CHAT_MAX_TOOL_CALLS")
 if _env_chat_max_tool_calls is not None:
@@ -1107,7 +1127,7 @@ if _env_chat_max_tool_calls is not None:
         _env_chat_max_tool_calls,
         _chat_max_tool_calls,
         minimum=_CHAT_TOOL_CALLS_MIN,
-        maximum=_CHAT_TOOL_CALLS_MAX,
+        maximum=CHAT_MAX_TOOL_CALLS_CAP,
     )
 CHAT_MAX_TOOL_CALLS = _chat_max_tool_calls
 
@@ -1172,17 +1192,45 @@ def should_run_legacy_tool_autoexec(cleaned_args: dict[str, Any] | None) -> bool
     return should_auto_execute_tools()
 
 
+def get_chat_max_tool_calls_cap() -> int:
+    """Return configured hard server ceiling for per-response auto-executed tool calls."""
+    raw = chat_max_tool_calls_cap_env()
+    if raw is not None:
+        return _coerce_int_bounded(
+            raw,
+            CHAT_MAX_TOOL_CALLS_CAP,
+            minimum=_CHAT_TOOL_CALLS_MIN,
+            maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+        )
+    return CHAT_MAX_TOOL_CALLS_CAP
+
+
 def get_chat_max_tool_calls() -> int:
-    """Return configured per-response cap for auto-executed tool calls."""
+    """Return configured default per-response cap for auto-executed tool calls."""
+    cap = get_chat_max_tool_calls_cap()
     raw = os.getenv("CHAT_MAX_TOOL_CALLS")
     if raw is not None:
         return _coerce_int_bounded(
             raw,
             CHAT_MAX_TOOL_CALLS,
             minimum=_CHAT_TOOL_CALLS_MIN,
-            maximum=_CHAT_TOOL_CALLS_MAX,
+            maximum=cap,
         )
-    return CHAT_MAX_TOOL_CALLS
+    return max(_CHAT_TOOL_CALLS_MIN, min(cap, CHAT_MAX_TOOL_CALLS))
+
+
+def resolve_chat_max_tool_calls(requested: Any = None) -> int:
+    """Resolve effective per-response tool-call cap, honoring an optional request override."""
+    if requested is None:
+        return get_chat_max_tool_calls()
+    cap = get_chat_max_tool_calls_cap()
+    default_value = get_chat_max_tool_calls()
+    return _coerce_int_bounded(
+        requested,
+        default_value,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=cap,
+    )
 
 
 def get_chat_tool_timeout_ms() -> int:
@@ -1669,6 +1717,7 @@ def build_call_params_from_request(
             "tldw_history_admission_v1",
             "history_message_limit",
             "history_message_order",
+            "max_tool_calls",
             "research_context",
             "slash_command_injection_mode",
             "persona_exemplar_budget_tokens",
@@ -1697,6 +1746,9 @@ def build_call_params_from_request(
     request_metadata = getattr(request_data, "metadata", None)
     if isinstance(request_metadata, dict) and request_metadata.get("tldw_moonshot_reasoning_history_v1") is True:
         call_params["_chat_moonshot_reasoning_history"] = True
+    requested_max_tool_calls = getattr(request_data, "max_tool_calls", None)
+    if requested_max_tool_calls is not None:
+        call_params["_chat_max_tool_calls"] = requested_max_tool_calls
 
     call_model = resolved_model if resolved_model is not None else call_params.get("model")
     if isinstance(call_model, str) and call_model.strip():

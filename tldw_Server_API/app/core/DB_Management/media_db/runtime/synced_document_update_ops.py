@@ -32,6 +32,7 @@ def apply_synced_document_content_update(
     prompt: str | None = None,
     analysis_content: str | None = None,
     safe_metadata: str | None = None,
+    version_uuid: str | None = None,
 ) -> dict[str, Any]:
     """Apply an externally-sourced document content update atomically."""
     if content is None:
@@ -55,8 +56,22 @@ def apply_synced_document_content_update(
             current_media_version = media_info["version"]
             current_title = media_info["title"]
             new_media_version = current_media_version + 1
-            new_content_hash = hashlib.sha256(content.encode()).hexdigest()
 
+            if version_uuid is not None:
+                applied = self._fetchone_with_connection(
+                    conn, "SELECT version_number, content FROM DocumentVersions WHERE media_id = ? AND uuid = ?",
+                    (media_id, version_uuid),
+                )
+                if applied is not None:
+                    return {
+                        "media_id": media_id,
+                        "content_hash": hashlib.sha256(applied["content"].encode()).hexdigest(),
+                        "new_media_version": current_media_version,
+                        "document_version_number": applied["version_number"],
+                        "document_version_uuid": version_uuid,
+                    }
+
+            new_content_hash = hashlib.sha256(content.encode()).hexdigest()
             update_cursor = self._execute_with_connection(
                 conn,
                 """
@@ -89,6 +104,7 @@ def apply_synced_document_content_update(
                 prompt=prompt,
                 analysis_content=analysis_content,
                 safe_metadata=safe_metadata,
+                **({"version_uuid": version_uuid} if version_uuid is not None else {}),
             )
 
             updated_media_data = self._fetchone_with_connection(

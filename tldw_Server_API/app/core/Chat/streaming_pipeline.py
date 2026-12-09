@@ -356,11 +356,14 @@ async def save_callback(
             except cs._CHAT_NONCRITICAL_EXCEPTIONS:
                 req_user_id = None
 
+            requested_max_tool_calls = (
+                cst.cleaned_args.get("_chat_max_tool_calls") if isinstance(cst.cleaned_args, dict) else None
+            )
             autoexec_result = await cs.execute_assistant_tool_calls(
                 tool_calls=tool_calls,
                 user_id=str(req_user_id) if req_user_id is not None else None,
                 client_id=cst.client_id,
-                max_tool_calls=cs.get_chat_max_tool_calls(),
+                max_tool_calls=cs.resolve_chat_max_tool_calls(requested_max_tool_calls),
                 timeout_ms=cs.get_chat_tool_timeout_ms(),
                 allow_catalog=cs._resolve_chat_autoexec_allow_catalog(cst.cleaned_args),
                 attach_idempotency=cs.should_attach_tool_idempotency(),

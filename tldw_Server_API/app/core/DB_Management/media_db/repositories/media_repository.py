@@ -29,6 +29,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write
     version_write_savepoint,
     write_version_identifiers,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
+    chunk_snapshot_transaction,
+    lock_chunk_snapshot,
+    replace_chunk_structure,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.email_ingestion_metrics import (
     record_email_dedupe,
@@ -184,13 +189,16 @@ class MediaRepository:
         visibility: str | None = None,
         owner_user_id: int | None = None,
         deduplicate_content: bool = True,
+        initial_version_uuid: str | None = None,
+        touch_existing: bool = True,
     ) -> tuple[int | None, str | None, str]:
         """Add or update media while the legacy API migrates behind repository seams.
 
         This intentionally centralizes the transitional compatibility logic in one
         place while callers migrate off the legacy shim and onto repository
         helpers. Callers with distinct URL identities can disable content
-        deduplication without disabling URL matching.
+        deduplication without disabling URL matching. Replayable importers can
+        decline the timestamp-only touch when overwrite is disabled.
         """
         db = self.session
         (
@@ -343,14 +351,12 @@ class MediaRepository:
                 return
 
             if overwrite:
+                lock_chunk_snapshot(db, cnx, media_id)
                 db._execute_with_connection(
                     cnx,
                     "DELETE FROM UnvectorizedMediaChunks WHERE media_id = ?",
                     (media_id,),
                 )
-
-            if not chunks:
-                return
 
             created = db._get_current_utc_timestamp_str()
             for idx, ch in enumerate(chunks):
@@ -406,8 +412,12 @@ class MediaRepository:
                     },
                 )
 
+            replace_chunk_structure(db, cnx, media_id, chunks)
+
         try:
-            with db.transaction() as conn, version_write_savepoint(db, conn):
+            with (
+                db.transaction() if chunks is None else chunk_snapshot_transaction(db)
+            ) as conn, version_write_savepoint(db, conn):
                 def _exec(query: str, params: tuple | list | dict | None = None):
                     return db._execute_with_connection(conn, query, params)
 
@@ -747,6 +757,9 @@ class MediaRepository:
                         )
                         return media_id, media_uuid, f"Media '{title}' URL canonicalized."
 
+                    if not touch_existing:
+                        return media_id, media_uuid, f"Media '{title}' already exists. Overwrite not enabled."
+
                     try:
                         new_ver = current_ver + 1
                         touch_cursor = _exec(
@@ -857,220 +870,10 @@ class MediaRepository:
                     prompt=prompt,
                     analysis_content=analysis_content,
                     safe_metadata=safe_metadata,
+                    **({"version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
                 )
                 _persist_chunks(conn, media_id)
 
-                try:
-                    from tldw_Server_API.app.core.config import rag_enable_structure_index
-
-                    enable_si = rag_enable_structure_index()
-                except noncritical_exceptions:
-                    enable_si = True
-                if enable_si and chunks:
-                    try:
-                        def _normalize_path(path_value: Any) -> list[str]:
-                            if path_value is None:
-                                return []
-                            if isinstance(path_value, str):
-                                raw = path_value.strip()
-                                if not raw:
-                                    return []
-                                if " > " in raw:
-                                    parts = [p.strip() for p in raw.split(" > ")]
-                                elif "/" in raw:
-                                    parts = [p.strip() for p in raw.split("/")]
-                                else:
-                                    parts = [raw]
-                            elif isinstance(path_value, (list, tuple)):
-                                parts = [str(p).strip() for p in path_value if str(p).strip()]
-                            else:
-                                parts = [str(path_value).strip()]
-                            return [p for p in parts if p]
-
-                        def _path_key(parts: list[str]) -> str:
-                            return " / ".join(parts)
-
-                        def _row_get(row: Any, key: str, default: Any = None) -> Any:
-                            if isinstance(row, dict):
-                                return row.get(key, default)
-                            try:
-                                return row[key]
-                            except noncritical_exceptions:
-                                return default
-
-                        sections_agg: dict[str, dict[str, Any]] = {}
-                        order = 0
-                        for ch in chunks:
-                            md = ch.get("metadata") or {}
-                            start = ch.get("start_char")
-                            end = ch.get("end_char")
-                            if start is None or end is None:
-                                continue
-                            path_parts = _normalize_path(
-                                md.get("section_path") or md.get("ancestry_titles")
-                            )
-                            if not path_parts:
-                                continue
-
-                            for depth in range(1, len(path_parts) + 1):
-                                current_parts = path_parts[:depth]
-                                key = _path_key(current_parts)
-                                rec = sections_agg.get(key)
-                                if rec is None:
-                                    parent_parts = current_parts[:-1]
-                                    sections_agg[key] = {
-                                        "kind": "section",
-                                        "level": depth,
-                                        "title": str(current_parts[-1]),
-                                        "start_char": int(start),
-                                        "end_char": int(end),
-                                        "order_index": order,
-                                        "path": key,
-                                        "parent_path": _path_key(parent_parts) if parent_parts else None,
-                                    }
-                                    order += 1
-                                else:
-                                    rec["start_char"] = min(int(start), int(rec["start_char"]))
-                                    rec["end_char"] = max(int(end), int(rec["end_char"]))
-
-                        section_ids_by_range: list[dict[str, Any]] = []
-                        if sections_agg:
-                            section_records = sorted(
-                                sections_agg.values(),
-                                key=lambda r: (
-                                    int(r.get("level") or 0),
-                                    int(r.get("order_index") or 0),
-                                ),
-                            )
-                            db._write_structure_index_records(conn, media_id, section_records)
-
-                            bool_false = False if db.backend_type == BackendType.POSTGRESQL else 0
-                            try:
-                                cur = db._execute_with_connection(
-                                    conn,
-                                    "SELECT id, start_char, end_char, path FROM DocumentStructureIndex "
-                                    "WHERE media_id = ? AND deleted = ? AND kind IN ('section','header') "
-                                    "ORDER BY COALESCE(level, 0) DESC, start_char DESC",
-                                    (media_id, bool_false),
-                                )
-                                fetched = cur.fetchall() or []
-                                section_ids_by_range = [
-                                    {
-                                        "id": int(_row_get(row, "id", 0) or 0),
-                                        "start_char": int(_row_get(row, "start_char", 0) or 0),
-                                        "end_char": int(_row_get(row, "end_char", 0) or 0),
-                                        "path": str(_row_get(row, "path", "") or ""),
-                                    }
-                                    for row in fetched
-                                    if _row_get(row, "id") is not None
-                                ]
-                            except noncritical_exceptions:
-                                section_ids_by_range = []
-
-                            try:
-                                now_ts = db._get_current_utc_timestamp_str()
-                                path_to_id = {
-                                    str(r.get("path") or ""): int(r.get("id"))
-                                    for r in section_ids_by_range
-                                    if r.get("path")
-                                }
-                                for rec in section_records:
-                                    parent_path = rec.get("parent_path")
-                                    if not parent_path:
-                                        continue
-                                    child_id = path_to_id.get(str(rec.get("path") or ""))
-                                    parent_id = path_to_id.get(str(parent_path))
-                                    if not child_id or not parent_id or child_id == parent_id:
-                                        continue
-                                    db._execute_with_connection(
-                                        conn,
-                                        "UPDATE DocumentStructureIndex "
-                                        "SET parent_id = ?, last_modified = ?, client_id = ? "
-                                        "WHERE id = ?",
-                                        (int(parent_id), now_ts, client_id, int(child_id)),
-                                    )
-                            except noncritical_exceptions as parent_error:
-                                logger.warning(
-                                    "Media structure population failed: parent-link; error_type={}", type(parent_error).__name__[:80]
-                                )
-
-                        try:
-                            created = db._get_current_utc_timestamp_str()
-                            bool_false = False if db.backend_type == BackendType.POSTGRESQL else 0
-                            order = 0
-                            for ch in chunks:
-                                if not isinstance(ch, dict):
-                                    continue
-                                ctype = (ch.get("chunk_type") or "").lower()
-                                if ctype not in ("text", "list", "code"):
-                                    continue
-                                s = ch.get("start_char")
-                                e = ch.get("end_char")
-                                if s is None or e is None:
-                                    continue
-                                parent_id = None
-                                try:
-                                    for row in section_ids_by_range:
-                                        if int(row.get("start_char") or 0) <= int(s) < int(
-                                            row.get("end_char") or 0
-                                        ):
-                                            parent_id = int(row.get("id"))
-                                            break
-                                except noncritical_exceptions:
-                                    parent_id = None
-                                if parent_id is None:
-                                    try:
-                                        cur2 = db._execute_with_connection(
-                                            conn,
-                                            "SELECT id FROM DocumentStructureIndex "
-                                            "WHERE media_id = ? AND deleted = ? "
-                                            "AND kind IN ('section','header') "
-                                            "AND start_char <= ? AND end_char > ? "
-                                            "ORDER BY COALESCE(level, 0) DESC, start_char DESC LIMIT 1",
-                                            (media_id, bool_false, int(s), int(s)),
-                                        )
-                                        row2 = cur2.fetchone()
-                                        parent_id = int(_row_get(row2, "id", 0) or 0) if row2 else None
-                                    except noncritical_exceptions:
-                                        parent_id = None
-
-                                md = ch.get("metadata") or {}
-                                paragraph_path_parts = _normalize_path(
-                                    md.get("section_path") or md.get("ancestry_titles")
-                                )
-                                paragraph_path = (
-                                    _path_key(paragraph_path_parts) if paragraph_path_parts else None
-                                )
-                                db._execute_with_connection(
-                                    conn,
-                                    """
-                                    INSERT INTO DocumentStructureIndex (
-                                        media_id, parent_id, kind, level, title, start_char, end_char,
-                                        order_index, path, created_at, last_modified, version, client_id, deleted
-                                    ) VALUES (?, ?, 'paragraph', NULL, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-                                    """,
-                                    (
-                                        media_id,
-                                        parent_id,
-                                        int(s),
-                                        int(e),
-                                        order,
-                                        paragraph_path,
-                                        created,
-                                        created,
-                                        client_id,
-                                        bool_false,
-                                    ),
-                                )
-                                order += 1
-                        except noncritical_exceptions as paragraph_error:
-                            logger.warning(
-                                "Media structure population failed: paragraph; error_type={}", type(paragraph_error).__name__[:80]
-                            )
-                    except noncritical_exceptions as structure_error:
-                        logger.warning(
-                            "Media structure population failed: structure; error_type={}", type(structure_error).__name__[:80]
-                        )
                 if chunk_options:
                     logger.info("Unused chunk options supplied")
 

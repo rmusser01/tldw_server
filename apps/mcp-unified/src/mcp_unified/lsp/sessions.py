@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from loguru import logger
+
 from .config import DEFAULT_LSP_CONFIG, LspRuntimeConfig
 
 BackendFactory = Callable[[str, Path, LspRuntimeConfig], object | Awaitable[object]]
@@ -46,7 +48,7 @@ class LspSessionManager:
         *,
         config: LspRuntimeConfig = DEFAULT_LSP_CONFIG,
         backend_factory: BackendFactory,
-    ):
+    ) -> None:
         self.config = config
         self._backend_factory = backend_factory
         self._sessions: dict[SessionKey, LspManagedSession] = {}
@@ -93,6 +95,10 @@ class LspSessionManager:
                 await session.close()
             except Exception as exc:  # noqa: BLE001
                 # Backend close implementations are plugin code; stop_all must sweep every session.
+                logger.opt(exception=exc).warning(
+                    "Failed to close LSP session during stop_all: backend_id={backend_id}",
+                    backend_id=session.backend_id,
+                )
                 errors[session.backend_id] = exc.__class__.__name__
         return errors
 
@@ -112,6 +118,10 @@ class LspSessionManager:
                 await session.close()
             except Exception as exc:  # noqa: BLE001
                 # Idle eviction should remove every expired session even if one backend close fails.
+                logger.opt(exception=exc).warning(
+                    "Failed to close idle LSP session: backend_id={backend_id}",
+                    backend_id=session.backend_id,
+                )
                 errors[session.backend_id] = exc.__class__.__name__
         return errors
 

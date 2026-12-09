@@ -442,7 +442,6 @@ async def create_transcription(
     seg_embeddings_model: Optional[str] = Form(default=None, description="Embeddings model override for TreeSeg"),
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
     billing_org_id: int | None = Depends(get_billing_org_id),
 ):
     """
@@ -598,10 +597,10 @@ async def create_transcription(
     temp_audio_path = None
     canonical_path = None
     try:
+        # pattern 1: the policy is the route's only AuthNZ read; no transaction held across the transcription.
         effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
             principal=principal,
             user_id=int(current_user.id) if getattr(current_user, "id", None) is not None else None,
-            db=db,
         )
     except Exception:
         _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
@@ -1382,7 +1381,6 @@ async def create_translation(
     ),
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
     usage_log: UsageEventLogger = Depends(get_usage_event_logger),
     billing_org_id: int | None = Depends(get_billing_org_id),
 ):
@@ -1425,7 +1423,6 @@ async def create_translation(
         seg_embeddings_model=None,
         current_user=current_user,
         principal=principal,
-        db=db,
         billing_org_id=billing_org_id,
     )
 

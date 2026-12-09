@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import auth
@@ -121,7 +123,8 @@ async def test_expired_access_refreshes_through_real_sqlite_request_dependency(r
 
 @pytest.mark.asyncio
 async def test_competing_sqlite_writer_is_retryable_without_spending_refresh(refresh_harness, monkeypatch):
-    # Use the short busy timeout only for this held-writer refusal.
+    # A writer on another connection holds the lock: the refresh's BEGIN IMMEDIATE waits this short busy timeout and
+    # fails. (A pool transaction held by this task would be refused at once instead, without reaching BEGIN.)
     original_configure = database.configure_sqlite_connection_async
 
     async def configure_for_bounded_lock_test(conn):
@@ -132,9 +135,18 @@ async def test_competing_sqlite_writer_is_retryable_without_spending_refresh(ref
     h = refresh_harness
     session = await h.create_session()
 
-    async with h.pool.transaction():
+    errors: list[str] = []
+    sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR")
+    competitor = sqlite3.connect(h.pool.db_path)
+    try:
+        competitor.execute("BEGIN IMMEDIATE")
         response = await h.refresh(session["refresh_token"])
+    finally:
+        competitor.rollback()
+        competitor.close()
+        logger.remove(sink)
 
+    assert not [line for line in errors if "second write transaction" in line]
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "1"
     assert (await h.refresh(session["refresh_token"])).status_code == 200

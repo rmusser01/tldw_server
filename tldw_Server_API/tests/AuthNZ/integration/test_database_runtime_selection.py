@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +9,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-RESULT_PREFIX = "RUNTIME_RESULT="
+RESULT_PREFIX = b"RUNTIME_RESULT="
 
 
 def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
@@ -43,48 +42,41 @@ def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
 
 
 def _run_runtime(tmp_path, env, script):
-    __tracebackhide__ = True
+    # Keep script size off the Windows command line and diagnostic bytes undecoded.
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-"],
+        input=script.encode("utf-8"),
         cwd=tmp_path,
         env=env,
         capture_output=True,
-        text=True,
         timeout=120,
         check=False,
     )
     # Never include raw subprocess output: startup diagnostics may contain DSNs.
     returncode = result.returncode
-    if returncode != 0:
-        detail = _runtime_failure_metadata(result.stderr)
-        result.stdout = result.stderr = ""
-        raise AssertionError(f"Runtime subprocess failed: {detail}")
+    assert returncode == 0, "Runtime subprocess failed (diagnostics withheld)"
     records = [line.removeprefix(RESULT_PREFIX) for line in result.stdout.splitlines()
                if line.startswith(RESULT_PREFIX)]
     assert len(records) == 1, "Runtime subprocess did not return its safe result"
     return json.loads(records[0])
 
 
-def _runtime_failure_metadata(stderr: str) -> str:
-    """Extract only traceback type/location tokens, never source lines or messages."""
-    exception = "unknown"
-    source = "unknown"
-    for line in stderr.splitlines():
-        error = re.fullmatch(r"([A-Za-z_][A-Za-z_0-9.]{0,120}(?:Error|Exception))(?::.*)?", line)
-        if error:
-            exception = error[1]
-        frame = re.fullmatch(r'\s*File "([^"]+)", line ([0-9]+), in [A-Za-z_<>][A-Za-z_0-9<>]*', line)
-        if frame:
-            filename = frame[1]
-            if filename == "<string>":
-                source = f"<string>:{frame[2]}"
-            else:
-                path = Path(filename).resolve()
-                if path.is_relative_to(REPO_ROOT) and path.is_file():
-                    relative = path.relative_to(REPO_ROOT).as_posix()
-                    if re.fullmatch(r"[A-Za-z_0-9/.-]+\.py", relative):
-                        source = f"{relative}:{frame[2]}"
-    return f"stage=child exception={exception} source={source}"
+@pytest.mark.integration
+def test_runtime_script_can_exceed_windows_command_line_limit(tmp_path, monkeypatch):
+    run = subprocess.run
+
+    def run_with_windows_command_line_limit(args, **kwargs):
+        command_line = subprocess.list2cmdline(args)
+        if len(command_line.encode("utf-16-le")) // 2 + 1 > 32_767:
+            raise OSError(206, "Fixture exceeds the Windows command-line limit")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_with_windows_command_line_limit)
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    script = "#" + "x" * 32_767
+    script += "\nimport json\nprint('RUNTIME_RESULT=' + json.dumps({'value': 'caf\u00e9'}))\n"
+
+    assert _run_runtime(tmp_path, env, script) == {"value": "caf\u00e9"}
 
 
 SELECTION_SCRIPT = """
@@ -101,50 +93,45 @@ print('RUNTIME_RESULT=' + json.dumps({
 """
 
 
-def test_runtime_failure_reports_only_exception_and_source_metadata(tmp_path):
-    """A child failure remains diagnosable without exposing output or messages."""
+@pytest.mark.unit
+@pytest.mark.parametrize("output_encoding", ["utf-8", "cp1252"])
+def test_runtime_accepts_large_unicode_script_without_long_command_line(
+    tmp_path, monkeypatch, output_encoding
+):
+    run = subprocess.run
+
+    def windows_length_limited_run(args, **kwargs):
+        command = subprocess.list2cmdline(args)
+        assert len(command.encode("utf-16-le")) // 2 < 32767
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", windows_length_limited_run)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "must-not-reach-child")
     env = _runtime_env(tmp_path, "sqlite:///:memory:")
-    script = "print('private-output-canary')\nraise ValueError('postgresql://private-dsn-canary')"
+    env["PYTHONIOENCODING"] = output_encoding
+    script = "#" + "x" * 40000 + "\n" + """
+import json
+import os
+import sys
+assert 'PYTEST_CURRENT_TEST' not in os.environ
+assert os.getcwd() == os.environ['HOME']
+sys.stderr.buffer.write(b'non-UTF8 diagnostic: \\xe9')
+print('RUNTIME_RESULT=' + json.dumps({'value': '\u00e9\U0001f600'}))
+"""
+
+    assert _run_runtime(tmp_path, env, script) == {"value": "\u00e9\U0001f600"}
+
+
+@pytest.mark.unit
+def test_runtime_failure_withholds_subprocess_diagnostics(tmp_path):
+    env = _runtime_env(tmp_path, "sqlite:///:memory:")
+    script = "import sys; print('private-dsn'); sys.exit(1)"
+
     with pytest.raises(AssertionError) as failure:
         _run_runtime(tmp_path, env, script)
 
-    message = str(failure.value)
-    assert "exception=ValueError" in message
-    assert "source=<string>:2" in message
-    assert "stage=child" in message
-    assert "private-output-canary" not in message
-    assert "private-dsn-canary" not in message
-    assert "postgresql://" not in message
-
-
-def test_runtime_failure_metadata_rejects_paths_escaping_repository(tmp_path):
-    """A lexical repository prefix is not enough to allow a source filename."""
-    source = tmp_path / "private-source-canary.py"
-    source.write_text("", encoding="utf-8")
-    escaping = REPO_ROOT / os.path.relpath(source, REPO_ROOT)
-
-    detail = _runtime_failure_metadata(
-        f'  File "{escaping}", line 12, in main\nTypeError: private-message-canary'
-    )
-
-    assert detail == "stage=child exception=TypeError source=unknown"
-
-
-def test_runtime_failure_metadata_reports_repository_source_without_message():
-    """Repository traceback locations are useful without printing source or values."""
-    detail = _runtime_failure_metadata(
-        f'  File "{__file__}", line 12, in main\nValueError: private-message-canary'
-    )
-
-    relative = Path(__file__).relative_to(REPO_ROOT).as_posix()
-    assert detail == f"stage=child exception=ValueError source={relative}:12"
-
-
-def test_runtime_failure_metadata_without_traceback_stays_neutral():
-    """Native child failures need not provide a Python traceback."""
-    assert _runtime_failure_metadata("private-output-canary") == (
-        "stage=child exception=unknown source=unknown"
-    )
+    assert "Runtime subprocess failed (diagnostics withheld)" in str(failure.value)
+    assert "private-dsn" not in str(failure.value)
 
 
 @pytest.mark.parametrize("root_exists", [True, False])

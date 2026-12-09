@@ -17,6 +17,7 @@ type MediaLibraryStatsPanelProps = {
   results: MediaResultItem[]
   totalCount: number
   storageUsage: MediaLibraryStorageUsage
+  defaultExpanded?: boolean
 }
 
 const toPositiveFiniteNumber = (value: unknown): number | null => {
@@ -60,10 +61,11 @@ const UNAVAILABLE_STATE_LABEL = getDesignSystemState('unavailable').label
 export const MediaLibraryStatsPanel: React.FC<MediaLibraryStatsPanelProps> = ({
   results,
   totalCount,
-  storageUsage
+  storageUsage,
+  defaultExpanded = false
 }) => {
   const { t } = useTranslation(['review'])
-  const [collapsed, setCollapsed] = useState(true)
+  const [collapsed, setCollapsed] = useState(!defaultExpanded)
 
   const visibleCount = Array.isArray(results) ? results.length : 0
   const normalizedTotalCount = Number.isFinite(totalCount) ? Math.max(0, totalCount) : 0

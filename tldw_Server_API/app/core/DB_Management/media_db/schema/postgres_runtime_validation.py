@@ -7,6 +7,7 @@ from typing import Any
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
+from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
     _EXPECTED_MEDIA_COLUMNS,
@@ -38,6 +39,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "document_reading_progress",
     "document_annotations",
     "document_parsed_references_cache",
+    "claim_vector_work",
     "claims_review_log",
     "claims_review_extractor_metrics_daily",
     "claims_review_rules",
@@ -63,6 +65,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "email_backfill_state",
 }
 _ADDITIVE_COLUMNS = {
+    "claim_vector_work": {"owner_user_id", "claim_uuid", "media_id", "chunk_index", "revision", "vector_id"},
     "media": _EXPECTED_MEDIA_COLUMNS,
     "document_reading_progress": {"cfi", "percentage"},
     "document_annotations": {"chapter_title", "percentage", "client_id"},
@@ -351,41 +354,7 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
     validate_postgres_annotation_replay_index(db, conn)
 
     for alias, table, columns in _FTS:
-        field = alias + "_tsv"
-        row = backend.execute(
-            "SELECT a.atttypid='tsvector'::regtype AS vector_type, "
-            "i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indnkeyatts=1 "
-            "AND i.indkey[0]=a.attnum AND am.amname='gin' AS valid_index, "
-            "t.tgtype=23 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal "
-            "AND t.tgqual IS NULL AND t.tgattr::text='' AND t.tgnargs=0 AND octet_length(t.tgargs)=0 "
-            "AND p.pronargs=0 AND p.prorettype='trigger'::regtype AND NOT p.prosecdef "
-            "AND NOT p.proretset AND p.proconfig IS NULL AND p.provolatile='v' "
-            "AND (SELECT lanname FROM pg_language WHERE oid=p.prolang)='plpgsql' "
-            "AS valid_trigger, p.prosrc "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname=%s AND NOT a.attisdropped "
-            "JOIN pg_index i ON i.indrelid=c.oid "
-            "JOIN pg_class ix ON ix.oid=i.indexrelid AND ix.relname=%s "
-            "JOIN pg_am am ON am.oid=ix.relam "
-            "JOIN pg_trigger t ON t.tgrelid=c.oid AND t.tgname=%s "
-            "JOIN pg_proc p ON p.oid=t.tgfoid AND p.proname=%s AND p.pronamespace=n.oid "
-            "WHERE n.nspname=current_schema() AND c.relname=%s",
-            (field, f"idx_{table}_{field}", f"update_{field}_trigger", f"update_{field}_function", table),
-            connection=conn,
-        ).first
-        joined = " || ' ' || ".join(f"coalesce(NEW.{backend.escape_identifier(column)}, '')" for column in columns)
-        body = f"""
-                BEGIN
-                    NEW.{backend.escape_identifier(field)} :=
-                        to_tsvector('english', {joined});
-                    RETURN NEW;
-                END;
-        """
-        if (
-            not row
-            or not all(row[key] for key in ("vector_type", "valid_index", "valid_trigger"))
-            or row["prosrc"].strip() != body.strip()
-        ):
+        if not postgres_fts_catalog_is_current(backend, conn, alias, table, columns):
             raise SchemaError(f"PostgreSQL runtime FTS catalog drifted for {table}")
         backend.register_fts_table(alias, table)
 
