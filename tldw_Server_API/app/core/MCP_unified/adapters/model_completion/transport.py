@@ -22,8 +22,8 @@ from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
     ModelFailureDomain,
 )
 from tldw_Server_API.app.core.Moderation.gateway_hooks import (
-    moderate_input_messages_for_surface,
-    moderate_output_text_for_surface,
+    moderate_input_messages_for_surface_async,
+    moderate_output_text_for_surface_async,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
@@ -291,7 +291,7 @@ class OpenAICompletionTransport:
         # No gateway here (R7): the user prompt is moderated before the POST. A refusal is a request-local
         # failure like a quota refusal, so it cannot count against the shared transport.
         try:
-            messages = moderate_input_messages_for_surface(
+            messages = await moderate_input_messages_for_surface_async(
                 payload["messages"], surface=_SURFACE, user_id=current_llm_user_id()
             )
         except LLMPolicyRefusal:
@@ -391,7 +391,7 @@ class OpenAICompletionTransport:
             phase = "normalize"
             result = normalization.normalize_model_completion_response(envelope, request)
             phase = "moderate"
-            content, action = moderate_output_text_for_surface(
+            content, action = await moderate_output_text_for_surface_async(
                 result.content, surface=_SURFACE, user_id=current_llm_user_id()
             )
             phase = "normalize"

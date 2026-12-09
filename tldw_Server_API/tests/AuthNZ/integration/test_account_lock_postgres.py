@@ -14,6 +14,9 @@ import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import AccountSecurityLockedError
+from tldw_Server_API.tests.AuthNZ.integration.test_admin_step_up_token_postgres import (  # noqa: F401 - fixture
+    two_user_client,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - lockable and take_back_stores_in_tmp are fixtures
     lock_user,
     lockable,
@@ -22,9 +25,21 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
     unlock_user,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import bearer, login
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_api_keys_sqlite import (  # noqa: F401 - collected here
+    test_org_and_team_key_of_a_locked_owner_is_invalid,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_endpoint_sqlite import (  # noqa: F401 - collected here
+    test_lock_holds_when_mail_fails,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite import (  # noqa: F401 - collected here
+    test_impersonation_token_minted_before_a_take_back_completed_is_refused,
+    test_registration_and_magic_link_refuse_an_address_another_account_just_released,
+    test_virtual_key_minted_by_a_request_checked_before_a_take_back_is_refused,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
+    test_a_reset_token_read_unused_by_two_redemptions_is_applied_once,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_a_take_back_cancelled_during_its_wait_stays_unlocked,
     test_blocked_owner_ids_lists_locked_and_deactivated_users,
@@ -46,10 +61,13 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_plain_unlock_that_wins_during_a_take_back_leaves_the_intruder_nothing,
     test_plain_unlock_valid_after_is_after_the_unlocks_own_second,
     test_previous_address_lookup_refuses_an_ambiguous_match,
+    test_previous_address_lookup_uses_the_previous_email_index,
     test_recently_released_address_is_refused_in_any_letter_case,
     test_set_lock_is_first_writer_wins,
     test_sign_in_rehash_keeps_a_password_a_take_back_voided,
     test_sign_in_rehash_writes_while_the_hash_is_unchanged,
+    test_sso_link_write_checked_before_a_take_back_is_refused_after_it,
+    test_take_back_after_a_chain_of_email_changes_counts_from_the_first,
     test_take_back_clears_mfa,
     test_take_back_fails_closed_when_mfa_cannot_be_cleared,
     test_take_back_fails_closed_when_the_sso_links_cannot_be_dropped,
@@ -63,7 +81,9 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import 
     test_take_back_that_cannot_restore_the_address_leaves_mfa_as_it_was,
     test_take_back_that_never_wins_its_compare_and_set_gives_up_with_the_account_locked,
     test_take_back_that_restores_nothing_is_refused_and_keeps_the_lock,
+    test_take_back_whose_password_hash_fails_leaves_the_sso_links,
     test_two_unlocks_of_one_lock_only_one_wins,
+    test_unlock_and_take_back_whose_session_rows_cannot_be_revoked_leave_the_account_locked,
     test_unlock_is_seen_after_the_next_read,
     test_unlock_returns_only_after_valid_after_has_begun_even_when_the_sleep_wakes_early,
     test_valid_after_is_strictly_later_than_the_lock_second_and_already_begun,
@@ -81,7 +101,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 async def lock_db(isolated_test_environment):
     """The owner (email ``OLD``, password ``OWNER_PASSWORD``) on PostgreSQL, and a way to age stored times."""
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar, get_db_pool
     from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
     from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -99,12 +119,15 @@ async def lock_db(isolated_test_environment):
         pool, username="owner", email=OLD, password_hash=hash_password(OWNER_PASSWORD)
     )
 
-    async def age(table: str, column: str, row_id: int, delta: timedelta) -> None:
-        """Move a stored time back by ``delta``, outside the AuthNZ write guard, as time passing would."""
+    async def connect() -> asyncpg.Connection:
         pg = get_pg_env()
-        conn = await asyncpg.connect(
+        return await asyncpg.connect(
             host=pg.host, port=int(pg.port), user=pg.user, password=pg.password, database=db_name
         )
+
+    async def age(table: str, column: str, row_id: int, delta: timedelta) -> None:
+        """Move a stored time back by ``delta``, outside the AuthNZ write guard, as time passing would."""
+        conn = await connect()
         try:
             await conn.execute(
                 f"UPDATE {table} SET {column} = {column} - $1::interval WHERE id = $2",  # nosec B608 - test constants
@@ -114,7 +137,22 @@ async def lock_db(isolated_test_environment):
         finally:
             await conn.close()
 
-    return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, db_name=db_name)
+    async def plan(sql: str, params: tuple) -> str:
+        """The query plan of ``sql``, read on a raw connection: the pool's SQL guard refuses ``EXPLAIN``.
+
+        Sequential scans are switched off, so the planner takes an index whenever one serves the query, whatever the
+        table's size.
+        """
+        conn = await connect()
+        try:
+            async with conn.transaction():
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                rows = await conn.fetch("EXPLAIN " + _convert_question_mark_to_dollar(sql, params), *params)
+        finally:
+            await conn.close()
+        return "\n".join(row[0] for row in rows)
+
+    return SimpleNamespace(pool=pool, user_id=user_id, backend="postgres", age=age, plan=plan, db_name=db_name)
 
 FORGOT, RESET = "/api/v1/auth/forgot-password", "/api/v1/auth/reset-password"
 NEW_PASSWORD = "N3w-Str0ng-Pass!2026"
@@ -713,18 +751,22 @@ def _verifies(password: str, password_hash: str) -> bool:
     return PasswordService().verify_password(password, password_hash)[0]
 
 
-async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int) -> None:
-    """Return once the identity-write guard's ``FOR NO KEY UPDATE`` waits on a lock ``blocker_pid`` holds.
+async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int, count: int = 1) -> None:
+    """Return once ``count`` requests wait in the identity-write guard's ``FOR NO KEY UPDATE``.
 
     ``watcher`` is in autocommit: inside one transaction PostgreSQL keeps its first ``pg_stat_activity``
     snapshot. Only the guard's statement counts: a poller's advisory lock, or DDL on ``users`` waiting on the
-    blocker's table lock, would end the wait before the request reached the guard.
+    blocker's table lock, would end the wait before the request reached the guard. The first request waits on
+    the blocker, and each later one waits on the request ahead of it (a tuple lock), so only the first lists
+    the blocker: any waiter counts. ``datname`` keeps it to this test's database, because the Docker cluster is
+    shared.
     """
     for _ in range(200):  # 10 s
         if await watcher.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) "
-            "AND query LIKE '%FOR NO KEY UPDATE%')",
+            "SELECT count(*) >= $2 FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1 "
+            "AND cardinality(pg_blocking_pids(pid)) > 0 AND query LIKE '%FOR NO KEY UPDATE%'",
             blocker_pid,
+            count,
         ):
             return
         await asyncio.sleep(0.05)
@@ -844,3 +886,45 @@ async def test_identity_write_reads_the_credential_only_after_the_lock_guard_pg(
     else:
         assert (response.status_code, response.json()) == (400, {"detail": "Invalid or expired reset token"})
         assert _verifies(OWNER_PASSWORD, stored_hash)
+
+
+@pytest.mark.asyncio
+async def test_two_redemptions_of_one_reset_token_at_once_apply_once_pg(isolated_test_environment) -> None:
+    """Both requests read the token unused, then wait on the user's row. Once it is released, the first spends the
+    token and the second finds it spent and writes nothing (TASK-15685). Without the compare-and-set both answered 200.
+    """
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    client, db_name = isolated_test_environment
+    email = "reset-race@example.com"
+    user_id = client.portal.call(_app_owner, "reset-race", email)
+    token = client.portal.call(_stored_reset_token, user_id, email)
+
+    pg = get_pg_env()
+    dsn = {"host": pg.host, "port": int(pg.port), "user": pg.user, "password": pg.password, "database": db_name}
+    blocker, watcher = await asyncpg.connect(**dsn), await asyncpg.connect(**dsn)
+    sent = []
+    try:
+        tx = blocker.transaction()
+        await tx.start()
+        await blocker.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
+        sent = [
+            (p, asyncio.create_task(asyncio.to_thread(client.post, RESET, json={"token": token, "new_password": p})))
+            for p in (NEW_PASSWORD, "Other-Str0ng-Pass!2026")
+        ]
+        await _until_blocked_by(watcher, blocker.get_server_pid(), count=2)
+        await tx.commit()
+    finally:
+        await blocker.close()  # rolls back an open transaction, which releases the waiting requests
+        await watcher.close()
+        if sent:  # never leave a request's thread using the client during teardown
+            await asyncio.wait({task for _p, task in sent}, timeout=30)
+    answers = [(p, task.result().status_code, task.result().json()) for p, task in sent]
+
+    assert sorted((s, b) for _p, s, b in answers) == [
+        (200, {"message": "Password has been reset successfully"}),
+        (400, {"detail": "This reset token has already been used"}),
+    ]
+    winner = next(p for p, s, _b in answers if s == 200)
+    assert _verifies(winner, client.portal.call(_stored_identity, user_id)[1])
+    assert client.portal.call(_reset_token_used_at, user_id) is not None

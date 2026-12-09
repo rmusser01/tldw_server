@@ -34,6 +34,7 @@ from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
     fetch_keywords_for_media_batch,
@@ -357,6 +358,35 @@ def _media_listing_response(
     return payload
 
 
+def resolve_collection_media_ids(current_user: User, collection_id: int) -> list[int]:
+    """Resolve ordered unique saved media IDs belonging to a user-owned Media Collection."""
+    user_id = getattr(current_user, "id", None)
+    if user_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User identification required for collection filtering.",
+        )
+    try:
+        collections_db = CollectionsDatabase.for_user(user_id=user_id)
+        collection = collections_db.get_media_collection(int(collection_id), include_items=True)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media collection not found",
+        ) from exc
+    seen: set[int] = set()
+    ordered_ids: list[int] = []
+    for item in collection.items or []:
+        mid = getattr(item, "media_id", None)
+        if isinstance(mid, int) and mid > 0 and mid not in seen:
+            seen.add(mid)
+            ordered_ids.append(mid)
+    return ordered_ids
+
+
+_resolve_collection_media_ids = resolve_collection_media_ids
+
+
 @router.get(
     "",
     summary="List Media",
@@ -377,6 +407,11 @@ async def list_media_endpoint(
     include_keywords: bool = Query(
         False,
         description="Include associated keywords for each media item.",
+    ),
+    collection_id: Optional[int] = Query(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results.",
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
@@ -408,11 +443,31 @@ async def list_media_endpoint(
             pass
 
         results_per_page = _api.bounded_media_page_size(results_per_page)
-        rows, total_pages, current_page, total_items = _api.get_paginated_files(
-            db,
-            page=page,
-            results_per_page=results_per_page,
-        )
+        if collection_id is not None:
+            collection_media_ids = _resolve_collection_media_ids(current_user, collection_id)
+            if not collection_media_ids:
+                rows = []
+                total_items = 0
+                total_pages = 0
+                current_page = page
+            else:
+                rows, total_items = _api.search_media(
+                    db,
+                    search_query=None,
+                    media_ids_filter=collection_media_ids,
+                    page=page,
+                    results_per_page=results_per_page,
+                    include_trash=False,
+                    include_deleted=False,
+                )
+                total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
+                current_page = page
+        else:
+            rows, total_pages, current_page, total_items = _api.get_paginated_files(
+                db,
+                page=page,
+                results_per_page=results_per_page,
+            )
 
         # Additional TEST_MODE summary + headers
         try:
@@ -661,6 +716,12 @@ async def search_by_metadata(
         None,
         description="Optional sort override: date_desc|date_asc|title_asc|title_desc",
     ),
+    collection_id: Optional[int] = Query(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results.",
+    ),
+    current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
 ) -> dict[str, Any]:
@@ -769,14 +830,30 @@ async def search_by_metadata(
         if normalized_sort_by:
             optional_search_kwargs["sort_by"] = normalized_sort_by
 
-        rows, total = db.search_by_safe_metadata(
-            filters=normalized_filters or None,
-            match_all=(match_mode.lower() == "all"),
-            page=page,
-            per_page=per_page,
-            group_by_media=group_by_media,
-            **optional_search_kwargs,
-        )
+        if collection_id is not None:
+            collection_media_ids = resolve_collection_media_ids(current_user, collection_id)
+            if not collection_media_ids:
+                rows: list[dict[str, Any]] = []
+                total = 0
+            else:
+                optional_search_kwargs["media_ids_filter"] = collection_media_ids
+                rows, total = db.search_by_safe_metadata(
+                    filters=normalized_filters or None,
+                    match_all=(match_mode.lower() == "all"),
+                    page=page,
+                    per_page=per_page,
+                    group_by_media=group_by_media,
+                    **optional_search_kwargs,
+                )
+        else:
+            rows, total = db.search_by_safe_metadata(
+                filters=normalized_filters or None,
+                match_all=(match_mode.lower() == "all"),
+                page=page,
+                per_page=per_page,
+                group_by_media=group_by_media,
+                **optional_search_kwargs,
+            )
 
         for r in rows:
             sm = r.get("safe_metadata")
@@ -972,6 +1049,7 @@ async def search_media_items(
         le=100,
         description="Results per page",
     ),
+    current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
 ) -> Response:
@@ -982,6 +1060,21 @@ async def search_media_items(
     ETag helpers for conditional responses.
     """
     try:
+        allowed_collection_ids: set[int] | None = None
+        if search_params.collection_id is not None:
+            allowed_collection_ids = set(
+                _resolve_collection_media_ids(current_user, search_params.collection_id)
+            )
+            if not allowed_collection_ids:
+                items_data = []
+                total_items = 0
+            else:
+                items_data = None  # type: ignore[assignment]
+                total_items = 0
+        else:
+            items_data = None  # type: ignore[assignment]
+            total_items = 0
+
         query_text_for_match: Optional[str] = None
         if search_params.exact_phrase:
             query_text_for_match = f'"{search_params.exact_phrase.strip()}"'
@@ -993,28 +1086,66 @@ async def search_media_items(
             search_params=search_params,
             email_operator_enabled=email_operator_enabled,
         )
-        if use_email_operator_bridge:
-            email_rows, total_items = db.search_email_messages(
-                query=query_text_for_match,
-                include_deleted=False,
-                limit=results_per_page,
-                offset=(page - 1) * results_per_page,
-            )
-            items_data: list[dict[str, Any]] = []
-            for row in email_rows:
-                media_id_raw = row.get("media_id")
-                try:
-                    media_id = int(media_id_raw)
-                except (TypeError, ValueError):
-                    continue
-                title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
-                items_data.append(
-                    {
-                        "id": media_id,
-                        "title": str(title_value),
-                        "type": "email",
-                    }
+        if items_data is not None:
+            pass
+        elif use_email_operator_bridge:
+            if allowed_collection_ids is not None:
+                matched_email_items: list[dict[str, Any]] = []
+                batch_limit = 500
+                batch_offset = 0
+                while True:
+                    email_rows, raw_email_total = db.search_email_messages(
+                        query=query_text_for_match,
+                        include_deleted=False,
+                        limit=batch_limit,
+                        offset=batch_offset,
+                    )
+                    if not email_rows:
+                        break
+                    for row in email_rows:
+                        media_id_raw = row.get("media_id")
+                        try:
+                            media_id = int(media_id_raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if media_id not in allowed_collection_ids:
+                            continue
+                        title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
+                        matched_email_items.append(
+                            {
+                                "id": media_id,
+                                "title": str(title_value),
+                                "type": "email",
+                            }
+                        )
+                    batch_offset += len(email_rows)
+                    if len(email_rows) < batch_limit or (raw_email_total and batch_offset >= raw_email_total):
+                        break
+                total_items = len(matched_email_items)
+                start_idx = (page - 1) * results_per_page
+                items_data = matched_email_items[start_idx : start_idx + results_per_page]
+            else:
+                email_rows, total_items = db.search_email_messages(
+                    query=query_text_for_match,
+                    include_deleted=False,
+                    limit=results_per_page,
+                    offset=(page - 1) * results_per_page,
                 )
+                items_data = []
+                for row in email_rows:
+                    media_id_raw = row.get("media_id")
+                    try:
+                        media_id = int(media_id_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
+                    items_data.append(
+                        {
+                            "id": media_id,
+                            "title": str(title_value),
+                            "type": "email",
+                        }
+                    )
         else:
             items_data, total_items = _api.search_media(
                 db,
@@ -1026,6 +1157,7 @@ async def search_media_items(
                 must_not_have_keywords=search_params.must_not_have,
                 sort_by=search_params.sort_by,
                 boost_fields=search_params.boost_fields,
+                media_ids_filter=list(allowed_collection_ids) if allowed_collection_ids is not None else None,
                 page=page,
                 results_per_page=results_per_page,
                 include_trash=False,

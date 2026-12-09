@@ -85,6 +85,8 @@ def _initialize_auth_db(db_path: Path) -> None:
                 uuid TEXT UNIQUE NOT NULL,
                 username TEXT UNIQUE NOT NULL,
                 email TEXT UNIQUE NOT NULL,
+                previous_email TEXT,
+                email_changed_at TIMESTAMP,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL,
                 is_active INTEGER NOT NULL,

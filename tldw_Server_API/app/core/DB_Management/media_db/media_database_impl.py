@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     get_chunking_template,
     process_chunks,
     process_unvectorized_chunks,
+    replace_unvectorized_chunk_snapshot,
     update_chunking_template,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
@@ -161,9 +162,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification
     get_claim_notification,
     get_claim_notifications_by_ids,
     get_latest_claim_notification,
+    insert_claim_assignment_notifications,
     insert_claim_notification,
     list_claim_notifications,
     mark_claim_notifications_delivered,
+    update_claims_delivery_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_read_ops import (
     get_claim_with_media,
@@ -403,6 +406,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.tts_history_ops imp
     count_tts_history,
     create_tts_history_entry,
     get_tts_history_entry,
+    get_tts_history_output_watermark,
+    has_tts_history_table,
     list_tts_history,
     list_tts_history_user_ids,
     mark_tts_history_artifacts_deleted_for_file_id,
@@ -557,6 +562,7 @@ class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
     client_id: str
+    db_path_str: str
     backend_type: BackendType
     backend: DatabaseBackend
     _persistent_conn: sqlite3.Connection | None
@@ -1203,7 +1209,8 @@ class MediaDatabase:
         severity TEXT,
         payload_json TEXT,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user ON claims_monitoring_events(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);
@@ -1303,7 +1310,8 @@ class MediaDatabase:
         resource_id TEXT,
         payload_json TEXT NOT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_user ON claims_notifications(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_kind ON claims_notifications(kind);
@@ -2081,6 +2089,7 @@ class MediaDatabase:
     lookup_section_for_offset = lookup_section_for_offset
     process_chunks = process_chunks
     process_unvectorized_chunks = process_unvectorized_chunks
+    replace_unvectorized_chunk_snapshot = replace_unvectorized_chunk_snapshot
     mark_embeddings_error = mark_embeddings_error
     _get_txn_conn = _get_txn_conn
     _set_txn_conn = _set_txn_conn
@@ -2158,6 +2167,8 @@ class MediaDatabase:
     cleanup_claims_analytics_exports = cleanup_claims_analytics_exports
     delete_claims_analytics_exports = delete_claims_analytics_exports
     insert_claim_notification = insert_claim_notification
+    insert_claim_assignment_notifications = insert_claim_assignment_notifications
+    update_claims_delivery_receipts = update_claims_delivery_receipts
     get_claim_notification = get_claim_notification
     get_latest_claim_notification = get_latest_claim_notification
     list_claim_notifications = list_claim_notifications
@@ -2281,6 +2292,8 @@ class MediaDatabase:
     get_tts_history_entry = get_tts_history_entry
     update_tts_history_favorite = update_tts_history_favorite
     soft_delete_tts_history_entry = soft_delete_tts_history_entry
+    get_tts_history_output_watermark = get_tts_history_output_watermark
+    has_tts_history_table = has_tts_history_table
     mark_tts_history_artifacts_deleted_for_output = mark_tts_history_artifacts_deleted_for_output
     mark_tts_history_artifacts_deleted_for_file_id = mark_tts_history_artifacts_deleted_for_file_id
     purge_tts_history_for_user = purge_tts_history_for_user

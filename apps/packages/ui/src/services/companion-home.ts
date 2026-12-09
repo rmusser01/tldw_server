@@ -6,6 +6,7 @@ import {
   type CompanionGoal,
   type CompanionNotification
 } from "@/services/companion"
+import { listNotifications } from "@/services/notifications"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 
 export type CompanionHomeSurface = "options" | "sidepanel"
@@ -16,6 +17,7 @@ export type CompanionHomeSource =
   | "reading"
   | "note"
   | "scheduled_task"
+  | "chat"
 
 export type CompanionHomeEntityType =
   | "notification"
@@ -23,8 +25,9 @@ export type CompanionHomeEntityType =
   | "reading_item"
   | "note"
   | "scheduled_task_result"
+  | "chat"
 
-export type CompanionHomeDegradedSource = "workspace" | "reading" | "notes"
+export type CompanionHomeDegradedSource = "workspace" | "reading" | "notes" | "notifications"
 
 export type CompanionHomeItem = {
   id: string
@@ -35,6 +38,18 @@ export type CompanionHomeItem = {
   summary: string
   updatedAt: string | null
   href?: string
+  /** Optional metadata for inline goal check-ins or notification triage. */
+  meta?: {
+    notificationId?: number
+    severity?: string
+    readAt?: string | null
+    linkType?: string | null
+    goalStatus?: string
+    completedCount?: number
+    targetCount?: number
+    readingStatus?: string
+    isStale?: boolean
+  }
 }
 
 export type CompanionHomeSnapshot = {
@@ -42,6 +57,7 @@ export type CompanionHomeSnapshot = {
   inbox: CompanionHomeItem[]
   needsAttention: CompanionHomeItem[]
   resumeWork: CompanionHomeItem[]
+  continueWorking: CompanionHomeItem[]
   goalsFocus: CompanionHomeItem[]
   recentActivity: CompanionHomeItem[]
   readingQueue: CompanionHomeItem[]
@@ -51,6 +67,7 @@ export type CompanionHomeSnapshot = {
     inboxCount: number
     needsAttentionCount: number
     resumeWorkCount: number
+    continueWorkingCount: number
   }
 }
 
@@ -82,17 +99,25 @@ const isStale = (value: string | null | undefined): boolean => {
   return Date.now() - timestamp >= STALE_AGE_MS
 }
 
-const summarizeGoalProgress = (goal: CompanionGoal): string => {
+const getGoalCounts = (goal: CompanionGoal): { completed?: number; target?: number } => {
   const completed = Number(goal.progress?.completed_count)
   const target =
     Number(goal.config?.target_count) ||
     Number(goal.progress?.target_count) ||
     Number(goal.progress?.target)
+  return {
+    completed: Number.isFinite(completed) ? completed : undefined,
+    target: Number.isFinite(target) && target > 0 ? target : undefined
+  }
+}
 
-  if (Number.isFinite(completed) && Number.isFinite(target) && target > 0) {
+const summarizeGoalProgress = (goal: CompanionGoal): string => {
+  const { completed, target } = getGoalCounts(goal)
+
+  if (completed !== undefined && target !== undefined) {
     return `${completed} / ${target} complete`
   }
-  if (Number.isFinite(completed)) {
+  if (completed !== undefined) {
     return `${completed} completed`
   }
   return goal.description?.trim() || "Progress needs an explicit update."
@@ -129,14 +154,43 @@ const normalizeInboxEntityType = (
 
 const routeForEntityType = (
   surface: CompanionHomeSurface,
-  entityType: CompanionHomeEntityType
+  entityType: CompanionHomeEntityType,
+  entityId?: string,
+  options?: { linkType?: string | null; notificationId?: number }
 ): string | undefined => {
-  if (surface === "sidepanel" && (entityType === "reading_item" || entityType === "note")) {
-    return undefined
+  if (surface === "sidepanel") {
+    if (entityType === "reading_item" || entityType === "note") {
+      return undefined
+    }
+    return "/companion"
   }
-  if (entityType === "reading_item") return "/collections"
-  if (entityType === "note") return "/notes"
-  return "/companion"
+
+  const encodedId = entityId ? encodeURIComponent(entityId) : ""
+  if (entityType === "reading_item") {
+    return encodedId ? `/collections?item=${encodedId}` : "/collections"
+  }
+  if (entityType === "note") {
+    return encodedId ? `/notes?note=${encodedId}` : "/notes"
+  }
+  if (entityType === "goal") {
+    return encodedId ? `/companion?section=goals&id=${encodedId}` : "/companion?section=goals"
+  }
+  if (entityType === "chat") {
+    return encodedId ? `/chat?serverChatId=${encodedId}` : "/chat"
+  }
+  const linkType = String(options?.linkType || "").toLowerCase()
+  if (linkType.includes("reflection")) {
+    return encodedId
+      ? `/companion?section=reflections&id=${encodedId}`
+      : "/companion?section=reflections"
+  }
+  if (linkType.includes("knowledge")) {
+    return encodedId
+      ? `/companion?section=knowledge&id=${encodedId}`
+      : "/companion?section=knowledge"
+  }
+  const notifId = options?.notificationId != null ? encodeURIComponent(String(options.notificationId)) : encodedId
+  return notifId ? `/notifications?selected=${notifId}` : "/notifications"
 }
 
 const buildInboxItem = (
@@ -153,23 +207,41 @@ const buildInboxItem = (
     title: notification.title,
     summary: notification.message,
     updatedAt: notification.created_at || null,
-    href: routeForEntityType(surface, entityType)
+    href: routeForEntityType(surface, entityType, entityId, {
+      linkType: notification.link_type,
+      notificationId: notification.id
+    }),
+    meta: {
+      notificationId: notification.id,
+      severity: notification.severity,
+      readAt: notification.read_at ?? null,
+      linkType: notification.link_type ?? null
+    }
   }
 }
 
 const buildGoalItem = (
   surface: CompanionHomeSurface,
   goal: CompanionGoal
-): CompanionHomeItem => ({
-  id: `goal:${goal.id}`,
-  entityId: goal.id,
-  entityType: "goal",
-  source: "goal",
-  title: goal.title,
-  summary: summarizeGoalProgress(goal),
-  updatedAt: goal.updated_at || goal.created_at || null,
-  href: routeForEntityType(surface, "goal")
-})
+): CompanionHomeItem => {
+  const { completed, target } = getGoalCounts(goal)
+  return {
+    id: `goal:${goal.id}`,
+    entityId: goal.id,
+    entityType: "goal",
+    source: "goal",
+    title: goal.title,
+    summary: summarizeGoalProgress(goal),
+    updatedAt: goal.updated_at || goal.created_at || null,
+    href: routeForEntityType(surface, "goal", goal.id),
+    meta: {
+      goalStatus: goal.status,
+      completedCount: completed,
+      targetCount: target,
+      isStale: !hasMeaningfulGoalProgress(goal) || isStale(goal.updated_at)
+    }
+  }
+}
 
 const buildReadingItem = (
   surface: CompanionHomeSurface,
@@ -182,7 +254,11 @@ const buildReadingItem = (
   title: item.title,
   summary: item.summary || item.domain || item.url || "Saved for later reading.",
   updatedAt: item.updated_at || item.created_at || null,
-  href: routeForEntityType(surface, "reading_item")
+  href: routeForEntityType(surface, "reading_item", item.id),
+  meta: {
+    readingStatus: item.status,
+    isStale: item.status === "saved" && isStale(item.updated_at || item.created_at)
+  }
 })
 
 const buildNoteItem = (
@@ -196,7 +272,10 @@ const buildNoteItem = (
   title: note.title,
   summary: note.summary,
   updatedAt: note.updatedAt,
-  href: routeForEntityType(surface, "note")
+  href: routeForEntityType(surface, "note", note.id),
+  meta: {
+    isStale: !note.completed && isStale(note.updatedAt)
+  }
 })
 
 const normalizeActivityEntityType = (
@@ -236,12 +315,13 @@ const buildActivityItem = (
   activity: CompanionActivityItem
 ): CompanionHomeItem => {
   const entityType = normalizeActivityEntityType(activity)
+  const entityId = activity.source_id || activity.id
   const metadata =
     activity.metadata && typeof activity.metadata === "object" ? activity.metadata : {}
 
   return {
     id: `activity:${activity.id}`,
-    entityId: activity.source_id || activity.id,
+    entityId,
     entityType,
     source: sourceForEntityType(entityType),
     title:
@@ -254,7 +334,9 @@ const buildActivityItem = (
       toNonEmptyString((metadata as Record<string, unknown>).page_url) ||
       "Recent companion activity.",
     updatedAt: activity.created_at || null,
-    href: routeForEntityType(surface, entityType)
+    href: routeForEntityType(surface, entityType, entityId, {
+      linkType: activity.source_type
+    })
   }
 }
 
@@ -275,7 +357,7 @@ const collectAmbiguousInboxEntityIds = (items: CompanionHomeItem[]): Set<string>
   )
 }
 
-const buildCanonicalInboxEntityKeys = (items: CompanionHomeItem[]): Set<string> => {
+const buildEntityKeySet = (items: CompanionHomeItem[]): Set<string> => {
   const keys = new Set<string>()
   const ambiguousEntityIds = collectAmbiguousInboxEntityIds(items)
 
@@ -290,12 +372,24 @@ const buildCanonicalInboxEntityKeys = (items: CompanionHomeItem[]): Set<string> 
 
 const shouldSuppressDerivedItem = (
   item: Pick<CompanionHomeItem, "entityId" | "entityType">,
-  inboxEntityKeys: Set<string>
+  suppressedKeys: Set<string>
 ): boolean => {
   return (
-    inboxEntityKeys.has(`${item.entityType}:${item.entityId}`) ||
-    inboxEntityKeys.has(`any:${item.entityId}`)
+    suppressedKeys.has(`${item.entityType}:${item.entityId}`) ||
+    suppressedKeys.has(`any:${item.entityId}`)
   )
+}
+
+const dedupeItemsByEntity = (items: CompanionHomeItem[]): CompanionHomeItem[] => {
+  const seen = new Set<string>()
+  const out: CompanionHomeItem[] = []
+  for (const item of items) {
+    const key = `${item.entityType}:${item.entityId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
 }
 
 const normalizeNoteEntries = (payload: unknown): NormalizedNoteEntry[] => {
@@ -354,23 +448,30 @@ const normalizeNoteEntries = (payload: unknown): NormalizedNoteEntry[] => {
 
 export const fetchCompanionHomeSnapshot = async (
   surface: CompanionHomeSurface,
-  { companionAvailable = true }: { companionAvailable?: boolean } = {}
+  {
+    companionAvailable = true,
+    fetchStandaloneNotifications = false
+  }: { companionAvailable?: boolean; fetchStandaloneNotifications?: boolean } = {}
 ): Promise<CompanionHomeSnapshot> => {
   const degradedSources: CompanionHomeDegradedSource[] = companionAvailable ? [] : ["workspace"]
 
-  const [workspaceResult, readingResult, notesResult] = await Promise.allSettled([
-    companionAvailable ? fetchCompanionWorkspaceSnapshot() : Promise.resolve(null),
-    tldwClient.getReadingList({
-      page: 1,
-      size: 25,
-      status: ["saved", "reading"]
-    }),
-    tldwClient.listNotes({
-      page: 1,
-      results_per_page: 25,
-      include_keywords: false
-    })
-  ])
+  const [workspaceResult, readingResult, notesResult, standaloneNotificationsResult] =
+    await Promise.allSettled([
+      companionAvailable ? fetchCompanionWorkspaceSnapshot() : Promise.resolve(null),
+      tldwClient.getReadingList({
+        page: 1,
+        size: 25,
+        status: ["saved", "reading"]
+      }),
+      tldwClient.listNotes({
+        page: 1,
+        results_per_page: 25,
+        include_keywords: false
+      }),
+      !companionAvailable && fetchStandaloneNotifications
+        ? listNotifications({ limit: 50, offset: 0, include_archived: false })
+        : Promise.resolve(null)
+    ])
 
   const workspace =
     workspaceResult.status === "fulfilled"
@@ -385,53 +486,84 @@ export const fetchCompanionHomeSnapshot = async (
       ? normalizeNoteEntries(notesResult.value)
       : (degradedSources.push("notes"), [])
 
-  const inbox = Array.isArray(workspace?.inbox)
-    ? workspace.inbox.map((notification) => buildInboxItem(surface, notification))
-    : []
-  const inboxEntityKeys = buildCanonicalInboxEntityKeys(inbox)
+  const rawNotifications: CompanionNotification[] = Array.isArray(workspace?.inbox)
+    ? workspace.inbox
+    : standaloneNotificationsResult.status === "fulfilled" &&
+        Array.isArray(standaloneNotificationsResult.value?.items)
+      ? standaloneNotificationsResult.value.items
+      : []
+
+  if (
+    !companionAvailable &&
+    fetchStandaloneNotifications &&
+    standaloneNotificationsResult.status === "rejected"
+  ) {
+    degradedSources.push("notifications")
+  }
+
+  const inbox = rawNotifications.map((notification) => buildInboxItem(surface, notification))
+  const inboxEntityKeys = buildEntityKeySet(inbox)
 
   const activeGoals = Array.isArray(workspace?.goals)
     ? workspace.goals.filter((goal) => goal.status === "active")
     : []
-  const resumeGoals = activeGoals
-    .map((goal) => buildGoalItem(surface, goal))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
-  const attentionGoals = activeGoals
-    .filter((goal) => !hasMeaningfulGoalProgress(goal) || isStale(goal.updated_at))
-    .map((goal) => buildGoalItem(surface, goal))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
+  const goalItems = activeGoals.map((goal) => buildGoalItem(surface, goal))
+  const attentionGoals = goalItems.filter(
+    (item) => Boolean(item.meta?.isStale) && !shouldSuppressDerivedItem(item, inboxEntityKeys)
+  )
 
   const openReadingItems = readingItems.filter(isOpenReadingItem)
-  const resumeReading = openReadingItems
-    .map((item) => buildReadingItem(surface, item))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
-  const attentionReading = openReadingItems
-    .filter((item) => item.status === "saved" && isStale(item.updated_at || item.created_at))
-    .map((item) => buildReadingItem(surface, item))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
+  const readingQueue = openReadingItems.map((item) => buildReadingItem(surface, item))
+  const attentionReading = readingQueue.filter(
+    (item) => Boolean(item.meta?.isStale) && !shouldSuppressDerivedItem(item, inboxEntityKeys)
+  )
 
-  const resumeNotes = noteEntries
+  const openNotes = noteEntries
     .filter((note) => !note.completed)
     .map((note) => buildNoteItem(surface, note))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
-  const attentionNotes = noteEntries
-    .filter((note) => !note.completed && isStale(note.updatedAt))
-    .map((note) => buildNoteItem(surface, note))
-    .filter((item) => !shouldSuppressDerivedItem(item, inboxEntityKeys))
+  const attentionNotes = openNotes.filter(
+    (item) => Boolean(item.meta?.isStale) && !shouldSuppressDerivedItem(item, inboxEntityKeys)
+  )
 
-  const needsAttention = [...attentionGoals, ...attentionReading, ...attentionNotes]
-  const resumeWork = [...resumeGoals, ...resumeReading, ...resumeNotes]
-  const goalsFocus = activeGoals.map((goal) => buildGoalItem(surface, goal))
+  // Single-home deduplication: Needs Attention claims overdue/stale items first;
+  // Resume Work holds remaining active threads without duplicating Inbox or Needs Attention.
+  const needsAttention = dedupeItemsByEntity([
+    ...attentionGoals,
+    ...attentionReading,
+    ...attentionNotes
+  ])
+  const attentionEntityKeys = buildEntityKeySet(needsAttention)
+
+  const resumeWork = dedupeItemsByEntity(
+    [...goalItems, ...readingQueue, ...openNotes].filter(
+      (item) =>
+        !shouldSuppressDerivedItem(item, inboxEntityKeys) &&
+        !shouldSuppressDerivedItem(item, attentionEntityKeys)
+    )
+  )
+
+  // Unified non-duplicative Continue Working pool for the WebUI Control Center.
+  const continueWorking = dedupeItemsByEntity([
+    ...goalItems,
+    ...readingQueue,
+    ...openNotes
+  ]).sort((a, b) => {
+    const aTime = toTimestamp(a.updatedAt) ?? 0
+    const bTime = toTimestamp(b.updatedAt) ?? 0
+    return bTime - aTime
+  })
+
+  const goalsFocus = goalItems
   const recentActivity = Array.isArray(workspace?.activity)
     ? workspace.activity.map((activity) => buildActivityItem(surface, activity))
     : []
-  const readingQueue = openReadingItems.map((item) => buildReadingItem(surface, item))
 
   return {
     surface,
     inbox,
     needsAttention,
     resumeWork,
+    continueWorking,
     goalsFocus,
     recentActivity,
     readingQueue,
@@ -440,7 +572,8 @@ export const fetchCompanionHomeSnapshot = async (
       activityCount: workspace?.activityTotal ?? 0,
       inboxCount: inbox.length,
       needsAttentionCount: needsAttention.length,
-      resumeWorkCount: resumeWork.length
+      resumeWorkCount: resumeWork.length,
+      continueWorkingCount: continueWorking.length
     }
   }
 }

@@ -15,6 +15,8 @@ All endpoints require the normal tldw_server API authentication:
 
 Pack metadata is owned by the authenticated user and stored in that user's `ChaChaNotes.db`, beside character cards and world-book data. Image bytes are stored through AuthNZ generated-file storage with `source_feature=vn_assets`; API responses expose `generated_file_id` and VN item metadata, not raw storage paths.
 
+Clients that captured an account for a request can send `X-TLDW-Expected-User-ID`. The server returns `412` if the current authenticated user differs from that ID.
+
 ## Limits
 
 - A pack may contain up to 300 item records.
@@ -37,6 +39,24 @@ The older `request_id` field remains a compatibility alias for export/import por
 
 Dry-run cleanup requests are intentionally not persisted as idempotent mutations.
 
+## Portability in the workbench
+
+In **VN asset packs**, open **Portability** to export the selected pack, validate a `.tldw-vnpack` archive, or restore a validated preview. The panel shows the job's progress and enables **Download export** when the backup is ready. **Open imported pack** opens the restored pack once the import journal records completion.
+
+Each browser tab saves the most recent portability requests for the verified server and account through reloads. If a start response is lost, recover the request to reuse its original idempotency key and options. For an unconfirmed upload, choose the same archive again.
+
+If a new-pack import fails its storage quota check before any attempt starts writing data, free space or have an administrator raise the quota, then use **Retry import**. Retries from copies of the same failed job share an idempotency key. For other import failures, review the pack and job details before starting another restore.
+
+Use **Remove staged archive** after validation or restore finishes to free the server's staging copy before uploading a replacement. The server blocks removal during an active restore and returns `vn_status: deleted` once the staged copy is removed.
+
+## Interrupted imports
+
+Redelivery of an interrupted import reuses its journal and staged pack and item IDs. The importer stages hidden items and records their IDs before registering images. It publishes their review state and completes the journal together after the images are attached. The Storage API protects staged files from deletion until publication or restore cleanup. An update keeps the target's existing assets and preferred variants.
+
+The status API reports `import_interrupted` when a terminal job still has staged assets. Job redelivery can resume the restore. To abandon it, call `POST /portability/imports/{import_id}/cleanup` as the owner. Cleanup removes the journal's staged items, registrations and bytes and can resume after another interruption. Earlier imports with incomplete ownership records may require manual recovery.
+
+The preview's `expires_at` timestamp is the deadline for starting a new restore. An already accepted restore can resume while its archive remains staged. Cleanup of the related interrupted restore and subsequent uploads for the same owner remove eligible expired archives. Replaying an accepted commit request returns its original receipt after preview expiry.
+
 ## Endpoint Summary
 
 | Method | Path | Purpose |
@@ -56,10 +76,11 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `POST` | `/import/previews` | Upload an import archive and start preview validation. |
 | `GET` | `/import/previews/{preview_id}` | Read import preview status and proposed plan. |
 | `POST` | `/import/previews/{preview_id}/cancel` | Cancel import preview validation. |
-| `DELETE` | `/import/previews/{preview_id}` | Delete a cancellable import preview and staged archive. |
+| `DELETE` | `/import/previews/{preview_id}` | Remove the staged archive when validation and restore are inactive. |
 | `POST` | `/import/commit` | Start an import commit job from a completed preview. |
 | `GET` | `/portability/imports/{job_id}` | Read import commit status. |
 | `POST` | `/portability/imports/{job_id}/cancel` | Cancel an import commit job. |
+| `POST` | `/portability/imports/{import_id}/cleanup` | Discard staged assets from a failed, cancelled, or quarantined restore owned by the authenticated user. |
 | `POST` | `/packs/{pack_id}/matrix/apply` | Expand a starter matrix into slots. |
 | `GET` | `/packs/{pack_id}/slots` | List slots. |
 | `POST` | `/packs/{pack_id}/slots` | Create a custom slot. |
@@ -72,7 +93,7 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `POST` | `/packs/{pack_id}/items/bulk-review` | Apply one review status to many items. |
 | `POST` | `/packs/{pack_id}/items/upload` | Upload an image for a slot. |
 | `POST` | `/packs/{pack_id}/items/{item_id}/preferred` | Mark one item preferred for its slot. |
-| `GET` | `/packs/{pack_id}/manifest` | Export approved-only runtime manifest. |
+| `GET` | `/packs/{pack_id}/manifest` | Get the validated, approved-only v1 runtime manifest. |
 | `GET` | `/packs/{pack_id}/readiness` | Check runtime readiness. |
 | `POST` | `/packs/{pack_id}/prompt-preview` | Preview assembled prompt text and truncation diagnostics. |
 | `POST` | `/packs/{pack_id}/generate` | Enqueue a parent generation batch job. |
@@ -376,7 +397,7 @@ Runtime readiness:
 ```json
 {
   "ready": true,
-  "status": "ready_with_warnings",
+  "status": "ready",
   "warnings": ["depth_unavailable"],
   "errors": []
 }
@@ -392,7 +413,7 @@ Manifest export includes approved items only:
   "primary_character_id": 42,
   "content_rating": "general",
   "assets": {
-    "sprite": [
+    "sprites": [
       {
         "slot_key": "sprite_neutral",
         "item_id": 101,
@@ -403,6 +424,22 @@ Manifest export includes approved items only:
   }
 }
 ```
+
+Single and bulk approval validate each selected item's generated-file registration and check that its stored file is available. A bulk approval updates every selected item in one transaction. If a checked file reference changes before review is written, the API returns `409` with `vn_asset_approval_asset_changed` and the affected item ID. Refresh the item before retrying.
+
+The manifest endpoint validates the approved assets it would return. Readiness checks the same file references and requires every required slot to have an asset in the manifest. A depth companion appears in the manifest when its background parent is approved.
+
+If a selected asset fails validation, approval and manifest requests return `409` with `vn_asset_runtime_integrity_failed`. Each entry in `detail.details.issues` includes an `item_id` and a code. Readiness reports the same codes as `code:item_id` in `errors`.
+
+| Code | What to check |
+| --- | --- |
+| `vn_asset_registration_unavailable` | Restore or regenerate the item so it has a live generated-file registration for the same pack owner and item. |
+| `vn_asset_content_not_found` | Restore the file under the owner's outputs directory or regenerate it. |
+| `vn_asset_content_metadata_invalid` | Check the registered MIME type and image category. |
+| `vn_asset_content_size_mismatch` | Restore the complete file or regenerate it. The file must be nonempty and match a positive registered size. |
+| `policy_blocked` | Review the policy attached to the generated file. |
+
+Runtime readiness is separate from portability backup. A backup can include an incomplete or draft pack. Use strict export when all archived files need to be present.
 
 ## Uploads And Content
 
