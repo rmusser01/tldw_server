@@ -188,6 +188,39 @@ def _set_reuse_mapping(
         conn.commit()
 
 
+@pytest.mark.parametrize("endpoint", ["validate-dataset", "runs"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["cartesian", "explicit"])
+async def test_persona_admission_precedes_expansion_and_enqueue(
+    async_api_client, auth_headers, monkeypatch, endpoint, explicit
+):
+    from tldw_Server_API.app.core.Evaluations.recipes import persona_dialogue_tree_robustness as persona
+    from tldw_Server_API.app.main import app
+
+    targets = {"personas": [{"id": "a"}, {"id": "b"}], "character_targets": [{"id": "c"}, {"id": "d"}]}
+    if explicit:
+        targets = {"targets": [{"persona": {"id": str(i)}} for i in range(4)]}
+    rows = [{"prompt": "A short greeting", "candidates": [{"text": "Hello"}, {"text": "Welcome"}]}]
+    monkeypatch.setenv("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "11")
+    monkeypatch.setattr(persona, "_normalize_targets", lambda *_: pytest.fail("materialized rejected targets"))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_recipe_run_job_enqueuer,
+        lambda: lambda **_: pytest.fail("enqueued rejected work"),
+    )
+
+    response = await async_api_client.post(
+        f"/api/v1/evaluations/recipes/persona_dialogue_tree_robustness/{endpoint}",
+        json={"dataset": rows, "run_config": targets},
+        headers=auth_headers,
+    )
+    if endpoint == "validate-dataset":
+        assert response.status_code == 200 and response.json()["valid"] is False
+        assert "11" in " ".join(response.json()["errors"])
+    else:
+        assert response.status_code == 400
+        assert "11" in response.json()["detail"]
+
+
 def test_evaluations_unified_router_registers_recipe_routes_before_eval_id_routes() -> None:
     paths = [route.path for route in iter_served_routes(evaluations_unified_router.routes) if hasattr(route, "path")]
 

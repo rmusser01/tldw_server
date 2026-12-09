@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.claim_vector_work import CLAIM_VECTOR_WORK_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_sqlite_document_workspace_schema,
 )
@@ -135,6 +136,7 @@ MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION = 22
 
 
 class _SupportsExecutescript(Protocol):
+    def execute(self, statement: str) -> Any: ...
     def executescript(self, script: str) -> Any: ...
 
 
@@ -172,6 +174,8 @@ def ensure_sqlite_post_core_structures(
     ensure_sqlite_claims_delivery_receipts(db, conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
+    for statement in CLAIM_VECTOR_WORK_DDL:
+        conn.execute(statement)
     db._ensure_sqlite_email_schema(conn)
 
 
