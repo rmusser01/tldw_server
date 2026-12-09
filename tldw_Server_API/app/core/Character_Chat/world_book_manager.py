@@ -506,6 +506,22 @@ class OpResult:
 ## removed stray helper; functionality provided by WorldBookEntry.from_dict
 
 
+_ASCII_I_FOLD = str.maketrans({"ı": "i", "İ": "i"})
+
+
+def _render_world_book_entries(entries: Sequence[WorldBookEntry]) -> str:
+    """Join adjacent appendable entries directly and separate all other blocks."""
+    pieces = []
+    previous_appendable = False
+    for entry in entries:
+        appendable = _coerce_metadata_bool((entry.metadata or {}).get("appendable", False))
+        if pieces and not (previous_appendable and appendable):
+            pieces.append("\n\n")
+        pieces.append(entry.content)
+        previous_appendable = appendable
+    return "".join(pieces)
+
+
 def process_loaded_world_book_context(
     text: str,
     books: Sequence[Mapping[str, Any]],
@@ -518,6 +534,7 @@ def process_loaded_world_book_context(
     recursive_depth: int = 0,
     include_diagnostics: bool = False,
     strict_matching: bool = False,
+    format_for_request: Callable[[str], str] | None = None,
 ) -> tuple[dict[str, Any], tuple[WorldBookEntry, ...]]:
     """Match already loaded lore without database, cache or statistics mutations."""
     books_to_use = list(books)
@@ -539,6 +556,7 @@ def process_loaded_world_book_context(
         }
         if include_diagnostics:
             empty["diagnostics"] = []
+            empty["skipped_entry_ids"] = []
         return empty, ()
 
     def _normalize_depth(value: Any) -> Optional[int]:
@@ -553,6 +571,7 @@ def process_loaded_world_book_context(
     # Gather all entries from applicable books
     all_entries: list[WorldBookEntry] = []
     book_entry_limits: dict[int, Optional[int]] = {}
+    book_budgets = {book["id"]: book.get("token_budget") for book in books_to_use}
     for book in books_to_use:
         book_entries = [entry for entry in entries_by_book.get(book["id"], ()) if entry.enabled]
         all_entries.extend(book_entries)
@@ -591,11 +610,9 @@ def process_loaded_world_book_context(
 
         normalized_keywords: list[str] = []
         for keyword in entry.keywords:
-            normalized_keyword = str(keyword or "").strip().lower()
-            if not normalized_keyword:
-                continue
-            # Keep quick lookup conservative to preserve exact matching behavior.
-            if re.fullmatch(r"\w+", normalized_keyword) is None:
+            normalized_keyword = str(keyword or "").lower()
+            # Let the actual matcher handle phrases and non-ASCII keywords.
+            if not normalized_keyword.isascii() or re.fullmatch(r"\w+", normalized_keyword) is None:
                 return None
             normalized_keywords.append(normalized_keyword)
 
@@ -613,7 +630,10 @@ def process_loaded_world_book_context(
         if not quick_keyword_index:
             return all_entries
 
-        tokens = set(re.findall(r"\b\w+\b", (source_text or "").lower()))
+        # Tokenize before folding: lowercasing a dotted I can create a word boundary.
+        # Python IGNORECASE also equates dotless/dotted I with ASCII i. Casefold
+        # covers long S and Kelvin sign. The actual matcher confirms every hit.
+        tokens = {word.translate(_ASCII_I_FOLD).casefold() for word in re.findall(r"\w+", source_text or "")}
         quick_candidates: set[WorldBookEntry] = set()
         for token in tokens:
             for candidate in quick_keyword_index.get(token, []):
@@ -626,12 +646,13 @@ def process_loaded_world_book_context(
         scan_candidates = set(entries_requiring_scan)
         return [entry for entry in all_entries if entry in quick_candidates or entry in scan_candidates]
 
-    # Find matching entries
-    matched_entries = []
+    # Admission always measures the same priority order used for final rendering.
+    matched_entries: list[WorldBookEntry] = []
+    budget_skips: dict[WorldBookEntry, None] = {}
+    injected_content = ""
     tokens_used = 0
     per_book_match_count: dict[int, int] = {}
     diagnostics_by_key: dict[int, dict[str, Any]] = {}
-    skipped_entries_due_to_budget = 0
 
     def _record_diagnostic(
         *,
@@ -676,33 +697,48 @@ def process_loaded_world_book_context(
             "depth_level": depth_level,
         }
 
+    def _admit(entry: WorldBookEntry, match_info: dict[str, Any], depth: int) -> bool:
+        nonlocal tokens_used, injected_content
+        book_id = entry.world_book_id
+        limit = book_entry_limits.get(book_id)
+        if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
+            return False
+
+        proposed = sorted([*matched_entries, entry], key=lambda item: item.priority, reverse=True)
+        rendered = _render_world_book_entries(proposed)
+        request_text = format_for_request(rendered) if format_for_request else rendered
+        proposed_tokens = count_tokens(request_text)
+        fits = proposed_tokens <= token_budget
+        book_budget = book_budgets.get(book_id)
+        if fits and book_budget is not None:
+            in_book = [item for item in proposed if item.world_book_id == book_id]
+            book_text = rendered if len(in_book) == len(proposed) else _render_world_book_entries(in_book)
+            # The wrapper is shared by all admitted books and charged once to the request.
+            book_tokens = proposed_tokens if book_text == request_text else count_tokens(book_text)
+            fits = book_tokens <= book_budget
+        if not fits:
+            budget_skips[entry] = None
+            return False
+
+        budget_skips.pop(entry, None)
+        matched_entries.append(entry)
+        injected_content = rendered
+        tokens_used = proposed_tokens
+        per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
+        if include_diagnostics:
+            _record_diagnostic(
+                entry=entry, entry_tokens=count_tokens(entry.content),
+                activation_reason="depth" if depth else str(match_info.get("reason") or "keyword_match"),
+                match_info=match_info, depth_level=depth,
+            )
+        return True
+
     for entry in _candidate_entries_for_text(text):
         match_info = (
             entry.get_first_match_info(text, strict=True) if strict_matching else entry.get_first_match_info(text)
         )
-        if match_info is None:
-            continue
-        book_id = getattr(entry, "world_book_id", None)
-        limit = book_entry_limits.get(book_id)
-        if limit is not None and per_book_match_count.get(book_id, 0) >= limit:
-            continue
-        # Estimate tokens (simple approximation)
-        entry_tokens = count_tokens(entry.content)
-        if tokens_used + entry_tokens <= token_budget:
-            matched_entries.append(entry)
-            tokens_used += entry_tokens
-            _record_diagnostic(
-                entry=entry,
-                entry_tokens=entry_tokens,
-                activation_reason=str(match_info.get("reason") or "keyword_match"),
-                match_info=match_info,
-                depth_level=0,
-            )
-            if limit is not None:
-                per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
-        else:
-            skipped_entries_due_to_budget += 1
-            continue  # Skip oversized entry but continue scanning
+        if match_info is not None:
+            _admit(entry, match_info, 0)
 
     # Handle recursive scanning
     if recursive_scanning and matched_entries:
@@ -725,56 +761,19 @@ def process_loaded_world_book_context(
                     if strict_matching
                     else entry.get_first_match_info(combined_content)
                 )
-                if match_info is None:
-                    continue
-                entry_tokens = count_tokens(entry.content)
-                if tokens_used + entry_tokens <= token_budget:
+                if match_info is not None and _admit(entry, match_info, depth_level):
                     additional_entries.append(entry)
-                    tokens_used += entry_tokens
-                    _record_diagnostic(
-                        entry=entry,
-                        entry_tokens=entry_tokens,
-                        activation_reason="depth",
-                        match_info=match_info,
-                        depth_level=depth_level,
-                    )
-                    if limit is not None:
-                        per_book_match_count[book_id] = per_book_match_count.get(book_id, 0) + 1
-                else:
-                    skipped_entries_due_to_budget += 1
             if not additional_entries:
                 break
             for e in additional_entries:
                 seen.add(e)
-            matched_entries.extend(additional_entries)
             recursive_seed_entries = [entry for entry in additional_entries if _is_recursive_source(entry)]
             if not recursive_seed_entries:
                 break
             combined_content = " ".join(entry.content for entry in recursive_seed_entries)
             current_depth -= 1
 
-    # Build injected content (appendable-aware grouping)
-    if matched_entries:
-        # Sort by priority for final output
-        matched_entries.sort(key=lambda e: e.priority, reverse=True)
-        # Consecutive appendable entries are concatenated directly (no separator).
-        # Non-appendable entries are separated by "\n\n".
-        blocks: list[str] = []
-        current_block: list[str] = []
-        for entry in matched_entries:
-            is_appendable = _coerce_metadata_bool(entry.metadata.get("appendable", False)) if entry.metadata else False
-            if is_appendable:
-                current_block.append(entry.content)
-            else:
-                if current_block:
-                    blocks.append("".join(current_block))
-                    current_block = []
-                blocks.append(entry.content)
-        if current_block:
-            blocks.append("".join(current_block))
-        injected_content = "\n\n".join(blocks)
-    else:
-        injected_content = ""
+    matched_entries.sort(key=lambda entry: entry.priority, reverse=True)
 
     diagnostics: list[dict[str, Any]] = []
     if include_diagnostics and matched_entries:
@@ -792,10 +791,11 @@ def process_loaded_world_book_context(
         "entry_ids": [e.entry_id for e in matched_entries],
         "token_budget": int(token_budget),
         "budget_exhausted": bool(int(token_budget) > 0 and tokens_used >= int(token_budget)),
-        "skipped_entries_due_to_budget": int(skipped_entries_due_to_budget),
+        "skipped_entries_due_to_budget": len(budget_skips),
     }
     if include_diagnostics:
         response["diagnostics"] = diagnostics
+        response["skipped_entry_ids"] = [e.entry_id for e in budget_skips if e.entry_id is not None]
     return response, tuple(matched_entries)
 
 
@@ -2389,6 +2389,8 @@ class WorldBookService:
         scan_depth: int = 3,
         token_budget: int = 500,
         recursive_scanning: Optional[bool] = None,
+        *,
+        format_for_request: Callable[[str], str] | None = None,
         **kwargs,
     ) -> Union[dict[str, Any], list[dict[str, Any]]]:
         """
@@ -2546,6 +2548,7 @@ class WorldBookService:
             recursive_scanning=recursive_scanning,
             recursive_depth=recursive_depth,
             include_diagnostics=include_diagnostics,
+            format_for_request=format_for_request,
         )
         # Track activation counts
         try:
