@@ -362,13 +362,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat-workspace",
+    canonicalPath: "/chat",
     label: "Chat Workspace",
     group: "workspace",
-    surface: "advanced_self_hosted",
+    surface: "redirect",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "hidden",
     requiresBackend: true,
-    rationale: "Workspace-focused chat route with runtime and approvals."
+    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-151 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",
@@ -1551,13 +1552,14 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat/agent",
-    canonicalPath: "/acp-playground",
+    canonicalPath: "/chat",
     label: "Agent Chat",
     group: "chat",
-    surface: "legacy_alias",
-    commandPalette: "alias_only",
-    requiresH1: true,
-    rationale: "WebUI entry to the server-backed ACP Playground. Local workspace chat runs in the extension sidepanel."
+    surface: "redirect",
+    nav: "hidden",
+    requiresH1: false,
+    h1ExceptionReason: "Redirect route consolidated into /chat?mode=agent (ADR-151 / Horizon 3).",
+    rationale: "Consolidated WebUI agent chat route redirecting to /chat?mode=agent."
   }),
   defineRoute({
     path: "/moderation",

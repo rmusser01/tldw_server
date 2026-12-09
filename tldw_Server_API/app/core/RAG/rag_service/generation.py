@@ -8,7 +8,6 @@ with support for multiple providers, streaming, and fallback strategies.
 
 import asyncio
 import json
-import re
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -883,69 +882,21 @@ async def generate_streaming_response(context: Any, **kwargs) -> Any:
         stream_kwargs["credential_runtime"] = credential_runtime
     base_stream = generator.generate_stream(context, context.query, **stream_kwargs)
 
-    # Optional: streaming claims overlay with slight buffer
-    enable_claims = bool(kwargs.get("enable_claims", False))
-    claims_top_k = int(kwargs.get("claims_top_k", 3))
-    claims_max = int(kwargs.get("claims_max", 10))
-    try:
-        claims_concurrency = int(kwargs.get("claims_concurrency", 8))
-    except (TypeError, ValueError):
-        claims_concurrency = 8
-
-    claims_engine_type = _resolve_claims_engine() if enable_claims else None
-    if claims_engine_type is not None:
-        try:
-
-            def _analyze(*_args: object, **_kwargs: object) -> str:
-                # For streaming overlay, avoid heavy LLM calls; use heuristic path via empty analyze
-                return "{\"claims\": []}"
-
-            engine = claims_engine_type(_analyze)
-
-            async def _wrapped_stream():
-                buffer = ""
-                last_emit = 0
-                last_emit_time = 0.0
-                sentence_re = re.compile(r"(?<=[\.!?])\s+")
-                try:
-                    async for chunk in base_stream:
-                        buffer += chunk
-                        # Yield original chunk immediately
-                        yield chunk
-                        # When buffer has at least two sentences, run lightweight claim extraction
-                        parts = sentence_re.split(buffer)
-                        if len(parts) >= 2 and len(buffer) - last_emit > 200:
-                            # Debounce: limit overlay extraction rate
-                            now = time.time()
-                            if now - last_emit_time < 0.4:
-                                continue
-                            tail = " ".join(parts[-2:])
-                            try:
-                                claims_out = await engine.run(
-                                    answer=tail,
-                                    query=context.query,
-                                    documents=getattr(context, 'documents', []) or [],
-                                    claim_extractor="auto",
-                                    claim_verifier="hybrid",
-                                    claims_top_k=claims_top_k,
-                                    claims_conf_threshold=0.75,
-                                    claims_max=min(5, claims_max),
-                                    retrieve_fn=None,
-                                    claims_concurrency=claims_concurrency,
-                                )
-                                context.metadata["claims_overlay"] = claims_out
-                                last_emit = len(buffer)
-                                last_emit_time = now
-                            except Exception:  # noqa: BLE001 - claims overlay best-effort
-                                logger.debug("Claims overlay enrichment failed during streaming generation")
-                finally:
-                    await close_provider_stream(base_stream)
-
-            context.stream_generator = _wrapped_stream()
-        except Exception:  # noqa: BLE001 - fallback to base stream
-            context.stream_generator = base_stream
-    else:
+    engine_type = _resolve_claims_engine() if kwargs.get("enable_claims") else None
+    if engine_type is None:
+        if kwargs.get("enable_claims"):
+            context.metadata["claims_overlay"] = {"claims": [], "summary": {}, "verification_available": False,
+                                                  "failure_code": "claims_unavailable"}
         context.stream_generator = base_stream
+    else:
+        from .stream_claims import StreamClaims
+
+        try:
+            context.stream_generator = StreamClaims(context, engine_type, kwargs).wrap(base_stream)
+        except Exception:  # noqa: BLE001 - optional claims initialization cannot suppress the answer
+            context.metadata["claims_overlay"] = {"claims": [], "summary": {}, "verification_available": False,
+                                                  "failure_code": "claims_unavailable"}
+            context.stream_generator = base_stream
     context.metadata["streaming"] = True
 
     return context

@@ -259,4 +259,55 @@ describe("Playground cockpit rail restore tabs", () => {
     expect(onLeftRailVisibleChange).toHaveBeenCalledWith(true);
     expect(onRightRailVisibleChange).toHaveBeenCalledWith(true);
   });
+
+  it("single-mounts only desktop rails on desktop surface and closes mobile overlay panel on Escape", () => {
+    const desktopView = render(
+      <PlaygroundCockpitShell
+        mode="cockpit"
+        activeSurface="desktop"
+        leftRailVisible
+        rightRailVisible={false}
+        leftRail={<div data-testid="single-context-body">Context tools</div>}
+        rightRail={<div data-testid="single-runtime-body">Runtime tools</div>}
+      >
+        <div>Chat transcript</div>
+      </PlaygroundCockpitShell>,
+    );
+
+    expect(screen.getAllByTestId("single-context-body")).toHaveLength(1);
+    expect(
+      screen.queryByTestId("playground-cockpit-mobile-rails"),
+    ).not.toBeInTheDocument();
+
+    desktopView.unmount();
+    render(
+      <PlaygroundCockpitShell
+        mode="cockpit"
+        activeSurface="mobile"
+        leftRailVisible
+        rightRailVisible
+        leftRail={<div data-testid="single-context-body">Context tools</div>}
+        rightRail={<div data-testid="single-runtime-body">Runtime tools</div>}
+      >
+        <div>Chat transcript</div>
+      </PlaygroundCockpitShell>,
+    );
+
+    expect(
+      screen.queryByTestId("playground-cockpit-left-rail"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("single-context-body")).not.toBeInTheDocument();
+
+    const contextButton = screen.getByRole("button", { name: "Context" });
+    fireEvent.click(contextButton);
+    expect(screen.getAllByTestId("single-context-body")).toHaveLength(1);
+    const contextPanel = screen.getByRole("region", { name: "Context" });
+    expect(contextPanel).toHaveClass("absolute", "max-h-[65dvh]");
+
+    fireEvent.keyDown(contextPanel, { key: "Escape" });
+    expect(
+      screen.getByTestId("playground-cockpit-mobile-rails"),
+    ).toHaveAttribute("data-mobile-panel", "none");
+    expect(contextButton).toHaveFocus();
+  });
 });
