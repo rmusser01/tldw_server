@@ -1512,6 +1512,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
               tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
@@ -3334,6 +3335,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
               tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
@@ -4963,6 +4965,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
               tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
@@ -6496,6 +6499,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
               tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
@@ -8020,6 +8024,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_manager_legacy.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives.py
               tldw_Server_API/tests/Character_Chat/test_world_book_negatives_and_new_endpoint.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
               tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
