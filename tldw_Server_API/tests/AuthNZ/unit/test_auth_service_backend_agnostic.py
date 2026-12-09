@@ -384,7 +384,7 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
     db._authnz_profile_user_backend = "postgres"
     db.execute = AsyncMock(return_value="UPDATE 1")
 
-    await auth_service.apply_password_reset(
+    applied = await auth_service.apply_password_reset(
         db,
         user_id=12,
         new_password_hash="hash",
@@ -393,8 +393,9 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
     )
 
     expected = datetime(2026, 2, 9, 15, 0, tzinfo=timezone.utc)
-    assert db.execute.await_args_list[0].args[2] == expected
-    assert db.execute.await_args_list[1].args[1] == expected
+    assert applied is True
+    assert db.execute.await_args_list[0].args[1] == expected  # the token's used_at, spent first
+    assert db.execute.await_args_list[1].args[2] == expected  # the users row's updated_at
 
 
 @pytest.mark.unit

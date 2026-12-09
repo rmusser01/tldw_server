@@ -11,7 +11,7 @@ import stat
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -26,10 +26,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files import (
     convert_document_to_text,
 )
-from tldw_Server_API.app.core.Ingestion_Sources.diffing import (
-    normalize_archive_members,
-    normalized_archive_member_paths,
-)
+from tldw_Server_API.app.core.Ingestion_Sources.diffing import normalized_archive_member_paths
 from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
     MEDIA_SUPPORTED_SUFFIXES,
     NOTES_SUPPORTED_SUFFIXES,
@@ -70,6 +67,13 @@ class _ArchiveMember:
     filename: str
 
 
+@dataclass(frozen=True)
+class ArchiveTextFile:
+    """Private file owned by one worker invocation, never read from snapshot JSON."""
+
+    path: Path
+
+
 class _ArchiveFormatError(ValueError):
     """Raised when archive bytes do not match the requested container format."""
 
@@ -95,11 +99,13 @@ def _archive_limits() -> tuple[int, int, int]:
     )
 
 
-def _read_archive_member_stream_limited(handle: Any, *, member_name: str, max_bytes: int) -> bytes:
+def _read_archive_member_stream_limited(
+    handle: Any, *, member_name: str, max_bytes: int, remaining: int, total_limit: int,
+) -> bytes:
     chunks: list[bytes] = []
     total_read = 0
     while True:
-        chunk = handle.read(_ARCHIVE_READ_CHUNK_BYTES)
+        chunk = handle.read(min(_ARCHIVE_READ_CHUNK_BYTES, min(max_bytes, remaining) - total_read + 1))
         if not chunk:
             break
         total_read += len(chunk)
@@ -107,6 +113,8 @@ def _read_archive_member_stream_limited(handle: Any, *, member_name: str, max_by
             raise ValueError(
                 f"Archive member '{member_name}' exceeds archive member size limit of {max_bytes} bytes"
             )
+        if total_read > remaining:
+            raise ValueError(f"Archive exceeds archive total uncompressed size limit of {total_limit} bytes")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -178,132 +186,83 @@ async def mark_snapshot_failed(candidate: dict[str, Any]) -> dict[str, Any]:
     return candidate
 
 
-def validate_archive_members(
-    archive_bytes: bytes,
+def _archive_members(
+    source: Path | io.BytesIO,
     *,
     filename: str,
-) -> list[tuple[_ArchiveMember, bytes]]:
-    archive_kind = _archive_kind_from_filename(filename)
-    if archive_kind == "zip":
-        return _validate_zip_archive_members(archive_bytes, filename=filename)
-    if archive_kind == "tar":
-        return _validate_tar_archive_members(archive_bytes, filename=filename)
-
+    suffixes: frozenset[str] | None,
+    read_content: bool,
+) -> Iterator[tuple[_ArchiveMember, bytes]]:
+    """Walk metadata once and open only payloads needed by this sink."""
+    kind = _archive_kind_from_filename(filename)
+    if kind is None:
+        kind = "zip" if zipfile.is_zipfile(source) else "tar"
+        if isinstance(source, io.BytesIO):
+            source.seek(0)
+    max_members, member_limit, total_limit = _archive_limits()
+    used = 0
     try:
-        return _validate_zip_archive_members(archive_bytes, filename=filename)
-    except _ArchiveFormatError:
-        return _validate_tar_archive_members(archive_bytes, filename=filename)
-
-
-def _validate_zip_archive_members(
-    archive_bytes: bytes,
-    *,
-    filename: str,
-) -> list[tuple[_ArchiveMember, bytes]]:
-    max_members, member_max_bytes, total_max_bytes = _archive_limits()
-    try:
-        with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
-            members: list[tuple[_ArchiveMember, bytes]] = []
-            member_count = 0
-            total_uncompressed_bytes = 0
-            for member in archive.infolist():
-                if member.is_dir():
+        if kind == "zip":
+            container = zipfile.ZipFile(source, "r")
+        elif isinstance(source, Path):
+            container = tarfile.open(name=str(source), mode="r|*")
+        else:
+            container = tarfile.open(fileobj=source, mode="r|*")
+        with container as archive:
+            members = archive.infolist() if kind == "zip" else iter(archive)
+            for index, member in enumerate(members, 1):
+                if index > max_members:
+                    raise ValueError(f"Archive exceeds archive member count limit of {max_members} files")
+                if kind == "zip":
+                    if member.is_dir():
+                        continue
+                    name, size = member.filename, int(member.file_size)
+                    if getattr(member, "flag_bits", 0) & 0x1:
+                        raise ValueError("Encrypted ZIP archives are not supported.")
+                    if stat.S_ISLNK((member.external_attr >> 16) & 0xFFFF):
+                        raise ValueError(f"Archive contains symbolic link: {name}")
+                else:
+                    if member.isdir():
+                        continue
+                    name, size = member.name, int(member.size)
+                    if member.issym() or member.islnk():
+                        raise ValueError(f"Archive contains symbolic link: {name}")
+                    if not member.isfile():
+                        raise ValueError(f"Archive contains unsupported member type: {name}")
+                if not _is_safe_archive_member_name(name):
+                    raise ValueError(f"Archive contains unsafe path: {name}")
+                if size > member_limit:
+                    raise ValueError(f"Archive member '{name}' exceeds archive member size limit of {member_limit} bytes")
+                if used + size > total_limit:
+                    raise ValueError(f"Archive exceeds archive total uncompressed size limit of {total_limit} bytes")
+                if suffixes is not None and PurePosixPath(name).suffix.lower() not in suffixes:
+                    used += size
                     continue
-                if not _is_safe_archive_member_name(member.filename):
-                    raise ValueError(f"Archive contains unsafe path: {member.filename}")
-                if getattr(member, "flag_bits", 0) & 0x1:
-                    raise ValueError("Encrypted ZIP archives are not supported.")
-                external_type = (member.external_attr >> 16) & 0xFFFF
-                if external_type and stat.S_ISLNK(external_type):
-                    raise ValueError(f"Archive contains symbolic link: {member.filename}")
-                member_count += 1
-                if member_count > max_members:
-                    raise ValueError(
-                        f"Archive exceeds archive member count limit of {max_members} files"
-                    )
-                if int(member.file_size) > member_max_bytes:
-                    raise ValueError(
-                        f"Archive member '{member.filename}' exceeds archive member size limit "
-                        f"of {member_max_bytes} bytes"
-                    )
-                if total_uncompressed_bytes + int(member.file_size) > total_max_bytes:
-                    raise ValueError(
-                        f"Archive exceeds archive total uncompressed size limit of {total_max_bytes} bytes"
-                    )
-                with archive.open(member, "r") as handle:
-                    content = _read_archive_member_stream_limited(
-                        handle,
-                        member_name=member.filename,
-                        max_bytes=member_max_bytes,
-                    )
-                total_uncompressed_bytes += len(content)
-                if total_uncompressed_bytes > total_max_bytes:
-                    raise ValueError(
-                        f"Archive exceeds archive total uncompressed size limit of {total_max_bytes} bytes"
-                    )
-                members.append((_ArchiveMember(member.filename), content))
-            return members
+                content = b""
+                if read_content:
+                    stream = archive.open(member, "r") if kind == "zip" else archive.extractfile(member)
+                    if stream is None:
+                        raise ValueError(f"Archive member could not be read: {name}")
+                    with stream:
+                        content = _read_archive_member_stream_limited(
+                            stream, member_name=name, max_bytes=member_limit,
+                            remaining=total_limit - used, total_limit=total_limit,
+                        )
+                used += max(size, len(content))
+                yield _ArchiveMember(name), content
     except zipfile.BadZipFile as exc:
         raise _ArchiveFormatError(f"Invalid ZIP archive: {filename}") from exc
-
-
-def _validate_tar_archive_members(
-    archive_bytes: bytes,
-    *,
-    filename: str,
-) -> list[tuple[_ArchiveMember, bytes]]:
-    max_members, member_max_bytes, total_max_bytes = _archive_limits()
-    try:
-        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as archive:
-            members: list[tuple[_ArchiveMember, bytes]] = []
-            member_count = 0
-            total_uncompressed_bytes = 0
-            for member in archive:
-                if member.isdir():
-                    continue
-                if not _is_safe_archive_member_name(member.name):
-                    raise ValueError(f"Archive contains unsafe path: {member.name}")
-                if member.issym() or member.islnk():
-                    raise ValueError(f"Archive contains symbolic link: {member.name}")
-                if not member.isfile():
-                    raise ValueError(f"Archive contains unsupported member type: {member.name}")
-                member_count += 1
-                if member_count > max_members:
-                    raise ValueError(
-                        f"Archive exceeds archive member count limit of {max_members} files"
-                    )
-                member_size = int(member.size)
-                if member_size > member_max_bytes:
-                    raise ValueError(
-                        f"Archive member '{member.name}' exceeds archive member size limit "
-                        f"of {member_max_bytes} bytes"
-                    )
-                if total_uncompressed_bytes + member_size > total_max_bytes:
-                    raise ValueError(
-                        f"Archive exceeds archive total uncompressed size limit of {total_max_bytes} bytes"
-                    )
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    raise ValueError(f"Archive member could not be read: {member.name}")
-                with extracted:
-                    content = _read_archive_member_stream_limited(
-                        extracted,
-                        member_name=member.name,
-                        max_bytes=member_max_bytes,
-                    )
-                total_uncompressed_bytes += len(content)
-                if total_uncompressed_bytes > total_max_bytes:
-                    raise ValueError(
-                        f"Archive exceeds archive total uncompressed size limit of {total_max_bytes} bytes"
-                    )
-                members.append((_ArchiveMember(member.name), content))
-            return members
     except (tarfile.CompressionError, tarfile.ReadError, EOFError) as exc:
         raise _ArchiveFormatError(f"Invalid TAR archive: {filename}") from exc
 
 
+def validate_archive_members(archive_bytes: bytes, *, filename: str) -> list[tuple[_ArchiveMember, bytes]]:
+    """Compatibility for callers explicitly requesting every regular member's payload."""
+    return list(_archive_members(io.BytesIO(archive_bytes), filename=filename, suffixes=None, read_content=True))
+
+
 def build_archive_snapshot(
-    members: list[tuple[_ArchiveMember, bytes]],
+    members: Iterable[tuple[_ArchiveMember, bytes]],
 ) -> dict[str, dict[str, Any]]:
     items, failures = build_archive_snapshot_with_failures(members, sink_type="notes")
     if failures:
@@ -388,60 +347,47 @@ def _media_member_content_to_text(
 
 
 def build_archive_snapshot_with_failures(
-    members: list[tuple[_ArchiveMember, bytes]],
+    members: Iterable[tuple[_ArchiveMember, bytes]],
     *,
     sink_type: str,
+    text_dir: Path | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    supported_suffixes = _supported_archive_suffixes_for_sink(sink_type)
-    hashes: dict[str, str] = {}
-    member_names: list[str] = []
-    raw_contents: dict[str, bytes] = {}
+    """Convert one supported member at a time, then normalize the manifest."""
+    sink_type = str(sink_type or "").strip().lower()
+    supported = _supported_archive_suffixes_for_sink(sink_type)
+    names: list[str] = []
+    items: dict[str, dict[str, Any]] = {}
+    failures: dict[str, dict[str, Any]] = {}
     for member, content in members:
-        suffix = PurePosixPath(member.filename).suffix.lower()
-        if suffix not in supported_suffixes:
+        name = member.filename
+        suffix = PurePosixPath(name).suffix.lower()
+        if suffix not in supported:
             continue
-        member_names.append(member.filename)
-        raw_contents[member.filename] = content
-        hashes[member.filename] = hashlib.sha256(content).hexdigest()
-
-    member_relative_paths = normalized_archive_member_paths(member_names)
-    items = normalize_archive_members(member_names, hashes)
-    failed_items: dict[str, dict[str, Any]] = {}
-    for member_name in member_names:
-        relative_path = member_relative_paths.get(member_name)
-        if not relative_path:
-            continue
+        names.append(name)
         try:
-            if str(sink_type or "").strip().lower() == "media" and PurePosixPath(member_name).suffix.lower() in {".epub", ".pdf"}:
-                text_content, source_format, raw_metadata = _media_member_content_to_text(
-                    member_name=member_name,
-                    content=raw_contents[member_name],
-                )
+            if sink_type == "media" and suffix in {".epub", ".pdf"}:
+                text, source_format, metadata = _media_member_content_to_text(member_name=name, content=content)
             else:
-                text_content, source_format, raw_metadata = _member_content_to_text(
-                    member_name=member_name,
-                    content=raw_contents[member_name],
-                    sink_type=sink_type,
-                )
+                text, source_format, metadata = _member_content_to_text(member_name=name, content=content, sink_type=sink_type)
         except (AttributeError, LookupError, OSError, RuntimeError, TimeoutError, TypeError, ValueError) as exc:
-            items.pop(relative_path, None)
-            failed_items[relative_path] = {
-                "relative_path": relative_path,
-                "source_format": PurePosixPath(member_name).suffix.lower().lstrip(".") or "unknown",
-                "size": len(raw_contents[member_name]),
-                "error": str(exc),
-            }
+            items.pop(name, None)
+            failures[name] = {"source_format": suffix.lstrip(".") or "unknown", "size": len(content), "error": str(exc)}
             continue
-        items[relative_path].update(
-            {
-                "text": text_content,
-                "source_format": source_format,
-                "raw_metadata": raw_metadata,
-                "size": len(raw_contents[member_name]),
-                "content_hash": hashlib.sha256(text_content.encode("utf-8")).hexdigest(),
-            }
-        )
-    return items, failed_items
+        encoded = text.encode("utf-8")
+        item = {"text": text, "source_format": source_format, "raw_metadata": metadata,
+                "size": len(content), "content_hash": hashlib.sha256(encoded).hexdigest()}
+        if text_dir is not None:
+            path = text_dir / str(len(names))
+            path.write_bytes(encoded)
+            item["text"] = ArchiveTextFile(path)
+        failures.pop(name, None)
+        items[name] = item
+
+    paths = normalized_archive_member_paths(names)
+    return (
+        {paths[name]: {**item, "relative_path": paths[name]} for name, item in items.items()},
+        {paths[name]: {**failure, "relative_path": paths[name]} for name, failure in failures.items()},
+    )
 
 
 def _member_content_to_text(
@@ -610,88 +556,34 @@ def build_archive_snapshot_from_bytes(
     archive_bytes: bytes,
     filename: str,
 ) -> dict[str, dict[str, Any]]:
-    members = validate_archive_members(archive_bytes, filename=filename)
+    members = _archive_members(io.BytesIO(archive_bytes), filename=filename,
+                               suffixes=_supported_archive_suffixes_for_sink("notes"), read_content=True)
     return build_archive_snapshot(members)
 
 
 def build_archive_snapshot_from_bytes_with_failures(
-    *,
-    archive_bytes: bytes,
-    filename: str,
-    sink_type: str,
+    *, archive_bytes: bytes, filename: str, sink_type: str,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    members = validate_archive_members(archive_bytes, filename=filename)
+    members = _archive_members(io.BytesIO(archive_bytes), filename=filename,
+                               suffixes=_supported_archive_suffixes_for_sink(sink_type), read_content=True)
     return build_archive_snapshot_with_failures(members, sink_type=sink_type)
 
 
-def inspect_archive_candidate_file(
-    *,
-    archive_path: str | Path,
-    filename: str,
-    sink_type: str,
-) -> dict[str, Any]:
-    normalized_filename = validate_archive_upload_filename(filename)
-    archive_kind = _archive_kind_from_filename(normalized_filename)
-    if archive_kind == "zip":
-        member_names = _inspect_zip_archive_file(archive_path, filename=normalized_filename)
-    elif archive_kind == "tar":
-        member_names = _inspect_tar_archive_file(archive_path, filename=normalized_filename)
-    else:
-        raise ValueError(f"Unsupported archive type. Supported uploads: {', '.join(ARCHIVE_UPLOAD_SUFFIXES)}")
-
-    supported_suffixes = _supported_archive_suffixes_for_sink(sink_type)
-    supported_names = [
-        member_name
-        for member_name in member_names
-        if PurePosixPath(member_name).suffix.lower() in supported_suffixes
-    ]
-    normalized_items = normalize_archive_members(
-        supported_names,
-        {member_name: "" for member_name in supported_names},
-    )
-    return {
-        "filename": normalized_filename,
-        "item_count": len(normalized_items),
-    }
+def build_archive_snapshot_from_file(
+    *, archive_path: Path, filename: str, sink_type: str, text_dir: Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    members = _archive_members(archive_path, filename=filename,
+                               suffixes=_supported_archive_suffixes_for_sink(sink_type), read_content=True)
+    return build_archive_snapshot_with_failures(members, sink_type=sink_type, text_dir=text_dir)
 
 
-def _inspect_zip_archive_file(archive_path: str | Path, *, filename: str) -> list[str]:
-    try:
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            member_names: list[str] = []
-            for member in archive.infolist():
-                if member.is_dir():
-                    continue
-                if not _is_safe_archive_member_name(member.filename):
-                    raise ValueError(f"Archive contains unsafe path: {member.filename}")
-                if getattr(member, "flag_bits", 0) & 0x1:
-                    raise ValueError("Encrypted ZIP archives are not supported.")
-                external_type = (member.external_attr >> 16) & 0xFFFF
-                if external_type and stat.S_ISLNK(external_type):
-                    raise ValueError(f"Archive contains symbolic link: {member.filename}")
-                member_names.append(member.filename)
-            return member_names
-    except zipfile.BadZipFile as exc:
-        raise ValueError(f"Invalid ZIP archive: {filename}") from exc
-
-
-def _inspect_tar_archive_file(archive_path: str | Path, *, filename: str) -> list[str]:
-    try:
-        with tarfile.open(name=str(archive_path), mode="r:*") as archive:
-            member_names: list[str] = []
-            for member in archive.getmembers():
-                if member.isdir():
-                    continue
-                if not _is_safe_archive_member_name(member.name):
-                    raise ValueError(f"Archive contains unsafe path: {member.name}")
-                if member.issym() or member.islnk():
-                    raise ValueError(f"Archive contains symbolic link: {member.name}")
-                if not member.isfile():
-                    raise ValueError(f"Archive contains unsupported member type: {member.name}")
-                member_names.append(member.name)
-            return member_names
-    except (tarfile.CompressionError, tarfile.ReadError, EOFError) as exc:
-        raise ValueError(f"Invalid TAR archive: {filename}") from exc
+def inspect_archive_candidate_file(*, archive_path: str | Path, filename: str, sink_type: str) -> dict[str, Any]:
+    filename = validate_archive_upload_filename(filename)
+    names = [member.filename for member, _ in _archive_members(
+        Path(archive_path), filename=filename, suffixes=_supported_archive_suffixes_for_sink(sink_type),
+        read_content=False,
+    )]
+    return {"filename": filename, "item_count": len(normalized_archive_member_paths(names))}
 
 
 def _utc_now() -> datetime:
@@ -723,7 +615,7 @@ def _remove_storage_path(storage_path: str | None) -> bool:
         return False
     path = Path(str(storage_path))
     removed = False
-    with contextlib.suppress(FileNotFoundError, OSError):
+    with contextlib.suppress(FileNotFoundError):
         path.unlink()
         removed = True
     current = path.parent
@@ -787,9 +679,9 @@ async def prune_archive_source_retention(
         should_delete = False
         if status == "success":
             should_delete = snapshot_id not in kept_success_ids
-        elif status == "failed":
+        elif status in {"cancelled", "failed", "superseded"}:
             should_delete = age_seconds >= max(0, failed_max_age)
-        elif status == "staged":
+        elif status == "staged" and not snapshot["summary"].get("upload_job"):
             should_delete = age_seconds >= max(0, staged_max_age)
 
         if not should_delete:
@@ -800,8 +692,11 @@ async def prune_archive_source_retention(
                 deleted_files += 1
             await delete_source_artifact(db, artifact_id=int(artifact["id"]))
             deleted_artifacts += 1
-        await delete_source_snapshot(db, snapshot_id=snapshot_id)
-        deleted_snapshots += 1
+        # Modern upload jobs can be redelivered after content retention expires.
+        # Keep their small terminal identity/result rows with the source.
+        if not snapshot["summary"].get("upload_job"):
+            await delete_source_snapshot(db, snapshot_id=snapshot_id)
+            deleted_snapshots += 1
 
     return {
         "deleted_snapshots": deleted_snapshots,
@@ -823,8 +718,7 @@ async def apply_archive_candidate(
         current_snapshot=current_snapshot,
     )
     try:
-        members = validate_archive_members(archive_bytes, filename=filename)
-        items = build_archive_snapshot(members)
+        items = build_archive_snapshot_from_bytes(archive_bytes=archive_bytes, filename=filename)
     except Exception:
         await mark_snapshot_failed(candidate)
         raise

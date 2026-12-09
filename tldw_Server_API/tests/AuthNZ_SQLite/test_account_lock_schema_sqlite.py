@@ -50,7 +50,12 @@ from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import ServiceInitializationError
-from tldw_Server_API.app.services.auth_service import update_user_password_hash
+from tldw_Server_API.app.services.auth_service import (
+    apply_password_reset,
+    fetch_password_reset_token_record,
+    store_password_reset_token,
+    update_user_password_hash,
+)
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import lock_user, unlock_user
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
@@ -97,6 +102,17 @@ def test_migration_109_is_registered() -> None:
     assert 109 in [m.version for m in migrations.get_authnz_migrations()]
 
 
+def test_migration_112_indexes_previous_email_and_skips_a_database_without_users(tmp_path) -> None:
+    with sqlite3.connect(tmp_path / "synthetic.db") as conn:
+        migrations.migration_112_add_users_previous_email_index(conn)
+        assert conn.execute("SELECT name FROM sqlite_master").fetchall() == []
+    db = _db(tmp_path)
+    migrations.migration_108_add_users_email_change_columns(db)
+    migrations.migration_112_add_users_previous_email_index(db)
+    migrations.migration_112_add_users_previous_email_index(db)
+    assert [row[1] for row in db.execute("PRAGMA index_list(users)")].count("idx_users_previous_email_lower") == 1
+
+
 @pytest.fixture
 async def owner_db(tmp_path, monkeypatch, fresh_services):
     monkeypatch.setenv("AUTH_MODE", "multi_user")
@@ -127,7 +143,12 @@ def lock_db(owner_db):
                 (f"-{int(delta.total_seconds())} seconds", row_id),
             )
 
-    return SimpleNamespace(pool=owner_db.pool, user_id=owner_db.user_id, backend="sqlite", age=age)
+    async def plan(sql: str, params: tuple) -> str:
+        """The query plan of ``sql``, read on a raw connection: the pool's SQL guard refuses ``EXPLAIN``."""
+        with sqlite3.connect(owner_db.pool.db_path) as conn:
+            return "\n".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
+
+    return SimpleNamespace(pool=owner_db.pool, user_id=owner_db.user_id, backend="sqlite", age=age, plan=plan)
 
 
 @pytest.mark.asyncio
@@ -495,6 +516,12 @@ async def test_previous_address_lookup_refuses_an_ambiguous_match(lock_db) -> No
     assert await repo.find_locked_user_by_previous_email(OLD, since=week_ago) is None
 
 
+async def test_previous_address_lookup_uses_the_previous_email_index(lock_db) -> None:
+    since = AuthnzUsersRepo(lock_db.pool)._bind_time(datetime.now(timezone.utc) - timedelta(days=7))
+    plan = await lock_db.plan(users_repo.LOCKED_USER_BY_PREVIOUS_EMAIL_SQL[lock_db.backend], (OLD, since))
+    assert "idx_users_previous_email_lower" in plan, plan
+
+
 async def _password_verifies(db, password: str = OWNER_PASSWORD) -> bool:
     return PasswordService().verify_password(password, (await _row(db))["password_hash"])[0]
 
@@ -513,6 +540,37 @@ async def test_sign_in_rehash_writes_while_the_hash_is_unchanged(lock_db) -> Non
     async with lock_db.pool.acquire_statement_autocommit() as db:
         await update_user_password_hash(db, lock_db.user_id, rehashed, verified_hash=verified)
     assert (await _row(lock_db))["password_hash"] == rehashed
+
+
+FIRST, SECOND = "Former-Reset-2026!", "Second-Reset-2026!"
+
+
+async def test_a_reset_token_read_unused_by_two_redemptions_is_applied_once(lock_db) -> None:
+    """Two resets that both read the token unused: the first spends it, the second writes nothing (TASK-15685)."""
+    uid = lock_db.user_id
+    async with lock_db.pool.transaction() as conn:
+        await store_password_reset_token(
+            conn, user_id=uid, token_hash="once", expires_at=datetime.utcnow() + timedelta(hours=1),
+            ip_address="127.0.0.1",
+        )
+    async with lock_db.pool.transaction() as conn:
+        record_id, used_at = await fetch_password_reset_token_record(conn, user_id=uid, hash_candidates=["once"])
+    assert used_at is None
+    async with lock_db.pool.transaction() as conn:
+        first = await apply_password_reset(
+            conn, user_id=uid, new_password_hash=hash_password(FIRST), token_record_id=record_id,
+            now_utc=datetime.utcnow(),
+        )
+    async with lock_db.pool.transaction() as conn:
+        second = await apply_password_reset(
+            conn, user_id=uid, new_password_hash=hash_password(SECOND), token_record_id=record_id,
+            now_utc=datetime.utcnow(),
+        )
+    assert first is True
+    assert second is False
+    assert await _password_verifies(lock_db, FIRST)
+    row = await lock_db.pool.fetchone("SELECT used_at FROM password_reset_tokens WHERE id = ?", record_id)
+    assert row["used_at"] is not None
 
 
 async def test_capped_insert_refuses_a_credential_checked_before_a_take_back(lock_db) -> None:

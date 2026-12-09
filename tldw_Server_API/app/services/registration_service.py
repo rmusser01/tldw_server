@@ -54,6 +54,9 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import (
+    email_recently_released_by_another_user,
+)
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 
@@ -420,6 +423,12 @@ class RegistrationService:
                         raise DuplicateUserError("username")
                     else:
                         raise DuplicateUserError("email")
+
+                # an address another account released in the last 7 days: refused as one in use (TASK-15685)
+                if created_by is None and await email_recently_released_by_another_user(
+                    conn, [email], user_id=0, is_postgres=self._is_postgres_backend()
+                ):
+                    raise DuplicateUserError("email")
 
                 # Validate registration code if required
                 role = self.settings.DEFAULT_USER_ROLE
