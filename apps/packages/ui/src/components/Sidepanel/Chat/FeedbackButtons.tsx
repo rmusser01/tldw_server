@@ -53,7 +53,7 @@ export const FeedbackButtons = ({
   const isDisabled = disabled || isSubmitting
   const buttonSizeClass = "h-11 w-11 min-h-[44px] min-w-[44px]"
   const containerClass = compact
-    ? "flex flex-wrap items-center gap-2 text-[11px] text-text-muted"
+    ? "flex flex-wrap items-center gap-2 text-caption text-text-muted"
     : "mt-2 flex flex-wrap items-center gap-2 text-caption text-text-muted"
 
   return (
@@ -129,7 +129,7 @@ export const FeedbackButtons = ({
         </Tooltip>
       </div>
       {showThanks && (
-        <span className="text-[11px] font-medium text-success">
+        <span className="text-caption font-medium text-success">
           {t("feedback.thanks", "Thanks for the feedback")}
         </span>
       )}
