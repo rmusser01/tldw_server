@@ -157,7 +157,6 @@ def test_legacy_credential_policy_failure_never_uses_provider_fallback(
         return [[0.0] * 384 for _ in texts]
 
     monkeypatch.setitem(app.dependency_overrides, get_request_user, override_user)
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_dispatch)
