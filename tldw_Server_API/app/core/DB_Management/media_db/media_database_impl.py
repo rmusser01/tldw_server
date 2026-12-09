@@ -554,6 +554,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_str
 from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_schema_version import (
     get_db_version,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import VERIFICATION_COUNTS_DDL
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
@@ -1077,7 +1078,7 @@ class MediaDatabase:
     END;
     """
 
-    _CLAIMS_TABLE_SQL = """
+    _CLAIMS_TABLE_SQL = VERIFICATION_COUNTS_DDL + """
     -- Claims table for ingestion-time factual statements tied to media chunks
     CREATE TABLE IF NOT EXISTS Claims (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
