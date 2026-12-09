@@ -1475,6 +1475,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "helpers",
             "http_client",
             "lint",
+            "perf",
             "sanity_tests",
             "schemas",
             "unit",
