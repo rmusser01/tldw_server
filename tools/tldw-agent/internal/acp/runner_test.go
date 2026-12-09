@@ -869,7 +869,9 @@ func TestRunnerPreservesSupportedHTTPMCPServerTransport(t *testing.T) {
 	defer cancel()
 
 	resp, err := upstream.Call(ctx, "session/new", map[string]interface{}{
-		"cwd": t.TempDir(),
+		"cwd":             t.TempDir(),
+		"promptOnly":      true,
+		"acp_prompt_only": true,
 		"mcpServers": []map[string]interface{}{
 			{
 				"name": "remote",
