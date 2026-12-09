@@ -1,5 +1,6 @@
 import React, { useEffect } from "react"
 import { Tabs } from "antd"
+import { useLocation } from "react-router-dom"
 import { DismissibleBetaAlert } from "@/components/Common/DismissibleBetaAlert"
 import type { TabsProps } from "antd"
 import { BookOpen, Highlighter, FileText, ArrowLeftRight, CalendarClock } from "lucide-react"
@@ -23,9 +24,26 @@ import { DigestSchedulesPanel } from "./Digests/DigestSchedulesPanel"
 export const CollectionsPlaygroundPage: React.FC = () => {
   const { t } = useTranslation(["collections", "common"])
 
+  const location = useLocation()
   const activeTab = useCollectionsStore((s) => s.activeTab)
   const setActiveTab = useCollectionsStore((s) => s.setActiveTab)
+  const openItemDetail = useCollectionsStore((s) => s.openItemDetail)
   const resetStore = useCollectionsStore((s) => s.resetStore)
+
+  // Deep-link support: /collections?item=<id> opens that reading item directly.
+  const handledDeepLinkItemRef = React.useRef<string | null>(null)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const itemId = params.get("item")?.trim()
+    if (!itemId) {
+      handledDeepLinkItemRef.current = null
+      return
+    }
+    if (handledDeepLinkItemRef.current === itemId) return
+    handledDeepLinkItemRef.current = itemId
+    setActiveTab("reading")
+    openItemDetail(itemId)
+  }, [location.search, openItemDetail, setActiveTab])
 
   // Reset store on unmount — use ref to avoid re-firing if selector returns new reference
   const resetStoreRef = React.useRef(resetStore)
