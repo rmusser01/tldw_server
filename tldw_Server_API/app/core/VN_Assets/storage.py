@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
+from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo, SOURCE_FEATURE_VN_ASSETS
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.VN_Assets.constants import ITEM_REVIEW_STATUS_APPROVED
+from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import VNAssetItemResponse
+from tldw_Server_API.app.core.VN_Platform.errors import ERROR_POLICY_BLOCKED
 
 VN_ASSET_CONTENT_NOT_FOUND = "vn_asset_content_not_found"
+VN_ASSET_REGISTRATION_UNAVAILABLE = "vn_asset_registration_unavailable"
+VN_ASSET_CONTENT_METADATA_INVALID = "vn_asset_content_metadata_invalid"
 VN_ASSET_INVALID_IMAGE = "vn_asset_invalid_image"
 VN_ASSET_UNSUPPORTED_IMAGE_MIME = "vn_asset_unsupported_image_mime"
 VN_ASSET_IMAGE_MIME_TYPES = {
@@ -25,13 +31,15 @@ def vn_asset_source_ref(item_id: int) -> str:
     return f"vn_asset_item:{item_id}"
 
 
-def generated_file_matches_vn_asset(record: dict[str, Any], *, user_id: int, item_id: int) -> bool:
+def generated_file_matches_vn_asset(
+    record: dict[str, Any], *, user_id: int, item_id: int, include_deleted: bool = False,
+) -> bool:
     """Check AuthNZ generated-file metadata against the expected VN asset owner/item."""
     return (
         int(record.get("user_id") or 0) == user_id
         and record.get("source_feature") == SOURCE_FEATURE_VN_ASSETS
         and record.get("source_ref") == vn_asset_source_ref(item_id)
-        and not bool(record.get("is_deleted"))
+        and (include_deleted or not bool(record.get("is_deleted")))
     )
 
 
@@ -54,6 +62,51 @@ def resolve_vn_asset_storage_path(*, user_id: int, storage_path: str) -> Path:
         raise ValueError(VN_ASSET_CONTENT_NOT_FOUND) from exc
 
     return full_path
+
+
+def resolve_registered_vn_asset_content(
+    record: dict[str, Any] | None,
+    *,
+    user_id: int,
+    item_id: int,
+    fallback_mime_type: str | None,
+    require_image: bool = False,
+) -> tuple[Path, str]:
+    """Resolve a live, accessible VN registration to its owner-local file."""
+    if not record:
+        raise ValueError(VN_ASSET_REGISTRATION_UNAVAILABLE)
+    try:
+        matches_owner_and_item = generated_file_matches_vn_asset(record, user_id=user_id, item_id=item_id)
+    except (TypeError, OverflowError, ValueError) as exc:
+        raise ValueError(VN_ASSET_REGISTRATION_UNAVAILABLE) from exc
+    if not matches_owner_and_item:
+        raise ValueError(VN_ASSET_REGISTRATION_UNAVAILABLE)
+
+    media_type = str(record.get("mime_type") or fallback_mime_type or "")
+    normalized = media_type.split(";", 1)[0].strip().lower()
+    file_category = str(record.get("file_category") or "").strip().lower()
+    is_binary_fallback = not require_image and normalized == "application/octet-stream"
+    if (normalized not in VN_ASSET_IMAGE_MIME_TYPES and not is_binary_fallback) or file_category not in {"", "image"}:
+        raise ValueError(VN_ASSET_CONTENT_METADATA_INVALID)
+    if _truthy_policy_flag(record.get("policy_blocked")):
+        raise ValueError(ERROR_POLICY_BLOCKED)
+
+    try:
+        full_path = resolve_vn_asset_storage_path(user_id=user_id, storage_path=str(record.get("storage_path") or ""))
+        # lgtm[py/path-injection]: full_path is contained by resolve_vn_asset_storage_path.
+        if full_path.is_file():
+            return full_path, media_type
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(VN_ASSET_CONTENT_NOT_FOUND) from exc
+    raise ValueError(VN_ASSET_CONTENT_NOT_FOUND)
+
+
+def _truthy_policy_flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "blocked", "policy_blocked"}
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
 
 
 def image_format_from_mime_type(mime_type: str) -> str:
@@ -100,6 +153,34 @@ def generated_file_size_bytes(record: dict[str, Any], fallback: int | None = Non
     except (TypeError, ValueError):
         return 0
     return max(size, 0)
+
+
+async def registered_pack_storage(
+    files_repo: AuthnzGeneratedFilesRepo,
+    items: Sequence[VNAssetItemResponse],
+    *,
+    owner_user_id: int,
+) -> tuple[int, int]:
+    """Count live registrations attributed to pack items, including the approved subset."""
+    references = {vn_asset_source_ref(item.id): item for item in items if item.generated_file_id is not None}
+    file_ids = sorted({item.generated_file_id for item in items if item.generated_file_id is not None})
+    approved_ids = {item.generated_file_id for item in items if item.review_status == ITEM_REVIEW_STATUS_APPROVED}
+    registered_bytes = 0
+    approved_bytes = 0
+    # Bound the AuthNZ query even for packs above the current item limit.
+    for offset in range(0, len(file_ids), 500):
+        for record in await files_repo.get_files_by_ids(file_ids[offset:offset + 500]):
+            file_id = int(record["id"])
+            item = references.get(record.get("source_ref"))
+            if item is None or item.generated_file_id != file_id or not generated_file_matches_vn_asset(
+                record, user_id=owner_user_id, item_id=item.id,
+            ):
+                continue
+            size = generated_file_size_bytes(record)
+            registered_bytes += size
+            if file_id in approved_ids:
+                approved_bytes += size
+    return registered_bytes, approved_bytes
 
 
 def _detect_png_dimensions(image_bytes: bytes) -> tuple[int, int]:

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04
 **Mode:** Operate (with Read typography for assistant prose)
-**Governing ADR:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md) (`Accepted`)
+**Governing ADR:** [ADR-151](../ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md) (`Accepted`)
 **Co-Governing ADRs:** [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), `ADR-096` (Home Control Center & WebUI/Sidepanel divergence)
 **Related Backlog Tasks:** `TASK-15990` (ADR & Spec), `TASK-15991` (Horizon 0A), `TASK-15992` (Horizon 0B), `TASK-15993` (Horizon 0C), `TASK-15994` (Horizon 0D), `TASK-15995` (Horizon 0E)
 **Parity Baseline:** [2026-09-16 Chatbook Console Parity Matrix](2026-09-16-chatbook-console-parity-matrix.md) (`F`, `C`, `B`, `X`, `A`, `W`, `M`, `R`, `D`) + `09-16` Closure (`D1–D6`) + `09-17` / `09-23` Refreshes
@@ -16,7 +16,7 @@
 The 2026-12-04 HCI/UX audit proved that the incumbent **4-panel topology** (`ChatSidebar` + Left `Context` rail + Right `Runtime` rail + separate `ArtifactsPanel`) has already exhausted horizontal viewport budgets at `1024px–1440px`, suffers from competing control surfaces and `Casual / Pro` split-brain semantics, breaks dark-mode AntD v6 popups and undefined Tailwind tokens, and locks offline/unauthenticated self-hosted users out of `ChatHeader` and `ChatSidebar`.
 
 This spec defines:
-1. The **canonical 3-Zone Adaptive Workbench spatial architecture** (`ADR-097`).
+1. The **canonical 3-Zone Adaptive Workbench spatial architecture** (`ADR-151`).
 2. The **Horizon 0 remediation contract** (`TASK-15991..TASK-15995`) that fixes immediate `P0`/`P1` defects and prepares clean code seams without a big-bang rewrite.
 3. The **Horizon 1 Workbench & Everyday Console Ergonomics specification** ready for immediate follow-on tasking (`PlaygroundWorkbenchSlot`, 3-View Conversation Inspector, Sidebar `Needs Attention` + non-synced local manual unread, Temporary→Durable promotion, Archive/Unarchive, Non-Destructive Rewind, Branch Pagers, Exact-Message Fork gate, and Transcript Selection Side-Chat).
 
@@ -100,7 +100,7 @@ Horizon 0 ships all high-impact current `/chat` fixes cleanly without breaking e
 - **View Toolbar, A11y & Shortcuts:** Remove static `"Composer"` badge; upgrade Thread Search trigger to `min-h-11 min-w-11` flat button; compact `?` shortcuts button to icon-only `min-h-11 min-w-11`; add `aria-label` to Thread Search `<input>`; add `aria-expanded` to 6 popover triggers (`+Tools`, `Advanced`, MCP, Modes, Attach, Send options); wrap mobile Artifacts panel in focus-trapped AntD `<Drawer>`; remove non-existent `/chat` ghost shortcuts (`Ctrl+E`, `Alt+W`) from `PageHelpModal` outside sidepanel; set `ignoreIfEditable: true` on `Ctrl+Shift+U/H`; guard `Cmd/Ctrl+F` outside open modals; wrap `ChatSidebar` in `<aside aria-label="Chats">` with `h-dvh`, strict `"/"` active match, and hosted `/account` settings routing.
 
 ### 3.4 `Casual / Pro` Retirement on `/chat`, Composer Hygiene, State Honesty & `ArtifactsPanel` (`TASK-15994`)
-- **Retire `Casual / Pro` on `/chat` (`ADR-097`):**
+- **Retire `Casual / Pro` on `/chat` (`ADR-151`):**
   - Add `CHAT_DEVELOPER_TOOLS_SETTING` (`chatDeveloperTools`, default `false`) in `ui-settings.ts`.
   - Remove `<ModeToggle />` from `ChatSidebar.tsx` and `Option/Sidebar.tsx`.
   - Replace `useUiModeStore` reads in `/chat` (`PlaygroundForm` and its children) with `CHAT_DEVELOPER_TOOLS_SETTING` + unified calm button geometry.
@@ -114,7 +114,7 @@ Horizon 0 ships all high-impact current `/chat` fixes cleanly without breaking e
 
 ## 4. Horizon 1 Workbench & Everyday Console Ergonomics Spec
 
-Horizon 1 delivers the full `ADR-097` spatial transition and daily Chatbook Console parity (`C04–C08`, `B01–B06`, `D01–D03`, `R04–R05`) in five reviewable slices:
+Horizon 1 delivers the full `ADR-151` spatial transition and daily Chatbook Console parity (`C04–C08`, `B01–B06`, `D01–D03`, `R04–R05`) in five reviewable slices:
 
 ### 4.1 Slice H1.1 — `PlaygroundWorkbenchSlot` (Single Zone 4 Dock)
 - **Replaces:** Separate `PlaygroundContextRail` (left), `PlaygroundRuntimeInspector` (right), floating `left-rail-restore` / `right-rail-restore` tabs, and sibling `ArtifactsPanel` container.

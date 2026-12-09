@@ -1,12 +1,15 @@
 import { RouteErrorBoundary } from "@/components/Common/RouteErrorBoundary"
 import OptionLayout from "@/components/Layouts/Layout"
-import { CompanionHomeShell } from "@/components/Option/CompanionHome"
+import { CompanionPage } from "@/components/Option/Companion/CompanionPage"
 
 export default function OptionCompanion() {
   return (
-    <RouteErrorBoundary routeId="companion" routeLabel="Companion">
+    <RouteErrorBoundary
+      routeId="companion"
+      routeLabel="Companion Memory & Goals"
+    >
       <OptionLayout>
-        <CompanionHomeShell surface="options" />
+        <CompanionPage surface="options" />
       </OptionLayout>
     </RouteErrorBoundary>
   )

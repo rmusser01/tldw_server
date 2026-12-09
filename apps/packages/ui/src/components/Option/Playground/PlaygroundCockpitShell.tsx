@@ -32,9 +32,9 @@ export type PlaygroundCockpitShellProps = {
   rightRail: React.ReactNode;
   /** The composer dock's height: an overlay rail stops above it. */
   overlayBottomInset?: number;
-  /** Hide legacy floating side-edge Context/Runtime restore tabs when Zone 4 Workbench dock is active (ADR-097). */
+  /** Hide legacy floating side-edge Context/Runtime restore tabs when Zone 4 Workbench dock is active (ADR-151). */
   hideEdgeRestoreTabs?: boolean;
-  /** Hide legacy stacked mobile Context/Runtime bar when Zone 4 Workbench dock is active (ADR-097). */
+  /** Hide legacy stacked mobile Context/Runtime bar when Zone 4 Workbench dock is active (ADR-151). */
   hideMobileRailBar?: boolean;
   children: React.ReactNode;
 };

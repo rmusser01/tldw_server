@@ -28,7 +28,7 @@ import type {
   SaveMessageData,
   SaveMessageErrorData
 } from "@/types/chat-modes"
-import { buildAssistantErrorContent } from "@/utils/chat-error-message"
+import { buildAssistantErrorContent, getChatProviderErrorPayload } from "@/utils/chat-error-message"
 import { formatChatModelLabel } from "@/utils/chat-model-label"
 import { applyMcpModuleDisclosureFromToolCalls } from "@/utils/mcp-disclosure"
 import {
@@ -1478,7 +1478,17 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       await historyTurn?.cancelPreparation?.()
       return chatSubmitSkipped("Conversation changed")
     }
+    const providerModelLabel = formatChatModelLabel({ modelId: rawSelectedModel, provider: modelClient?.apiProvider })
+    const provider = modelClient?.routing ? undefined : modelClient?.apiProvider || selectedModelSelection.provider
+    const providerFailure = getChatProviderErrorPayload(e, { modelLabel: providerModelLabel, provider })
+    const failureReason = providerFailure && fullText.trim()
+      ? [providerFailure.summary, providerFailure.hint].join(" ")
+      : e instanceof Error && e.message.trim() ? e.message.trim() : undefined
     if (historyTurn) {
+      if (providerFailure && historyTurn.replyModel) {
+        historyTurn.replyModel.label = providerModelLabel
+        historyTurn.replyModel.provider = providerFailure.provider
+      }
       if (historyTurn.dispatched || e instanceof NativeHistoryBranchChoice) {
         // The question is already saved with its owner. A reply that ended
         // early, or finished after its view went away, stays in the
@@ -1510,9 +1520,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
             : outcome === "interrupted"
               ? signal.aborted
                 ? DEFAULT_INTERRUPTION_REASON
-                : e instanceof Error && e.message.trim()
-                  ? e.message.trim()
-                  : DEFAULT_INTERRUPTION_REASON
+                : failureReason ?? DEFAULT_INTERRUPTION_REASON
               : undefined
         historyTurn.outcome = outcome
         try {
@@ -1564,7 +1572,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                           ? {
                               generationInfo: {
                                 ...(row.generationInfo || {}),
-                                ...marker
+                                ...marker,
+                                ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {})
                               }
                             }
                           : {})
@@ -1629,7 +1638,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantContent = isAbort
       ? fullText
       : buildAssistantErrorContent(fullText, e, {
-          modelLabel: formatChatModelLabel({ modelId: rawSelectedModel })
+          modelLabel: providerFailure ? providerModelLabel : formatChatModelLabel({ modelId: rawSelectedModel }),
+          provider
         })
     const assistantErrorDynamicUIEnvelope =
       params.dynamicUIRequest?.renderer === "openui"
@@ -1638,11 +1648,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantErrorMetadataExtra = assistantErrorDynamicUIEnvelope
       ? { dynamic_ui: assistantErrorDynamicUIEnvelope }
       : undefined
-    const interruptionReason = isAbort
-      ? "Request cancelled"
-      : e instanceof Error && e.message.trim().length > 0
-        ? e.message
-        : "Something went wrong."
+    const interruptionReason = isAbort ? "Request cancelled" : failureReason ?? "Something went wrong."
     const stoppedByUser = isAbort && params.wasStoppedByUser?.() === true
     setMessagesWithTransition((prev) =>
       prev.map((msg) =>
@@ -1655,6 +1661,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                   ...(msg.generationInfo || {}),
                   interrupted: true,
                   ...(stoppedByUser ? { stopped: true } : {}),
+                  ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {}),
                   interruptionReason,
                   interruptedAt: Date.now()
                 }

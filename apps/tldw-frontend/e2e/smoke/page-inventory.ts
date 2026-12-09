@@ -137,7 +137,7 @@ const EXTRA_PAGES: PageEntry[] = [
     path: "/chat/agent",
     name: "Agent Chat (Redirect)",
     category: "chat",
-    skip: "Consolidated redirect to /chat?mode=agent (ADR-097 / Horizon 3)."
+    skip: "Consolidated redirect to /chat?mode=agent (ADR-151 / Horizon 3)."
   },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
@@ -224,7 +224,7 @@ const EXTRA_PAGES: PageEntry[] = [
     path: "/chat-workspace",
     name: "Chat Workspace (Redirect)",
     category: "workspace",
-    skip: "Consolidated redirect to /chat?workspace=... (ADR-097 / Horizon 3)."
+    skip: "Consolidated redirect to /chat?workspace=... (ADR-151 / Horizon 3)."
   },
   {
     path: "/chatbooks",

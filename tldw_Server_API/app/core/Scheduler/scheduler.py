@@ -21,6 +21,11 @@ from .core.worker_pool import WorkerPool
 from .core.write_buffer import SafeWriteBuffer
 from .services import DependencyService, LeaseService, PayloadService
 
+# An already-cancelled task can be cancelled again, while every settled state
+# ends a wait. Keep the existing cancellation result contract.
+_FINISHED_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD})
+_TERMINAL_STATUSES = _FINISHED_STATUSES | {TaskStatus.CANCELLED}
+
 
 class Scheduler:
     """
@@ -63,6 +68,7 @@ class Scheduler:
         # State
         self._started = False
         self._stopping = False
+        self._stop_lock = asyncio.Lock()
 
         logger.info(f"Scheduler initialized with backend: {self.config.database_url}")
 
@@ -126,10 +132,14 @@ class Scheduler:
 
     async def stop(self) -> None:
         """Stop the scheduler gracefully."""
-        if self._stopping:
-            return
+        async with self._stop_lock:
+            self._stopping = True
+            try:
+                await self._stop_services()
+            finally:
+                self._stopping = False
 
-        self._stopping = True
+    async def _stop_services(self) -> None:
         logger.info("Stopping scheduler...")
 
         # Stop background tasks
@@ -152,14 +162,13 @@ class Scheduler:
             await self.lease_service.stop_reaper()
 
         # Flush write buffer
-        if self.write_buffer:
+        if self.write_buffer is not None:
             await self.write_buffer.close()
 
         # Disconnect backend
         await self.backend_manager.disconnect()
 
         self._started = False
-        self._stopping = False
         logger.info("Scheduler stopped")
 
     async def submit(self,
@@ -207,6 +216,11 @@ class Scheduler:
         if existing_task_id:
             return existing_task_id
 
+        commit_keyed = task.idempotency_key is not None and self.config.is_postgresql
+        if commit_keyed and depends_on:
+            # Workers must be able to see any locally buffered prerequisites.
+            await self.write_buffer.flush()
+
         # Dependency validation before buffering to avoid enqueuing invalid tasks
         if depends_on and self.dependency_service:
             # Validate that all dependencies exist in persistent store or are pending in buffer
@@ -227,6 +241,10 @@ class Scheduler:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # If detection can't be completed (e.g., due to buffered tasks), skip here
                 pass
+
+        # PostgreSQL must arbitrate concurrent admissions before returning a keyed ID.
+        if commit_keyed:
+            return await self.backend.enqueue(task)
 
         # Add to write buffer
         add_result = self.write_buffer.add(task)
@@ -345,7 +363,9 @@ class Scheduler:
 
         if tasks_to_enqueue:
             try:
-                await self.backend.bulk_enqueue(tasks_to_enqueue)
+                stored_ids = await self.backend.bulk_enqueue(tasks_to_enqueue)
+                canonical = dict(zip((task.id for task in tasks_to_enqueue), stored_ids, strict=True))
+                result_ids = [canonical.get(task_id, task_id) for task_id in result_ids]
                 logger.info(
                     f"Successfully submitted batch of {len(tasks_to_enqueue)} tasks "
                     f"({len(result_ids) - len(tasks_to_enqueue)} idempotent hits)"
@@ -403,7 +423,7 @@ class Scheduler:
                 raise PermissionError(f"Not authorized to cancel task: {reason_denied}")
 
         # Can only cancel tasks that haven't completed
-        if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
+        if task.status in _FINISHED_STATUSES:
             logger.info(f"Task {task_id} already in terminal state: {task.status}")
             return False
 
@@ -445,7 +465,7 @@ class Scheduler:
             if not task:
                 return None
 
-            if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
+            if task.status in _TERMINAL_STATUSES:
                 return task
 
             # Check timeout

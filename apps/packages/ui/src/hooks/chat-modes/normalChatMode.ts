@@ -1483,7 +1483,7 @@ const captureNormalHistoryTurn = async (
       endReplyWrite?.(turn.persistence === "server" ? "unknown" : data.content.trim() ? "failed" : "unknown")
       const failure = !data.outcome && !data.stoppedBeforeReply && error != null
         ? decodeChatErrorPayload(
-            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label })
+            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label, provider: turn.replyModel?.provider })
           )
         : null
       // A server-settled turn stopped before any text (whitespace counts as none, as in
@@ -1507,7 +1507,9 @@ const captureNormalHistoryTurn = async (
                 : {})
             } : {}),
             ...(failure ? { failure_reason: `${failure.summary} ${failure.hint}` } : {}),
-            ...(failure?.recoveryAction === "open-model-selector"
+            ...(failure?.provider ? { failure_provider: failure.provider } : {}),
+            ...(failure?.recoveryAction === "open-model-selector" ||
+            failure?.recoveryAction === "open-model-settings"
               ? { failure_action: failure.recoveryAction }
               : {}),
             ...(data.stoppedBeforeReply ? { stopped_before_reply: true as const } : {})

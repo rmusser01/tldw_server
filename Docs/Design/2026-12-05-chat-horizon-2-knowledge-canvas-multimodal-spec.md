@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-05
 **Status:** Active Specification
-**Governing ADRs:** [ADR-097](../ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-139](../ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-065](../ADR/065-independent-notes-knowledge-provenance.md)
+**Governing ADRs:** [ADR-151](../ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md), [ADR-139](../ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md), [ADR-049](../ADR/049-chat-history-selection-ownership.md), [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md), [ADR-065](../ADR/065-independent-notes-knowledge-provenance.md)
 **Backlog Tasks:** `TASK-16002` (H2.0), `TASK-16003` (H2.1), `TASK-16004` (H2.2), `TASK-16005` (H2.3), `TASK-16006` (H2.4), `TASK-16007` (H2.5), `TASK-16008` (H2.6)
 
 ---

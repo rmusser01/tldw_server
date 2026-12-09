@@ -725,6 +725,14 @@
         "target_name": "WebSearch_APIs"
       },
       {
+        "import_kind": "from",
+        "imported_name": "WebSearch_APIs",
+        "line": 473,
+        "module": "tldw_Server_API.app.core.Web_Scraping",
+        "path": "tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py",
+        "target_name": "WebSearch_APIs"
+      },
+      {
         "import_kind": "import",
         "imported_name": null,
         "line": 86,
@@ -2485,7 +2493,7 @@
       {
         "import_kind": "from",
         "imported_name": "normalize_for_crawl",
-        "line": 41,
+        "line": 44,
         "module": "tldw_Server_API.app.core.Web_Scraping.url_utils",
         "path": "tldw_Server_API/app/core/Collections/reading_service.py",
         "target_name": "url_utils"
@@ -2512,6 +2520,14 @@
         "line": 120,
         "module": "tldw_Server_API.app.core.Web_Scraping.url_utils",
         "path": "tldw_Server_API/app/core/Web_Scraping/enhanced_web_scraping.py",
+        "target_name": "url_utils"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "normalize_for_crawl",
+        "line": 15,
+        "module": "tldw_Server_API.app.core.Web_Scraping.url_utils",
+        "path": "tldw_Server_API/tests/Collections/test_reading_import_normalization.py",
         "target_name": "url_utils"
       },
       {

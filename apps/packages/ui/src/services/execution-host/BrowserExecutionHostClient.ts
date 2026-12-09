@@ -29,46 +29,6 @@ const MAX_SESSION_BUFFER = 500
 const MAX_PTY_SCROLLBACK = 1500
 const BROADCAST_CHANNEL_NAME = "tldw:execution-host:v1"
 
-/**
- * Self-contained SharedWorker bootstrap script (CSP-safe via `worker-src 'self' blob:`).
- * Avoids bundler-specific `.ts` worker URL fetch errors in Next.js Pages router.
- */
-const SHARED_WORKER_BLOB_SOURCE = `
-const ports = new Set();
-let gen = 1;
-const buffers = new Map();
-const seen = new Map();
-self.onconnect = (ev) => {
-  for (const port of ev.ports || []) {
-    ports.add(port);
-    port.onmessage = (e) => {
-      const m = e.data;
-      if (!m || typeof m !== "object") return;
-      if (m.type === "lease_acquire") {
-        if (typeof m.requestedGeneration === "number" && m.requestedGeneration > gen) gen = m.requestedGeneration;
-        port.postMessage({ type: "lease_granted", hostGeneration: gen });
-      } else if (m.type === "session_event" && m.envelope) {
-        const env = m.envelope;
-        if (env.hostGeneration < gen) return;
-        if (env.hostGeneration > gen) gen = env.hostGeneration;
-        let s = seen.get(env.sessionId);
-        if (!s) { s = new Set(); seen.set(env.sessionId, s); }
-        if (env.sequence > 0 && s.has(env.sequence)) return;
-        if (env.sequence > 0) s.add(env.sequence);
-        let b = buffers.get(env.sessionId);
-        if (!b) { b = []; buffers.set(env.sessionId, b); }
-        b.push(env);
-        if (b.length > 500) b.splice(0, b.length - 500);
-        for (const p of ports) { if (p !== port) { try { p.postMessage(m); } catch { ports.delete(p); } } }
-      } else if (m.type === "pty_event" && m.event && m.event.hostGeneration >= gen) {
-        for (const p of ports) { if (p !== port) { try { p.postMessage(m); } catch { ports.delete(p); } } }
-      }
-    };
-    if (typeof port.start === "function") port.start();
-  }
-};
-`
-
 export type SessionEventListener = (envelope: ExecutionHostEventEnvelope) => void
 export type TerminalEventListener = (event: ExecutionHostPTYEvent) => void
 
@@ -99,6 +59,7 @@ interface ManagedPTYRecord {
   workspaceId: string
   terminalId: string
   socket: SocketLike | null
+  connecting: boolean
   observers: Set<TerminalEventListener>
   scrollback: ExecutionHostPTYChunk[]
   seenSeqs: Set<number>
@@ -111,8 +72,10 @@ interface ManagedPTYRecord {
 }
 
 export interface ExecutionHostOptions {
-  createWebSocket?: (url: string) => SocketLike
+  createWebSocket?: (url: string, protocols?: string | string[]) => SocketLike
   sharedWorkerFactory?: () => { port: MessagePort } | null
+  /** Optional static same-origin script URL for cross-tab SharedWorker sharing. */
+  sharedWorkerUrl?: string | null
   broadcastChannelFactory?: (name: string) => BroadcastChannel | null
 }
 
@@ -128,13 +91,14 @@ export class BrowserExecutionHostClient {
   private globalTerminalListeners = new Set<TerminalEventListener>()
   private workerPort: MessagePort | null = null
   private broadcastChannel: BroadcastChannel | null = null
-  private createWebSocketFn: (url: string) => SocketLike
+  private createWebSocketFn: (url: string, protocols?: string | string[]) => SocketLike
   private initialized = false
 
   constructor(private options: ExecutionHostOptions = {}) {
     this.createWebSocketFn =
       options.createWebSocket ||
-      ((url: string) => new WebSocket(url) as unknown as SocketLike)
+      ((url: string, protocols?: string | string[]) =>
+        (protocols ? new WebSocket(url, protocols) : new WebSocket(url)) as unknown as SocketLike)
   }
 
   /**
@@ -146,7 +110,9 @@ export class BrowserExecutionHostClient {
     }
     this.initialized = true
 
-    // Attempt SharedWorker first if available and not disabled
+    // Attempt SharedWorker ONLY with an injected factory or a static same-origin script URL.
+    // Never use per-tab blob: URLs because SharedWorker identity is keyed by (origin, scriptURL, name),
+    // so blob: URLs never share across tabs and would suppress BroadcastChannel cross-tab relay.
     if (this.options.sharedWorkerFactory) {
       try {
         const worker = this.options.sharedWorkerFactory()
@@ -160,21 +126,15 @@ export class BrowserExecutionHostClient {
         this.capabilityMode = "tab_fallback"
       }
     } else if (
+      this.options.sharedWorkerUrl &&
       typeof globalThis !== "undefined" &&
-      typeof (globalThis as { SharedWorker?: unknown }).SharedWorker === "function" &&
-      typeof Blob !== "undefined" &&
-      typeof URL !== "undefined" &&
-      typeof URL.createObjectURL === "function"
+      typeof (globalThis as { SharedWorker?: unknown }).SharedWorker === "function"
     ) {
       try {
         const SharedWorkerCtor = (globalThis as unknown as {
           SharedWorker: new (url: string | URL, opts?: { type?: "module" | "classic"; name?: string }) => { port: MessagePort }
         }).SharedWorker
-        const blob = new Blob([SHARED_WORKER_BLOB_SOURCE], {
-          type: "application/javascript",
-        })
-        const blobUrl = URL.createObjectURL(blob)
-        const worker = new SharedWorkerCtor(blobUrl, {
+        const worker = new SharedWorkerCtor(this.options.sharedWorkerUrl, {
           name: "tldw-execution-host",
         })
         if (worker?.port) {
@@ -617,6 +577,7 @@ export class BrowserExecutionHostClient {
         workspaceId,
         terminalId,
         socket: null,
+        connecting: false,
         observers: new Set(),
         scrollback: [],
         seenSeqs: new Set(),
@@ -666,7 +627,10 @@ export class BrowserExecutionHostClient {
     }
 
     const shouldConnect = options?.connectSocket !== false
-    if (shouldConnect && this.config && (!rec.socket || rec.socket.readyState !== 1) && !rec.closedExplicitly) {
+    const socketActive =
+      rec.connecting ||
+      (rec.socket !== null && (rec.socket.readyState === 0 || rec.socket.readyState === 1))
+    if (shouldConnect && this.config && !socketActive && !rec.closedExplicitly) {
       void this.connectTerminalSocket(rec)
     }
 
@@ -677,103 +641,131 @@ export class BrowserExecutionHostClient {
 
   private async connectTerminalSocket(rec: ManagedPTYRecord): Promise<void> {
     if (!this.config) return
-    const boundGeneration = this.hostGeneration
-    const cookieBase = resolveCookieSessionWebSocketBase(this.config)
-    const cookieSession = Boolean(cookieBase)
-    const authParams = cookieSession ? {} : await this.config.getAuthParams()
-    const wsBase = cookieBase || resolveBrowserWebSocketBase(this.config.serverUrl)
-    const params = new URLSearchParams()
-    params.set("from_seq", String(rec.lastSeq))
-    if (authParams.token) params.set("token", authParams.token)
-    if (authParams.api_key) params.set("api_key", authParams.api_key)
-    const url = `${wsBase}/api/v1/workspaces/${encodeURIComponent(rec.workspaceId)}/terminals/${encodeURIComponent(rec.terminalId)}/stream?${params.toString()}`
-
-    const socket = this.createWebSocketFn(url)
-    rec.socket = socket
-    socket.onmessage = (ev) => {
-      try {
-        const frame = JSON.parse(ev.data) as Record<string, unknown>
-        const type = String(frame.type || "") as ExecutionHostPTYEvent["type"]
-        if (type === "output") {
-          this.ingestTerminalEvent({
-            type: "output",
-            terminalId: rec.terminalId,
-            workspaceId: rec.workspaceId,
-            hostGeneration: boundGeneration,
-            seq: typeof frame.seq === "number" ? frame.seq : rec.lastSeq + 1,
-            data: String(frame.data || ""),
-          })
-        } else if (type === "state" && frame.terminal && typeof frame.terminal === "object") {
-          const meta = frame.terminal as Record<string, unknown>
-          this.ingestTerminalEvent({
-            type: "state",
-            terminalId: rec.terminalId,
-            workspaceId: rec.workspaceId,
-            hostGeneration: boundGeneration,
-            cols: typeof meta.cols === "number" ? meta.cols : rec.cols,
-            rows: typeof meta.rows === "number" ? meta.rows : rec.rows,
-            running: typeof meta.running === "boolean" ? meta.running : rec.running,
-            exitCode: typeof meta.exit_code === "number" ? meta.exit_code : null,
-            authorityLane:
-              meta.authority_lane === "agent_shell" ? "agent_shell" : "user_cli",
-          })
-        } else if (type === "exited") {
-          this.ingestTerminalEvent({
-            type: "exited",
-            terminalId: rec.terminalId,
-            workspaceId: rec.workspaceId,
-            hostGeneration: boundGeneration,
-            exitCode: typeof frame.exit_code === "number" ? frame.exit_code : null,
-            running: false,
-          })
-        } else if (type === "cleanup_warning" || type === "closed") {
-          this.ingestTerminalEvent({
-            type,
-            terminalId: rec.terminalId,
-            workspaceId: rec.workspaceId,
-            hostGeneration: boundGeneration,
-            running: false,
-            warning: typeof frame.warning === "string" ? frame.warning : null,
-          })
-        } else if (type === "error") {
-          this.ingestTerminalEvent({
-            type: "error",
-            terminalId: rec.terminalId,
-            workspaceId: rec.workspaceId,
-            hostGeneration: boundGeneration,
-            code: String(frame.code || "terminal_error"),
-          })
-        }
-      } catch {
-        // Ignore malformed frames
-      }
+    if (
+      rec.connecting ||
+      (rec.socket !== null && (rec.socket.readyState === 0 || rec.socket.readyState === 1))
+    ) {
+      return
     }
-
-    let reconnectAttempt = 0
-    const scheduleTerminalReconnect = () => {
-      if (rec.closedExplicitly || !rec.running || boundGeneration !== this.hostGeneration) {
+    rec.connecting = true
+    const boundGeneration = this.hostGeneration
+    try {
+      const cookieBase = resolveCookieSessionWebSocketBase(this.config)
+      const cookieSession = Boolean(cookieBase)
+      const authParams = cookieSession ? {} : await this.config.getAuthParams()
+      if (rec.closedExplicitly || boundGeneration !== this.hostGeneration) {
         return
       }
-      if (reconnectAttempt >= 5) return
-      reconnectAttempt += 1
-      const delayMs = Math.min(500 * Math.pow(2, reconnectAttempt - 1), 8000)
-      setTimeout(() => {
+      const wsBase = cookieBase || resolveBrowserWebSocketBase(this.config.serverUrl)
+      const params = new URLSearchParams()
+      params.set("from_seq", String(rec.lastSeq))
+      const url = `${wsBase}/api/v1/workspaces/${encodeURIComponent(rec.workspaceId)}/terminals/${encodeURIComponent(rec.terminalId)}/stream?${params.toString()}`
+
+      const protocols = authParams.token
+        ? ["bearer", authParams.token]
+        : authParams.api_key
+          ? ["x-api-key", authParams.api_key]
+          : undefined
+      const socket = this.createWebSocketFn(url, protocols)
+      rec.socket = socket
+      socket.onopen = () => {
+        rec.connecting = false
+      }
+      socket.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(ev.data) as Record<string, unknown>
+          const type = String(frame.type || "") as ExecutionHostPTYEvent["type"]
+          if (type === "output") {
+            this.ingestTerminalEvent({
+              type: "output",
+              terminalId: rec.terminalId,
+              workspaceId: rec.workspaceId,
+              hostGeneration: boundGeneration,
+              seq: typeof frame.seq === "number" ? frame.seq : rec.lastSeq + 1,
+              data: String(frame.data || ""),
+            })
+          } else if (type === "state" && frame.terminal && typeof frame.terminal === "object") {
+            const meta = frame.terminal as Record<string, unknown>
+            this.ingestTerminalEvent({
+              type: "state",
+              terminalId: rec.terminalId,
+              workspaceId: rec.workspaceId,
+              hostGeneration: boundGeneration,
+              cols: typeof meta.cols === "number" ? meta.cols : rec.cols,
+              rows: typeof meta.rows === "number" ? meta.rows : rec.rows,
+              running: typeof meta.running === "boolean" ? meta.running : rec.running,
+              exitCode: typeof meta.exit_code === "number" ? meta.exit_code : null,
+              authorityLane:
+                meta.authority_lane === "agent_shell" ? "agent_shell" : "user_cli",
+            })
+          } else if (type === "exited") {
+            this.ingestTerminalEvent({
+              type: "exited",
+              terminalId: rec.terminalId,
+              workspaceId: rec.workspaceId,
+              hostGeneration: boundGeneration,
+              exitCode: typeof frame.exit_code === "number" ? frame.exit_code : null,
+              running: false,
+            })
+          } else if (type === "cleanup_warning" || type === "closed") {
+            this.ingestTerminalEvent({
+              type,
+              terminalId: rec.terminalId,
+              workspaceId: rec.workspaceId,
+              hostGeneration: boundGeneration,
+              running: false,
+              warning: typeof frame.warning === "string" ? frame.warning : null,
+            })
+          } else if (type === "error") {
+            this.ingestTerminalEvent({
+              type: "error",
+              terminalId: rec.terminalId,
+              workspaceId: rec.workspaceId,
+              hostGeneration: boundGeneration,
+              code: String(frame.code || "terminal_error"),
+            })
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      }
+
+      let reconnectAttempt = 0
+      const scheduleTerminalReconnect = () => {
         if (rec.closedExplicitly || !rec.running || boundGeneration !== this.hostGeneration) {
           return
         }
-        if (rec.socket && rec.socket.readyState === 1) return
-        void this.connectTerminalSocket(rec)
-      }, delayMs)
-    }
-
-    socket.onclose = () => {
-      if (rec.socket === socket) {
-        rec.socket = null
+        if (reconnectAttempt >= 5) return
+        reconnectAttempt += 1
+        const delayMs = Math.min(500 * Math.pow(2, reconnectAttempt - 1), 8000)
+        setTimeout(() => {
+          if (rec.closedExplicitly || !rec.running || boundGeneration !== this.hostGeneration) {
+            return
+          }
+          if (
+            rec.connecting ||
+            (rec.socket && (rec.socket.readyState === 0 || rec.socket.readyState === 1))
+          ) {
+            return
+          }
+          void this.connectTerminalSocket(rec)
+        }, delayMs)
       }
-      scheduleTerminalReconnect()
-    }
-    socket.onerror = () => {
-      // onclose will trigger bounded reconnect with retained lastSeq
+
+      socket.onclose = () => {
+        rec.connecting = false
+        if (rec.socket === socket) {
+          rec.socket = null
+        }
+        scheduleTerminalReconnect()
+      }
+      socket.onerror = () => {
+        // onclose will clear connecting/socket and trigger bounded reconnect with retained lastSeq
+      }
+    } finally {
+      if (!rec.socket) {
+        rec.connecting = false
+      }
     }
   }
 

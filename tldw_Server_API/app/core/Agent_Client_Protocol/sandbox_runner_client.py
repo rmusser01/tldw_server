@@ -8,7 +8,6 @@ import os
 import socket
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -402,6 +401,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             sessions = list(self._sessions.values())
         for sess in sessions:
             await self.close_session(sess.session_id)
+        for session_id in tuple(self._ws_registry):
+            await self._close_session_websockets(session_id)
 
     def _validate_lima_strict_runtime_requirements(
         self,
@@ -627,10 +628,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         q = hub.subscribe_with_buffer(status.id)
 
         async def _send_bytes(data: bytes) -> None:
-            try:
-                hub.push_stdin(status.id, data)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"ACP sandbox stdin push failed: {e}")
+            hub.push_stdin(status.id, data, required=True)
 
         client = ACPStreamClient(send_bytes=_send_bytes)
         client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
@@ -722,15 +720,17 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         on_native_text: Callable[[str], None] | None = None,
         attempt_id: str | None = None,
         command_id: str | None = None,
+        generation: int | None = None,
     ) -> dict[str, Any]:
         if session_id in self._active_prompts:
             raise ACPResponseError("A prompt is already active for this session")
         wire_prompt = normalize_prompt_content(prompt)
-        generation = self._session_generations.get(session_id, 0) + 1
-        self._session_generations[session_id] = generation
+        next_local = self._session_generations.get(session_id, 0) + 1
+        resolved_gen = max(next_local, int(generation)) if generation is not None and int(generation) > 0 else next_local
+        self._session_generations[session_id] = resolved_gen
         operation = ActivePrompt(
             attempt_id=attempt_id or f"att_{uuid.uuid4().hex[:16]}",
-            generation=generation,
+            generation=resolved_gen,
             command_id=command_id,
             on_native_text=on_native_text,
         )
@@ -792,28 +792,21 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if operation.stop_task is not None:
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
-            try:
-                await _publish_acp_bus_event(
-                    session_id,
-                    "prompt_settled",
-                    {
-                        "type": "prompt_settled",
-                        "session_id": session_id,
-                        "attempt_id": operation.attempt_id,
-                        "generation": operation.generation,
-                        "cancelled": operation.cancelled,
-                    },
-                )
-                # Browser backpressure must not retain a completed RPC's admission.
-                async with asyncio.timeout(1):
-                    await self._broadcast_to_session(session_id, {
-                        "type": "prompt_settled", "session_id": session_id,
-                    })
-            except TimeoutError:
-                logger.warning("ACP prompt settlement notification timed out for session {}", session_id)
-            finally:
-                if self._active_prompts.get(session_id) is operation:
-                    self._active_prompts.pop(session_id, None)
+            self._active_prompts.pop(session_id, None)
+            await _publish_acp_bus_event(
+                session_id,
+                "prompt_settled",
+                {
+                    "type": "prompt_settled",
+                    "session_id": session_id,
+                    "attempt_id": operation.attempt_id,
+                    "generation": operation.generation,
+                    "cancelled": operation.cancelled,
+                },
+            )
+            await self._broadcast_to_session(session_id, {
+                "type": "prompt_settled", "session_id": session_id,
+            })
 
     @staticmethod
     def _observe_prompt_rpc(task: asyncio.Task[ACPMessage]) -> None:
@@ -910,6 +903,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             await self._release_ssh_port(ssh_port)
         async with self._sessions_lock:
             self._sessions.pop(session_id, None)
+        await self._close_session_websockets(session_id)
         self._updates.pop(session_id, None)
         self._clear_runtime_policy_session_state(session_id)
         self._delete_control_record(session_id)
@@ -987,47 +981,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     # -------------------------------------------------------------------------
     # WebSocket registry / permissions (adapted from ACPRunnerClient)
     # -------------------------------------------------------------------------
-
-    async def register_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        async with self._ws_registry_lock:
-            if session_id not in self._ws_registry:
-                self._ws_registry[session_id] = SessionWebSocketRegistry(session_id=session_id)
-            self._ws_registry[session_id].websockets.add(send_callback)
-            logger.debug("Registered WebSocket for session {}", session_id)
-
-    async def unregister_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        async with self._ws_registry_lock:
-            if session_id in self._ws_registry:
-                self._ws_registry[session_id].websockets.discard(send_callback)
-                logger.debug("Unregistered WebSocket for session {}", session_id)
-
-    def has_websocket_connections(self, session_id: str) -> bool:
-        registry = self._ws_registry.get(session_id)
-        return registry is not None and len(registry.websockets) > 0
-
-    async def _broadcast_to_session(self, session_id: str, message: dict[str, Any]) -> None:
-        registry = self._ws_registry.get(session_id)
-        if not registry:
-            return
-
-        failed_callbacks = []
-        for callback in list(registry.websockets):
-            try:
-                await callback(message)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning("Failed to send to WebSocket for session {}: {}", session_id, e)
-                failed_callbacks.append(callback)
-
-        for callback in failed_callbacks:
-            registry.websockets.discard(callback)
 
     async def respond_to_permission(
         self,
@@ -1147,6 +1100,38 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             update_message["sequence"] = seq
         await self._broadcast_to_session(session_id, update_message)
 
+    async def forward_session_control(
+        self,
+        session_id: str,
+        *,
+        mode: str,
+        content: str,
+        attempt_id: str | None = None,
+        generation: int = 0,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Forward a steer or redirect directive to the sandboxed ACP runner when supported."""
+        sess = self._sessions.get(session_id)
+        if sess is None or not sess.client.is_running:
+            return {"forwarded": False, "delivery": "queued_for_next_turn"}
+        method = "session/steer" if mode == "steer" else "session/redirect"
+        params = {
+            "sessionId": session_id,
+            "content": content,
+            "mode": mode,
+            "attemptId": attempt_id,
+            "generation": int(generation),
+            "commandId": command_id,
+        }
+        try:
+            resp = await sess.client.call(method, params, timeout_sec=15.0)
+            return {"forwarded": True, "delivery": "runner_rpc", "result": resp.result}
+        except ACPResponseError as exc:
+            if _is_method_not_found_error(exc, method):
+                return {"forwarded": False, "delivery": "queued_for_next_turn"}
+            logger.warning("ACP sandbox {} forward failed for session {}: {}", method, session_id, exc)
+            return {"forwarded": False, "delivery": "queued_for_next_turn", "error": str(exc)}
+
     async def _handle_request(self, msg: ACPMessage, *, source_client: ACPStreamClient | None = None) -> ACPMessage:
         if msg.method == "session/ask_user":
             params = msg.params or {}
@@ -1188,8 +1173,21 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             )
             if seq > 0:
                 card["sequence"] = seq
+            await self._persist_pending_decision(
+                request_id=pending_ask.request_id,
+                session_id=session_id,
+                attempt_id=operation.attempt_id,
+                generation=operation.generation,
+                decision_kind="ask_user",
+                tool_name="session/ask_user",
+                payload=card,
+            )
             await self._broadcast_to_session(session_id, card)
             outcome = await hub.wait_for_ask_user(pending_ask)
+            await self._resolve_persisted_decision(
+                pending_ask.request_id,
+                status=str((outcome or {}).get("outcome") or "resolved"),
+            )
             return ACPMessage(jsonrpc="2.0", id=msg.id, result=outcome)
 
         if msg.method != "session/request_permission":
@@ -1230,6 +1228,26 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
 
         if self._sessions.get(session_id) is not sess or self._active_prompts.get(session_id) is not operation or operation.cancelled:
             return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": {"outcome": "cancelled"}})
+
+        pre_hook = await self._evaluate_tool_hooks(
+            session_id,
+            phase="pre_tool",
+            tool_name=tool_name,
+            tool_arguments=tool_arguments,
+        )
+        if not pre_hook.allowed:
+            return ACPMessage(
+                jsonrpc="2.0",
+                id=msg.id,
+                result={
+                    "outcome": {
+                        "outcome": "denied",
+                        "deny_reason": "hook_refused",
+                        "hook_name": pre_hook.hook_name,
+                        "refusal_reason": pre_hook.refusal_reason,
+                    }
+                },
+            )
 
         if permission_outcome["action"] == "deny":
             outcome_payload: dict[str, Any] = {
@@ -1307,15 +1325,26 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         )
         if seq > 0:
             permission_message["sequence"] = seq
-        await self._broadcast_to_session(session_id, permission_message)
+        await self._persist_pending_decision(
+            request_id=request_id,
+            session_id=session_id,
+            attempt_id=operation.attempt_id,
+            generation=operation.generation,
+            decision_kind="permission",
+            tool_name=tool_name,
+            payload=permission_message,
+        )
 
+        settled_status = "cancelled"
         try:
+            await self._broadcast_to_session(session_id, permission_message)
             result = await asyncio.wait_for(
                 pending.future,
                 timeout=PERMISSION_TIMEOUT_SECONDS,
             )
             if self._sessions.get(session_id) is not sess or self._active_prompts.get(session_id) is not operation or operation.cancelled:
                 result = {"outcome": "cancelled"}
+            settled_status = str((result or {}).get("outcome") or "resolved")
             logger.info("Permission {} for tool {} result: {}", request_id, tool_name, result)
             return ACPMessage(
                 jsonrpc="2.0",
@@ -1323,6 +1352,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 result={"outcome": result},
             )
         except asyncio.TimeoutError:
+            settled_status = "timeout"
             logger.warning("Permission request {} timed out for tool {}", request_id, tool_name)
             return ACPMessage(
                 jsonrpc="2.0",
@@ -1330,6 +1360,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 result={"outcome": {"outcome": "denied", "deny_reason": "permission_timeout"}},
             )
         finally:
+            await self._resolve_persisted_decision(request_id, status=settled_status)
             operation.permission_ids.discard(request_id)
             async with self._ws_registry_lock:
                 registry = self._ws_registry.get(session_id)
@@ -1363,7 +1394,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     else:
                         logger.debug("ACP sandbox stderr: {}", redact_agent_output(raw).rstrip())
                 elif ftype == "event" and frame.get("event") == "end":
-                    await client.close()
                     return
         except asyncio.CancelledError:
             return
@@ -1394,10 +1424,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         q = hub.subscribe_with_buffer(run_id)
 
         async def _send_bytes(data: bytes) -> None:
-            try:
-                hub.push_stdin(run_id, data)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"ACP sandbox stdin push failed (rehydrate): {e}")
+            hub.push_stdin(run_id, data, required=True)
 
         client = ACPStreamClient(send_bytes=_send_bytes)
         client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))

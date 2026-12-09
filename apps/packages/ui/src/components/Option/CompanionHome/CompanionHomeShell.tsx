@@ -9,6 +9,10 @@ import { useIsConnected } from "@/hooks/useConnectionState"
 import { useSafeDemoMode } from "@/context/demo-mode"
 import { StorageQuotaBanner } from "@/components/Common/StorageQuotaBanner"
 import { CompanionHomePage } from "./CompanionHomePage"
+import {
+  PriorityAdvisorySlot,
+  type PriorityAdvisoryItem
+} from "./PriorityAdvisorySlot"
 
 type QuickAction = {
   href: string
@@ -21,11 +25,14 @@ type QuickAction = {
 type CompanionHomeShellProps = {
   surface: "options" | "sidepanel"
   onPersonalizationEnabled?: () => void
+  /** Optional route-level advisory (e.g. FirstSourceMilestonePrompt) rendered below H1. */
+  advisorySlot?: React.ReactNode
 }
 
 export function CompanionHomeShell({
   surface,
-  onPersonalizationEnabled
+  onPersonalizationEnabled,
+  advisorySlot
 }: CompanionHomeShellProps) {
   const { t } = useTranslation(["common", "settings"])
   const { demoEnabled, setDemoEnabled } = useSafeDemoMode()
@@ -77,6 +84,11 @@ export function CompanionHomeShell({
             href: "/media-multi",
             label: "Open Analysis",
             description: "Review and compare media from the main workspace."
+          },
+          {
+            href: "/watchlists",
+            label: "Open Watchlists",
+            description: "Review automated briefings, alerts, and monitored feeds."
           }
         ]
 
@@ -91,111 +103,141 @@ export function CompanionHomeShell({
     window.open(url, "_blank", "noopener,noreferrer")
   }, [])
 
-  return (
-    <section
-      className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8"
-      data-testid="companion-home-shell"
-    >
-      {demoEnabled && (
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 px-5 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium text-text">
+  const shellAdvisories: PriorityAdvisoryItem[] = []
+  if (demoEnabled) {
+    shellAdvisories.push({
+      id: "demo-mode",
+      priority: 1,
+      node: (
+        <div className="rounded-xl border border-warn/35 bg-warn/10 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="m-0 text-sm font-medium text-text">
                 You are in demo mode
               </p>
-              <p className="mt-1 text-xs text-text-muted">
+              <p className="mb-0 mt-0.5 text-xs text-text-muted">
                 Chat and search use sample data only. Connect a server for full functionality.
               </p>
             </div>
             <Link
               to={demoExitPath}
               onClick={() => setDemoEnabled(false)}
-              className="shrink-0 rounded-lg border border-border bg-bg px-3 py-1.5 text-xs font-medium text-text transition-colors hover:bg-surface-hover"
+              className="shrink-0 rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-text no-underline transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               Connect a server
             </Link>
           </div>
         </div>
-      )}
-
-      {discoverModels && isError && (
+      )
+    })
+  }
+  if (discoverModels && isError) {
+    shellAdvisories.push({
+      id: "models-load-error",
+      priority: 2,
+      node: (
         <Alert
           variant="error"
           title={t("settings:models.loadErrorTitle", "Unable to load models from server")}
           action={{ label: t("common:retry", "Retry"), onClick: () => void refetch() }}
         />
-      )}
-
-      {needsProvider && (
-        <div className="rounded-2xl border border-primary/30 bg-primary/5 px-5 py-4">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium text-text">
+      )
+    })
+  }
+  if (needsProvider) {
+    shellAdvisories.push({
+      id: "needs-provider",
+      priority: 3,
+      node: (
+        <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="m-0 text-sm font-medium text-text">
                 Chat model setup
               </p>
-              <p className="mt-1 text-xs text-text-muted">
+              <p className="mb-0 mt-0.5 text-xs text-text-muted">
                 Review chat model readiness and server setup guidance.
               </p>
             </div>
             <Link
               to="/settings/model"
-              className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              className="shrink-0 rounded-md !bg-primaryStrong px-3 py-1.5 text-xs font-medium !text-primary-strong-foreground no-underline transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               Review model setup
             </Link>
           </div>
         </div>
-      )}
+      )
+    })
+  }
+
+  return (
+    <section
+      className={
+        surface === "sidepanel"
+          ? "mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-5"
+          : "mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:px-6"
+      }
+      data-testid="companion-home-shell"
+    >
+      <PriorityAdvisorySlot
+        advisories={shellAdvisories}
+        testId="companion-home-shell-advisories"
+      />
 
       {!demoEnabled && <StorageQuotaBanner />}
 
       <CompanionHomePage
         onPersonalizationEnabled={onPersonalizationEnabled}
+        advisorySlot={advisorySlot}
+        modelCount={isSuccess ? models.length : null}
         surface={surface}
       />
 
-      <div className="rounded-3xl border border-border/80 bg-surface/90 p-5 shadow-sm backdrop-blur-sm">
-        <div>
-          <h2 className="text-lg font-semibold text-text">Quick actions</h2>
-          <p className="mt-1 text-sm text-text-muted">
-            Jump to the main features.
-          </p>
-        </div>
-        <div className="grid gap-3 pt-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="companion-home-quick-actions">
-          {actions.map((action) => {
-            const testId = `companion-home-action-${action.href.replace(/\//g, "-").replace(/^-/, "")}`
-            const cardClass =
-              "rounded-2xl border border-border bg-bg/60 px-4 py-4 transition-colors hover:border-primary/40 hover:bg-primary/5 text-left"
+      {surface === "sidepanel" ? (
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <div>
+            <h2 className="m-0 text-base font-semibold text-text">Quick actions</h2>
+            <p className="mb-0 mt-0.5 text-xs text-text-muted">
+              Jump to the main features.
+            </p>
+          </div>
+          <div className="grid gap-3 pt-3 sm:grid-cols-2" data-testid="companion-home-quick-actions">
+            {actions.map((action) => {
+              const testId = `companion-home-action-${action.href.replace(/\//g, "-").replace(/^-/, "")}`
+              const cardClass =
+                "rounded-lg border border-border bg-bg px-3.5 py-3 text-left no-underline transition-colors hover:border-primary/40 hover:bg-surface2/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
-            if (action.external) {
+              if (action.external) {
+                return (
+                  <button
+                    key={action.href}
+                    type="button"
+                    onClick={() => openOptionsRoute(action.href)}
+                    data-testid={testId}
+                    className={cardClass}
+                  >
+                    <div className="text-sm font-semibold text-text">{action.label}</div>
+                    <p className="mb-0 mt-1 text-xs leading-5 text-text-muted">{action.description}</p>
+                  </button>
+                )
+              }
+
               return (
-                <button
+                <Link
                   key={action.href}
-                  type="button"
-                  onClick={() => openOptionsRoute(action.href)}
+                  to={action.href}
                   data-testid={testId}
                   className={cardClass}
                 >
                   <div className="text-sm font-semibold text-text">{action.label}</div>
-                  <p className="mt-2 text-sm leading-6 text-text-muted">{action.description}</p>
-                </button>
+                  <p className="mb-0 mt-1 text-xs leading-5 text-text-muted">{action.description}</p>
+                </Link>
               )
-            }
-
-            return (
-              <Link
-                key={action.href}
-                to={action.href}
-                data-testid={testId}
-                className={cardClass}
-              >
-                <div className="text-sm font-semibold text-text">{action.label}</div>
-                <p className="mt-2 text-sm leading-6 text-text-muted">{action.description}</p>
-              </Link>
-            )
-          })}
+            })}
+          </div>
         </div>
-      </div>
+      ) : null}
     </section>
   )
 }

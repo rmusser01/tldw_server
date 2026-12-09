@@ -30,6 +30,36 @@ SaveMessageFn = Callable[..., Awaitable[str | None]]
 NativeStreamPersistence = Literal["acknowledge", "retain_reasoning"]
 
 
+def call_display_placeholder(kind: Literal["tool_calls", "function_call"], calls: Any) -> str:
+    """Format the stored display text for an assistant call without content."""
+    if kind == "function_call":
+        name = calls.get("name") if isinstance(calls, dict) else None
+        return f"[function_call: {name}]" if name else "[function_call]"
+
+    names: list[str] = []
+    for call in calls if isinstance(calls, list) else [calls]:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, dict) else None
+        name = name or call.get("name")
+        if name:
+            names.append(str(name))
+    if not names:
+        return "[tool_call]"
+    suffix = "…" if len(names) > 5 else ""
+    return f"[tool_call: {', '.join(names[:5])}{suffix}]"
+
+
+def is_saved_call_placeholder(text: str | None, reason: Any, tool_calls: Any, function_call: Any) -> bool:
+    """Recognize the native or ordinary writer's marker even after a metadata-only update."""
+    if reason == "tool_calls" and tool_calls:
+        return not text or text in ("[tool_calls]", call_display_placeholder("tool_calls", tool_calls))
+    if reason == "function_call" and function_call:
+        return not text or text in ("[function_call]", call_display_placeholder("function_call", function_call))
+    return False
+
+
 def native_stream_persistence(request_data: Any, acknowledge: bool) -> NativeStreamPersistence | None:
     """Choose how to settle a stream after native history admission."""
     if not acknowledge:

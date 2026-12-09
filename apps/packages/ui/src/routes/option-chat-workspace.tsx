@@ -2,7 +2,7 @@ import React, { useEffect } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 
 /**
- * WebUI & Extension Options `/chat-workspace` consolidates into `/chat` (ADR-097 / Horizon 3.7),
+ * WebUI & Extension Options `/chat-workspace` consolidates into `/chat` (ADR-151 / Horizon 3.7),
  * preserving `workspace`, `chat`, `session`, and any other query parameters.
  */
 export function buildChatWorkspaceRedirectTarget(search: string): string {

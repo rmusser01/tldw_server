@@ -210,3 +210,34 @@ async def test_promote_endpoint_requires_sample_ids(async_api_client, auth_heade
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_repeat_generation_and_mixed_approval_keep_previous_data(async_api_client, auth_headers) -> None:
+    prefix = "/api/v1/evaluations/synthetic"
+    payload = _retrieval_generation_payload()
+
+    async def generate():
+        return await async_api_client.post(f"{prefix}/drafts/generate", json=payload, headers=auth_headers)
+
+    original = await generate()
+    assert original.status_code == 200
+    first = original.json()
+    collision = await generate()
+    assert collision.status_code == 409
+    del payload["real_examples"][0]["sample_id"]
+    subsequent = await generate()
+    assert subsequent.status_code == 200
+    assert {row["sample_id"] for row in first["samples"]}.isdisjoint(
+        row["sample_id"] for row in subsequent.json()["samples"]
+    )
+    ids = [row["sample_id"] for row in first["samples"]]
+    review = await async_api_client.post(f"{prefix}/queue/{ids[0]}/review", json={"action": "approve"}, headers=auth_headers)
+    assert review.status_code == 200
+    promotion = await async_api_client.post(f"{prefix}/promotions", json={"sample_ids": ids, "dataset_name": "mixed states"}, headers=auth_headers)
+    assert promotion.status_code == 400
+    queue = await async_api_client.get(f"{prefix}/queue", params={"generation_batch_id": first["generation_batch_id"]}, headers=auth_headers)
+    assert queue.status_code == 200
+    assert {row["sample_id"]: row["review_state"] for row in queue.json()["data"]} == {ids[0]: "approved", ids[1]: "draft"}
+    service = get_synthetic_eval_service_for_user(str(get_single_user_instance().id))
+    assert service.db.list_datasets(created_by=service.user_id)[0] == []

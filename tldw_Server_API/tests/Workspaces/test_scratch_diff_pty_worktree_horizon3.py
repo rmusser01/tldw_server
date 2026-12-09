@@ -16,7 +16,14 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints.workspaces import router as workspaces_router
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
-from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import PTYSessionManager
+from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
+    PTYQuotaExceededError,
+    PTYSessionManager,
+)
+from tldw_Server_API.app.core.Workspaces.root_binding_service import (
+    WorkspaceRootConfigurationError,
+    WorkspaceRootValidationError,
+)
 from tldw_Server_API.app.core.Workspaces.scratch_workspace_service import ScratchWorkspaceService
 from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
     SubagentWorktreeService,
@@ -71,11 +78,21 @@ def test_scratch_workspace_isolation_promotion_and_cleanup(tmp_path: Path) -> No
     (Path(s1["root_path"]) / "draft.txt").write_text("alpha only", encoding="utf-8")
     assert not (Path(s2["root_path"]) / "draft.txt").exists()
 
-    # Attach-later promotion binds scratch directory as canonical Workspace host_local primary root
+    # Attach-later promotion MUST route through root-binding policy (refuses unconfigured/disallowed roots)
+    with pytest.raises((WorkspaceRootConfigurationError, WorkspaceRootValidationError)):
+        svc.promote_to_workspace(
+            scratch_id=s1["scratch_id"],
+            chacha_db=chacha_db,
+            workspace_name="Blocked Without Policy",
+            allowed_roots=[tmp_path / "other_allowed_root"],
+        )
+
+    # When scratch base is within allowed roots, promotion binds canonical Workspace host_local primary root
     promoted = svc.promote_to_workspace(
         scratch_id=s1["scratch_id"],
         chacha_db=chacha_db,
         workspace_name="Alpha Promoted",
+        allowed_roots=[tmp_path / "scratch_base"],
     )
     assert promoted["status"] == "promoted"
     root = chacha_db.workspace_store.get_workspace_primary_root(promoted["workspace_id"])
@@ -277,7 +294,11 @@ def test_survivor_git_worktree_diff_guarded_apply_and_clean_discard(tmp_path: Pa
     orch_db.close()
 
 
-def test_workspace_file_endpoints_and_adr050_close_fence(tmp_path: Path) -> None:
+def test_workspace_file_endpoints_and_adr050_close_fence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("WORKSPACE_PTY_ENABLED", "1")
     chacha_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="test_client")
     root_dir = tmp_path / "proj"
     root_dir.mkdir()
@@ -324,3 +345,223 @@ def test_workspace_file_endpoints_and_adr050_close_fence(tmp_path: Path) -> None
     assert r_term.status_code == 409
     assert r_term.json()["detail"]["code"] == "workspace_closing"
     chacha_db.close_connection()
+
+
+def test_workspace_pty_security_gates_disabled_and_non_admin_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
+
+    chacha_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="test_client")
+    root_dir = tmp_path / "proj"
+    root_dir.mkdir()
+    ws = chacha_db.workspace_store.upsert_workspace("ws-pty-sec", "PTY Security")
+    chacha_db.workspace_store.upsert_workspace_primary_root(
+        ws["id"],
+        {
+            "root_id": "root-1",
+            "backend": "host_local",
+            "absolute_root": str(root_dir),
+            "display_name": "proj",
+            "root_state": "ready",
+        },
+    )
+
+    app = FastAPI()
+    app.include_router(workspaces_router, prefix="/api/v1/workspaces")
+    current_user_box = [SimpleNamespace(id=7, id_int=7, username="admin", roles=["admin"], is_admin=True)]
+    app.dependency_overrides[get_request_user] = lambda: current_user_box[0]
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: chacha_db
+    client = TestClient(app)
+
+    # 1) Server opt-in default OFF -> rejected with 403 workspace_pty_disabled even for admin
+    monkeypatch.delenv("WORKSPACE_PTY_ENABLED", raising=False)
+    monkeypatch.delenv("TLDW_WORKSPACE_PTY_ENABLED", raising=False)
+    r_disabled = client.post(f"/api/v1/workspaces/{ws['id']}/terminals", json={"authority_lane": "user_cli"})
+    assert r_disabled.status_code == 403
+    assert r_disabled.json()["detail"]["code"] == "workspace_pty_disabled"
+
+    # 2) Enabled, multi-user mode, non-admin caller -> rejected with 403 workspace_pty_admin_required
+    monkeypatch.setenv("WORKSPACE_PTY_ENABLED", "1")
+    monkeypatch.setattr(auth_settings, "is_single_user_mode", lambda: False)
+    current_user_box[0] = SimpleNamespace(id=8, id_int=8, username="regular", roles=["user"], is_admin=False)
+
+    r_non_admin_list = client.get(f"/api/v1/workspaces/{ws['id']}/terminals")
+    assert r_non_admin_list.status_code == 403
+    assert r_non_admin_list.json()["detail"]["code"] == "workspace_pty_admin_required"
+
+    r_non_admin_create = client.post(f"/api/v1/workspaces/{ws['id']}/terminals", json={"authority_lane": "user_cli"})
+    assert r_non_admin_create.status_code == 403
+    assert r_non_admin_create.json()["detail"]["code"] == "workspace_pty_admin_required"
+
+    r_non_admin_close = client.delete(f"/api/v1/workspaces/{ws['id']}/terminals/pty_any")
+    assert r_non_admin_close.status_code == 403
+    assert r_non_admin_close.json()["detail"]["code"] == "workspace_pty_admin_required"
+    chacha_db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_workspace_pty_minimal_env_strips_server_secrets_and_enforces_quota(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JWT_SECRET_KEY", "SUPER_SECRET_JWT_VALUE_123")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://secret:pass@db/prod")
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "SUPER_SECRET_API_KEY_456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-openai-789")
+
+    mgr = PTYSessionManager(max_sessions_per_user=1, max_total_sessions=2)
+    t1 = mgr.create_terminal(
+        user_id=7,
+        workspace_id="ws-env",
+        cwd=tmp_path,
+        authority_lane="user_cli",
+        shell="/bin/sh",
+    )
+    t2_id: str | None = None
+    try:
+        # Per-user quota cap (max_sessions_per_user=1) rejects 2nd terminal for same user
+        with pytest.raises(PTYQuotaExceededError) as user_quota_exc:
+            mgr.create_terminal(
+                user_id=7,
+                workspace_id="ws-env",
+                cwd=tmp_path,
+                authority_lane="user_cli",
+                shell="/bin/sh",
+            )
+        assert user_quota_exc.value.code == "pty_user_quota_exceeded"
+
+        # Different user consumes global slot 2; 3rd user hits global quota cap (max_total_sessions=2)
+        t2 = mgr.create_terminal(
+            user_id=8,
+            workspace_id="ws-env",
+            cwd=tmp_path,
+            authority_lane="user_cli",
+            shell="/bin/sh",
+        )
+        t2_id = t2["terminal_id"]
+        with pytest.raises(PTYQuotaExceededError) as global_quota_exc:
+            mgr.create_terminal(
+                user_id=9,
+                workspace_id="ws-env",
+                cwd=tmp_path,
+                authority_lane="user_cli",
+                shell="/bin/sh",
+            )
+        assert global_quota_exc.value.code == "pty_global_quota_exceeded"
+
+        # Inspect spawned shell environment -> server secrets MUST NOT leak!
+        sub, q, _ = mgr.subscribe(terminal_id=t1["terminal_id"], user_id=7, workspace_id="ws-env", from_seq=0)
+        mgr.write_input(
+            terminal_id=t1["terminal_id"],
+            user_id=7,
+            workspace_id="ws-env",
+            data="env; echo ENV_DUMP_DONE\n",
+            caller_lane="user_cli",
+        )
+        output = ""
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and "ENV_DUMP_DONE" not in output:
+            try:
+                frame = await asyncio.wait_for(q.get(), timeout=0.25)
+                if frame.get("type") == "output":
+                    output += frame.get("data", "")
+            except asyncio.TimeoutError:
+                pass
+        mgr.unsubscribe(terminal_id=t1["terminal_id"], user_id=7, workspace_id="ws-env", subscriber_id=sub)
+
+        assert "ENV_DUMP_DONE" in output
+        assert "SUPER_SECRET_JWT_VALUE_123" not in output
+        assert "postgresql://secret:pass@db/prod" not in output
+        assert "SUPER_SECRET_API_KEY_456" not in output
+        assert "sk-secret-openai-789" not in output
+    finally:
+        mgr.close_terminal(terminal_id=t1["terminal_id"], user_id=7, workspace_id="ws-env")
+        if t2_id is not None:
+            mgr.close_terminal(terminal_id=t2_id, user_id=8, workspace_id="ws-env")
+
+
+def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import workspaces as ws_endpoints
+
+    monkeypatch.setenv("WORKSPACE_PTY_ENABLED", "1")
+    chacha_db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="test_client")
+    orch_dir = tmp_path / "orch"
+    orch_dir.mkdir()
+    orch_db = OrchestrationDB(user_id=7, db_dir=str(orch_dir))
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_git_repo(repo_a)
+    _init_git_repo(repo_b)
+
+    ws_a = chacha_db.workspace_store.upsert_workspace("ws-idor-a", "Workspace A")
+    ws_b = chacha_db.workspace_store.upsert_workspace("ws-idor-b", "Workspace B")
+    for ws_obj, repo in ((ws_a, repo_a), (ws_b, repo_b)):
+        chacha_db.workspace_store.upsert_workspace_primary_root(
+            ws_obj["id"],
+            {
+                "root_id": f"root-{ws_obj['id']}",
+                "backend": "host_local",
+                "absolute_root": str(repo),
+                "display_name": repo.name,
+                "root_state": "ready",
+            },
+        )
+
+    wt_svc = SubagentWorktreeService(user_id=7, orchestration_db=orch_db)
+    wt_a = wt_svc.create_worktree(
+        workspace_id=ws_a["id"],
+        repo_root=repo_a,
+        parent_session_id="parent-a",
+        child_session_id="child-a",
+        worktree_base_dir=tmp_path / "worktrees",
+    )
+
+    isolated_pty_mgr = PTYSessionManager()
+    monkeypatch.setattr(ws_endpoints, "_PTY_MANAGER", isolated_pty_mgr)
+    monkeypatch.setattr(ws_endpoints, "SubagentWorktreeService", lambda user_id: SubagentWorktreeService(user_id=user_id, orchestration_db=orch_db))
+
+    app = FastAPI()
+    app.include_router(workspaces_router, prefix="/api/v1/workspaces")
+    fake_admin = SimpleNamespace(id=7, id_int=7, username="admin", roles=["admin"], is_admin=True)
+    app.dependency_overrides[get_request_user] = lambda: fake_admin
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: chacha_db
+    client = TestClient(app)
+
+    term_a = isolated_pty_mgr.create_terminal(
+        user_id=7,
+        workspace_id=ws_a["id"],
+        cwd=repo_a,
+        authority_lane="user_cli",
+        shell="/bin/sh",
+    )
+    try:
+        # Cross-workspace worktree IDOR attempts from Workspace B against Workspace A's worktree MUST return 404
+        r_diff = client.get(f"/api/v1/workspaces/{ws_b['id']}/worktrees/{wt_a['worktree_id']}/diff")
+        assert r_diff.status_code == 404
+        assert "not found" in str(r_diff.json()["detail"]).lower()
+
+        r_apply = client.post(f"/api/v1/workspaces/{ws_b['id']}/worktrees/{wt_a['worktree_id']}/apply", json={})
+        assert r_apply.status_code == 404
+        assert "not found" in str(r_apply.json()["detail"]).lower()
+
+        r_discard = client.post(f"/api/v1/workspaces/{ws_b['id']}/worktrees/{wt_a['worktree_id']}/discard")
+        assert r_discard.status_code == 404
+        assert "not found" in str(r_discard.json()["detail"]).lower()
+        assert Path(wt_a["worktree_path"]).is_dir()
+
+        # Cross-workspace terminal IDOR attempt from Workspace B against Workspace A's terminal MUST return 404
+        r_close = client.delete(f"/api/v1/workspaces/{ws_b['id']}/terminals/{term_a['terminal_id']}")
+        assert r_close.status_code == 404
+        assert "not found" in str(r_close.json()["detail"]).lower()
+        assert len(isolated_pty_mgr.list_terminals(user_id=7, workspace_id=ws_a["id"])) == 1
+    finally:
+        isolated_pty_mgr.close_terminal(terminal_id=term_a["terminal_id"], user_id=7, workspace_id=ws_a["id"])
+        wt_svc.discard_worktree(worktree_id=wt_a["worktree_id"], repo_root=repo_a, workspace_id=ws_a["id"])
+        orch_db.close()
+        chacha_db.close_connection()

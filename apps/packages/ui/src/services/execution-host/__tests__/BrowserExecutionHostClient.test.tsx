@@ -215,4 +215,61 @@ describe("BrowserExecutionHostClient (D3 Hard Gate)", () => {
     expect(tab2Output.map((e) => e.data)).toEqual(["hello\r\n", "still running\r\n"])
     host.resetForTests()
   })
+
+  it("keeps BroadcastChannel active when no static sharedWorkerUrl is provided and deduplicates connecting PTY sockets with bearer subprotocol", async () => {
+    const channelNames: string[] = []
+    const createdSockets: Array<{ url: string; protocols?: string | string[]; socket: any }> = []
+
+    const host = new BrowserExecutionHostClient({
+      broadcastChannelFactory: (name) => {
+        channelNames.push(name)
+        return {
+          onmessage: null,
+          postMessage: vi.fn(),
+          close: vi.fn(),
+        } as unknown as BroadcastChannel
+      },
+      createWebSocket: (url, protocols) => {
+        const socket = {
+          readyState: 0, // CONNECTING
+          send: vi.fn(),
+          close: vi.fn(),
+          onopen: null as (() => void) | null,
+          onclose: null as ((ev: { code?: number; reason?: string }) => void) | null,
+          onerror: null as ((ev: unknown) => void) | null,
+          onmessage: null as ((ev: { data: string }) => void) | null,
+        }
+        createdSockets.push({ url, protocols, socket })
+        return socket
+      },
+    })
+
+    expect(host.init()).toBe("tab_fallback")
+    expect(channelNames).toEqual(["tldw:execution-host:v1"])
+
+    host.configure({
+      serverUrl: "http://127.0.0.1:8000",
+      getAuthParams: async () => ({ token: "secret-jwt-token" }),
+    })
+
+    // Two rapid attachTerminal calls while socket is still CONNECTING (readyState === 0)
+    host.attachTerminal("ws-1", "pty-dedupe", vi.fn())
+    host.attachTerminal("ws-1", "pty-dedupe", vi.fn())
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(createdSockets).toHaveLength(1)
+    expect(createdSockets[0].url).not.toContain("token=")
+    expect(createdSockets[0].url).not.toContain("secret-jwt-token")
+    expect(createdSockets[0].protocols).toEqual(["bearer", "secret-jwt-token"])
+
+    // Simulate close -> clears rec.socket so a subsequent explicit attach can reconnect
+    createdSockets[0].socket.onclose?.({ code: 1006 })
+    host.attachTerminal("ws-1", "pty-dedupe", vi.fn())
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(createdSockets).toHaveLength(2)
+
+    host.resetForTests()
+  })
 })

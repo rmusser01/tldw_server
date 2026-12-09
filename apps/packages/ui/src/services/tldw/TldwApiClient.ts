@@ -1096,6 +1096,7 @@ export interface ChatCompletionRequest {
   reasoning_effort?: "low" | "medium" | "high"
   tool_choice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  max_tool_calls?: number
   save_to_db?: boolean
   conversation_id?: string
   history_message_limit?: number

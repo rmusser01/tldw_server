@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
+
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-001](001-adr-workflow-and-governance.md) | Accepted | Adopt `Docs/ADR/` as the canonical ADR workflow. |
@@ -130,14 +132,43 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-103](103-quick-ingest-collection-plan-identity.md) | Proposed | Resume an authenticated Quick Ingest collection through durable draft and source identities. |
 | [ADR-104](104-account-security-lock.md) | Accepted | Let a user lock their own account: all credentials refused (423) until an emailed link unlocks it; the previous address can take the account back for 7 days. |
 | [ADR-106](106-dev-pr-sanity-only.md) | Proposed | Limit dev PRs to lightweight checks and run image builds and broader suites on the full CI routes. |
+| [ADR-097](097-moderation-killable-stdlib-regex-execution.md) | Accepted | Execute Moderation runtime matching/redaction with stdlib `re` in a parent-supervised killable child and fail closed with sanitized admin incidents. |
+| [ADR-107](107-chunker-execution-live-context-boundary.md) | Accepted | Delegate Chunker's three execution paths to an internal service with neutral helpers and a live context, without importing the facade or sibling pipelines. |
 | [ADR-109](109-watchlists-partial-runs.md) | Proposed | A Watchlists run with both failing and usable sources ends `partial`, briefs on what was collected, and is never presented as success. |
 | [ADR-110](110-embeddings-adapter-execution.md) | Proposed | Run default embeddings provider execution through the adapter registry (`aembed`), refuse unimplemented providers with 400, and keep one `create_embeddings_batch_async`. |
 | [ADR-111](111-merge-queue-batching.md) | Proposed | The dev merge queue tests up to MERGE_QUEUE_BATCH_MAX armed PRs on one candidate and lands them with one never-forced fast-forward made by a GitHub App token (amends ADR-063's no-App-key rule); a red batch sends its members one at a time. |
+| [ADR-112](112-file-artifact-export-cleanup-ownership.md) | Proposed | Retain owner-scoped cleanup references for retired temporary file exports until the filesystem result is known. |
 | [ADR-113](113-revocable-recipient-share-library.md) | Accepted | Ordinary workspace and Chatbook imports create recipient library links that follow the owner's token lifetime. |
+| [ADR-114](114-chat-document-storage-version.md) | Proposed | Install Chatbook document storage under its own version in the ChaCha schema registry. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
+| [ADR-117](117-legacy-output-retention-recovery.md) | Proposed | Retain the owner’s original output row and requested effects until legacy manual or scheduled retention cleanup finishes. |
+| [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
+| [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
+| [ADR-121](121-workspace-tool-profile-admission.md) | Proposed | Resolve the current owned Workspace tool profile at dispatch as a narrowing constraint independent of saved Persona identity. |
+| [ADR-122](122-local-hugging-face-model-publication.md) | Proposed | Publish complete local Hugging Face installations atomically, bind managed cache reuse to the full source, and preserve pre-existing operator files. |
+| [ADR-124](124-research-run-output-retirement.md) | Proposed | Fence Research artifact writers and retain owner-scoped deletion receipts through physical output cleanup. |
+| [ADR-125](125-watchlist-template-revisions.md) | Proposed | Commit Watchlist revisions by replacing one body-free index after staging immutable revision files. |
+| [ADR-126](126-pdf-visual-detection-identity.md) | Proposed | Reconcile completed PDF detections by durable generated identity while preserving hand-authored visual records. |
+| [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
+| [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
+| [ADR-129](129-archive-upload-snapshot-publication.md) | Proposed | Bind each upload to its own staged snapshot, retry its Jobs handoff and preserve source publication order. |
+| [ADR-130](130-ingestion-source-attempt-and-sink-recovery.md) | Proposed | Fence source publications with the live Jobs lease and recover independent sink commits by their stored bindings. |
+| [ADR-131](131-embedding-abtest-score-publication.md) | Proposed | Keep per-execution A/B measurements and publish status from the most recently admitted run. |
+| [ADR-132](132-claim-edit-vector-reconciliation.md) | Proposed | Commit owner-scoped claim edit intent in Media DB and fence retryable publication to persistent Chroma. |
+| [ADR-135](135-evaluations-execution-ownership.md) | Accepted | Keep core API runs with the in-process evaluation runner and queued recipe execution with Jobs, with Evaluations owning recipe records and reports. |
+| [ADR-136](136-chat-macros-acp-history-only-restore.md) | Accepted | Stop ACP macro runtimes and restore retained owner-authorized history through durable operation receipts. |
+| [ADR-137](137-webui-home-control-center-and-multi-persona-hub.md) | Accepted | Establish `/` as the asymmetric WebUI Home Control Center diverging from sidepanel layout, restore `/companion` as Companion Memory & Goals, decouple Home triage/personas from Personalization opt-in, and manage 1 Global Default + pinned Personas and a single floating shell Buddy from Home. |
+| [ADR-139](139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md) | Accepted | Persist Horizon 2 Canvas revision graphs, review annotations, and credential-scrubbed Safe/Full Semantic Traces in owner-scoped client Dexie (with `D4` non-synced disclosure and interactive Full confirmation), and add backward-compatible `turn_id` + rich context hydration to `/api/v1/audio/chat/stream`. |
+| [ADR-140](140-chat-horizon-3-acp-d5-transport-execution-host-and-agent-workbench.md) | Accepted | Establish Horizon 3 cross-layer rules for `D5` 4-layer non-blocking ACP transport & attempt-fenced ownership, `D3` Browser Execution Host, `ADR-016` operational/orchestration persistence (zero `ChaChaNotes_DB` schema drift) + PG forced RLS on `workspace_*` tables, strict User-CLI/Diff-Undo/Worktree/Lesson-Skill authority separation, and WebUI `/chat/agent` + `/chat-workspace` consolidation into `/chat`. |
+| [ADR-141](141-watchlists-cadence-ia-and-ecosystem-boundaries.md) | Accepted | Establish `/watchlists` 5-tab cadence IA (`Briefing`, `Updates`, `Alerts`, `Reports`, `Setup & Health`) with `"Flat tab bar"` operator toggle, unify Templates & recurring-synthesis ownership with `/collections`, remove the unmounted legacy `watchlist_alert_rules.py` router, and add server-backed overview, run-status, CSV-scoping, and WS `source_statuses` contracts. |
+| [ADR-143](143-media-library-ia-server-collections-and-multimodal-boundaries.md) | Accepted | Establish `/media` unified Inspector IA, server-backed Library Collections with `"Reading List"` rename and `/items` -> `/reading` redirect, removal of `/media` Notes toggle, PDF/EPUB Document Reader handoff, Range-capable media streaming + batch progress/filter contracts, and `/media?view=compare` consolidation. |
+| [ADR-148](148-reviewed-outbound-destinations-and-privacy-modes.md) | Proposed | Require reviewed outbound destination and asset declarations, and qualify deployment-wide strict modes against enabled network boundaries. |
+| [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
 Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task-reference-reconciliation.md) when an older ADR cites a renumbered Backlog task.
+
+The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).

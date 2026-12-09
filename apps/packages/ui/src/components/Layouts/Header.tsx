@@ -2,6 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useMessageOption } from "~/hooks/useMessageOption"
@@ -72,6 +73,7 @@ export const Header: React.FC<Props> = ({
     "settings",
     "playground"
   ])
+  const announce = useAnnounce()
   const cmdKey = isMac ? "⌘" : "Ctrl+"
   const [headerShortcutsExpanded, setHeaderShortcutsExpanded] = useSetting(
     HEADER_SHORTCUTS_EXPANDED_SETTING
@@ -142,13 +144,16 @@ export const Header: React.FC<Props> = ({
   const exportOpenChat = React.useCallback(
     async (format: TranscriptFormat) => {
       if (!savedChatId) return
+      const source = captureChatDraftSource()
       await runChatExport({
         chatId: savedChatId,
         t,
+        announce,
+        isCurrent: source.isCurrent,
         run: () => exportServerChat(savedChatId, format, { title: activeTitle })
       })
     },
-    [activeTitle, savedChatId, t]
+    [activeTitle, announce, savedChatId, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner

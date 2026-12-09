@@ -11,7 +11,7 @@ const FALLBACK_CHAT_DEVELOPER_TOOLS_SETTING = defineSetting(
 /**
  * Explicit opt-in preference for developer-only /chat controls (cost estimation,
  * raw payload preview, parameter presets, startup templates), replacing the
- * retired Casual / Pro sidebar mode toggle on WebUI /chat (ADR-097).
+ * retired Casual / Pro sidebar mode toggle on WebUI /chat (ADR-151).
  */
 export const useChatDeveloperTools = (): readonly [
   boolean,

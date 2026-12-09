@@ -25,6 +25,7 @@ Record ADR-097 capturing the 5 locked owner architecture decisions (3-zone workb
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Renumbered above TASK-15980..15987 reserved by the sibling ADR-096 Home Control Center branch.
+Proactively renumbered Horizon 0-1 ADR from colliding ADR-097 to ADR-151 (Docs/ADR/151-webui-chat-workbench-consolidation-and-offline-shell.md).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

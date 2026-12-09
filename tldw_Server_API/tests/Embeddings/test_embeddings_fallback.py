@@ -1,5 +1,5 @@
 import asyncio
-from typing import List, Optional
+from typing import List
 import pytest
 from fastapi.testclient import TestClient
 from fastapi import HTTPException
@@ -30,18 +30,9 @@ def test_provider_fallback_to_hf(client, monkeypatch):
 
     monkeypatch.setitem(app.dependency_overrides, get_request_user, override_user)
 
-    # Patch the async batch creator to fail for openai and succeed for huggingface
-    async def fake_batch_async(
-        texts: List[str],
-        provider: str,
-        model_id: Optional[str] = None,
-        dimensions: Optional[int] = None,
-        api_key: Optional[str] = None,
-        api_url: Optional[str] = None,
-        metadata: Optional[dict] = None,
-        cache_scope_sensitive: bool = False,
-    ):
-        _ = cache_scope_sensitive
+    # Patch the provider call to fail for openai and succeed for huggingface
+    async def fake_provider(texts: List[str], provider: str, model_id: str, config: dict, metadata=None, dimensions=None):
+        _ = (model_id, config, metadata, dimensions)
         if provider == "openai":
             raise HTTPException(status_code=503, detail="openai down")
         elif provider == "huggingface":
@@ -58,7 +49,7 @@ def test_provider_fallback_to_hf(client, monkeypatch):
 
     import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider, raising=True)
     monkeypatch.setattr(emb_requests, "embedding_fallbacks_total", _MC())
 
     # Disable synthetic OpenAI so the endpoint uses the async path we patched
@@ -91,24 +82,15 @@ def test_no_fallback_when_header_specified(client, monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_request_user, override_user)
 
     # Fail for openai, succeed for huggingface; header will disable fallback and keep failure
-    async def fake_batch_async(
-        texts,
-        provider,
-        model_id=None,
-        dimensions=None,
-        api_key=None,
-        api_url=None,
-        metadata=None,
-        cache_scope_sensitive=False,
-    ):
-        _ = cache_scope_sensitive
+    async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        _ = (model_id, config, metadata, dimensions)
         from fastapi import HTTPException
         if provider == "openai":
             raise HTTPException(status_code=503, detail="openai down")
         return [[0.0] * 384 for _ in texts]
 
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider, raising=True)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "true")
 
     payload = {"model": "text-embedding-3-small", "input": "no-fallback"}
@@ -170,16 +152,14 @@ def test_legacy_credential_policy_failure_never_uses_provider_fallback(
             allowlisted=True,
         )
 
-    async def provider_dispatch(*, texts, provider, **_kwargs):
+    async def provider_dispatch(texts, provider, *_args, **_kwargs):
         provider_calls.append(provider)
         return [[0.0] * 384 for _ in texts]
 
     monkeypatch.setitem(app.dependency_overrides, get_request_user, override_user)
-    monkeypatch.delenv("EMBEDDINGS_ORCHESTRATOR_ENABLED", raising=False)
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", provider_dispatch)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", provider_dispatch)
 
     response = client.post(
         "/api/v1/embeddings",

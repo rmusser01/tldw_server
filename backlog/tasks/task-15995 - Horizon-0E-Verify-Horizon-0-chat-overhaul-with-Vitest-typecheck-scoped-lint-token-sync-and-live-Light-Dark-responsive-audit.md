@@ -8,7 +8,7 @@ labels:
 - chat
 - qa
 dependencies:
-- TASK-15991
+- TASK-16075
 - TASK-15992
 - TASK-15993
 - TASK-15994

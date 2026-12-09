@@ -96,8 +96,10 @@ curl -X DELETE "http://localhost:8000/api/v1/prompt-studio/evaluations/501" -H "
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/cancel/701" \
   -H "Content-Type: application/json" -H "X-API-KEY: $API_KEY" \
-  -d '{"reason": "Stopping for manual review"}'
+  -d '"Stopping for manual review"'
 ```
+
+The request cancels the project owner's latest matching job before updating an active optimization. A rejected job cancellation returns HTTP 409. A Jobs storage failure returns HTTP 500. If the optimization has no job, its active record can still be cancelled. A completion already published by a newer attempt is preserved.
 
 ### Record an Optimization Iteration
 ```bash
@@ -116,6 +118,8 @@ curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/iterations
 ```bash
 curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/history/701" -H "X-API-KEY: $API_KEY"
 ```
+
+The `job` field contains the newest matching job. The `timeline` contains up to 50 matching jobs, oldest first. Both use the project owner's jobs for this optimization. Jobs that share a creation time follow numeric Jobs ID order.
 
 ## Endpoints
 
@@ -298,6 +302,10 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/export/1" \
   -d '{"format": "json", "include_golden_only": false, "tag_filter": ["smoke"]}'
 ```
 
+JSON and CSV exports read one snapshot of the test cases matching the requested golden and tag filters, in the same order as the project list.
+
+Server-generated CSV files identify their rows with `tldw_csv_version` set to `tldw:2`. Every present `input.*` and `expected.*` cell contains a JSON value. A blank cell means that this case omits the field. For example, after CSV quoting is decoded, `""` is an empty string, `"123"` is a string, `123` is a number and `null` is JSON null. The `tags` cell contains a JSON array of strings, so a tag can contain a comma. Keep the version column when editing or reimporting a server export. Other `tldw:` versions return a row error. The importer ignores additional worksheet columns.
+
 ### Import Test Cases via CSV Upload (multipart/form-data)
 
 Sample CSV (save as `cases.csv`):
@@ -323,12 +331,13 @@ curl -L "http://localhost:8000/api/v1/prompt-studio/test-cases/import/template?s
   -H "X-API-KEY: $API_KEY" -o template.csv
 ```
 
-Notes:
-- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON; JSON will be parsed when present.
+The importer uses the following conventions for unversioned sheets, including the manual example and downloaded templates.
+
+- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON. JSON is parsed when present and a blank field becomes null.
 - Separate multiple tags with commas (`,`). The importer splits on commas.
 - `signature_id` is optional; provide when schema validation is desired.
 
-CSV column schema (conceptual JSON Schema):
+Manual CSV column schema (conceptual JSON Schema):
 ```
 {
   "type": "object",

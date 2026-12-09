@@ -2,7 +2,7 @@ import React, { useEffect } from "react"
 import { useRouter } from "next/router"
 
 /**
- * WebUI `/chat/agent` consolidates into `/chat?mode=agent` (ADR-097 / Horizon 3.7).
+ * WebUI `/chat/agent` consolidates into `/chat?mode=agent` (ADR-151 / Horizon 3.7).
  * Extension Sidepanel `/agent` (`sidepanel-agent.tsx`) remains independent.
  */
 export function buildChatAgentRedirectTarget(search: string): string {

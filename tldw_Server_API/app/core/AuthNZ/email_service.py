@@ -347,8 +347,6 @@ If you did not expect this invitation, you can safely ignore this email.
         .container { max-width: 600px; margin: 0 auto; padding: 20px; }
         .header { background-color: #17a2b8; color: white; padding: 20px; text-align: center; }
         .content { background-color: #f8f9fa; padding: 30px; margin-top: 20px; }
-        .code-box { background: #fff; border: 2px solid #17a2b8; padding: 15px;
-                    margin: 20px 0; border-radius: 5px; font-family: monospace; }
         .footer { margin-top: 30px; padding-top: 20px; border-top: 1px solid #dee2e6;
                   font-size: 0.9em; color: #6c757d; }
     </style>
@@ -356,22 +354,13 @@ If you did not expect this invitation, you can safely ignore this email.
 <body>
     <div class="container">
         <div class="header">
-            <h1>🔐 Two-Factor Authentication Enabled</h1>
+            <h1>Two-Factor Authentication Enabled</h1>
         </div>
         <div class="content">
-            <h2>Your Account is Now More Secure!</h2>
             <p>Hello {{ username }},</p>
-            <p>Two-factor authentication has been successfully enabled on your account.</p>
-
-            <h3>Your Backup Codes</h3>
-            <p>Save these backup codes in a safe place. Each code can be used once if you lose access to your authenticator app:</p>
-            <div class="code-box">
-                {% for code in backup_codes %}
-                {{ code }}<br>
-                {% endfor %}
-            </div>
-
-            <p><strong>⚠️ Important:</strong> Store these codes securely. You won't be able to see them again.</p>
+            <p>Two-factor authentication was turned on for your account.</p>
+            <p>Your backup codes were shown on the page where you turned it on. They are not in this email.</p>
+            <p>If you did not turn this on, someone else has access to your account. Contact your administrator.</p>
         </div>
         <div class="footer">
             <p>Enabled from IP: {{ ip_address }}<br>
@@ -386,14 +375,11 @@ Two-Factor Authentication Enabled - {{ app_name }}
 
 Hello {{ username }},
 
-Two-factor authentication has been successfully enabled on your account.
+Two-factor authentication was turned on for your account.
 
-Your Backup Codes (save these securely):
-{% for code in backup_codes %}
-{{ code }}
-{% endfor %}
+Your backup codes were shown on the page where you turned it on. They are not in this email.
 
-These codes can be used once each if you lose access to your authenticator app.
+If you did not turn this on, someone else has access to your account. Contact your administrator.
 
 Enabled from IP: {{ ip_address }}
 Time: {{ timestamp }}
@@ -1173,15 +1159,14 @@ class EmailService:
         self,
         to_email: str,
         username: str,
-        backup_codes: list[str],
         ip_address: str = "Unknown"
     ) -> bool:
-        """Send MFA enabled notification with backup codes"""
+        """Send the notice that MFA was turned on. It carries no backup codes: a mailbox is not a place to keep
+        them, and they are shown once on the page that turned MFA on (TASK-15901)."""
 
         template_data = {
             "app_name": self.app_name,
             "username": username,
-            "backup_codes": backup_codes,
             "ip_address": ip_address,
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         }
