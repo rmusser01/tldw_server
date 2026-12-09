@@ -66,6 +66,8 @@ dependencies = [
   "cssselect>=1.2.0",
   "numpy>=1.24.0",
   "icalendar>=5.0.0",
+  # Keep review dates reproducible across FSRS model and default-weight updates.
+  "fsrs==6.3.3",
   "openpyxl>=3.1.2",
   "pandas>=2.0.0",
   "passlib>=1.7.0",
@@ -221,6 +223,8 @@ dev = [
   "pytest-timeout>=2.4.0",
   "pytest-benchmark>=5.2.3",
   "pytest-randomly>=3.15.0",
+  # Three tests run setuptools.find_packages on [tool.setuptools.packages.find]; a uv venv has no setuptools.
+  "setuptools>=84.2.1",
   "mkdocs>=1.6.1,<2",
   "mkdocs-material>=9.7.3,<10",
   "mkdocs-git-revision-date-localized-plugin>=1.5.1,<2",
@@ -1395,7 +1399,6 @@ exclude = []
 "tldw_Server_API/app/services/admin_system_ops_service.py" = ["BLE001"]
 "tldw_Server_API/app/services/admin_system_service.py" = ["BLE001"]
 "tldw_Server_API/app/services/admin_users_service.py" = ["BLE001"]
-"tldw_Server_API/app/services/admin_webhooks_service.py" = ["BLE001"]
 "tldw_Server_API/app/services/audio_jobs_worker.py" = ["BLE001"]
 "tldw_Server_API/app/services/audio_transcribe_gpu_worker.py" = ["BLE001"]
 "tldw_Server_API/app/services/connectors_worker.py" = ["BLE001"]

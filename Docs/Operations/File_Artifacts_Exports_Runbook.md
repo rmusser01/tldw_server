@@ -27,11 +27,40 @@ XLSX cells accept strings, finite numbers within the workbook range, booleans an
 2. Poll status:
    - `GET /api/v1/files/{file_id}` returns `export.status=pending` then `ready`.
 3. Download:
-   - `GET /api/v1/files/{file_id}/export?format=...` returns file once; subsequent download returns 404.
+   - `GET /api/v1/files/{file_id}/export?format=...` serves the file once. A repeat for the consumed generation returns HTTP 409 with `export_consumed`. An expired export returns 404.
 4. Inspect Jobs (admin):
    - `GET /api/v1/jobs/list?domain=files&status=queued`.
 
 ## Troubleshooting
 - **Pending forever**: worker not running or queue mismatch; confirm `FILES_JOBS_QUEUE` and Jobs backend config.
-- **404 on download immediately**: export may have expired or been consumed; verify `export_expires_at` on the artifact.
+- **HTTP 404 on download** can indicate a missing artifact or file, a pending export, a different format, or an expired download. Check the response detail and the artifact’s `export_expires_at`.
+- **HTTP 409 `export_consumed`** means the one-time download has already been claimed.
 - **Failed jobs**: use `POST /api/v1/jobs/retry-now` with `domain=files` (admin) after fixing the underlying issue.
+
+## Recovering asynchronous submissions
+
+For a retried asynchronous `POST /api/v1/files/create`, send the same `Idempotency-Key` header and body. Keys are scoped to the authenticated owner and may contain up to 256 characters. A different valid asynchronous body or a key for a removed artifact returns HTTP 409. Files validates the request before comparing its key. An independent call without the header creates a new artifact. `X-Request-ID` remains a trace identifier.
+
+### PostgreSQL deployment
+
+Run the ordinary Collections schema bootstrap as its migration owner before starting serving processes. The owner migration creates or upgrades the ledger and its forced owner policies in one transaction. The API and worker use the configured content database and ordinary roles without `SUPERUSER` or `BYPASSRLS`. The authenticated request or claimed Job supplies the content owner. Alongside their existing Collections table and sequence grants, apply the following grants in that database, substituting the actual login or group names.
+
+```sql
+GRANT USAGE ON SCHEMA public TO files_api, files_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.file_export_handoffs TO files_api, files_worker;
+GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO files_worker;
+```
+
+When both processes use the same serving role, grant that role both sets of privileges. New restricted connections validate the ledger, its policies and the four table privileges. Before starting the worker, connect as its role and run `SELECT * FROM public.file_export_pending_owners()`. An empty result is valid. The migration grants this function to its owner and revokes public execution. It returns only distinct owners with outstanding work, including detached cleanup. The worker performs each reconciliation using that owner’s scope.
+
+The Files worker completes outstanding submissions on startup and checks again every 30 seconds. A temporary write or accounting error leaves the export pending while Jobs schedules retries, up to three after the first attempt. The worker reuses already registered bytes and their charge. An exhausted or invalid job clears the pending export. An eligible admin retry can resume the same artifact when the underlying issue is resolved.
+
+The one-time download and the generated file in managed storage retain separate lifetimes. Consuming the download leaves the registered file and its quota charge until normal storage removal. After an unpublished artifact is deleted or its Job terminates, worker reconciliation removes its partial or complete unpublished files and any matching charge.
+
+## Temporary file cleanup
+
+Each URL export has its own physical filename. Downloads keep the usual attachment name. A download of an older, reusable filename takes a temporary copy so a concurrent refresh can publish safely. Budget temporary disk space for one additional copy of each such download. Interrupted copies become eligible for cleanup after the export deadline or the default download TTL, whichever is later.
+
+Set `FILES_EXPORT_GC_ENABLED=true` to retry pending removal after disk errors, interrupted downloads, hard deletes or purges. `FILES_EXPORT_GC_INTERVAL_SEC` defaults to 3600. The API hides expired and consumed files immediately. A hard delete can report `success=true` with `file_deleted=false` while the owner's database retains the cleanup reference. Correct filesystem permissions or free disk space and let the collector retry. An already absent file releases its reference and adds zero to the deleted-file count.
+
+Run the normal Collections owner migration before starting a restricted PostgreSQL runtime. Restart older file writers during the rollout so all publishers use generation-specific paths.

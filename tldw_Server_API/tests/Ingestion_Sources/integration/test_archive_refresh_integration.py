@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import aiosqlite
@@ -19,6 +19,8 @@ class _SQLitePool:
     @asynccontextmanager
     async def transaction(self):
         yield self._db
+
+    acquire = transaction
 
 
 @pytest.mark.asyncio
@@ -678,10 +680,12 @@ class _ArchivePool:
                 await db.rollback()
                 raise
 
+    acquire = transaction
+
 
 @pytest.fixture
 async def archive_source(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.AuthNZ import database as authnz_db
+    from tldw_Server_API.app.core.AuthNZ import database
     from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.core.Jobs.manager import JobManager
     from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
@@ -696,7 +700,7 @@ async def archive_source(tmp_path, monkeypatch):
     async def get_pool():
         return pool
 
-    monkeypatch.setattr(authnz_db, "get_db_pool", get_pool)
+    monkeypatch.setattr(database, "get_db_pool", get_pool)
     monkeypatch.setattr(worker, "get_db_pool", get_pool)
     monkeypatch.setattr(cleanup, "get_db_pool", get_pool)
     async with pool.transaction() as db:
@@ -708,10 +712,24 @@ async def archive_source(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def archive_cleanup_source(archive_source, monkeypatch):
+def zero_archive_retention(monkeypatch):
     monkeypatch.setenv("INGESTION_SOURCES_FAILED_SNAPSHOT_RETENTION_SECONDS", "0")
     monkeypatch.setenv("INGESTION_SOURCES_STAGED_SNAPSHOT_RETENTION_SECONDS", "0")
-    return archive_source
+
+
+@contextmanager
+def _queue_receipt_outcomes(monkeypatch, queue, outcomes):
+    remaining = iter(outcomes)
+
+    def next_receipt(*args, **kwargs):
+        outcome = next(remaining)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(queue, "get_job_or_archived_by_idempotency_key", next_receipt)
+        yield
 
 
 async def _upload_note(source_id, content):
@@ -910,33 +928,36 @@ async def test_cancelling_archive_worker_releases_lease_and_cleans_its_spool(arc
 
 
 @pytest.mark.asyncio
-async def test_cancelled_upload_finishes_committing_artifact_for_recovery(archive_source, monkeypatch):
+async def test_cancelled_upload_after_commit_preserves_pending_enqueue_for_recovery(archive_source, monkeypatch):
     import asyncio
 
-    from tldw_Server_API.app.core.Ingestion_Sources import service
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.services import ingestion_sources_worker as worker
 
-    pool, _, sid = archive_source
-    ready, finish = asyncio.Event(), asyncio.Event()
-    update = service.update_source_snapshot
+    pool, queue, sid = archive_source
+    ready = asyncio.Event()
 
-    async def wait_before_commit(*args, **kwargs):
-        await update(*args, **kwargs)
+    async def pause_dispatch(*args, **kwargs):
         ready.set()
-        await finish.wait()
+        await asyncio.Future()
 
-    monkeypatch.setattr(service, "update_source_snapshot", wait_before_commit)
-    upload = asyncio.create_task(_upload_note(sid, "Saved before disconnect"))
-    await asyncio.wait_for(ready.wait(), timeout=10)
-    upload.cancel()
-    finish.set()
-    with pytest.raises(asyncio.CancelledError):
-        await upload
+    with monkeypatch.context() as scoped:
+        scoped.setattr(jobs, "dispatch_archive_upload", pause_dispatch)
+        upload = asyncio.create_task(_upload_note(sid, "Saved before disconnect"))
+        await asyncio.wait_for(ready.wait(), timeout=10)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+
     async with pool.transaction() as db:
         [intent] = await service.pending_archive_uploads(db)
         [artifact] = await service.list_source_artifacts(db, source_id=sid)
         assert Path(artifact["storage_path"]).is_file()
     assert await worker._recover_archive_uploads(pool, 0) == intent["snapshot_id"]
+    job = queue.acquire_next_job(
+        domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=30, worker_id="test"
+    )
+    assert job is not None and job["payload"]["snapshot_id"] == intent["snapshot_id"]
 
 
 @pytest.mark.asyncio
@@ -966,13 +987,15 @@ async def test_redelivery_after_completion_ack_failure_replays_committed_result(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("archived", [False, True])
-async def test_cleanup_reconciles_cancelled_archive_jobs_across_pages(archive_cleanup_source, monkeypatch, archived):
+async def test_cleanup_reconciles_cancelled_archive_jobs_across_pages(
+    archive_source, zero_archive_retention, monkeypatch, archived
+):
     from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.core.Jobs import admin_operations
     from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
     from tldw_Server_API.app.services import ingestion_sources_worker as worker
 
-    pool, queue, sid = archive_cleanup_source
+    pool, queue, sid = archive_source
     monkeypatch.setattr(jobs, "_ARCHIVE_RECONCILE_PAGE_SIZE", 2, raising=False)
     uploads = [queue.get_job((await _upload_note(sid, str(i)))["job_id"]) for i in range(5)]
     assert queue.cancel_job(uploads[0]["id"], queued_only=True)
@@ -1025,13 +1048,13 @@ async def test_cleanup_reconciles_cancelled_archive_jobs_across_pages(archive_cl
 
 
 @pytest.mark.asyncio
-async def test_absent_or_unreadable_archive_job_receipt_does_not_reclaim_input(archive_cleanup_source, monkeypatch):
-    from unittest.mock import Mock
-
+async def test_absent_or_unreadable_archive_job_receipt_does_not_reclaim_input(
+    archive_source, zero_archive_retention, monkeypatch
+):
     from tldw_Server_API.app.core.Ingestion_Sources import service
     from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
 
-    pool, queue, sid = archive_cleanup_source
+    pool, queue, sid = archive_source
     job = queue.get_job((await _upload_note(sid, "Keep"))["job_id"])
     assert queue.cancel_job(job["id"], queued_only=True)
 
@@ -1042,8 +1065,7 @@ async def test_absent_or_unreadable_archive_job_receipt_does_not_reclaim_input(a
         {**job, "status": "completed"},
         {**job, "status": "cancelled", "payload": {"snapshot_id": 99}},
     ]
-    with monkeypatch.context() as scoped:
-        scoped.setattr(queue, "get_job_or_archived_by_idempotency_key", Mock(side_effect=protected_results))
+    with _queue_receipt_outcomes(monkeypatch, queue, protected_results):
         for _ in protected_results:
             await cleanup.run_ingestion_sources_cleanup_once()
             async with pool.transaction() as db:
@@ -1056,11 +1078,13 @@ async def test_absent_or_unreadable_archive_job_receipt_does_not_reclaim_input(a
 
 
 @pytest.mark.asyncio
-async def test_failed_archive_job_retries_file_cleanup_without_losing_its_receipt(archive_cleanup_source, monkeypatch):
+async def test_failed_archive_job_retries_file_cleanup_without_losing_its_receipt(
+    archive_source, zero_archive_retention, monkeypatch
+):
     from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.services import ingestion_sources_cleanup_service as cleanup
 
-    pool, queue, sid = archive_cleanup_source
+    pool, queue, sid = archive_source
     response = await _upload_note(sid, "Before extraction")
     job = queue.acquire_next_job(
         domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=120, worker_id="owner"
@@ -1251,3 +1275,40 @@ async def test_loss_at_catalog_commit_preserves_previous_raw_file_and_replays_pr
     assert not original_path.exists()
     (note,) = worker._create_sink_db(sink_type="notes", user_id=1).list_notes(limit=10)
     assert (note["content"], note["version"]) == ("Second", 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raise_in_extract", [False, True])
+async def test_archive_job_failure_still_fails_job_when_source_deleted_concurrently(
+    archive_source, monkeypatch, raise_in_extract
+):
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.services import ingestion_sources_worker as worker
+
+    pool, queue, sid = archive_source
+    response = await _upload_note(sid, "Deleted mid-flight")
+    job = queue.acquire_next_job(
+        domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=30, worker_id="test"
+    )
+    assert job["id"] == response["job_id"]
+    snapshot_id = job["payload"]["snapshot_id"]
+    extract = worker._extract_archive_for_job
+
+    async def delete_source_during_extract(stage, artifact, sink_type, text_dir):
+        extracted = await extract(stage, artifact, sink_type, text_dir)
+        async with pool.transaction() as db:
+            await db.execute("PRAGMA foreign_keys = ON")
+            await db.execute("DELETE FROM ingestion_sources WHERE id = ?", (sid,))
+        if raise_in_extract:
+            raise ValueError("Archive extraction failed after delete")
+        return extracted
+
+    monkeypatch.setattr(worker, "_extract_archive_for_job", delete_source_during_extract)
+    await worker._process_sync_job(queue, job["id"], job["lease_id"], "test", sid, 1, snapshot_id)
+    failed = queue.get_job(job["id"])
+    assert failed["status"] == "failed"
+    assert failed["lease_id"] is None
+    assert failed["error_message"] == worker._SYNC_FAILURE_ERROR_LABEL
+    async with pool.transaction() as db:
+        assert not await service.get_source_by_id(db, source_id=sid, user_id=1)
+        assert await service.get_source_snapshot_by_id(db, snapshot_id=snapshot_id) is None

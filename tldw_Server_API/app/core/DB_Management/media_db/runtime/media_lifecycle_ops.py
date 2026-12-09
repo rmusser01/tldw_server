@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
 from typing import Any
 
 from loguru import logger
@@ -20,12 +21,23 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
-def _mark_active_media_deleted(db: Any, conn: Any, media_id: int, timestamp: str) -> dict[str, Any] | None:
+def _mark_active_media_deleted(
+    db: Any,
+    conn: Any,
+    media_id: int,
+    timestamp: str,
+    *,
+    eligible_trash_date: str | datetime | None = None,
+) -> dict[str, Any] | None:
     """Tombstone a single active, ordinary row and return its previous identity/version."""
     select = (
         "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
         "AND system_operation_id IS NULL"
     )
+    select_params: tuple[Any, ...] = (media_id,)
+    if eligible_trash_date is not None:
+        select += " AND is_trash = 1 AND trash_date = ?"
+        select_params += (eligible_trash_date,)
     update = "UPDATE Media SET deleted = 1, last_modified = ?, version = ?, client_id = ? "
     if db.backend_type == BackendType.POSTGRESQL:
         # Reading id/version in an UPDATE predicate also applies SELECT policy
@@ -34,7 +46,7 @@ def _mark_active_media_deleted(db: Any, conn: Any, media_id: int, timestamp: str
         db._execute_with_connection(
             conn,
             "DECLARE tldw_media_soft_delete_target NO SCROLL CURSOR FOR " + select + " FOR UPDATE",
-            (media_id,),
+            select_params,
         )
         row = db._fetchone_with_connection(conn, "FETCH NEXT FROM tldw_media_soft_delete_target")
         if row is not None:
@@ -48,21 +60,30 @@ def _mark_active_media_deleted(db: Any, conn: Any, media_id: int, timestamp: str
         if row is None:
             return None
     else:
-        row = db._fetchone_with_connection(conn, select, (media_id,))
+        row = db._fetchone_with_connection(conn, select, select_params)
         if row is None:
             return None
-        updated = db._execute_with_connection(
-            conn,
-            update + "WHERE id = ? AND version = ? AND system_operation_id IS NULL",
-            (timestamp, row["version"] + 1, db.client_id, media_id, row["version"]),
+        update_sql = update + "WHERE id = ? AND version = ? AND system_operation_id IS NULL"
+        update_params: tuple[Any, ...] = (
+            timestamp,
+            row["version"] + 1,
+            db.client_id,
+            media_id,
+            row["version"],
         )
+        if eligible_trash_date is not None:
+            update_sql += " AND is_trash = 1 AND deleted = 0 AND trash_date = ?"
+            update_params += (eligible_trash_date,)
+        updated = db._execute_with_connection(conn, update_sql, update_params)
     if updated.rowcount == 0:
         raise ConflictError(entity="Media", identifier=media_id)
     return row
 
 
-def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
-    """Soft delete a media row and optionally cascade to linked child rows."""
+def soft_delete_media(
+    self: Any, media_id: int, cascade: bool = True, *, eligible_trash_date: str | datetime | None = None
+) -> bool:
+    """Soft delete a media row, optionally requiring its previously eligible trash timestamp."""
     current_time = self._get_current_utc_timestamp_str()
     client_id = self.client_id
     logger.info(
@@ -71,7 +92,13 @@ def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
 
     try:
         with self.transaction() as conn:
-            media_info = _mark_active_media_deleted(self, conn, media_id, current_time)
+            media_info = _mark_active_media_deleted(
+                self,
+                conn,
+                media_id,
+                current_time,
+                eligible_trash_date=eligible_trash_date,
+            )
             if not media_info:
                 logger.warning(
                     f"Cannot soft delete: Media ID {media_id} not found or already deleted."
@@ -80,7 +107,6 @@ def soft_delete_media(self: Any, media_id: int, cascade: bool = True) -> bool:
 
             media_uuid, current_media_version = media_info["uuid"], media_info["version"]
             new_media_version = current_media_version + 1
-
             delete_payload = {
                 "uuid": media_uuid,
                 "last_modified": current_time,

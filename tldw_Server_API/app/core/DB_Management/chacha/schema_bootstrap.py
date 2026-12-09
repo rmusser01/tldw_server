@@ -11,6 +11,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
@@ -992,7 +993,13 @@ def _verify_ingestion_receipt_owner_policy(ctx, conn: Any) -> None:
     raise SchemaError("Ingestion sink receipt owner policy drifted.")
 
 
-def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bool = False) -> bool:
+def _postgres_schema_is_current(
+    ctx,
+    conn: Any,
+    *,
+    repair_fts: bool = False,
+    repair_flashcard_sessions: bool = False,
+) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
         This is a database check on every open, including a worker's first open;
@@ -1027,6 +1034,14 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bo
             raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
+    for alias, source_table, columns in schema_sql._FTS_CONFIG:
+        table = ctx.map_table(source_table)
+        if not postgres_fts_catalog_is_current(ctx.backend, conn, alias, table, columns):
+            if not has_owner_authority:
+                raise SchemaError(f"PostgreSQL FTS for {table} requires schema-owner repair")
+            if not repair_fts:
+                return False
+            ctx.backend.create_fts_table(alias, table, columns, connection=conn)
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     if current_version >= 89:
         postgres_schema._verify_dictionary_schema_postgres(ctx, conn)
@@ -1085,7 +1100,7 @@ def _initialize_schema_postgres(ctx):
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         _ensure_ingestion_receipt_table_postgres(backend, conn)
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True):
+        if _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
@@ -1150,7 +1165,7 @@ def _initialize_schema_postgres(ctx):
                     current_version = source + 1
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True)
+            _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True)
             return
 
         if current_version == 59:

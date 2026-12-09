@@ -79,11 +79,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {
-    "lines": 303,
-    "params": 16,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {
     "lines": 544,
     "params": 4,
@@ -149,16 +144,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch": {
-    "lines": 430,
-    "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch._process_one": {
-    "lines": 407,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization:_validate_strategy_config": {
     "lines": 370,
     "params": 2,
@@ -209,11 +194,6 @@
     "params": 0,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.utils.embeddings_requests:_create_embedding_legacy": {
-    "lines": 674,
-    "params": 6,
-    "reason": "moved from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced:_create_embedding_legacy (TASK-13950.28 PR E)"
-  },
   "tldw_Server_API.app.core.Admin_Webhooks.delivery:AdminWebhookDeliveryService.redeliver_webhook": {
     "lines": 329,
     "params": 3,
@@ -222,11 +202,6 @@
   "tldw_Server_API.app.core.Admin_Webhooks.worker:AdminWebhookPreparedHandler.__call__": {
     "lines": 308,
     "params": 3,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.export_events": {
-    "lines": 366,
-    "params": 19,
     "reason": null
   },
   "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.replay_fallback_queue": {
@@ -257,11 +232,6 @@
   "tldw_Server_API.app.core.Character_Chat.character_conversation_factory:_materialize_roleplay_behavior_settings_once": {
     "lines": 446,
     "params": 7,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Character_Chat.modules.character_chat:process_db_messages_to_rich_ui_history": {
-    "lines": 350,
-    "params": 9,
     "reason": null
   },
   "tldw_Server_API.app.core.Character_Chat.modules.character_io:extract_json_from_image_file": {
@@ -319,19 +289,14 @@
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
-  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
-    "lines": 1531,
+  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
+    "lines": 1231,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
   "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
     "lines": 345,
     "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Evaluations_DB:EvaluationsDatabase._initialize_database": {
-    "lines": 328,
-    "params": 1,
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
@@ -341,11 +306,6 @@
   },
   "tldw_Server_API.app.core.DB_Management.Kanban_DB:KanbanDB._get_schema_sql": {
     "lines": 318,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Personalization_DB:PersonalizationDB._ensure_schema": {
-    "lines": 339,
     "params": 1,
     "reason": null
   },
@@ -450,9 +410,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository:MediaRepository.add_media_with_keywords": {
-    "lines": 968,
-    "params": 19,
-    "reason": null
+    "lines": 714,
+    "params": 21,
+    "reason": "TASK-15721.2082 adds touch_existing=False to avoid synthetic duplicate-touch writes; TASK-15721.1259 accepts initial_version_uuid for idempotent connector replay"
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
     "lines": 517,
@@ -474,11 +434,6 @@
     "params": 2,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations:migrate_to_unified_evaluations": {
-    "lines": 330,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Data_Tables.jobs_worker:_handle_job": {
     "lines": 318,
     "params": 2,
@@ -492,11 +447,6 @@
   "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create:create_embeddings_batch": {
     "lines": 421,
     "params": 8,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Evaluations.embeddings_abtest_service:build_collections_vector_only": {
-    "lines": 303,
-    "params": 6,
     "reason": null
   },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
@@ -527,11 +477,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:speech_to_text": {
     "lines": 477,
     "params": 19,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming.ws_server:websocket_parakeet_core": {
-    "lines": 305,
-    "params": 2,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib:_process_markup_or_plain_text": {
@@ -731,8 +676,8 @@
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
     "lines": 857,
-    "params": 39,
-    "reason": null
+    "params": 40,
+    "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
     "lines": 426,
@@ -901,8 +846,8 @@
   },
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
     "lines": 376,
-    "params": 19,
-    "reason": "TASK-15430 controller-approved measured security-observer growth: 373/18 -> 376/19; forwards parent transfer accounting into synchronous httpx response chunks."
+    "params": 20,
+    "reason": "request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
     "lines": 435,

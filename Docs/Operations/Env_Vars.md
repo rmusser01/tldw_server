@@ -28,6 +28,7 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 ## Storage
 - `USER_DB_BASE_DIR`: Base directory for per-user DBs and assets (defined in `tldw_Server_API.app.core.config`). Defaults to `Databases/user_databases` under the repo root; relative paths resolve from repo root and `~` expands. Override via environment variable or `Config_Files/config.txt` as needed.
 - `USER_DB_BASE_DIR_ALLOWED_ROOTS` / `TLDW_USER_DB_BASE_DIR_ALLOWED_ROOTS`: Optional allowlist for setup-time changes to `USER_DB_BASE_DIR`. Comma- or colon-separated list of parent directories permitted for the new base.
+- `TLDW_AUDIO_PACK_ASSET_ROOTS`: Optional OS path-separator (`:` on POSIX, `;` on Windows) list of additional operator-approved directories whose local audio model files may be read and hashed during offline audio pack import/export (in addition to project `models/`, the Hugging Face hub cache, and `audio_packs/assets/`).
 - `USER_DB_BASE`: Deprecated alias for `USER_DB_BASE_DIR` (used only by rewrite cache resolution).
 
 ## Unified Circuit Breaker (Registry + Cross-Worker Semantics)
@@ -103,10 +104,10 @@ Config file overrides (`Config_Files/config.txt`)
   - Relax or bypass certain rate limiter keys (e.g., client IP) to avoid false positives in tests.
   - Prefer offline/test-safe code paths (e.g., RAG/Chunking avoid network downloads; health endpoints may expose additional diagnostics in tests).
 - `ROUTES_STABLE_ONLY`, `ROUTES_DISABLE`, `ROUTES_ENABLE`, `ROUTES_EXPERIMENTAL`: route-toggle overrides, honoured only in a test runtime (pytest or `TEST_MODE`). In production, `[API-Routes]` in `config.txt` is authoritative.
-- `DISABLE_NLTK_DOWNLOADS`: Prevent NLTK dataset downloads (`1|true|yes`).
-  - RAG query features and Chunking modules will not attempt to download `punkt`, `wordnet`, or `stopwords` when this is set; they degrade gracefully to local fallbacks.
-- `ALLOW_NLTK_DOWNLOADS`: Force-enable NLTK downloads even when running tests (`1|true|yes`).
-  - Overrides `TEST_MODE`/`DISABLE_NLTK_DOWNLOADS`/pytest auto-detection to allow downloads for development scenarios that require full NLTK resources.
+- `ALLOW_NLTK_DOWNLOADS`: Opt in to automatic first-use NLTK corpus downloads (`1|true|yes`).
+  - Default is offline in both production and tests: RAG query features use already-installed corpora and degrade gracefully to local fallbacks without network downloads.
+  - To provision corpora offline before startup, run `python -m nltk.downloader stopwords wordnet punkt_tab` in the server environment (request `punkt` instead of `punkt_tab` on older NLTK versions using pickle-based Punkt), and set `NLTK_DATA` to the installed data directory when using a custom location.
+- `DISABLE_NLTK_DOWNLOADS`: Legacy flag (`1|true|yes`), now a no-op because automatic NLTK downloads are off by default in both production and tests. Still logged in skip diagnostics; `ALLOW_NLTK_DOWNLOADS` opts back in when set.
 
 ### Jobs Postgres (Test-only Helpers)
 - `RUN_PG_JOBS_TESTS`: Enable Jobs outbox Postgres tests (`1|true|yes`). Disabled by default due to environment variability.
@@ -224,6 +225,18 @@ Notes:
 - `PROMPT_STUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Prompt Studio jobs worker (`true|false`, default follows route policy for `prompt-studio`).
 - `PRIVILEGE_SNAPSHOT_WORKER_ENABLED`: Enable the in-process privilege snapshot jobs worker (`true|false`, default follows route policy for `privileges`).
 
+## Calendar External Sync
+These settings are environment-only (including values supplied through `.env`); there are no Calendar `config.txt` overrides or aliases. They are read on demand, without a Calendar settings cache.
+
+- `CALENDAR_SYNC_JOBS_WORKER_ENABLED`: Opt in to the Calendar Jobs consumer (default `false`).
+- `CALENDAR_SYNC_SCHEDULER_ENABLED`: Opt in to the recurring due-binding scan that enqueues Calendar Jobs (default `false`). Both flags also require the existing `calendar` route policy with `default_stable=false`; a true flag does not bypass route admission or its test-runtime rules. Flags accept the shared case-insensitive, whitespace-trimmed truthy values `1`, `true`, `yes`, `y`, `on`, `enabled`; unset, blank and unrecognized values are false.
+- `CALENDAR_SYNC_WORKER_ID`: Calendar consumer identity. Unset or empty uses `calendar-sync-worker-<pid>`. The selected value is stripped, so a whitespace-only explicit identity becomes empty.
+- `CALENDAR_SYNC_LEASE_SECONDS`: Integer lease passed to the Calendar worker. Only an unset value inherits `JOBS_LEASE_SECONDS`; if both are unset, the Calendar default is `120`. An empty Calendar value selects `120` rather than inheriting Jobs; an empty inherited Jobs value also selects `120`.
+- `CALENDAR_SYNC_RENEW_THRESHOLD_SECONDS`: Integer renewal threshold passed to the worker (default `10`; empty also uses `10`).
+- `CALENDAR_SYNC_RENEW_JITTER_SECONDS`: Integer renewal jitter passed to the worker (default `0`; empty also uses `0`). Worker integer settings accept surrounding whitespace on valid integers, but whitespace-only or invalid integers raise during worker initialization. This Calendar layer adds no bounds or clamping.
+- `CALENDAR_SYNC_SCHEDULER_INTERVAL_SECONDS`: Due-binding scan interval in seconds (default `60`; empty also uses `60`). Parsed as a float with a minimum of `5`; invalid values or guarded read/parse errors fall back to `60`. There is no finite-value check (`nan` selects `5`, positive infinity remains infinite). An explicit runtime `interval_seconds` argument bypasses environment parsing and the minimum.
+- `CALENDAR_SECRET_ENCRYPTION_KEY`: Required strict-base64-encoded 32-byte encryption key for external-account credentials; no default or fallback to other encryption keys. Read from the environment only, stripped and used with the existing AES-GCM helpers. Missing/blank keys, unavailable encryption, invalid key material or decryption failures fail closed; plaintext credentials are not persisted. The key is not part of aggregate/effective configuration or configuration logging.
+
 ## Embeddings Jobs
 - `EMBEDDINGS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
 - `EMBEDDINGS_JOBS_QUEUE`: Queue for embeddings stage jobs (default `default`).
@@ -292,6 +305,9 @@ Notes:
 - `CHATBOOKS_TEMPLATE_TIMEZONE`: Default timezone used for Chatbooks template rendering (default `UTC`).
 - `CHATBOOKS_TEMPLATE_LOCALE`: Optional default locale used for Chatbooks template rendering.
 - `CHATBOOKS_IMPORT_DICT_STRICT`: When true, skip dictionaries with fatal validation errors instead of importing with warnings.
+
+## Flashcards
+- `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
 
 ## Audio Jobs
 - `AUDIO_JOBS_WORKER_ENABLED`: Enable the in-process Audio Jobs worker (`true|false`, default `false`; it also needs the `audio-jobs` route enabled). When true, the worker starts at app startup and polls the Jobs backend for the `audio` domain pipeline stages.
@@ -467,6 +483,8 @@ Config file support (optional):
 - `CHAT_SAVE_DEFAULT`: Persist new chats by default (`true|false`).
 - `DEFAULT_CHAT_SAVE`: Legacy alias; same as above.
 - `CHAT_STREAM_INCLUDE_METADATA`: Include `tldw_*` IDs in chat SSE streaming chunks (`true|false`, default `true`). Set `false` for strict OpenAI streaming compatibility.
+- `CHAT_MAX_TOOL_CALLS`: Default per-turn cap for server-side auto-executed tool calls (default `250`, clamped to `1..CHAT_MAX_TOOL_CALLS_CAP`). Can be overridden per request via `max_tool_calls`.
+- `CHAT_MAX_TOOL_CALLS_CAP`: Hard server ceiling for per-turn auto-executed tool calls, bounding both `CHAT_MAX_TOOL_CALLS` and per-request `max_tool_calls` (default `1000`, clamped to `1..10000`).
 - `PERSONA_EXEMPLAR_DEFAULT_BUDGET_TOKENS`: Default persona exemplar budget for character chat when request override is omitted (default `600`, clamped to `1..20000`).
 - `PERSONA_IOO_BUDGET_AUTO_ADJUST_ENABLED`: Auto-adjust persona exemplar budget after sustained IOO alerts (`true|false`, default `true`).
 - `PERSONA_IOO_BUDGET_AUTO_REDUCTION_FACTOR`: Multiplicative downshift applied when auto-adjust triggers (default `0.75`, clamped to `0.10..0.95`).
@@ -870,5 +888,6 @@ Notes:
 - `RAG_LATE_CHUNK_MAX_DOCS`: Maximum number of documents processed by late-chunking expansion in a single RAG query.
 - `SCRAPER_SITEMAP_CONCURRENCY`: Max concurrent URL fetches when scraping filtered sitemaps (default `8`).
 - `WATCHLISTS_SOURCE_SCOPE_MAX`: Cap on source-scope expansion size for watchlist queries.
+- `WATCHLISTS_STARTER_LISTS_FILE`: Optional path to a custom Watchlists starter feed lists YAML catalog (absolute or relative to the repository root; supports `extends_default: true` to merge onto `tldw_Server_API/Config_Files/watchlist_starter_lists.yaml`).
 - `WORKFLOWS_PAUSE_POLL_SEC`: Initial poll interval (seconds) when a workflow run is paused.
 - `WORKFLOWS_PAUSE_POLL_MAX_SEC`: Maximum poll interval (seconds) under exponential backoff while a workflow run is paused.

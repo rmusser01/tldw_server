@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     get_auth_principal,
     get_db_transaction,
+    get_login_db_connection,
     get_org_policy_from_principal,
 )
 from tldw_Server_API.app.api.v1.schemas.connectors import (
@@ -229,54 +231,58 @@ def _derive_sync_state(sync_state: dict[str, Any] | None, active_job: dict[str, 
 def _summarize_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
     if not job:
         return None
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "type": str(job.get("job_type") or "import"),
         "status": str(job.get("status") or "queued"),
         "progress_pct": int(job.get("progress_percent") or 0),
-        "counts": {
-            "processed": int((result or {}).get("processed") or 0),
-            "skipped": int((result or {}).get("skipped") or 0),
-            "failed": int((result or {}).get("failed") or 0),
-        },
+        "counts": _connectors_service.connector_job_counts(job),
     }
 
 
-def _load_active_job(sync_state: dict[str, Any] | None) -> dict[str, Any] | None:
-    active_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
-    if not active_job_id:
-        return None
+def _load_active_jobs(job_ids: list[str | None], user_id: int) -> dict[str, dict[str, Any]]:
+    """Load owned connector jobs, ignoring invalid or stale source reservations."""
+    numeric_ids = {}
+    for raw in job_ids:
+        if not raw:
+            continue
+        try:
+            job_id = int(raw)
+        except ValueError:
+            continue
+        if 0 < job_id <= 2**63 - 1:
+            numeric_ids[raw] = job_id
+    if not numeric_ids:
+        return {}
     try:
         from tldw_Server_API.app.core.Jobs.manager import JobManager
 
-        return JobManager().get_job(int(active_job_id))
+        jobs = JobManager().get_jobs_by_ids(list(numeric_ids.values()), domain="connectors", owner_user_id=str(user_id))
     except Exception:
-        logger.warning("Failed to load active connectors job")
-        return None
+        logger.warning("Failed to load active connectors jobs")
+        return {}
+    return {raw: jobs[job_id] for raw, job_id in numeric_ids.items() if job_id in jobs}
 
 
 def _build_source_sync_summary(
-    sync_state: dict[str, Any] | None,
-    binding_health: dict[str, int] | None = None,
+    source: dict[str, Any],
+    active_job: dict[str, Any] | None,
 ) -> ConnectorSourceSyncSummary | None:
-    if not sync_state:
+    if source["sync_source_id"] is None:
         return None
-    active_job = _load_active_job(sync_state)
-    binding_health = binding_health or {}
     return ConnectorSourceSyncSummary(
-        state=_derive_sync_state(sync_state, active_job),
-        sync_mode=str(sync_state.get("sync_mode") or "manual"),
-        last_sync_succeeded_at=_as_str_or_none(sync_state.get("last_sync_succeeded_at")),
-        last_sync_failed_at=_as_str_or_none(sync_state.get("last_sync_failed_at")),
-        last_error=sync_state.get("last_error"),
-        webhook_status=sync_state.get("webhook_status"),
-        needs_full_rescan=bool(sync_state.get("needs_full_rescan")),
-        active_job_id=str(sync_state.get("active_job_id") or "").strip() or None,
-        tracked_item_count=int(binding_health.get("tracked_item_count") or 0),
-        degraded_item_count=int(binding_health.get("degraded_item_count") or 0),
-        duplicate_count=int(binding_health.get("duplicate_count") or 0),
-        metadata_only_count=int(binding_health.get("metadata_only_count") or 0),
+        state=_derive_sync_state(source, active_job),
+        sync_mode=str(source.get("sync_mode") or "manual"),
+        last_sync_succeeded_at=_as_str_or_none(source.get("last_sync_succeeded_at")),
+        last_sync_failed_at=_as_str_or_none(source.get("last_sync_failed_at")),
+        last_error=source.get("last_error"),
+        webhook_status=source.get("webhook_status"),
+        needs_full_rescan=bool(source.get("needs_full_rescan")),
+        active_job_id=str(source.get("active_job_id") or "").strip() or None,
+        tracked_item_count=int(source.get("tracked_item_count") or 0),
+        degraded_item_count=int(source.get("degraded_item_count") or 0),
+        duplicate_count=int(source.get("duplicate_count") or 0),
+        metadata_only_count=int(source.get("metadata_only_count") or 0),
     )
 
 
@@ -445,7 +451,8 @@ async def start_authorize(
     request: Request,
     state: str | None = None,
     scopes: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> AuthorizeURLResponse:
     provider = _ensure_connector_provider_enabled(provider)
@@ -483,7 +490,8 @@ async def oauth_callback(
     oauth_token: str | None = None,
     oauth_verifier: str | None = None,
     state: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
 ) -> ConnectorAccount:
@@ -637,7 +645,9 @@ async def oauth_callback(
 
 @router.get("/accounts", response_model=list[ConnectorAccount])
 async def get_accounts(
-    db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> list[ConnectorAccount]:
     user_id = _get_user_id(principal)
     rows = await list_accounts(db, user_id)
@@ -646,7 +656,10 @@ async def get_accounts(
 
 @router.delete("/accounts/{account_id}")
 async def remove_account(
-    account_id: int, db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    account_id: int,
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict[str, Any]:
     user_id = _get_user_id(principal)
     await delete_account(db, user_id, account_id)
@@ -660,7 +673,8 @@ async def browse_provider_sources(
     parent_remote_id: str | None = None,
     page_size: int = Query(50, ge=1, le=200),
     cursor: str | None = None,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorBrowseResponse:
     provider = _ensure_connector_provider_enabled(provider)
@@ -713,7 +727,8 @@ async def browse_provider_sources(
 async def add_source(
     request: Request,
     payload: ConnectorSourceCreateRequest,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
 ) -> ConnectorSource:
@@ -793,8 +808,7 @@ async def add_source(
                     if provider == "drive":
                         page_token = str((subscription.metadata or {}).get("pageToken") or "").strip()
                         if page_token:
-                            sync_updates["cursor"] = page_token
-                            sync_updates["cursor_kind"] = "drive_start_page_token"
+                            sync_updates["bootstrap_cursor"] = page_token
                 await _connectors_service.upsert_source_sync_state(
                     db,
                     source_id=int(row.get("id")),
@@ -824,14 +838,16 @@ async def add_source(
 
 @router.get("/sources", response_model=list[ConnectorSource])
 async def get_sources(
-    db=Depends(get_db_transaction), principal: AuthPrincipal = Depends(get_auth_principal)
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> list[ConnectorSource]:
     user_id = _get_user_id(principal)
-    rows = await _connectors_service.list_sources(db, user_id)
+    rows = await _connectors_service.list_sources_with_health(db, user_id)
+    job_ids = [row["active_job_id"] for row in rows if row["active_job_id"]]
+    active_jobs = await asyncio.to_thread(_load_active_jobs, job_ids, user_id) if job_ids else {}
     out: list[ConnectorSource] = []
     for r in rows:
-        sync_state = await _connectors_service.get_source_sync_state(db, source_id=int(r.get("id")))
-        binding_health = await _connectors_service.get_source_binding_health(db, source_id=int(r.get("id")))
         out.append(
             ConnectorSource(
                 id=int(r.get("id")),
@@ -843,7 +859,7 @@ async def get_sources(
                 options=SyncOptions(**(r.get("options") or {})),
                 enabled=bool(r.get("enabled", True)),
                 last_synced_at=str(r.get("last_synced_at")) if r.get("last_synced_at") else None,
-                sync=_build_source_sync_summary(sync_state, binding_health),
+                sync=_build_source_sync_summary(r, active_jobs.get(r["active_job_id"])),
             )
         )
     return out
@@ -853,7 +869,8 @@ async def get_sources(
 async def patch_source(
     source_id: int,
     payload: ConnectorSourcePatchRequest,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorSource:
     enabled = payload.enabled
@@ -885,7 +902,7 @@ async def patch_source(
 async def import_source(
     source_id: int,
     request: Request,
-    db=Depends(get_db_transaction),
+    # pattern 1: no request transaction; create_import_job commits its own (the org policy reads in autocommit)
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
     count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
@@ -903,7 +920,8 @@ async def import_source(
 @router.get("/sources/{source_id}/sync", response_model=ConnectorSourceSyncStatus)
 async def get_source_sync_status(
     source_id: int,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ConnectorSourceSyncStatus:
     user_id = _get_user_id(principal)
@@ -913,8 +931,9 @@ async def get_source_sync_status(
 
     sync_state = await _connectors_service.get_source_sync_state(db, source_id=source_id) or {}
     binding_health = await _connectors_service.get_source_binding_health(db, source_id=source_id)
-    active_job = _load_active_job(sync_state)
     active_job_id = str(sync_state.get("active_job_id") or "").strip() or None
+    jobs = await asyncio.to_thread(_load_active_jobs, [active_job_id], user_id) if active_job_id else {}
+    active_job = jobs.get(active_job_id)
 
     return ConnectorSourceSyncStatus(
         source_id=int(source_id),
@@ -947,7 +966,8 @@ async def get_source_sync_status(
 async def trigger_source_sync(
     source_id: int,
     request: Request,
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
     principal: AuthPrincipal = Depends(get_auth_principal),
     org_policy: dict[str, Any] = Depends(get_org_policy_from_principal),
     count_jobs_fn: Callable[[int], int] = Depends(get_connectors_job_counter),
@@ -993,7 +1013,8 @@ async def provider_webhook_callback(
     provider: str,
     request: Request,
     validation_token: str | None = Query(None, alias="validationToken"),
-    db=Depends(get_db_transaction),
+    # pattern 1: the connectors service commits its own writes; no transaction across provider calls or create_import_job
+    db=Depends(get_login_db_connection),
 ) -> ConnectorWebhookCallbackResponse | PlainTextResponse:
     provider = _ensure_connector_provider_enabled(provider)
     if validation_token is not None:
@@ -1143,6 +1164,8 @@ async def get_job_status(
             raise HTTPException(status_code=404, detail="Job not found")
         # Trim payload if large
         job.pop("payload", None)
+        if job.get("error_code") == "gmail_sync_failed":
+            job["result"] = _connectors_service.connector_job_result(job)
         return job
     except HTTPException:
         raise

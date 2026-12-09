@@ -34,6 +34,8 @@ class Catalog:
             yield db
             await db.commit()
 
+    acquire = transaction
+
 
 @pytest.fixture
 async def runtime(tmp_path, monkeypatch):

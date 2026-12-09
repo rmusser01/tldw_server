@@ -41,6 +41,21 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     assert not step.get("continue-on-error", False)
 
 
+def test_frontend_required_lints_chat_and_notes_copy_for_changed_dev_prs() -> None:
+    data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
+    step = next(
+        step
+        for step in data["jobs"]["frontend-required"]["steps"]
+        if step.get("name") == "Lint new English Chat and Notes copy"
+    )
+    assert step["if"] == (
+        "github.event_name == 'pull_request' && github.base_ref == 'dev' && "
+        "inputs.tldw_frontend_changed == 'true'"
+    )
+    assert "node apps/packages/ui/scripts/check-chat-notes-copy.mjs HEAD^1" in step["run"]
+    assert not step.get("continue-on-error", False)
+
+
 @pytest.mark.unit
 def test_frontend_required_budget_covers_broad_changed_suite() -> None:
     workflow_path = Path(".github/workflows/frontend-required.yml")
@@ -109,7 +124,7 @@ def test_frontend_required_fails_closed_on_unit_shard_outcomes() -> None:
     # The orchestrator runs this lane only after its license wait passed and its change detection
     # succeeded (TASK-15788), so the shards need only the dev-PR exclusion and their path flag.
     assert " ".join(unit_job["if"].split()) == "github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'"
-    assert final_job["needs"] == ["frontend-unit-tests"]
+    assert final_job["needs"] == ["frontend-unit-tests", "outbound-browser"]
 
     guard = next(step for step in final_job["steps"] if step.get("name") == "Require frontend unit shard success")
     assert guard["env"] == {

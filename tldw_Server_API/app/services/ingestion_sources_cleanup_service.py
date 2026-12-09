@@ -37,7 +37,7 @@ def _cleanup_interval_seconds() -> int:
 
 async def run_ingestion_sources_cleanup_once() -> dict[str, int]:
     pool = await get_db_pool()
-    async with pool.transaction() as db:
+    async with pool.acquire() as db:
         rows = await list_sources_for_retention_cleanup(db)
 
     if rows:

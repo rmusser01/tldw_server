@@ -17,6 +17,7 @@ Research implements deep research run orchestration and provider-backed collecti
 ## Responsibilities
 
 - Create, list, read, delete, pause, resume, and cancel deep research sessions.
+- Cancelling a queued phase returns `cancelled` when Jobs confirms it stopped before claim. A claimed phase stays `cancel_requested` until the worker settles it. After an interruption, a run read or another cancellation request can finish the recorded cancellation.
 - Enqueue phase jobs with stable idempotency keys in the `research` Jobs domain.
 - Draft initial plans and optionally pause for human checkpoint review.
 - Collect sources through local corpus, academic, and web lanes according to source policy.
@@ -73,6 +74,10 @@ Research implements deep research run orchestration and provider-backed collecti
 - Checkpoint approval is blocked while a run is paused, pause-requested, cancel-requested, or cancelled.
 - Provider-backed collection and synthesis fall back to test-mode simulations only when test mode is active.
 
+
+### Retrying a run deletion
+
+A successful `DELETE /api/v1/research/runs/{id}` removes the run's registered reports, source inventories and bundles from its owned output directories. A 503 with `research_output_cleanup_pending` means the run has been removed from listings and its remaining files are still tracked. Retry the same DELETE as the run owner, including after a server restart. A shared output remains readable until its last referencing run is deleted. External source files keep their original lifetime.
 
 ### Local FTS without embedding models
 

@@ -145,7 +145,7 @@
     "reason": null
   },
   "api/v1/endpoints/embeddings_v5_production_enhanced.py": {
-    "reads": 8,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -304,11 +304,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/watchlist_alert_rules.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/watchlists.py": {
     "reads": 17,
     "import_time": 8,
@@ -360,7 +355,7 @@
     "reason": null
   },
   "api/v1/utils/embeddings_requests.py": {
-    "reads": 13,
+    "reads": 10,
     "import_time": 5,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
@@ -950,12 +945,12 @@
     "reason": null
   },
   "core/Embeddings/request_execution.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
   "core/Embeddings/request_policy.py": {
-    "reads": 4,
+    "reads": 3,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR D)"
   },

@@ -2375,6 +2375,7 @@ async def unified_rag_pipeline(
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
     state = _run_state.PipelineState(rcfg)
+    stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:
         _prepare.prepare_request(rcfg, state)
 
@@ -2517,6 +2518,10 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             await _self_correct.run_rewrite_loop(rcfg, state)
 
             # ========== RERANKING ==========
+            if stage_rankings is not None:
+                stage_rankings["pre_rerank_documents"] = _rerank.ranking_identities(
+                    state.result.documents or [], state.top_k,
+                )
             await _rerank.run_rerank(rcfg, state)
 
             # ========== SELF-CORRECTING RAG: WEB SEARCH FALLBACK (Stage 3) ==========
@@ -2532,12 +2537,34 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _generation.run_generation(rcfg, state)
 
-            await _verification.check_citations_and_groundedness(rcfg, state)
+            # Publish initial citation reports in stage order. Let claims and repairs finish
+            # before a strict gate can replace the answer they are meant to evaluate.
+            defer_gate = state.require_hard_citations and (
+                rcfg.verification.enable_claims
+                or rcfg.verification.enable_post_verification
+                or (state.enable_numeric_fidelity and state.numeric_fidelity_behavior != "continue")
+            )
+            state.citation_candidate_answer = state.result.generated_answer
+            state.answer_declined = False
+            initial_candidate = state.citation_candidate_answer
+            _verification.check_answer_citations(state, enforce=not defer_gate)
+            initial_documents = state.result.documents
+            await _verification.run_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
-
             await _verification.run_numeric_fidelity(rcfg, state)
-
             await _verification.run_post_verification(rcfg, state)
+            adopted_rerun = bool((state.result.metadata.get("adaptive_rerun") or {}).get("adopted"))
+            if not adopted_rerun and (
+                defer_gate
+                or state.claims_payload is not None
+                or state.citation_candidate_answer != initial_candidate
+                or state.result.documents is not initial_documents
+            ):
+                _verification.check_answer_citations(
+                    state,
+                    enforce=not state.answer_declined,
+                    candidate_answer=state.citation_candidate_answer,
+                )
 
             await _post_processing.finish_answer(rcfg, state)
 
@@ -2555,7 +2582,11 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             TypeError,
             ValueError,
             asyncio.TimeoutError,
-        ):
+        ) as exc:
+            if (rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None) and (
+                isinstance(exc, (TimeoutError, ConnectionError)) or getattr(exc, "retryable", False)
+            ):
+                raise ConnectionError("Retrieval index temporarily unavailable") from None
             state.result.errors.append("pipeline_failed")
             logger.error("Unified pipeline failed")
             if rcfg.resilience.fallback_on_error:
@@ -2577,6 +2608,12 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
                 state.result,
                 state.resolved_request,
                 retrieval_plan=state.retrieval_plan,
+            )
+
+        if stage_rankings is not None:
+            limit = stage_rankings.setdefault("final_k", state.top_k)
+            stage_rankings["reranked_documents"] = _rerank.ranking_identities(
+                state.result.documents or [], limit,
             )
 
         # Convert to Pydantic response

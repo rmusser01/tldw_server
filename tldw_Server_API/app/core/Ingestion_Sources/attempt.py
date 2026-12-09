@@ -36,6 +36,10 @@ class LeaseLost(Exception):
     """This delivery cannot admit another business write."""
 
 
+class SourceUnavailable(Exception):
+    """This source no longer exists in the catalog."""
+
+
 def terminal_job(jm, job_id: str) -> bool:
     """Reclaim missing, terminal, or abandoned processing reservations."""
     job = jm.get_job(int(job_id))
@@ -77,6 +81,8 @@ class SourceAttempt:
                 record = await source_attempt(db, self.source_id, self.job_uuid)
                 if not await asyncio.to_thread(self.jm.owns_live_lease, self.jid, self.lease):
                     raise LeaseLost()
+                if not state:
+                    raise SourceUnavailable()
                 if not claim and (
                     (not archive and state.get("active_job_id") != str(self.jid))
                     or record.get("lease_id") != self.lease

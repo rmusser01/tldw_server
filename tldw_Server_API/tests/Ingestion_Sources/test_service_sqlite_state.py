@@ -105,19 +105,20 @@ async def test_create_source_works_through_guarded_authnz_transaction(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_ensure_sqlite_column_rejects_unsafe_identifiers(tmp_path):
-    from tldw_Server_API.app.core.exceptions import IngestionSourceValidationError
-    from tldw_Server_API.app.core.Ingestion_Sources.service import _ensure_sqlite_column
+@pytest.mark.parametrize("dict_rows", [False, True], ids=["tuple", "mapping"])
+async def test_explicit_sqlite_bootstrap_accepts_tuple_and_mapping_rows(tmp_path, dict_rows):
+    from tldw_Server_API.app.core.Ingestion_Sources.service import ensure_ingestion_sources_schema
 
-    db_path = tmp_path / "ingestion_sources.sqlite3"
-    async with aiosqlite.connect(str(db_path)) as db:
-        with pytest.raises(IngestionSourceValidationError, match="unsafe SQL identifier"):
-            await _ensure_sqlite_column(
-                db,
-                table_name="ingestion_source_items; DROP TABLE users;--",
-                column_name="present_in_source",
-                column_sql="INTEGER NOT NULL DEFAULT 1",
-            )
+    async with aiosqlite.connect(tmp_path / "legacy.sqlite") as db:
+        if dict_rows:
+            db.row_factory = lambda cursor, row: dict(zip((col[0] for col in cursor.description), row, strict=True))
+        await ensure_ingestion_sources_schema(db)
+        await db.execute("ALTER TABLE ingestion_source_items DROP COLUMN present_in_source")
+        await ensure_ingestion_sources_schema(db)
+        present = await db.execute_fetchall(
+            "SELECT name FROM pragma_table_info('ingestion_source_items') WHERE name = 'present_in_source'"
+        )
+    assert len(present) == 1  # nosec B101 -- Check the upgraded table.
 
 
 @pytest.mark.asyncio

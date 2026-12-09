@@ -1,11 +1,9 @@
-import os
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app as fastapi_app
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit
-
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.main import app as fastapi_app
 
 pytestmark = pytest.mark.integration
 
@@ -97,7 +95,7 @@ def test_rag_agentic_streaming_plan_spans_then_delta(client_with_agentic_overrid
 
 
      # Patch retriever for agentic assembly
-    from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     class FakeRetriever:
         def __init__(self, *args, **kwargs):
@@ -120,12 +118,12 @@ def test_rag_agentic_streaming_plan_spans_then_delta(client_with_agentic_overrid
 
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
     # Patch the endpoint's own MultiDatabaseRetriever to avoid DB access
-    class FakeEP_Retriever:
+    class FakeEndpointRetriever:
         def __init__(self, *args, **kwargs):
             self.retrievers = {}
         async def retrieve(self, *args, **kwargs):
             return [Document(id="e1", content="Doc body", metadata={"title": "T"}, source=DataSource.MEDIA_DB, score=0.5)]
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", FakeEP_Retriever)
+    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", FakeEndpointRetriever)
 
     client = client_with_agentic_overrides
     payload = {
@@ -146,7 +144,7 @@ def test_rag_agentic_streaming_plan_spans_then_delta(client_with_agentic_overrid
                 import json as _json
                 evt = _json.loads(raw)
                 lines.append(evt)
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             if len(lines) >= 6:
                 break
@@ -177,8 +175,8 @@ def client_with_agentic_overrides(monkeypatch, auth_headers):
     fastapi_app.dependency_overrides[check_rate_limit] = _noop
     # Avoid DB initialization by overriding DB deps to return None
     try:
-        from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user as _get_media_db
         from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as _get_chacha_db
+        from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user as _get_media_db
         async def _none_media_db():
             return None
         async def _none_chacha_db():
@@ -235,7 +233,6 @@ def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overri
 
 def _recording_pipeline(monkeypatch) -> list[dict]:
     """Replace the unified pipeline with a recorder that returns an empty result."""
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
     calls: list[dict] = []
@@ -286,7 +283,6 @@ def test_rag_search_profile_without_explicit_generation_is_not_refused_by_the_ll
 
 def _over_the_limit_with_own_keys(monkeypatch, own: set[str]) -> tuple[list[str], list[bool]]:
     """An over-limit user with their own key for ``own``; the pipeline records whether it ran marked admitted."""
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
     from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
@@ -510,34 +506,32 @@ def test_rag_batch_names_the_providers_of_the_resolved_request(
     client_with_agentic_overrides, monkeypatch, default_on, admitted
 ):
     """A server default that turns on another LLM stage keeps the 402 on a batch, as on search (TASK-13956)."""
-    from fastapi import HTTPException
+    from unittest.mock import AsyncMock
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
 
     asked, _marked = _over_the_limit_with_own_keys(monkeypatch, {"openai"})
-    reached: list[bool] = []
-
-    def _past_the_check(*_args, **_kwargs):
-        """The batch's next step after the quota check: stop an admitted request before any work."""
-        reached.append(True)
-        raise HTTPException(status_code=418, detail="the quota check let the request through")
+    pipeline = AsyncMock(return_value=[unified_pipeline.UnifiedSearchResult(query="q", documents=[], errors=[])])
 
     monkeypatch.setattr(
         rag_ep, "_search_agent_setting", lambda env_key, _key: "true" if env_key == default_on else None
     )
-    monkeypatch.setattr(rag_ep, "_resolve_kanban_db_path", _past_the_check)
+    monkeypatch.setattr(unified_pipeline, "unified_batch_pipeline", pipeline)
     resp = client_with_agentic_overrides.post(
         "/api/v1/rag/batch",
         json={"queries": ["q"], "enable_generation": True, "generation_provider": "openai"},
     )
 
     if admitted:
-        assert resp.status_code == 418, resp.text
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["successful"] == 1
         assert asked == ["openai"]
+        pipeline.assert_awaited_once()
     else:
         assert_llm_quota_402(resp)
-        assert reached == []
+        pipeline.assert_not_awaited()
 
 
 def test_rag_agentic_search_smoke_api(client_with_agentic_overrides, monkeypatch):
@@ -546,7 +540,7 @@ def test_rag_agentic_search_smoke_api(client_with_agentic_overrides, monkeypatch
     client = client_with_agentic_overrides
 
     # Patch retriever used inside agentic pipeline to return a single simple doc
-    from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     class FakeRetriever:
         def __init__(self, *args, **kwargs):  # noqa: ARG002
@@ -745,13 +739,12 @@ def test_rag_agentic_search_preserves_legacy_coarse_docs_metadata_window(
     assert [entry["id"] for entry in out["metadata"]["coarse_docs"]] == ["m1", "m2"]
 
 
-def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, monkeypatch):
-
-
+@pytest.mark.parametrize("behavior", ["ask", "decline", "continue"])
+def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, monkeypatch, behavior):
     client = client_with_agentic_overrides
 
     # Patch retriever inside agentic_chunker to return a numeric-bearing doc
-    from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     class FakeRetriever:
         def __init__(self, *args, **kwargs):
@@ -788,19 +781,27 @@ def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, mo
         "search_mode": "fts",
         "enable_generation": True,
         "require_hard_citations": True,
+        "low_confidence_behavior": behavior,
         "enable_numeric_fidelity": True,
         "numeric_fidelity_behavior": "continue",
         "top_k": 3,
     }
 
     resp = client.post("/api/v1/rag/search", json=payload)
-    if resp.status_code != 200:
-        import pytest as _pytest
-        _pytest.skip(f"agentic verification flags skipped due to server error: {resp.status_code}")
+    assert resp.status_code == 200, resp.text
     out = resp.json()
     md = out.get("metadata", {})
-    # Hard citations should be attached
-    assert isinstance(md.get("hard_citations"), dict)
-    # Numeric fidelity should include '42' in present
-    nf = md.get("numeric_fidelity") or {}
-    assert any("42" in x for x in (nf.get("present") or []))
+    assert md["hard_citations"]["supported"] == 0
+    assert md["generation_gate"]["reason"] == "missing_hard_citations"
+    expected_chunk_citations = [
+        citation
+        for sentence in md["chunk_citations"]["sentences"]
+        for citation in sentence["citations"]
+    ]
+    assert out["chunk_citations"] == expected_chunk_citations
+    if behavior == "decline":
+        assert "Insufficient evidence" in out["generated_answer"]
+    else:
+        assert "We ran 42 experiments." in out["generated_answer"]
+        assert ("clarify" in out["generated_answer"]) == (behavior == "ask")
+        assert "42" in md["numeric_fidelity"]["present"]

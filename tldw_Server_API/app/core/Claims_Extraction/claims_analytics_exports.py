@@ -517,25 +517,55 @@ def _scan_events(
     total = 0
     offset = pagination["offset"]
     upper_bound = offset + pagination["limit"]
+    count_candidates = getattr(db, "count_claims_monitoring_export_candidates", None)
+    # Older injected adapters implement just the bounded keyset reader.
+    native_window = callable(count_candidates)
+    if native_window and snapshot_event_id is None:
+        snapshot_event_id = db.get_claims_monitoring_event_high_water(user_id=owner_user_id)
+    query = {
+        "user_id": owner_user_id,
+        "event_type": filters.get("event_type"),
+        "severity": filters.get("severity"),
+        "provider": filters.get("provider"),
+        "model": filters.get("model"),
+        "start_time": filters.get("start_time"),
+        "end_time": filters["end_time"],
+        "max_event_id": snapshot_event_id,
+        "max_filter_source_bytes": max_filter_source_bytes,
+    }
+    exact_total = None
+    if native_window:
+        # CSV needs a guard only for oversized filter sources skipped by OFFSET.
+        # JSON needs the exact count and guard across the entire pinned result.
+        if scan_to_end or (offset and (query["provider"] is not None or query["model"] is not None)):
+            summary = count_candidates(**query, prefix_limit=None if scan_to_end else offset)
+            if not isinstance(summary, Mapping) or type(summary.get("total")) is not int or summary["total"] < 0:
+                raise _serialization_error()
+            if summary.get("filter_payload_oversized") not in (0, 1):
+                raise _serialization_error()
+            if summary["filter_payload_oversized"]:
+                raise _too_large_error()
+            if scan_to_end:
+                exact_total = summary["total"]
+                if offset >= exact_total:
+                    return 0, exact_total
+            elif summary["total"] < offset:
+                return 0, summary["total"]
+        total = offset
+
     after_created_at: Any = None
     after_id: int | None = None
     previous_key: tuple[datetime, int] | None = None
     while True:
+        page_size = min(EXPORT_SCAN_PAGE_SIZE, upper_bound - total) if native_window else EXPORT_SCAN_PAGE_SIZE
         page = db.list_claims_monitoring_events_page(
-            user_id=owner_user_id,
-            event_type=filters.get("event_type"),
-            severity=filters.get("severity"),
-            provider=filters.get("provider"),
-            model=filters.get("model"),
-            start_time=filters.get("start_time"),
-            end_time=filters["end_time"],
+            **query,
             after_created_at=after_created_at,
             after_id=after_id,
-            max_event_id=snapshot_event_id,
-            max_filter_source_bytes=max_filter_source_bytes,
-            limit=EXPORT_SCAN_PAGE_SIZE,
+            limit=page_size,
+            **({"offset": offset} if native_window and after_id is None else {}),
         )
-        if not isinstance(page, list) or len(page) > EXPORT_SCAN_PAGE_SIZE:
+        if not isinstance(page, list) or len(page) > page_size:
             raise _serialization_error()
         if not page:
             break
@@ -570,15 +600,15 @@ def _scan_events(
                 emit(event)
                 selected_count += 1
             total += 1
-            if not scan_to_end and total >= upper_bound:
-                return selected_count, total
+            if (native_window or not scan_to_end) and total >= upper_bound:
+                return selected_count, exact_total if exact_total is not None else total
 
-        if len(page) < EXPORT_SCAN_PAGE_SIZE:
+        if len(page) < page_size:
             break
         after_created_at = page_last_created_at
         after_id = page_last_id
 
-    return selected_count, total
+    return selected_count, exact_total if exact_total is not None else total
 
 
 class _BoundedTextBuilder:
@@ -639,7 +669,7 @@ def render_export(
     max_bytes: int,
     snapshot_event_id: int | None = None,
 ) -> dict[str, Any]:
-    """Render one owner-scoped export through bounded keyset database pages."""
+    """Render one owner-scoped, size-bounded export window from its event snapshot."""
     owner = _canonical_owner_id(owner_user_id)
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise _invalid_payload_error()

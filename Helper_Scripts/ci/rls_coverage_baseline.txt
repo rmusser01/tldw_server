@@ -279,7 +279,6 @@ usage_log
 user_config_overrides
 user_notifications
 user_permissions
-user_prompt_configs
 user_provider_secrets
 user_rate_limits
 user_roles
@@ -319,7 +318,6 @@ voice_command_events
 voice_commands
 voice_registry
 voice_sessions
-watchlist_alert_rules
 watchlist_briefing_attempts
 watchlist_briefing_occurrences
 watchlist_content_alert_rules

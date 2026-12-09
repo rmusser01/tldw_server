@@ -129,6 +129,10 @@ qwen3_asr_aligner_enabled = true
 qwen3_asr_aligner_path = ./models/qwen3_asr/aligner
 ```
 
+Local inference reads float32 samples and averages the channels to mono. If the optional
+torchaudio resampler cannot convert the input to `qwen3_asr_sample_rate`, inference
+receives the waveform at its original sample rate.
+
 ### Full Configuration Reference
 
 ```ini

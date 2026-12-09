@@ -21,7 +21,13 @@ from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
     build_archive_snapshot_from_file,
     prune_archive_source_retention,
 )
-from tldw_Server_API.app.core.Ingestion_Sources.attempt import LeaseLost, SourceAttempt, jobs_scope, terminal_job
+from tldw_Server_API.app.core.Ingestion_Sources.attempt import (
+    LeaseLost,
+    SourceAttempt,
+    SourceUnavailable,
+    jobs_scope,
+    terminal_job,
+)
 from tldw_Server_API.app.core.Ingestion_Sources.diffing import diff_snapshots
 from tldw_Server_API.app.core.Ingestion_Sources.git_repository import (
     build_git_repository_snapshot_with_failures,
@@ -39,7 +45,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.product_publication import commi
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     acknowledge_sink_receipt,
     create_source_snapshot,
-    ensure_ingestion_sources_schema,
     finish_source_sync_job,
     get_latest_legacy_archive_stage,
     get_source_artifact_by_id,
@@ -643,24 +648,30 @@ async def _process_archive_job(*, pool, source, snapshot_id, attempt, user_id):
             return await await_cancellation_safe_cleanup(_publish_archive_stage(
                 pool, source, stage, artifact, items, failures, attempt=attempt, user_id=user_id,
             ))
+    except SourceUnavailable:
+        return {"status": "failed", "source_id": source_id}
     except _NONCRITICAL_EXCEPTIONS:
         result = {"status": "failed", "source_id": source_id}
-        async with attempt.transaction(pool, archive=True) as (db, _state, _record):
-            if stage:
-                current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
-                owned = await _owned_archive_snapshot(db, source_id, stage["id"])
-                if current and owned["status"] in {"staged", "pending_enqueue"}:
-                    await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
-                                                 summary={"error": _SYNC_FAILURE_ERROR_LABEL})
-                    if artifact:
-                        await update_source_artifact(db, artifact_id=artifact["id"], status="failed",
-                                                     metadata={"error": _SYNC_FAILURE_ERROR_LABEL})
-                    if (current.get("active_job_id") in (None, "", str(jid))
-                            and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
-                        await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
-                        await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
-                                                     error=_SYNC_FAILURE_ERROR_LABEL)
-            await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        try:
+            async with attempt.transaction(pool, archive=True) as (db, _state, _record):
+                if stage:
+                    current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
+                    if current:
+                        owned = await _owned_archive_snapshot(db, source_id, stage["id"])
+                        if owned["status"] in {"staged", "pending_enqueue"}:
+                            await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
+                                                         summary={"error": _SYNC_FAILURE_ERROR_LABEL})
+                            if artifact:
+                                await update_source_artifact(db, artifact_id=artifact["id"], status="failed",
+                                                             metadata={"error": _SYNC_FAILURE_ERROR_LABEL})
+                            if (current.get("active_job_id") in (None, "", str(jid))
+                                    and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
+                                await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
+                                await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
+                                                             error=_SYNC_FAILURE_ERROR_LABEL)
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        except SourceUnavailable:
+            pass
         return result
 
 
@@ -692,7 +703,6 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
     try:
         async with attempt.renewable(seconds=_LEASE_SECONDS, interval=interval):
             async with pool.transaction() as db:
-                await ensure_ingestion_sources_schema(db)
                 source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
             if not source:
                 await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
@@ -718,6 +728,8 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
             await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
         else:
             await asyncio.to_thread(jm.complete_job, jid, result=receipt, **ack)
+    except SourceUnavailable:
+        await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
     except LeaseLost:
         current = await asyncio.to_thread(jm.get_job, jid)
         if current and current.get("cancel_requested_at"):
@@ -772,24 +784,28 @@ async def _publish_sync_job(pool, source, attempt, user_id):
             )
             await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result_summary)
         return result_summary
+    except SourceUnavailable:
+        return {"status": "failed", "source_id": source_id}
     except _NONCRITICAL_EXCEPTIONS:
-        async with attempt.transaction(pool) as (db, _state, _record):
-            await finish_source_sync_job(
-                db,
-                source_id=source_id,
-                job_id=str(jid),
-                outcome="failure",
-                error=_SYNC_FAILURE_ERROR_LABEL,
-            )
-            result = {"status": "failed", "source_id": source_id}
-            await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        result = {"status": "failed", "source_id": source_id}
+        try:
+            async with attempt.transaction(pool) as (db, _state, _record):
+                await finish_source_sync_job(
+                    db,
+                    source_id=source_id,
+                    job_id=str(jid),
+                    outcome="failure",
+                    error=_SYNC_FAILURE_ERROR_LABEL,
+                )
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        except SourceUnavailable:
+            pass
         return result
 
 
 async def _recover_archive_uploads(pool, after_id: int) -> int:
     """Retry committed handoffs even for sources without a recurring sync schedule."""
-    async with pool.transaction() as db:
-        await ensure_ingestion_sources_schema(db)
+    async with pool.acquire() as db:
         rows = await pending_archive_uploads(db, after_id=after_id)
     for row in rows:
         try:

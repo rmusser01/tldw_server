@@ -75,7 +75,7 @@ class _IngestionSourcesScheduler:
 
     async def _scan_once(self) -> None:
         pool = await get_db_pool()
-        async with pool.transaction() as db:
+        async with pool.acquire() as db:
             rows = await list_sources_for_scheduler(db)
 
         jm = None

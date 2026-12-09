@@ -105,6 +105,12 @@ Response (ReadingItemDetail) includes:
 
 `PATCH /api/v1/reading/items/{id}`
 
+A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. Item detail reads return fields and tags from the same committed version. A storage failure returns HTTP 500 and preserves the previous item.
+
+`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
+
+On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
+
 Request:
 ```
 {
@@ -226,6 +232,8 @@ Import normalization behavior:
 - If merged status is `read` and no timestamp is provided, `read_at` is set automatically.
 
 ## Reading Digests
+
+At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
 
 ### Create schedule
 
@@ -362,7 +370,9 @@ Notes:
 
 Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
 
-Set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+For newly admitted outputs, set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+
+A purge rechecks each deadline before starting work. An accepted retention extension protects an output until its new deadline. An admitted cleanup disappears from normal output reads. Both manual and scheduled purges clear links from the affected owner’s live TTS history entries. If Media is unavailable, a later purge retries using the original file policy. An owner who has never stored history can purge without creating a Media database. The response counts rows removed and files actually unlinked during that call. A missing file already satisfies removal. A keep-files request preserves the same file generation for other outputs that share it. After a temporary failure to identify a file, its live retention can still be renewed. Historical paths outside the owner’s output directory stay protected.
 
 ## Import Jobs
 
