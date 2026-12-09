@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
+
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-001](001-adr-workflow-and-governance.md) | Accepted | Adopt `Docs/ADR/` as the canonical ADR workflow. |
