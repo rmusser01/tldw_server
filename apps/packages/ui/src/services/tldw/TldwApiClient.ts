@@ -967,6 +967,8 @@ export type ChatMessage =
       name?: string | null
       tool_calls?: ChatCompletionToolCall[] | null
       moonshot_reasoning_content?: string
+      reasoning_content?: string
+      reasoning_details?: Array<Record<string, unknown>>
       function_call?: FunctionCall | null
     }
   | {
@@ -2111,11 +2113,15 @@ export class TldwApiClientBase {
   }
 
   async request<T = any>(init: any, requireAuth = true): Promise<T> {
-    const documentSignal = captureDocumentGetSignal(init?.method)
+    const normalizedInit =
+      init && typeof init === "object" && !init.abortSignal && init.signal
+        ? { ...init, abortSignal: init.signal }
+        : init
+    const documentSignal = captureDocumentGetSignal(normalizedInit?.method)
     documentSignal?.throwIfAborted()
-    await this.ensureConfigForRequest(requireAuth && !init?.noAuth)
+    await this.ensureConfigForRequest(requireAuth && !normalizedInit?.noAuth)
     documentSignal?.throwIfAborted()
-    const result = await bgRequest<T>(init)
+    const result = await bgRequest<T>(normalizedInit)
     documentSignal?.throwIfAborted()
     return result
   }
@@ -2133,7 +2139,14 @@ export class TldwApiClientBase {
     const cfg = await this.ensureConfigForRequest(
       requireAuth && !staticInit?.noAuth
     )
-    const resolvedInit = typeof init === "function" ? init(cfg) : init
+    const rawResolvedInit = typeof init === "function" ? init(cfg) : init
+    const resolvedInit =
+      rawResolvedInit &&
+      typeof rawResolvedInit === "object" &&
+      !rawResolvedInit.abortSignal &&
+      rawResolvedInit.signal
+        ? { ...rawResolvedInit, abortSignal: rawResolvedInit.signal }
+        : rawResolvedInit
     const documentSignal = String(resolvedInit?.method || "GET").toUpperCase() === "GET" ? preparedDocument : undefined
     documentSignal?.throwIfAborted()
     if (!useDirectWebRequest) {

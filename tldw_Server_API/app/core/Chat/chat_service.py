@@ -80,6 +80,15 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     build_generation_metadata,
     moonshot_reasoning_event,
 )
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    build_thinking_replay_fields,
+    extract_provider_continuation_from_response,
+    extract_retained_thinking_from_choice_message,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
+)
 from tldw_Server_API.app.core.Chat.history_selection import (
     REPLY_ACTION_REFUSED_QUESTION,
     REPLY_ACTION_REFUSED_REQUEST,
@@ -2473,13 +2482,30 @@ def _stream_generation_metadata(
 ) -> dict[str, Any]:
     """Combine what the stream observed with the model and provider that produced it."""
     observed = generation if isinstance(generation, dict) else {}
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=observed.get("generation_status", GENERATION_STATUS_COMPLETE),
         model_id=model,
         provider=provider,
         finish_reason=observed.get("finish_reason"),
         usage=observed.get("usage"),
     )
+    raw_thinking = observed.get(RETAINED_THINKING_KEY)
+    if isinstance(raw_thinking, dict):
+        enriched_thinking = dict(raw_thinking)
+        enriched_thinking.setdefault("provider", provider)
+        enriched_thinking.setdefault("model_id", model)
+        cleaned_thinking = sanitize_retained_thinking(enriched_thinking)
+        if cleaned_thinking is not None:
+            metadata[RETAINED_THINKING_KEY] = cleaned_thinking
+    raw_continuation = observed.get(PROVIDER_CONTINUATION_KEY)
+    if isinstance(raw_continuation, dict):
+        enriched_cont = dict(raw_continuation)
+        enriched_cont.setdefault("provider", provider)
+        enriched_cont.setdefault("model_id", model)
+        cleaned_cont = sanitize_provider_continuation(enriched_cont)
+        if cleaned_cont is not None:
+            metadata[PROVIDER_CONTINUATION_KEY] = cleaned_cont
+    return metadata
 
 
 def _nonstream_generation_metadata(
@@ -2489,12 +2515,12 @@ def _nonstream_generation_metadata(
     model: str,
     provider: str,
 ) -> dict[str, Any]:
-    """Describe how a non-streamed reply was produced, for settlement (D7 P2)."""
+    """Describe how a non-streamed reply was produced, for settlement (D7 P2 / D03)."""
 
     raw_choice = choice.choice if choice is not None else None
     finish_reason = raw_choice.get("finish_reason") if isinstance(raw_choice, dict) else None
     usage = llm_response.get("usage") if isinstance(llm_response, dict) else None
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=(
             GENERATION_STATUS_LENGTH if finish_reason == "length" else GENERATION_STATUS_COMPLETE
         ),
@@ -2503,6 +2529,22 @@ def _nonstream_generation_metadata(
         finish_reason=finish_reason,
         usage=usage,
     )
+    choice_message = raw_choice.get("message") if isinstance(raw_choice, dict) else None
+    retained_thinking = extract_retained_thinking_from_choice_message(
+        choice_message,
+        provider=provider,
+        model_id=model,
+    )
+    if retained_thinking is not None:
+        metadata[RETAINED_THINKING_KEY] = retained_thinking
+    provider_continuation = extract_provider_continuation_from_response(
+        llm_response,
+        provider=provider,
+        model_id=model,
+    )
+    if provider_continuation is not None:
+        metadata[PROVIDER_CONTINUATION_KEY] = provider_continuation
+    return metadata
 
 
 async def write_mandatory_moderation_audit(
@@ -3382,6 +3424,9 @@ def _history_for_request(
     content: Any,
     character_card: dict[str, Any],
     continue_prefix: str | None,
+    *,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format the selected rows for this request.
 
@@ -3389,7 +3434,13 @@ def _history_for_request(
     providers (for example Anthropic) refuse a final message that ends in whitespace,
     so it goes out without its trailing whitespace.
     """
-    formatted = _format_selected_history_messages(snapshot, content, character_card)
+    formatted = _format_selected_history_messages(
+        snapshot,
+        content,
+        character_card,
+        target_provider=target_provider,
+        target_model=target_model,
+    )
     if continue_prefix is not None:
         formatted[-1]["content"] = formatted[-1]["content"].rstrip()
     return formatted
@@ -3411,6 +3462,8 @@ def _format_selected_history_messages(
     *,
     user_name: str = "User",
     replace_user_placeholders: bool = True,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format only detached owner-selected rows; never reload current sources."""
     output: list[dict[str, Any]] = []
@@ -3471,6 +3524,14 @@ def _format_selected_history_messages(
                 entry[key] = extra[key]
         if extra.get("sender_name") or extra.get("tool_name"):
             entry["name"] = extra.get("sender_name") or extra.get("tool_name")
+        if role == "assistant" and RETAINED_THINKING_KEY in extra:
+            replay_fields = build_thinking_replay_fields(
+                extra.get(RETAINED_THINKING_KEY),
+                target_provider=target_provider,
+                target_model=target_model,
+            )
+            if replay_fields:
+                entry.update(replay_fields)
         output.append(entry)
     return output
 

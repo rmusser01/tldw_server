@@ -645,11 +645,23 @@ export class ChatTldw {
       }
       if (msg instanceof AIMessage) {
         const moonshotReasoning = msg.additional_kwargs?.moonshotReasoning
+        const reasoningContent = msg.additional_kwargs?.reasoning_content
+        const reasoningDetails = msg.additional_kwargs?.reasoning_details
         return {
           role: "assistant",
           content: this.coerceTextContent(msg.content),
           ...(preserveMoonshotReasoning && typeof moonshotReasoning === "string" && moonshotReasoning
             ? { moonshot_reasoning_content: moonshotReasoning }
+            : {}),
+          ...(typeof reasoningContent === "string" && reasoningContent.length > 0
+            ? { reasoning_content: reasoningContent }
+            : {}),
+          ...(Array.isArray(reasoningDetails) && reasoningDetails.length > 0
+            ? {
+                reasoning_details: reasoningDetails as Array<
+                  Record<string, unknown>
+                >
+              }
             : {}),
           ...(Array.isArray(msg.additional_kwargs?.tool_calls)
             ? { tool_calls: msg.additional_kwargs.tool_calls as ToolCall[] }

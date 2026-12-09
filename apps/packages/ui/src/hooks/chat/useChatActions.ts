@@ -5311,12 +5311,16 @@ export const useChatActions = ({
   const createChatBranch = (
     messageId: string,
     comparison?: { model_id: string; cluster_id: string | null },
-    onOpened?: (childId: string) => void
+    onOpened?: (childId: string) => void,
+    nativeForkCapabilities?:
+      | import("@/services/native-fork-client").NativeForkCapabilitiesV1
+      | null
   ) => createSelectedForkAction(
     historySelection,
     onOpened ? createBranchMessage({ ...branchOptions, onOpened }) : branchHandler,
     historyId,
-    notification
+    notification,
+    nativeForkCapabilities !== undefined ? { nativeForkCapabilities } : undefined
   )(messageId, comparison)
 
   const createServerOnlyChatBranch = async (

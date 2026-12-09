@@ -45,6 +45,7 @@ import {
 import { PlaygroundInspectorContextAddons } from "./PlaygroundInspectorContextAddons";
 import { CompactionPreviewModal } from "./CompactionPreviewModal";
 import { PlaygroundReviewAnnotationsContainer } from "./PlaygroundReviewAnnotationsContainer";
+import { ConnectedSyncConflictDrawer } from "./SyncConflictDrawer";
 import type { ChatCompactionBoundary } from "@/types/chat-session-settings";
 import {
   TranscriptSelectionPill,
@@ -1468,7 +1469,12 @@ const PlaygroundContent = () => {
               fromPersistedDeepResearchAttachment,
             )
           : [];
-        const restoredActive = restoredAttachment ?? restoredPinnedAttachment;
+        const hasExplicitAttachmentField =
+          settings != null &&
+          Object.prototype.hasOwnProperty.call(settings, "deepResearchAttachment");
+        const restoredActive = hasExplicitAttachmentField
+          ? restoredAttachment
+          : restoredPinnedAttachment;
         setAttachedResearchContext((current) => current ?? restoredActive);
         setAttachedResearchContextBaseline(
           (current) => current ?? restoredActive,
@@ -3702,13 +3708,37 @@ const PlaygroundContent = () => {
       ),
     },
   });
+  const activeConversationContextSettings =
+    (historySettingsMode(serverChatId) === "fork"
+      ? historyForkSettings
+      : ordinarySettings) ?? null;
+  const activeWorldBookIds = React.useMemo(
+    () =>
+      Array.isArray(
+        activeConversationContextSettings?.conversationContext?.world_book_ids,
+      )
+        ? activeConversationContextSettings.conversationContext.world_book_ids
+        : [],
+    [activeConversationContextSettings],
+  );
+  const activeDictionaryIds = React.useMemo(() => {
+    const fromContext =
+      activeConversationContextSettings?.conversationContext
+        ?.chat_dictionary_ids;
+    const topLevel = activeConversationContextSettings?.chat_dictionary_ids;
+    const combined = [
+      ...(Array.isArray(fromContext) ? fromContext : []),
+      ...(Array.isArray(topLevel) ? topLevel : []),
+    ];
+    return Array.from(new Set(combined));
+  }, [activeConversationContextSettings]);
   const conversationContextComposition = useConversationContextComposition({
     draftMessage: "",
     selection: {
       chatId: serverChatId ?? undefined,
       characterId: activeCharacterSelection?.id ?? null,
-      worldBookIds: [],
-      dictionaryIds: [],
+      worldBookIds: activeWorldBookIds,
+      dictionaryIds: activeDictionaryIds,
       providerId: providerRouteSummary.selectedProvider ?? undefined,
       modelId: providerRouteSummary.selectedModel ?? undefined,
     },
@@ -4894,6 +4924,7 @@ const PlaygroundContent = () => {
         messages={messages}
         onClose={() => setAnnotationsDrawerOpen(false)}
       />
+      <ConnectedSyncConflictDrawer />
       <CompactionPreviewModal
         open={compactionModalOpen}
         messages={messages as any}

@@ -29,7 +29,11 @@ import {
   ChatCanvasDocumentRow,
   ChatCanvasRevisionRow,
   ChatReviewAnnotationRow,
-  ChatSemanticTraceRow
+  ChatSemanticTraceRow,
+  SyncConsentStateRow,
+  SyncOutboxRow,
+  SyncConflictRow,
+  SyncAttachmentManifestRow
 } from "./types"
 // Static by design: the v17 upgrade handler (below) runs inside the
 // version-change transaction and uses buildSearchTokenRows synchronously
@@ -81,6 +85,12 @@ export class PageAssistDexieDB extends Dexie {
   chatCanvasRevisions!: Table<ChatCanvasRevisionRow>
   chatReviewAnnotations!: Table<ChatReviewAnnotationRow>
   chatSemanticTraces!: Table<ChatSemanticTraceRow>
+
+  // Horizon 4 Sync v2 client tables (ADR-138)
+  syncConsentState!: Table<SyncConsentStateRow>
+  syncOutbox!: Table<SyncOutboxRow>
+  syncConflicts!: Table<SyncConflictRow>
+  syncAttachmentManifests!: Table<SyncAttachmentManifestRow>
 
   constructor() {
     super('PageAssistDatabase');
@@ -472,6 +482,15 @@ export class PageAssistDexieDB extends Dexie {
       chatCanvasRevisions: 'id, documentId, versionNumber, parentRevisionId, createdAt, [documentId+versionNumber]',
       chatReviewAnnotations: 'id, targetKey, messageId, documentId, revisionId, status, createdAt',
       chatSemanticTraces: 'id, conversationKey, mode, transitionKind, createdAt'
+    });
+
+    // Version 20: Horizon 4 Sync v2 H4 client consent fencing, outbox,
+    // conflicts, and attachment staging manifests (ADR-138). Purely additive.
+    this.version(20).stores({
+      syncConsentState: 'scopeKey, consentRevision, syncEnabled, updatedAt',
+      syncOutbox: 'clientEnvelopeId, scopeKey, datasetId, consentRevision, domain, objectId, status, createdAt',
+      syncConflicts: 'conflictId, scopeKey, datasetId, domain, objectId, status, createdAt',
+      syncAttachmentManifests: 'manifestId, scopeKey, datasetId, conversationId, state, updatedAt'
     });
   }
 }
