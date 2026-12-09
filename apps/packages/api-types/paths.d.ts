@@ -1034,6 +1034,7 @@ export type ApiPath =
   | "/api/v1/mcp/tools/execute"
   | "/api/v1/media/"
   | "/api/v1/media/add"
+  | "/api/v1/media/annotations"
   | "/api/v1/media/by-identifier"
   | "/api/v1/media/capabilities"
   | "/api/v1/media/collections"

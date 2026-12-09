@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any, BinaryIO
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -34,6 +35,47 @@ def _check_pymupdf_available() -> bool:
         return False
 
 
+_CAPTION_PATTERN = re.compile(r"^\s*(?:fig(?:ure)?\.?|table|chart|diagram|plate)\s*[0-9A-Za-z.\-]*\s*[:.\-–—]?\s*.+", re.IGNORECASE)
+
+
+def _find_nearest_caption(
+    img_rect: Any,
+    text_blocks: list[tuple[Any, ...]],
+) -> str | None:
+    """Find the closest caption-like text block immediately below or above an image rect."""
+    if not text_blocks:
+        return None
+    best_caption: str | None = None
+    best_distance: float | None = None
+    for block in text_blocks:
+        if len(block) < 5:
+            continue
+        bx0, by0, bx1, by1, text = block[0], block[1], block[2], block[3], str(block[4] or "").strip()
+        if not text:
+            continue
+        compact = " ".join(text.split())
+        if len(compact) > 400 or not _CAPTION_PATTERN.match(compact):
+            continue
+        if img_rect is None:
+            return compact[:280]
+        # Prefer captions within ~120pt vertically of the image and horizontally overlapping.
+        overlap_x = min(float(img_rect.x1), float(bx1)) - max(float(img_rect.x0), float(bx0))
+        if overlap_x < -40:
+            continue
+        if by0 >= img_rect.y1 - 8:
+            dist = float(by0 - img_rect.y1)
+        elif img_rect.y0 >= by1 - 8:
+            dist = float(img_rect.y0 - by1) + 12.0  # slight preference for captions below figure
+        else:
+            continue
+        if dist > 140.0:
+            continue
+        if best_distance is None or dist < best_distance:
+            best_distance = dist
+            best_caption = compact[:280]
+    return best_caption
+
+
 def _extract_pdf_figures(
     pdf_data: bytes | BinaryIO,
     min_size: int = 50,
@@ -46,7 +88,7 @@ def _extract_pdf_figures(
         min_size: Minimum width/height in pixels for images to include (filters icons/bullets).
 
     Returns:
-        List of Figure objects containing image data.
+        List of Figure objects containing image data, optional caption, and normalized bbox.
 
     Raises:
         RuntimeError: If PyMuPDF is not installed
@@ -67,6 +109,12 @@ def _extract_pdf_figures(
         for page_num in range(total_pages):
             page = doc[page_num]
             image_list = page.get_images(full=True)
+            pw = float(page.rect.width) if page.rect.width else 0.0
+            ph = float(page.rect.height) if page.rect.height else 0.0
+            try:
+                text_blocks = page.get_text("blocks") or []
+            except Exception:
+                text_blocks = []
 
             for img_index, img_info in enumerate(image_list):
                 xref = img_info[0]
@@ -94,6 +142,24 @@ def _extract_pdf_figures(
                 mime_type = f"image/{ext}" if ext != "jpg" else "image/jpeg"
                 data_url = f"data:{mime_type};base64,{b64_data}"
 
+                img_rect = None
+                bbox: list[float] | None = None
+                try:
+                    rects = page.get_image_rects(xref)
+                    if rects:
+                        img_rect = rects[0]
+                        if pw > 0 and ph > 0:
+                            bbox = [
+                                round(max(0.0, min(1.0, float(img_rect.x0) / pw)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.y0) / ph)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.x1) / pw)), 4),
+                                round(max(0.0, min(1.0, float(img_rect.y1) / ph)), 4),
+                            ]
+                except Exception:
+                    img_rect = None
+
+                caption = _find_nearest_caption(img_rect, text_blocks)
+
                 figures.append(
                     Figure(
                         id=f"fig_{page_num + 1}_{img_index}",
@@ -102,6 +168,8 @@ def _extract_pdf_figures(
                         height=image["height"],
                         format=ext,
                         data_url=data_url,
+                        caption=caption,
+                        bbox=bbox,
                     )
                 )
 

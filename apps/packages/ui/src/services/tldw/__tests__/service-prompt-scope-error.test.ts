@@ -612,6 +612,19 @@ describe("ACP history scoped reads", () => {
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
 })
 
+describe("ADR-146 document annotations and stream-token scoped routes", () => {
+  it.each([
+    ["/api/v1/media/annotations?limit=50&offset=0", "GET", true],
+    ["/api/v1/media/annotations", "POST", false],
+    ["/api/v1/media/annotations/extra", "GET", false],
+    ["/api/v1/media/12/file-token?file_type=original", "POST", true],
+    ["/api/v1/media/12/file-token", "GET", false],
+    ["/api/v1/media/0/file-token", "POST", false],
+    ["/api/v1/media/12%2fother/file-token", "POST", false]
+  ])("bounds %s %s", (path, method, allowed) =>
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed))
+})
+
 describe("ADR-143 scoped Media Library endpoints", () => {
   it.each([
     ["/api/v1/media/progress/batch", "POST", true],

@@ -5,6 +5,7 @@ import {
   Empty,
   Input,
   Pagination,
+  Segmented,
   Select,
   Spin,
   Switch,
@@ -13,7 +14,7 @@ import {
   Modal
 } from "antd"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Search, RefreshCw, ExternalLink, Layers } from "lucide-react"
+import { Search, RefreshCw, ExternalLink, Layers, BookOpen } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { HighlightCard } from "@/components/Option/Collections/Highlights/HighlightCard"
 import { useCollectionsStore } from "@/store/collections"
@@ -93,6 +94,8 @@ function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
 
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
+  const [sourceFilter, setSourceFilter] = useState<"reading" | "documents">("reading")
+  const [docPage, setDocPage] = useState(1)
 
   const queryPrefix = useMemo(() => ["collections-highlights", ownerKey] as const, [ownerKey])
   const q = highlightsSearch.trim()
@@ -104,10 +107,49 @@ function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
     queryFn: ({ signal }) => api.listHighlightsPage(
       { page: highlightsPage, size: highlightsPageSize, q, color }, { signal, requestScope: scope }
     ),
-    enabled: !useLegacy && q === settledSearch,
+    enabled: sourceFilter === "reading" && !useLegacy && q === settledSearch,
     retry: false,
     staleTime: 30_000
   })
+
+  // Cross-document PDF & EPUB annotations (ADR-146 Decision 5B)
+  const docAnnotationsQuery = useQuery({
+    queryKey: [...queryPrefix, "documents", docPage, highlightsPageSize, settledSearch, color],
+    queryFn: ({ signal }) =>
+      typeof (api as any).listAllAnnotations === "function"
+        ? (api as any).listAllAnnotations(
+            {
+              q: settledSearch || undefined,
+              color:
+                color && ["yellow", "green", "blue", "pink"].includes(color)
+                  ? (color as "yellow" | "green" | "blue" | "pink")
+                  : undefined,
+              limit: highlightsPageSize,
+              offset: (docPage - 1) * highlightsPageSize
+            },
+            { signal, requestScope: scope }
+          )
+        : Promise.resolve({ annotations: [], total_count: 0 }),
+    enabled: sourceFilter === "documents",
+    retry: false,
+    staleTime: 30_000
+  })
+
+  const docAnnotationItems = useMemo(
+    () =>
+      docAnnotationsQuery.data?.annotations ??
+      docAnnotationsQuery.data?.items ??
+      [],
+    [docAnnotationsQuery.data]
+  )
+  const docAnnotationTotal =
+    docAnnotationsQuery.data?.total_count ??
+    docAnnotationsQuery.data?.total ??
+    docAnnotationItems.length
+
+  useEffect(() => {
+    setDocPage(1)
+  }, [settledSearch, color, sourceFilter])
   const status = readHttpStatus(pageQuery.error)
   const legacy = useLegacy || status === 404 || status === 405
   useEffect(() => {
@@ -238,6 +280,22 @@ function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
+        <Segmented
+          size="small"
+          value={sourceFilter}
+          onChange={(val) => setSourceFilter(val as "reading" | "documents")}
+          options={[
+            {
+              value: "reading",
+              label: t("collections:highlights.sourceReading", "Reading List")
+            },
+            {
+              value: "documents",
+              label: t("collections:highlights.sourceDocuments", "PDF & EPUB")
+            }
+          ]}
+        />
+
         <Select
           value={filterColor}
           onChange={setFilterColor}
@@ -259,112 +317,204 @@ function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
           size="small"
         />
 
-        <div className="ml-auto flex items-center gap-2">
-          <Layers className="h-4 w-4 text-text-muted" />
-          <span className="text-sm text-text-muted">
-            {t("collections:highlights.groupByItem", "Group by article")}
-          </span>
-          <Switch
-            checked={highlightsGroupByItem}
-            onChange={setHighlightsGroupByItem}
-            size="small"
-          />
-        </div>
+        {sourceFilter === "reading" && (
+          <div className="ml-auto flex items-center gap-2">
+            <Layers className="h-4 w-4 text-text-muted" />
+            <span className="text-sm text-text-muted">
+              {t("collections:highlights.groupByItem", "Group by article")}
+            </span>
+            <Switch
+              checked={highlightsGroupByItem}
+              onChange={setHighlightsGroupByItem}
+              size="small"
+            />
+          </div>
+        )}
       </div>
 
-      {partial && (
-        <Alert type="warning" showIcon role="alert"
-          title={t("collections:highlights.partialLoad", "Some articles could not load their highlights.")}
-          action={<Button size="small" onClick={retryMissing} loading={highlightsFetching}>{t("common:retry", "Retry")}</Button>}
-        />
-      )}
-
-      {/* Highlights List */}
-      {highlightsLoading && highlights.length === 0 ? (
-        <div className="flex items-center justify-center py-12">
-          <Spin size="large" />
-        </div>
-      ) : highlightsError ? (
-        <Empty description={highlightsError} image={Empty.PRESENTED_IMAGE_SIMPLE}>
-          <Button onClick={handleRefresh}>{t("common:retry", "Retry")}</Button>
-        </Empty>
-      ) : partial && highlights.length === 0 ? null : highlights.length === 0 ? (
-        <Empty
-          description={
-            highlightsSearch || filterColor !== "all"
-              ? t("collections:highlights.noResults", "No highlights match your filters")
-              : t("collections:highlights.empty", "No highlights yet")
-          }
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-        >
-          <p className="text-sm text-text-muted">
-            {t(
-              "collections:highlights.emptyHint",
-              "Highlights you create while reading will appear here."
-            )}
-          </p>
-        </Empty>
-      ) : highlightsGroupByItem && groupedHighlights ? (
-        <div className="space-y-6">
-          {Object.entries(groupedHighlights).map(([itemId, itemHighlights]) => (
-            <Card
-              key={itemId}
-              title={
-                <div className="flex items-center justify-between">
-                  <span className="font-medium">
-                    {itemHighlights[0]?.item_title || "Untitled"}
-                  </span>
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<ExternalLink className="h-3 w-3" />}
-                    onClick={() => openItemDetail(itemId)}
-                  >
-                    {t("collections:highlights.viewArticle", "View Article")}
-                  </Button>
-                </div>
-              }
-              size="small"
+      {sourceFilter === "documents" ? (
+        docAnnotationsQuery.isPending ? (
+          <div className="flex items-center justify-center py-12">
+            <Spin size="large" />
+          </div>
+        ) : docAnnotationsQuery.error ? (
+          <Empty
+            description={
+              docAnnotationsQuery.error instanceof Error
+                ? docAnnotationsQuery.error.message
+                : t("collections:highlights.loadDocumentsError", "Failed to load document annotations")
+            }
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+          >
+            <Button onClick={handleRefresh}>{t("common:retry", "Retry")}</Button>
+          </Empty>
+        ) : docAnnotationItems.length === 0 ? (
+          <Empty
+            description={
+              highlightsSearch || filterColor !== "all"
+                ? t("collections:highlights.noResults", "No highlights match your filters")
+                : t("collections:highlights.emptyDocuments", "No PDF or EPUB highlights yet")
+            }
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+          >
+            <a
+              href="/document-workspace"
+              className="text-sm text-primary hover:underline"
             >
-              <div className="space-y-3">
-                {itemHighlights.map((highlight) => (
-                  <HighlightCard
-                    key={highlight.id}
-                    highlight={highlight}
-                    onDelete={handleDeleteClick}
-                    onEdit={openHighlightEditor}
-                    compact
-                  />
-                ))}
+              {t("collections:highlights.openDocumentWorkspace", "Open Document Workspace")}
+            </a>
+          </Empty>
+        ) : (
+          <>
+            <div className="space-y-3" data-testid="document-annotations-highlights-list">
+              {docAnnotationItems.map((item: any) => {
+                const locLabel = item.chapter_title
+                  ? item.chapter_title
+                  : typeof item.location === "number" || /^\d+$/.test(String(item.location))
+                    ? `${t("common:page", "Page")} ${item.location}`
+                    : item.percentage != null
+                      ? `${Math.round(item.percentage)}%`
+                      : ""
+                return (
+                  <Card key={item.id} size="small" className="border-border bg-surface">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2 text-xs text-text-muted">
+                        <BookOpen className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        <span className="truncate font-medium text-text">
+                          {item.media_title || `Document #${item.media_id}`}
+                        </span>
+                        {locLabel && <span className="shrink-0">· {locLabel}</span>}
+                      </div>
+                      <a
+                        href={`/document-workspace?open=${encodeURIComponent(String(item.media_id))}`}
+                        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        {t("collections:highlights.openInReader", "Open in Reader")}
+                      </a>
+                    </div>
+                    {item.text && (
+                      <blockquote className="border-l-2 border-primary/50 pl-3 text-sm text-text">
+                        "{item.text}"
+                      </blockquote>
+                    )}
+                    {item.note && (
+                      <p className="mt-2 text-xs text-text-muted">{item.note}</p>
+                    )}
+                  </Card>
+                )
+              })}
+            </div>
+            {docAnnotationTotal > highlightsPageSize && (
+              <div className="flex justify-center pt-4">
+                <Pagination
+                  current={docPage}
+                  pageSize={highlightsPageSize}
+                  total={docAnnotationTotal}
+                  onChange={setDocPage}
+                  showSizeChanger={false}
+                />
               </div>
-            </Card>
-          ))}
-        </div>
+            )}
+          </>
+        )
       ) : (
-        <div className="space-y-3">
-          {highlights.map((highlight) => (
-            <HighlightCard
-              key={highlight.id}
-              highlight={highlight}
-              onDelete={handleDeleteClick}
-              onEdit={openHighlightEditor}
-              onViewArticle={() => openItemDetail(highlight.item_id)}
+        <>
+          {partial && (
+            <Alert type="warning" showIcon role="alert"
+              title={t("collections:highlights.partialLoad", "Some articles could not load their highlights.")}
+              action={<Button size="small" onClick={retryMissing} loading={highlightsFetching}>{t("common:retry", "Retry")}</Button>}
             />
-          ))}
-        </div>
-      )}
+          )}
 
-      {/* Pagination */}
-      {highlightsTotal > highlightsPageSize && (
-        <div className="flex justify-center pt-4">
-          <Pagination
-            current={effectivePage}
-            pageSize={highlightsPageSize}
-            total={highlightsTotal}
-            onChange={handlePageChange}
-            showSizeChanger={false}
-          />
-        </div>
+          {/* Highlights List */}
+          {highlightsLoading && highlights.length === 0 ? (
+            <div className="flex items-center justify-center py-12">
+              <Spin size="large" />
+            </div>
+          ) : highlightsError ? (
+            <Empty description={highlightsError} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+              <Button onClick={handleRefresh}>{t("common:retry", "Retry")}</Button>
+            </Empty>
+          ) : partial && highlights.length === 0 ? null : highlights.length === 0 ? (
+            <Empty
+              description={
+                highlightsSearch || filterColor !== "all"
+                  ? t("collections:highlights.noResults", "No highlights match your filters")
+                  : t("collections:highlights.empty", "No highlights yet")
+              }
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            >
+              <p className="text-sm text-text-muted">
+                {t(
+                  "collections:highlights.emptyHint",
+                  "Highlights you create while reading will appear here."
+                )}
+              </p>
+            </Empty>
+          ) : highlightsGroupByItem && groupedHighlights ? (
+            <div className="space-y-6">
+              {Object.entries(groupedHighlights).map(([itemId, itemHighlights]) => (
+                <Card
+                  key={itemId}
+                  title={
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium">
+                        {itemHighlights[0]?.item_title || "Untitled"}
+                      </span>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<ExternalLink className="h-3 w-3" />}
+                        onClick={() => openItemDetail(itemId)}
+                      >
+                        {t("collections:highlights.viewArticle", "View Article")}
+                      </Button>
+                    </div>
+                  }
+                  size="small"
+                >
+                  <div className="space-y-3">
+                    {itemHighlights.map((highlight) => (
+                      <HighlightCard
+                        key={highlight.id}
+                        highlight={highlight}
+                        onDelete={handleDeleteClick}
+                        onEdit={openHighlightEditor}
+                        compact
+                      />
+                    ))}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {highlights.map((highlight) => (
+                <HighlightCard
+                  key={highlight.id}
+                  highlight={highlight}
+                  onDelete={handleDeleteClick}
+                  onEdit={openHighlightEditor}
+                  onViewArticle={() => openItemDetail(highlight.item_id)}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Pagination */}
+          {highlightsTotal > highlightsPageSize && (
+            <div className="flex justify-center pt-4">
+              <Pagination
+                current={effectivePage}
+                pageSize={highlightsPageSize}
+                total={highlightsTotal}
+                onChange={handlePageChange}
+                showSizeChanger={false}
+              />
+            </div>
+          )}
+        </>
       )}
 
       {/* Delete Confirmation Modal */}
