@@ -113,3 +113,129 @@ def test_citation_verification_db_errors_report_unverified_and_different_client_
     assert results["media-outage"]["status"] == "unverified"
     assert results["media-outage"]["status"] != "deleted"
     assert results["media-outage"]["can_open"] is False
+
+
+def test_citation_verification_real_media_db_chunks_trash_web_schemes_and_chat_drift(tmp_path) -> None:
+    import hashlib
+    from tldw_Server_API.app.core.DB_Management.media_db.media_database_impl import MediaDatabase
+
+    chat_db = CharactersRAGDB(db_path=str(tmp_path / "chacha_real.db"), client_id="owner-1")
+    media_db = MediaDatabase(db_path=str(tmp_path / "media_real.db"), client_id="owner-1")
+
+    # Seed real MediaDatabase rows: one active with chunk, one moved to trash
+    active_id, _, _ = media_db.add_media_with_keywords(
+        url="https://example.com/paper",
+        title="Active Paper",
+        media_type="document",
+        content="Verified paper full body",
+        keywords=["paper"],
+    )
+    trash_id, _, _ = media_db.add_media_with_keywords(
+        url="https://example.com/old",
+        title="Trashed Paper",
+        media_type="document",
+        content="Old trashed content",
+        keywords=["old"],
+    )
+    assert active_id is not None and trash_id is not None
+    media_db.execute_query(
+        "UPDATE Media SET is_trash = 1, version = version + 1 WHERE id = ?",
+        (trash_id,),
+        commit=True,
+    )
+
+    chunk_uuid = "chunk-uuid-real-1"
+    chunk_text = "Exact cited paragraph from paper"
+    chunk_hash = hashlib.sha256(chunk_text.encode("utf-8")).hexdigest()
+    media_db.execute_query(
+        "INSERT INTO UnvectorizedMediaChunks "
+        "(uuid, media_id, chunk_text, chunk_index, deleted, last_modified, client_id, version) "
+        "VALUES (?, ?, ?, 0, 0, '2026-12-09T00:00:00Z', 'owner-1', 1)",
+        (chunk_uuid, active_id, chunk_text),
+        commit=True,
+    )
+
+    # Seed a chat conversation + message to verify chat content_hash drift & message chunk lookup
+    conv_id = chat_db.add_conversation({"title": "Design Review", "character_id": None})
+    assert conv_id
+    msg_id = chat_db.add_message(
+        {"conversation_id": conv_id, "sender": "assistant", "content": "Updated chat content"}
+    )
+    assert msg_id
+    stale_hash = hashlib.sha256(b"Original chat content").hexdigest()
+    fresh_hash = hashlib.sha256(b"Updated chat content").hexdigest()
+
+    user = User(id=1, username="tester", email="t@example.com", is_active=True, roles=["user"])
+    app = FastAPI()
+    app.include_router(citations_router, prefix="/api/v1")
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: chat_db
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = lambda: user
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/v1/rag/citations/verify",
+        json={
+            "citations": [
+                {
+                    "citation_id": "m-chunk-ok",
+                    "source_type": "media",
+                    "source_id": str(active_id),
+                    "chunk_id": chunk_uuid,
+                    "content_hash": chunk_hash,
+                },
+                {
+                    "citation_id": "m-chunk-missing",
+                    "source_type": "media",
+                    "source_id": str(active_id),
+                    "chunk_id": "nonexistent-chunk-999",
+                },
+                {
+                    "citation_id": "m-trashed",
+                    "source_type": "media",
+                    "source_id": str(trash_id),
+                },
+                {
+                    "citation_id": "web-xss",
+                    "source_type": "web",
+                    "url": "javascript:alert(1)",
+                },
+                {
+                    "citation_id": "web-data",
+                    "source_type": "web",
+                    "url": "data:text/html,<script>alert(1)</script>",
+                },
+                {
+                    "citation_id": "chat-drifted",
+                    "source_type": "chat",
+                    "source_id": conv_id,
+                    "chunk_id": msg_id,
+                    "content_hash": stale_hash,
+                },
+                {
+                    "citation_id": "chat-verified",
+                    "source_type": "chat",
+                    "source_id": conv_id,
+                    "chunk_id": msg_id,
+                    "content_hash": fresh_hash,
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    res = {r["citation_id"]: r for r in resp.json()["results"]}
+    assert res["m-chunk-ok"]["status"] == "verified"
+    assert res["m-chunk-ok"]["chunk_verified"] is True
+    assert res["m-chunk-missing"]["status"] == "deleted"
+    assert res["m-chunk-missing"]["chunk_verified"] is False
+    assert res["m-chunk-missing"]["can_open"] is False
+    assert res["m-trashed"]["status"] == "deleted"
+    assert res["m-trashed"]["can_open"] is False
+    assert res["web-xss"]["status"] == "external"
+    assert res["web-xss"]["can_open"] is False
+    assert res["web-data"]["status"] == "external"
+    assert res["web-data"]["can_open"] is False
+    assert res["chat-drifted"]["status"] == "drifted"
+    assert res["chat-drifted"]["chunk_verified"] is True
+    assert res["chat-verified"]["status"] == "verified"
+    assert res["chat-verified"]["chunk_verified"] is True

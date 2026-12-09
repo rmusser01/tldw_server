@@ -246,3 +246,51 @@ def test_native_fork_projection_keeps_thinking_and_strips_continuation() -> None
     assert RETAINED_THINKING_KEY in extra
     assert extra[RETAINED_THINKING_KEY]["blocks"][0]["text"] == "Internal plan"
     assert PROVIDER_CONTINUATION_KEY not in extra
+
+
+@pytest.mark.asyncio
+async def test_streaming_multi_chunk_thinking_with_trailing_signature_only_chunk_is_replay_eligible() -> None:
+    """Anthropic/Claude streams send thinking deltas followed by a signature-only delta."""
+    import json
+
+    handler = StreamingResponseHandler("conv-sig-1", "claude-3-7-sonnet")
+
+    async def _sse_chunks():
+        frames = [
+            {"choices": [{"index": 0, "delta": {"thinking": "Step 1: inspect graph. "}}]},
+            {"choices": [{"index": 0, "delta": {"thinking": "Step 2: verify signature."}}]},
+            {"choices": [{"index": 0, "delta": {"thinking": "", "signature": "sig_trail_abc123"}}]},
+            {"choices": [{"index": 0, "delta": {"content": "Final answer."}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        for frame in frames:
+            yield f"data: {json.dumps(frame)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    async for _ in handler.safe_stream_generator(_sse_chunks()):
+        pass
+
+    snap = handler.generation_snapshot()
+    assert RETAINED_THINKING_KEY in snap
+    retained = snap[RETAINED_THINKING_KEY]
+    assert len(retained["blocks"]) == 1
+    assert retained["blocks"][0] == {
+        "type": "thinking",
+        "text": "Step 1: inspect graph. Step 2: verify signature.",
+        "signature": "sig_trail_abc123",
+    }
+    assert retained["signature_intact"] is True
+    assert isinstance(retained.get("integrity_digest"), str)
+    assert len(retained["integrity_digest"]) == 64
+
+    with_provider = {**retained, "provider": "anthropic"}
+    assert is_retained_thinking_replay_eligible(
+        with_provider,
+        target_provider="anthropic",
+        target_model="claude-3-7-sonnet",
+    ) is True
+    assert is_retained_thinking_replay_eligible(
+        with_provider,
+        target_provider="openai",
+        target_model="gpt-5",
+    ) is False

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
 from tldw_Server_API.app.core.Chat.retained_thinking import (
     PROVIDER_CONTINUATION_KEY,
     RETAINED_THINKING_KEY,
+    compute_thinking_blocks_digest,
     sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
@@ -1265,11 +1266,79 @@ class StreamingResponseHandler:
             return GENERATION_STATUS_INTERRUPTED
         return GENERATION_STATUS_COMPLETE
 
-    def _accumulate_thinking_delta(self, delta: Mapping[str, Any]) -> None:
-        """Accumulate structured reasoning/thinking deltas within bounded memory (D03)."""
+    @staticmethod
+    def _has_thinking_or_signature_delta(
+        delta: Mapping[str, Any],
+        *,
+        extra_reasoning: Any = None,
+    ) -> bool:
+        """Return True if a stream delta carries any thinking, redacted thinking, or signature field."""
+        if isinstance(extra_reasoning, str) and extra_reasoning:
+            return True
+        return any(
+            delta.get(field) not in (None, "", [], {})
+            for field in (
+                "reasoning_content",
+                "reasoning",
+                "reasoning_details",
+                "thinking",
+                "analysis",
+                "signature",
+                "thinking_signature",
+                "redacted_thinking",
+            )
+        )
+
+    def _attach_signature_to_open_thinking_block(self, sig: str) -> bool:
+        """Attach a trailing/standalone signature to the most recent open unsigned thinking block."""
+        for blk in reversed(self.retained_thinking_blocks):
+            if blk.get("type") != "redacted_thinking" and not blk.get("signature"):
+                blk["signature"] = sig
+                self.retained_thinking_size += len(sig)
+                return True
+        return False
+
+    def _append_thinking_piece(self, blk_type: str, text: str, sig: str | None) -> None:
+        """Append thinking text to the open unsigned block of matching type or start a new block."""
+        if (
+            self.retained_thinking_blocks
+            and self.retained_thinking_blocks[-1].get("type") == blk_type
+            and not self.retained_thinking_blocks[-1].get("signature")
+        ):
+            self.retained_thinking_blocks[-1]["text"] = (
+                self.retained_thinking_blocks[-1].get("text", "") + text
+            )
+            if sig:
+                self.retained_thinking_blocks[-1]["signature"] = sig
+                self.retained_thinking_size += len(sig)
+        else:
+            blk: dict[str, Any] = {"type": blk_type, "text": text}
+            if sig:
+                blk["signature"] = sig
+                self.retained_thinking_size += len(sig)
+            self.retained_thinking_blocks.append(blk)
+        self.retained_thinking_size += len(text)
+
+    def _accumulate_thinking_delta(
+        self,
+        delta: Mapping[str, Any],
+        *,
+        extra_reasoning: Any = None,
+    ) -> None:
+        """Accumulate structured reasoning/thinking & signature deltas within bounded memory (D03)."""
         max_budget = min(int(self.max_response_size or 131_072), 131_072)
         if self.retained_thinking_size >= max_budget:
             return
+        raw_redacted = delta.get("redacted_thinking")
+        if raw_redacted not in (None, "", {}):
+            data = (
+                raw_redacted.get("data")
+                if isinstance(raw_redacted, Mapping)
+                else raw_redacted
+            )
+            if isinstance(data, str) and data:
+                self.retained_thinking_blocks.append({"type": "redacted_thinking", "data": data})
+                self.retained_thinking_size += len(data)
         raw_details = delta.get("reasoning_details")
         if isinstance(raw_details, list):
             for item in raw_details:
@@ -1283,25 +1352,16 @@ class StreamingResponseHandler:
                         self.retained_thinking_size += len(data)
                 else:
                     text = item.get("text") or item.get("thinking") or item.get("summary")
+                    sig = item.get("signature") if isinstance(item.get("signature"), str) and item.get("signature") else None
                     if isinstance(text, str) and text:
                         blk_type = "thinking" if detail_type == "thinking" else "reasoning"
-                        sig = item.get("signature") if isinstance(item.get("signature"), str) else None
-                        if (
-                            self.retained_thinking_blocks
-                            and self.retained_thinking_blocks[-1].get("type") == blk_type
-                            and not sig
-                            and not self.retained_thinking_blocks[-1].get("signature")
-                        ):
-                            self.retained_thinking_blocks[-1]["text"] = (
-                                self.retained_thinking_blocks[-1].get("text", "") + text
-                            )
-                        else:
-                            blk: dict[str, Any] = {"type": blk_type, "text": text}
-                            if sig:
-                                blk["signature"] = sig
-                            self.retained_thinking_blocks.append(blk)
-                        self.retained_thinking_size += len(text)
+                        self._append_thinking_piece(blk_type, text, sig)
+                    elif sig:
+                        self._attach_signature_to_open_thinking_block(sig)
             return
+        raw_sig = delta.get("thinking_signature") or delta.get("signature")
+        sig = raw_sig if isinstance(raw_sig, str) and raw_sig else None
+        matched_scalar = False
         for field_name, blk_type in (
             ("thinking", "thinking"),
             ("reasoning_content", "reasoning"),
@@ -1310,23 +1370,14 @@ class StreamingResponseHandler:
         ):
             piece = delta.get(field_name)
             if isinstance(piece, str) and piece:
-                sig = delta.get("thinking_signature") or delta.get("signature")
-                if (
-                    self.retained_thinking_blocks
-                    and self.retained_thinking_blocks[-1].get("type") == blk_type
-                    and not sig
-                    and not self.retained_thinking_blocks[-1].get("signature")
-                ):
-                    self.retained_thinking_blocks[-1]["text"] = (
-                        self.retained_thinking_blocks[-1].get("text", "") + piece
-                    )
-                else:
-                    blk = {"type": blk_type, "text": piece}
-                    if isinstance(sig, str) and sig:
-                        blk["signature"] = sig
-                    self.retained_thinking_blocks.append(blk)
-                self.retained_thinking_size += len(piece)
+                self._append_thinking_piece(blk_type, piece, sig)
+                matched_scalar = True
                 break
+        if not matched_scalar and isinstance(extra_reasoning, str) and extra_reasoning:
+            self._append_thinking_piece("reasoning", extra_reasoning, sig)
+            matched_scalar = True
+        if not matched_scalar and sig:
+            self._attach_signature_to_open_thinking_block(sig)
 
     def _record_provider_continuation(self, payload: Mapping[str, Any]) -> None:
         """Capture optional run-bound continuation handles from provider SSE payloads."""
@@ -1368,6 +1419,7 @@ class StreamingResponseHandler:
                     "blocks": self.retained_thinking_blocks,
                     "model_id": self.model_name,
                     "signature_intact": all_signed,
+                    "integrity_digest": compute_thinking_blocks_digest(self.retained_thinking_blocks),
                 }
             )
             if cleaned_thinking is not None:
@@ -2038,19 +2090,10 @@ class StreamingResponseHandler:
                                     self.semantic_output_seen = True
                                     first_output_pending = True
                                     self._accumulate_function_call(function_call_delta)
-                                if any(
-                                    delta.get(field) not in (None, "", [], {})
-                                    for field in (
-                                        "reasoning_content",
-                                        "reasoning",
-                                        "reasoning_details",
-                                        "thinking",
-                                        "analysis",
-                                    )
-                                ):
+                                if self._has_thinking_or_signature_delta(delta, extra_reasoning=extra_reasoning):
                                     self.semantic_output_seen = True
                                     first_output_pending = True
-                                    self._accumulate_thinking_delta(delta)
+                                    self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
                                 self._record_provider_continuation(data)
                                 reasoning = delta.get("reasoning_content")
                                 if reasoning is None:

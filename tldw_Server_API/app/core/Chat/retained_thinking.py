@@ -159,6 +159,9 @@ def _compute_thinking_blocks_digest(blocks: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+compute_thinking_blocks_digest = _compute_thinking_blocks_digest
+
+
 def _all_blocks_signed_or_redacted(blocks: Sequence[Mapping[str, Any]]) -> bool:
     """Return True iff every block carries either a provider signature or opaque redacted blob."""
     if not blocks:
@@ -506,6 +509,7 @@ __all__ = [
     "RETAINED_THINKING_KEY",
     "RetainedThinkingError",
     "build_thinking_replay_fields",
+    "compute_thinking_blocks_digest",
     "extract_provider_continuation_from_response",
     "extract_retained_thinking_from_choice_message",
     "is_retained_thinking_replay_eligible",

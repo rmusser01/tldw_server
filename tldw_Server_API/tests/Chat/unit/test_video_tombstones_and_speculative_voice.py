@@ -195,3 +195,68 @@ def test_speculative_voice_rollout_gating_authority_exclusion_and_single_winner_
     assert missed.canonical_text is None
     assert missed.canonical_audio_chunks == ()
     assert a3.attempt_id in missed.retracted_attempt_ids
+
+    # Enabled via config_sections env returns cohort_eligible=True at 100%
+    monkeypatch.setenv("TLDW_VOICE_SPECULATIVE_TURN_ENABLED", "1")
+    monkeypatch.setenv("TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT", "100")
+    caps_on = client.get("/api/v1/audio/voice/speculative-capabilities").json()
+    assert caps_on["server_enabled"] is True
+    assert caps_on["rollout_percentage"] == 100
+    assert caps_on["cohort_eligible"] is True
+
+    # Bounded session eviction prevents unbounded turn accumulation
+    bounded = SpeculativeVoiceTurnCoordinator(
+        server_enabled=True, rollout_percentage=100, max_tracked_turns=2
+    )
+    for idx in range(5):
+        att, err = bounded.start_attempt(
+            turn_id=f"turn-{idx}", hypothesis_text=f"h-{idx}", subject_id="u1"
+        )
+        assert att is not None and err is None
+    assert len(bounded._attempts_by_turn) == 2
+
+
+def test_video_generation_url_scheme_validation_and_size_bounds(monkeypatch) -> None:
+    import base64
+    from tldw_Server_API.app.api.v1.endpoints import chat_videos as chat_videos_ep
+
+    client = _make_client()
+
+    # Dangerous schemes are rejected with 422
+    for bad_url in (
+        "javascript:alert(1)",
+        "data:video/mp4;base64,AAAA",
+        "file:///etc/passwd",
+        "//evil.example.com/payload.mp4",
+    ):
+        resp = client.post(
+            "/api/v1/videos/generations",
+            json={"prompt": "Sunset", "media_url": bad_url},
+        )
+        assert resp.status_code == 422, f"Expected 422 for {bad_url!r}, got {resp.status_code}"
+
+    # Valid http(s) and server-relative /api/v1/ URLs are accepted
+    ok_https = client.post(
+        "/api/v1/videos/generations",
+        json={"prompt": "Sunset", "media_url": "https://cdn.example.com/clip.mp4"},
+    )
+    assert ok_https.status_code == 200
+    assert ok_https.json()["playback_url"] == "https://cdn.example.com/clip.mp4"
+
+    ok_rel = client.post(
+        "/api/v1/videos/generations",
+        json={"prompt": "Sunset", "media_url": "/api/v1/videos/generations/vid-1/media"},
+    )
+    assert ok_rel.status_code == 200
+
+    # Decoded payload size cap is enforced cleanly (422)
+    monkeypatch.setattr(chat_videos_ep, "MAX_VIDEO_MEDIA_BYTES", 16)
+    oversized = client.post(
+        "/api/v1/videos/generations",
+        json={
+            "prompt": "Oversized",
+            "media_base64": base64.b64encode(b"x" * 32).decode("ascii"),
+        },
+    )
+    assert oversized.status_code == 422
+    assert oversized.json()["detail"]["code"] == "video_media_too_large"

@@ -271,3 +271,298 @@ def test_resolve_frozen_child_behavior_extracts_immutable_snapshot() -> None:
     assert resolved["name"] == "Frozen Ada"
     assert resolved["system_prompt"] == "Stay mathematically rigorous."
     assert len(resolved["world_books"]) == 1
+
+
+def test_native_fork_propagates_asset_claims_and_references_surviving_parent_deletion(tmp_path) -> None:
+    """Critical #2: child native_chat_asset_claims/references survive parent deletion and pass read_native_asset_context."""
+    import hashlib
+    from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
+    from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeScopeV1
+    from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
+
+    client, db = _make_client(tmp_path)
+    parent_id, msg_ids = _seed_settled_conversation(db, with_image=False)
+    owner_key = client.get("/api/v1/chat/native-forks/capabilities").json()["owner_key"]
+    owner = AuthorizedNativeOwner(client_id="owner-1", owner_key=owner_key, scope=NativeScopeV1(kind="global"))
+
+    # Seed real native_chat_operations + candidate + confirmed quota + live claim + role-bearing reference on parent
+    parent_op_id = str(uuid.uuid4())
+    parent_cand_id = str(uuid.uuid4())
+    parent_claim_id = str(uuid.uuid4())
+    parent_asset_id = str(uuid.uuid4())
+    parent_ref_id = str(uuid.uuid4())
+    content_hash = hashlib.sha256(b"retained-pdf-bytes").hexdigest()
+    ns_id = uuid.uuid4().hex
+    upload_id = f"up-{uuid.uuid4().hex[:8]}"
+    storage_key = namespace_storage_key(ns_id, "sha256:" + content_hash)
+    ts = datetime.now(timezone.utc).isoformat()
+
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO native_chat_operations "
+            "(client_id, operation_kind, operation_id, owner_key, scope_type, workspace_id, "
+            "request_digest, canonical_request_json, projection_version, state, attempt_generation, "
+            "source_conversation_id, child_conversation_id, created_at, updated_at) "
+            "VALUES ('owner-1', 'native_fork_v1', ?, ?, 'global', NULL, ?, '{}', 'native-fork-v1', "
+            "'committed', 1, ?, ?, ?, ?)",
+            (parent_op_id, owner_key, "a" * 64, parent_id, parent_id, ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO native_chat_asset_candidates "
+            "(client_id, candidate_id, operation_kind, operation_id, owner_key, attempt_generation, "
+            "storage_namespace_id, upload_id, expected_hash, expected_size_bytes, mime_type, "
+            "representation, storage_key, state, created_at, updated_at) "
+            "VALUES ('owner-1', ?, 'native_fork_v1', ?, ?, 1, ?, ?, ?, 18, 'application/pdf', "
+            "'document_original_v1', ?, 'adopted', ?, ?)",
+            (parent_cand_id, parent_op_id, owner_key, ns_id, upload_id, content_hash, storage_key, ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO native_chat_quota_intents "
+            "(client_id, candidate_id, intent_kind, owner_key, size_bytes, state, created_at, updated_at) "
+            "VALUES ('owner-1', ?, 'reserve', ?, 18, 'confirmed', ?, ?)",
+            (parent_cand_id, owner_key, ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO native_chat_asset_claims "
+            "(client_id, claim_id, owner_key, conversation_id, candidate_id, asset_id, asset_revision, "
+            "content_hash, size_bytes, mime_type, representation, state, created_at, updated_at) "
+            "VALUES ('owner-1', ?, ?, ?, ?, ?, 1, ?, 18, 'application/pdf', 'document_original_v1', 'live', ?, ?)",
+            (parent_claim_id, owner_key, parent_id, parent_cand_id, parent_asset_id, content_hash, ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO native_chat_asset_references "
+            "(client_id, reference_id, owner_key, conversation_id, claim_id, position, revision, "
+            "context_enabled, role, created_at, updated_at) "
+            "VALUES ('owner-1', ?, ?, ?, ?, 0, 1, 1, 'document_context', ?, ?)",
+            (parent_ref_id, owner_key, parent_id, parent_claim_id, ts, ts),
+        )
+
+    # Fork parent -> child
+    cap = client.post(
+        "/api/v1/chat/native-forks/capture",
+        json={
+            "view": {
+                "view_session_id": "sess-asset-1",
+                "owner_key": owner_key,
+                "conversation_id": parent_id,
+                "interpretation": {"kind": "parent_graph_v1"},
+                "cursor": {"kind": "after_message", "message_id": msg_ids[-1]},
+                "selection_revision": 1,
+            },
+            "fidelity": "strict",
+        },
+    ).json()
+    op_id = str(uuid.uuid4())
+    req_data = {
+        "protocol": cap["protocol"],
+        "projection_version": cap["projection_version"],
+        "owner_key": cap["owner_key"],
+        "scope": cap["scope"],
+        "source_conversation_id": cap["source_conversation_id"],
+        "input": cap["input"],
+        "retained_context_digest": cap["retained_context_digest"],
+        "asset_manifest": cap["asset_manifest"],
+        "fidelity": cap["fidelity"],
+        "operation_id": op_id,
+        "child_title": "Fork With Independent Asset Claims",
+        "request_digest": "0" * 64,
+    }
+    req_data["request_digest"] = native_fork_request_digest(NativeForkRequestV1.model_validate(req_data))
+    exec_resp = client.post("/api/v1/chat/native-forks", json={"request": req_data})
+    assert exec_resp.status_code == 200, exec_resp.text
+    child_id = exec_resp.json()["child_conversation_id"]
+
+    # 1. read_native_asset_context succeeds on child BEFORE deleting parent
+    with db.transaction() as conn:
+        ctx_before = db.native_assets.read_native_asset_context(owner, child_id, conn=conn)
+    assert len(ctx_before.asset_manifest) == 1
+    entry_before = ctx_before.asset_manifest[0]
+    assert entry_before.asset_id == parent_asset_id
+    assert entry_before.role == "document_context"
+    assert entry_before.context_enabled is True
+    assert entry_before.reference_id != parent_ref_id
+
+    # 2. Delete parent conversation and release parent's claim/references
+    with db.transaction() as conn:
+        conn.execute(
+            "DELETE FROM native_chat_asset_references WHERE client_id = 'owner-1' AND conversation_id = ?",
+            (parent_id,),
+        )
+        conn.execute(
+            "UPDATE native_chat_asset_claims SET state = 'released' WHERE client_id = 'owner-1' AND conversation_id = ?",
+            (parent_id,),
+        )
+        conn.execute("UPDATE conversations SET deleted = 1 WHERE id = ? AND client_id = 'owner-1'", (parent_id,))
+
+    # 3. read_native_asset_context STILL succeeds on child AFTER parent deletion!
+    with db.transaction() as conn:
+        ctx_after = db.native_assets.read_native_asset_context(owner, child_id, conn=conn)
+    assert len(ctx_after.asset_manifest) == 1
+    assert ctx_after.asset_manifest[0].asset_id == parent_asset_id
+    assert ctx_after.asset_manifest[0].role == "document_context"
+    assert ctx_after.asset_manifest[0].reference_id == entry_before.reference_id
+
+
+def test_character_fork_projects_history_context_and_supports_second_fork(tmp_path) -> None:
+    """Critical #3: character fork persists valid snapshot_v1 binding, projects history context, and forks a second time."""
+    from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import build_behavior_snapshot
+    from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
+        build_materialized_behavior_controls,
+    )
+    from tldw_Server_API.app.core.Chat.history_context import project_history_context
+    from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
+        build_materialized_behavior_settings,
+    )
+    from tldw_Server_API.tests.DB_Management.test_character_behavior_snapshot_migration import _snapshot
+
+    client, db = _make_client(tmp_path)
+    char_id = db.add_character_card(
+        {
+            "name": "Frozen Ada",
+            "description": "Mathematician",
+            "personality": "Rigorous",
+            "scenario": "Analytical engine",
+            "system_prompt": "Stay mathematically rigorous.",
+            "first_message": "Hello!",
+        }
+    )
+    assert char_id is not None
+
+    payload = _snapshot().payload
+    payload["participants"][0]["source"]["id"] = str(char_id)
+    payload["participants"][0]["identity"]["name"] = "Frozen Ada"
+    payload["participants"][0]["prompt"]["system_prompt"] = "Stay mathematically rigorous."
+    payload["participants"][0]["prompt"]["personality"] = "Rigorous"
+    payload["participants"][0]["prompt"]["scenario"] = "Analytical engine"
+    payload["participants"][0]["world_books"] = []
+    payload["participants"][0]["default_memory"] = None
+    snapshot = build_behavior_snapshot(payload)
+
+    settings = {"model": "accepted-model", "provider": "openai"}
+    effective = {
+        "provider": "openai",
+        "model": "accepted-model",
+        "sampling": {"temperature": 0.2, "top_p": 1.0, "repetition_penalty": 1.0, "stop": []},
+    }
+    envelope = build_materialized_behavior_settings(
+        {
+            "base_snapshot": {"schema_version": 1, "digest": snapshot.digest},
+            "behavior_controls": build_materialized_behavior_controls(settings),
+            "effective_completion": effective,
+        }
+    )
+    settings["roleplayBehaviorV1"] = envelope
+    settings["roleplayResumeV1"] = {
+        "resumeEligible": True,
+        "resumeIneligibleReason": None,
+        "effectiveCompletion": effective,
+    }
+
+    conv_id = db.add_conversation(
+        {"title": "Character Thread", "character_id": char_id, "client_id": "owner-1"}
+    )
+    assert conv_id
+    with db.transaction() as conn:
+        db.conversation_resume_store.put_behavior_snapshot(conv_id, snapshot, conn=conn)
+        db.upsert_conversation_settings(conv_id, settings, conn=conn, expected_settings_version=0)
+    m1 = db.add_message({"conversation_id": conv_id, "sender": "user", "content": "Prove it", "client_id": "owner-1"})
+    m2 = db.add_message(
+        {
+            "conversation_id": conv_id,
+            "sender": "Frozen Ada",
+            "content": "Q.E.D.",
+            "parent_message_id": m1,
+            "client_id": "owner-1",
+        }
+    )
+    assert m1 and m2
+    with db.transaction() as conn:
+        for mid in (m1, m2):
+            conn.execute(
+                "UPDATE messages SET history_admission_json = ? WHERE id = ?",
+                (json.dumps({"version": 1, "interpretation": {"kind": "parent_graph_v1"}, "settled": True}), mid),
+            )
+
+    owner_key = client.get("/api/v1/chat/native-forks/capabilities").json()["owner_key"]
+
+    def _capture_and_fork(source_id: str, cursor_msg_id: str, title: str) -> tuple[str, dict]:
+        cap_resp = client.post(
+            "/api/v1/chat/native-forks/capture",
+            json={
+                "view": {
+                    "view_session_id": f"sess-{uuid.uuid4().hex[:6]}",
+                    "owner_key": owner_key,
+                    "conversation_id": source_id,
+                    "interpretation": {"kind": "parent_graph_v1"},
+                    "cursor": {"kind": "after_message", "message_id": cursor_msg_id},
+                    "selection_revision": 1,
+                },
+                "fidelity": "strict",
+            },
+        )
+        assert cap_resp.status_code == 200, cap_resp.text
+        cap = cap_resp.json()
+        op_id = str(uuid.uuid4())
+        req_data = {
+            "protocol": cap["protocol"],
+            "projection_version": cap["projection_version"],
+            "owner_key": cap["owner_key"],
+            "scope": cap["scope"],
+            "source_conversation_id": cap["source_conversation_id"],
+            "input": cap["input"],
+            "retained_context_digest": cap["retained_context_digest"],
+            "asset_manifest": cap["asset_manifest"],
+            "fidelity": cap["fidelity"],
+            "operation_id": op_id,
+            "child_title": title,
+            "request_digest": "0" * 64,
+        }
+        req_data["request_digest"] = native_fork_request_digest(NativeForkRequestV1.model_validate(req_data))
+        exec_resp = client.post("/api/v1/chat/native-forks", json={"request": req_data})
+        assert exec_resp.status_code == 200, exec_resp.text
+        body = exec_resp.json()
+        return body["child_conversation_id"], body["receipt"]["message_map"]
+
+    # 1. Fork character conversation -> child
+    child_id, child_map = _capture_and_fork(conv_id, m2, "Character Fork 1")
+    child_row = db.get_conversation_by_id(child_id)
+    assert child_row is not None
+    assert child_row["assistant_kind"] == "character"
+    assert child_row["assistant_id"] == f"snapshot:{child_id}"
+    assert child_row["character_id"] is None
+
+    # Verify resolve_frozen_child_behavior reads the REAL native_fork_projection schema
+    resolved_frozen = resolve_frozen_child_behavior(child_row["native_bundle_json"])
+    assert resolved_frozen is not None
+    assert resolved_frozen["name"] == "Frozen Ada"
+    assert resolved_frozen["system_prompt"] == "Stay mathematically rigorous."
+    assert resolved_frozen["personality"] == "Rigorous"
+    assert resolved_frozen["scenario"] == "Analytical engine"
+
+    # Mutate/delete original character card to prove child fork is completely detached
+    with db.transaction() as conn:
+        conn.execute("UPDATE character_cards SET name = 'Mutated Name', deleted = 1 WHERE id = ?", (char_id,))
+
+    # 2. project_history_context succeeds on the character fork without unsupported_history_context_* errors!
+    with db.transaction() as conn:
+        child_state = db.conversation_resume_store.get_roleplay_resume_state(
+            child_id, conn=conn, owner_client_id="owner-1"
+        )
+    assert child_state["conversation"]["assistant_binding_mode"] == "snapshot_v1"
+    card, char_db_id, ctx = project_history_context(child_state)
+    assert card is not None and card["name"] == "Frozen Ada"
+    assert char_db_id is None
+    assert ctx["assistant_binding_mode"] == "snapshot_v1"
+    assert ctx["assistant_id"] == f"snapshot:{child_id}"
+
+    # 3. Forking the character fork a SECOND time succeeds and grandchild ALSO projects history context!
+    grandchild_id, _ = _capture_and_fork(child_id, child_map[m2], "Character Fork 2")
+    with db.transaction() as conn:
+        grand_state = db.conversation_resume_store.get_roleplay_resume_state(
+            grandchild_id, conn=conn, owner_client_id="owner-1"
+        )
+    assert grand_state["conversation"]["assistant_binding_mode"] == "snapshot_v1"
+    g_card, g_char_id, g_ctx = project_history_context(grand_state)
+    assert g_card is not None and g_card["name"] == "Frozen Ada"
+    assert g_char_id is None
+    assert g_ctx["assistant_binding_mode"] == "snapshot_v1"

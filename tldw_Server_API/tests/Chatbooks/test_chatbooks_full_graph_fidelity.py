@@ -231,3 +231,107 @@ def test_child_first_fork_tree_import_preserves_root_and_parent_links(tmp_path: 
     assert imported_child["root_id"] == conv_map["orig-root"]
     assert imported_child["parent_conversation_id"] == conv_map["orig-root"]
     assert imported_child["forked_from_message_id"] == msg_map[("orig-root", "m-root-1")]
+
+
+def test_overwrite_updates_in_place_lossy_policies_enforced_and_missing_character_fails(tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.Chatbooks.chatbook_models import ContentItem
+
+    svc, db = _make_service(tmp_path, "policies.db")
+    conv_id = db.add_conversation({"title": "Canonical Thread", "character_id": None})
+    assert conv_id
+    db.add_message({"conversation_id": conv_id, "sender": "user", "content": "Old message"})
+
+    extract_dir = tmp_path / "extract_pol"
+    conv_dir = extract_dir / "content" / "conversations"
+    conv_dir.mkdir(parents=True)
+
+    # 1. OVERWRITE updates the existing canonical conversation IN-PLACE instead of duplicating
+    overwrite_payload = {
+        "id": conv_id,
+        "name": "Canonical Thread Updated",
+        "character_id": None,
+        "neutral_chat": True,
+        "messages": [{"id": "m-new-1", "role": "user", "content": "Replacement body"}],
+    }
+    (conv_dir / f"conversation_{conv_id}.json").write_text(json.dumps(overwrite_payload), encoding="utf-8")
+    manifest = ChatbookManifest(version=ChatbookVersion.V1_1, name="OverwriteTest", description="Test")
+    manifest.content_items.append(
+        ContentItem(
+            id=conv_id,
+            type=ContentType.CONVERSATION,
+            title="Canonical Thread Updated",
+            file_path=f"content/conversations/conversation_{conv_id}.json",
+        )
+    )
+    ow_job = ImportJob(job_id="imp-ow", user_id="1", status=ImportStatus.IN_PROGRESS, chatbook_path=str(extract_dir))
+    ow_map: dict[str, str] = {}
+    svc._import_conversations(
+        extract_dir, manifest, [conv_id], ConflictResolution.OVERWRITE, False, ow_job, conversation_id_map=ow_map
+    )
+    assert ow_job.successful_items == 1
+    assert ow_map[conv_id] == conv_id
+    updated_conv = db.get_conversation_by_id(conv_id)
+    assert updated_conv is not None and updated_conv["title"] == "Canonical Thread Updated"
+    active_msgs = db.get_messages_for_conversation(conv_id)
+    assert [m["content"] for m in active_msgs] == ["Replacement body"]
+
+    # 2. ADR-138 Rule 4 lossy policies: warn_and_skip skips; reject_import fails
+    lossy_id = "lossy-conv-1"
+    lossy_payload = {
+        "id": lossy_id,
+        "name": "Lossy Thread",
+        "character_id": None,
+        "neutral_chat": True,
+        "fidelity_manifest": {"export_kind": "full_graph_backup_v1", "lossy_fields": ["canvas_state"]},
+        "messages": [{"id": "m-l-1", "role": "user", "content": "Hi"}],
+    }
+    (conv_dir / f"conversation_{lossy_id}.json").write_text(json.dumps(lossy_payload), encoding="utf-8")
+    manifest.content_items.append(
+        ContentItem(
+            id=lossy_id,
+            type=ContentType.CONVERSATION,
+            title="Lossy Thread",
+            file_path=f"content/conversations/conversation_{lossy_id}.json",
+        )
+    )
+    skip_lossy_job = ImportJob(job_id="imp-ls", user_id="1", status=ImportStatus.IN_PROGRESS, chatbook_path=str(extract_dir))
+    svc._import_conversations(
+        extract_dir, manifest, [lossy_id], ConflictResolution.RENAME, False, skip_lossy_job, lossy_import_policy="warn_and_skip"
+    )
+    assert skip_lossy_job.skipped_items == 1
+    assert skip_lossy_job.successful_items == 0
+
+    reject_lossy_job = ImportJob(job_id="imp-lr", user_id="1", status=ImportStatus.IN_PROGRESS, chatbook_path=str(extract_dir))
+    svc._import_conversations(
+        extract_dir, manifest, [lossy_id], ConflictResolution.RENAME, False, reject_lossy_job, lossy_import_policy="reject_import"
+    )
+    assert reject_lossy_job.failed_items == 1
+    assert reject_lossy_job.successful_items == 0
+
+    # 3. Explicit missing non-None character_id with no default character fails cleanly (no silent neutral fallback)
+    with db.transaction() as conn:
+        conn.execute("UPDATE character_cards SET deleted = 1")
+    missing_char_id = "missing-char-conv"
+    missing_char_payload = {
+        "id": missing_char_id,
+        "name": "Missing Char Chat",
+        "character_id": 999999,
+        "messages": [{"id": "m-mc-1", "role": "user", "content": "Hello"}],
+    }
+    (conv_dir / f"conversation_{missing_char_id}.json").write_text(json.dumps(missing_char_payload), encoding="utf-8")
+    manifest.content_items.append(
+        ContentItem(
+            id=missing_char_id,
+            type=ContentType.CONVERSATION,
+            title="Missing Char Chat",
+            file_path=f"content/conversations/conversation_{missing_char_id}.json",
+        )
+    )
+    v1_manifest = ChatbookManifest(version=ChatbookVersion.V1, name="V1MissingChar", description="Test")
+    v1_manifest.content_items = list(manifest.content_items)
+    mc_job = ImportJob(job_id="imp-mc", user_id="1", status=ImportStatus.IN_PROGRESS, chatbook_path=str(extract_dir))
+    svc._import_conversations(
+        extract_dir, v1_manifest, [missing_char_id], ConflictResolution.RENAME, False, mc_job
+    )
+    assert mc_job.failed_items == 1
+    assert mc_job.successful_items == 0

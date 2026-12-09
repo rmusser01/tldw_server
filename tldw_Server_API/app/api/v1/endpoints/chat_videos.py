@@ -1,11 +1,10 @@
 """Chat Video Generation/Playback, Live Video Controls, Tombstones (M04-M05),
 and Speculative Voice Rollout Capability endpoint (M10 / ADR-138).
 
-Durable ``save-copy`` videos are persisted in a dedicated per-user SQLite
-operational store (``chat_videos_durable.db``, zero ``ChaChaNotes_DB`` DDL
-changes) with verified media asset storage on disk so saved copies survive
-server restarts. Live video sessions remain strictly ephemeral with zero byte
-persistence.
+Durable ``save-copy`` videos are persisted via
+``tldw_Server_API.app.core.Chat.video_generation_store`` in a dedicated
+per-user SQLite operational store (zero ``ChaChaNotes_DB`` DDL changes). Live
+video sessions remain strictly ephemeral with zero byte persistence.
 """
 
 from __future__ import annotations
@@ -13,27 +12,36 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import json
-import os
-import sqlite3
-import threading
 import uuid
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.core.Chat.video_generation_store import (
+    _EPHEMERAL_GENERATIONS,
+    _LIVE_VIDEO_SESSIONS,
+    MAX_VIDEO_MEDIA_BASE64_CHARS,
+    MAX_VIDEO_MEDIA_BYTES,
+    get_ephemeral_generation,
+    is_regular_media_file,
+    load_durable_video,
+    persist_durable_video,
+    public_live_session,
+    public_video_record,
+    store_ephemeral_generation,
+    store_live_video_session,
+    update_live_video_session,
+    utc_now,
+    validate_video_media_url,
+)
 from tldw_Server_API.app.core.Chat.video_tombstone import (
     VIDEO_TOMBSTONE_KEY,
     build_video_tombstone,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import (
-    DatabasePaths,
-)
+from tldw_Server_API.app.core.config_sections.audio import speculative_voice_turn_config
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.speculative_voice import (
     DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT,
     SPECULATIVE_VOICE_FLAG_KEY,
@@ -41,12 +49,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.speculative_voice
 )
 
 router = APIRouter(tags=["chat-videos-and-speculative-voice"])
-
-# Owner-scoped in-memory ephemeral video generation & live video session registries.
-# Live frame bytes are NEVER persisted to disk or database.
-_EPHEMERAL_GENERATIONS: dict[str, dict[str, Any]] = {}
-_LIVE_VIDEO_SESSIONS: dict[str, dict[str, Any]] = {}
-_STORE_LOCK = threading.RLock()
 
 
 class VideoGenerationRequest(BaseModel):
@@ -57,8 +59,13 @@ class VideoGenerationRequest(BaseModel):
     aspect_ratio: str = Field(default="16:9", pattern=r"^(16:9|9:16|1:1|4:3)$")
     provider: str | None = Field(default=None, max_length=64)
     conversation_id: str | None = Field(default=None, max_length=256)
-    media_base64: str | None = None
+    media_base64: str | None = Field(default=None, max_length=MAX_VIDEO_MEDIA_BASE64_CHARS)
     media_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("media_url")
+    @classmethod
+    def _validate_media_url(cls, value: str | None) -> str | None:
+        return validate_video_media_url(value)
 
 
 class VideoSaveCopyRequest(BaseModel):
@@ -89,143 +96,6 @@ class LiveVideoFrameAckRequest(BaseModel):
     frame_seq: int = Field(ge=0)
 
 
-def _utc_now() -> str:
-    """Return the current UTC timestamp as an ISO-8601 string."""
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _user_video_store_dir(user_id: str) -> Path:
-    """Resolve the per-user operational directory for durable saved chat videos."""
-    safe_uid = "".join(ch for ch in str(user_id) if ch.isalnum() or ch in ("-", "_")) or "default"
-    base_dir = Path(DatabasePaths.resolve_user_db_base_dir()) / safe_uid / "chat_videos"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir
-
-
-def _connect_durable_db(user_id: str) -> sqlite3.Connection:
-    db_path = _user_video_store_dir(user_id) / "chat_videos_durable.db"
-    conn = sqlite3.connect(str(db_path), timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS durable_chat_videos (
-            generation_id TEXT PRIMARY KEY,
-            owner_user_id TEXT NOT NULL,
-            saved_copy_id TEXT NOT NULL,
-            conversation_id TEXT,
-            title TEXT,
-            prompt TEXT NOT NULL,
-            duration_seconds REAL NOT NULL,
-            aspect_ratio TEXT NOT NULL,
-            provider TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            status TEXT NOT NULL,
-            media_path TEXT,
-            playback_url TEXT,
-            tombstone_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            saved_at TEXT NOT NULL
-        )
-        """
-    )
-    return conn
-
-
-def _persist_durable_video(user_id: str, record: dict[str, Any], media_bytes: bytes | None) -> dict[str, Any]:
-    """Durably persist a user-promoted chat video copy & optional media bytes to disk/SQLite."""
-    store_dir = _user_video_store_dir(user_id)
-    media_path: str | None = record.get("_media_path")
-    if media_bytes is not None:
-        blobs_dir = store_dir / "blobs"
-        blobs_dir.mkdir(parents=True, exist_ok=True)
-        asset_file = blobs_dir / f"{record['saved_copy_id']}.mp4"
-        asset_file.write_bytes(media_bytes)
-        media_path = str(asset_file)
-    playback_url = record.get("playback_url")
-    if media_path and Path(media_path).is_file():
-        playback_url = f"/api/v1/videos/generations/{record['generation_id']}/media"
-        record["status"] = "ready"
-    record["playback_url"] = playback_url
-    record["_media_path"] = media_path
-    with _STORE_LOCK:
-        with _connect_durable_db(user_id) as conn:
-            conn.execute(
-                """
-                INSERT INTO durable_chat_videos (
-                    generation_id, owner_user_id, saved_copy_id, conversation_id, title,
-                    prompt, duration_seconds, aspect_ratio, provider, mime_type, status,
-                    media_path, playback_url, tombstone_json, created_at, saved_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(generation_id) DO UPDATE SET
-                    title = excluded.title,
-                    conversation_id = excluded.conversation_id,
-                    status = excluded.status,
-                    media_path = excluded.media_path,
-                    playback_url = excluded.playback_url,
-                    tombstone_json = excluded.tombstone_json,
-                    saved_at = excluded.saved_at
-                """,
-                (
-                    record["generation_id"],
-                    str(user_id),
-                    record["saved_copy_id"],
-                    record.get("conversation_id"),
-                    record.get("title"),
-                    record["prompt"],
-                    float(record["duration_seconds"]),
-                    record["aspect_ratio"],
-                    record["provider"],
-                    record["mime_type"],
-                    record["status"],
-                    media_path,
-                    playback_url,
-                    json.dumps(record[VIDEO_TOMBSTONE_KEY], sort_keys=True),
-                    record["created_at"],
-                    record["saved_at"],
-                ),
-            )
-    return record
-
-
-def _load_durable_video(user_id: str, generation_id: str) -> dict[str, Any] | None:
-    """Load a durably saved chat video copy from SQLite after process restart."""
-    with _STORE_LOCK:
-        with _connect_durable_db(user_id) as conn:
-            row = conn.execute(
-                "SELECT * FROM durable_chat_videos WHERE generation_id = ? AND owner_user_id = ?",
-                (generation_id, str(user_id)),
-            ).fetchone()
-    if row is None:
-        return None
-    return {
-        "generation_id": row["generation_id"],
-        "owner_user_id": row["owner_user_id"],
-        "conversation_id": row["conversation_id"],
-        "title": row["title"],
-        "prompt": row["prompt"],
-        "duration_seconds": float(row["duration_seconds"]),
-        "aspect_ratio": row["aspect_ratio"],
-        "provider": row["provider"],
-        "mime_type": row["mime_type"],
-        "persistence_mode": "durable_copy",
-        "saved_copy_id": row["saved_copy_id"],
-        "status": row["status"],
-        "playback_url": row["playback_url"],
-        "_media_path": row["media_path"],
-        "created_at": row["created_at"],
-        "saved_at": row["saved_at"],
-        VIDEO_TOMBSTONE_KEY: json.loads(row["tombstone_json"]),
-    }
-
-
-def _public_record(record: dict[str, Any]) -> dict[str, Any]:
-    return {
-        k: v
-        for k, v in record.items()
-        if k not in {"owner_user_id", "_media_path", "_ephemeral_media_bytes"}
-    }
-
-
 @router.post("/videos/generations")
 async def create_chat_video_generation(
     body: VideoGenerationRequest,
@@ -242,6 +112,14 @@ async def create_chat_video_generation(
                 status_code=422,
                 detail={"code": "invalid_video_media", "message": "Invalid base64 video payload."},
             ) from exc
+        if len(ephemeral_bytes) > MAX_VIDEO_MEDIA_BYTES:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "video_media_too_large",
+                    "message": f"Decoded video payload exceeds maximum size of {MAX_VIDEO_MEDIA_BYTES} bytes.",
+                },
+            )
 
     has_media = ephemeral_bytes is not None or bool(body.media_url)
     playback_url = (
@@ -271,11 +149,11 @@ async def create_chat_video_generation(
         "status": "ready" if has_media else "pending_media",
         "playback_url": playback_url,
         "_ephemeral_media_bytes": ephemeral_bytes,
-        "created_at": _utc_now(),
+        "created_at": utc_now(),
         VIDEO_TOMBSTONE_KEY: tombstone,
     }
-    _EPHEMERAL_GENERATIONS[gen_id] = record
-    return _public_record(record)
+    store_ephemeral_generation(gen_id, record)
+    return public_video_record(record)
 
 
 @router.get("/videos/generations/{generation_id}")
@@ -285,13 +163,13 @@ async def get_chat_video_generation(
 ) -> dict[str, Any]:
     """Fetch an owned ephemeral or durably saved chat video generation record."""
     uid = str(current_user.id)
-    record = _EPHEMERAL_GENERATIONS.get(generation_id)
-    if record is not None and record["owner_user_id"] == uid:
-        return _public_record(record)
-    durable = await asyncio.to_thread(_load_durable_video, uid, generation_id)
+    record = get_ephemeral_generation(generation_id, uid)
+    if record is not None:
+        return public_video_record(record)
+    durable = await asyncio.to_thread(load_durable_video, uid, generation_id)
     if durable is None:
         raise HTTPException(status_code=404, detail={"code": "video_generation_not_found"})
-    return _public_record(durable)
+    return public_video_record(durable)
 
 
 @router.get("/videos/generations/{generation_id}/media")
@@ -300,21 +178,19 @@ async def get_chat_video_media(
     current_user: User = Depends(get_request_user),
 ):
     """Serve verified stored video bytes for an owned chat video generation."""
-    from fastapi.responses import Response
-
     uid = str(current_user.id)
-    record = _EPHEMERAL_GENERATIONS.get(generation_id)
-    if record is not None and record["owner_user_id"] == uid:
+    record = get_ephemeral_generation(generation_id, uid)
+    if record is not None:
         ephemeral_bytes = record.get("_ephemeral_media_bytes")
         if isinstance(ephemeral_bytes, (bytes, bytearray)) and len(ephemeral_bytes) > 0:
             return Response(content=bytes(ephemeral_bytes), media_type=record["mime_type"])
         media_path = record.get("_media_path")
-        if media_path and Path(media_path).is_file():
+        if media_path and await asyncio.to_thread(is_regular_media_file, media_path):
             return FileResponse(media_path, media_type=record["mime_type"])
-    durable = await asyncio.to_thread(_load_durable_video, uid, generation_id)
+    durable = await asyncio.to_thread(load_durable_video, uid, generation_id)
     if durable is not None:
         media_path = durable.get("_media_path")
-        if media_path and Path(media_path).is_file():
+        if media_path and await asyncio.to_thread(is_regular_media_file, media_path):
             return FileResponse(media_path, media_type=durable["mime_type"])
     raise HTTPException(status_code=404, detail={"code": "video_media_not_available"})
 
@@ -327,9 +203,9 @@ async def save_chat_video_copy(
 ) -> dict[str, Any]:
     """Explicitly promote an ephemeral generated video into a durable user-owned copy."""
     uid = str(current_user.id)
-    record = _EPHEMERAL_GENERATIONS.get(generation_id)
-    if record is None or record["owner_user_id"] != uid:
-        durable = await asyncio.to_thread(_load_durable_video, uid, generation_id)
+    record = get_ephemeral_generation(generation_id, uid)
+    if record is None:
+        durable = await asyncio.to_thread(load_durable_video, uid, generation_id)
         if durable is None:
             raise HTTPException(status_code=404, detail={"code": "video_generation_not_found"})
         record = durable
@@ -339,7 +215,7 @@ async def save_chat_video_copy(
     record["title"] = body.title or record["prompt"][:120]
     if body.conversation_id is not None:
         record["conversation_id"] = body.conversation_id
-    record["saved_at"] = _utc_now()
+    record["saved_at"] = utc_now()
     # Durable copy still includes a transfer_unsupported tombstone template for non-video export targets.
     record[VIDEO_TOMBSTONE_KEY] = build_video_tombstone(
         asset_id=record["saved_copy_id"],
@@ -351,12 +227,13 @@ async def save_chat_video_copy(
     )
     media_bytes = record.get("_ephemeral_media_bytes")
     persisted = await asyncio.to_thread(
-        _persist_durable_video,
+        persist_durable_video,
         uid,
-        record,
+        dict(record),
         bytes(media_bytes) if isinstance(media_bytes, (bytes, bytearray)) else None,
     )
-    return _public_record(persisted)
+    store_ephemeral_generation(generation_id, persisted)
+    return public_video_record(persisted)
 
 
 @router.post("/videos/live/sessions")
@@ -376,10 +253,10 @@ async def start_live_video_session(
         "ephemeral_only": True,
         "bytes_persisted": 0,
         "frames_processed": 0,
-        "created_at": _utc_now(),
+        "created_at": utc_now(),
     }
-    _LIVE_VIDEO_SESSIONS[session_id] = session
-    return {k: v for k, v in session.items() if k != "owner_user_id"}
+    store_live_video_session(session_id, session)
+    return public_live_session(session)
 
 
 @router.post("/videos/live/sessions/{session_id}/control")
@@ -389,24 +266,16 @@ async def control_live_video_session(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Apply pause/resume/mute_video/unmute_video/stop controls to an owned live video session."""
-    session = _LIVE_VIDEO_SESSIONS.get(session_id)
-    if session is None or session["owner_user_id"] != str(current_user.id):
-        raise HTTPException(status_code=404, detail={"code": "live_video_session_not_found"})
-    if session["state"] == "stopped" and body.action != "stop":
+    outcome, session = update_live_video_session(
+        session_id,
+        str(current_user.id),
+        action=body.action,
+    )
+    if outcome == "stopped":
         raise HTTPException(status_code=410, detail={"code": "live_video_session_stopped"})
-
-    if body.action == "pause":
-        session["state"] = "paused"
-    elif body.action == "resume":
-        session["state"] = "active"
-    elif body.action == "mute_video":
-        session["video_muted"] = True
-    elif body.action == "unmute_video":
-        session["video_muted"] = False
-    elif body.action == "stop":
-        session["state"] = "stopped"
-    session["updated_at"] = _utc_now()
-    return {k: v for k, v in session.items() if k != "owner_user_id"}
+    if outcome == "not_found" or session is None:
+        raise HTTPException(status_code=404, detail={"code": "live_video_session_not_found"})
+    return public_live_session(session)
 
 
 @router.post("/videos/live/sessions/{session_id}/frame")
@@ -416,12 +285,16 @@ async def ingest_live_video_frame_ephemeral(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Acknowledge one live video frame metadata tick with guaranteed zero byte persistence."""
-    session = _LIVE_VIDEO_SESSIONS.get(session_id)
-    if session is None or session["owner_user_id"] != str(current_user.id):
-        raise HTTPException(status_code=404, detail={"code": "live_video_session_not_found"})
-    if session["state"] == "stopped":
+    outcome, session = update_live_video_session(
+        session_id,
+        str(current_user.id),
+        frame_tick=True,
+    )
+    if outcome == "stopped":
         raise HTTPException(status_code=410, detail={"code": "live_video_session_stopped"})
-    if session["state"] == "paused" or session["video_muted"]:
+    if outcome == "not_found" or session is None:
+        raise HTTPException(status_code=404, detail={"code": "live_video_session_not_found"})
+    if outcome == "paused_or_muted":
         return {
             "session_id": session_id,
             "accepted": False,
@@ -429,7 +302,6 @@ async def ingest_live_video_frame_ephemeral(
             "bytes_persisted": 0,
             "ephemeral_only": True,
         }
-    session["frames_processed"] += 1
     return {
         "session_id": session_id,
         "accepted": True,
@@ -444,22 +316,9 @@ async def get_speculative_voice_capabilities(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Expose explicit M10 rollout gating state for speculative voice turns (default 0% / off)."""
-    server_enabled = os.getenv("TLDW_VOICE_SPECULATIVE_TURN_ENABLED", "0").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-    try:
-        rollout_pct = int(
-            os.getenv(
-                "TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT",
-                str(DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT),
-            )
-        )
-    except ValueError:
-        rollout_pct = DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT
-    rollout_pct = max(0, min(100, rollout_pct))
+    server_enabled, rollout_pct = speculative_voice_turn_config(
+        default_rollout_percent=DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT,
+    )
     eligible = is_speculative_voice_rollout_enabled(
         subject_id=str(current_user.id),
         rollout_percentage=rollout_pct,
@@ -474,3 +333,10 @@ async def get_speculative_voice_capabilities(
         "blocked_on_citations": True,
         "blocked_on_executable_tools": True,
     }
+
+
+__all__ = [
+    "_EPHEMERAL_GENERATIONS",
+    "_LIVE_VIDEO_SESSIONS",
+    "router",
+]

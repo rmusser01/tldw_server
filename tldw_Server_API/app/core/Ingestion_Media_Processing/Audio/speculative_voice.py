@@ -16,12 +16,14 @@ from __future__ import annotations
 import re
 import struct
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 SPECULATIVE_VOICE_FLAG_KEY = "voice_speculative_turn_v1"
 DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT = 0
 DEFAULT_ROLLOUT_BUCKET_COUNT = 100
+DEFAULT_MAX_TRACKED_TURNS = 256
 
 AttemptState = Literal["provisional", "promoted", "retracted"]
 
@@ -115,11 +117,23 @@ class SpeculativeVoiceTurnCoordinator:
         *,
         server_enabled: bool = False,
         rollout_percentage: int = DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT,
+        max_tracked_turns: int = DEFAULT_MAX_TRACKED_TURNS,
     ) -> None:
         self.server_enabled = bool(server_enabled)
         self.rollout_percentage = max(0, min(100, int(rollout_percentage)))
-        self._attempts_by_turn: dict[str, list[SpeculativeVoiceAttempt]] = {}
-        self._promoted_turns: dict[str, str] = {}
+        self.max_tracked_turns = max(1, int(max_tracked_turns))
+        self._attempts_by_turn: OrderedDict[str, list[SpeculativeVoiceAttempt]] = OrderedDict()
+        self._promoted_turns: OrderedDict[str, str] = OrderedDict()
+
+    def _evict_overflow_turns(self) -> None:
+        while len(self._attempts_by_turn) > self.max_tracked_turns:
+            evicted_turn_id, evicted_attempts = self._attempts_by_turn.popitem(last=False)
+            for attempt in evicted_attempts:
+                attempt.buffered_text.clear()
+                attempt.buffered_audio_chunks.clear()
+            self._promoted_turns.pop(evicted_turn_id, None)
+        while len(self._promoted_turns) > self.max_tracked_turns:
+            self._promoted_turns.popitem(last=False)
 
     def start_attempt(
         self,
@@ -152,6 +166,8 @@ class SpeculativeVoiceTurnCoordinator:
             hypothesis_text=hypothesis_text,
         )
         self._attempts_by_turn.setdefault(turn_id, []).append(attempt)
+        self._attempts_by_turn.move_to_end(turn_id)
+        self._evict_overflow_turns()
         return attempt, None
 
     def append_output(
@@ -199,6 +215,8 @@ class SpeculativeVoiceTurnCoordinator:
 
         if winner is not None:
             self._promoted_turns[turn_id] = winner.attempt_id
+            self._promoted_turns.move_to_end(turn_id)
+            self._evict_overflow_turns()
             return SpeculativeCommitResult(
                 turn_id=turn_id,
                 promoted_attempt_id=winner.attempt_id,

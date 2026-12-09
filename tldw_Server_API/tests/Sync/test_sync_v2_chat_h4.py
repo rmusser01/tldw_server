@@ -19,7 +19,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 pytestmark = pytest.mark.unit
 
 
-def _make_client(tmp_path):
+def _make_client(tmp_path, monkeypatch=None):
+    if monkeypatch is not None:
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
     db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="owner-1")
     user = User(id=1, username="tester", email="t@example.com", is_active=True, roles=["user"])
     app = FastAPI()
@@ -29,8 +31,8 @@ def _make_client(tmp_path):
     return TestClient(app), db
 
 
-def test_consent_revision_detach_fence_blocks_stale_push_and_pull(tmp_path) -> None:
-    client, _ = _make_client(tmp_path)
+def test_consent_revision_detach_fence_blocks_stale_push_and_pull(tmp_path, monkeypatch) -> None:
+    client, _ = _make_client(tmp_path, monkeypatch)
     assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-a"}).status_code == 200
     c1 = client.get("/api/v1/sync/v2/chat/consent").json()
     assert c1["consent_revision"] == 1
@@ -131,8 +133,8 @@ def test_consent_revision_detach_fence_blocks_stale_push_and_pull(tmp_path) -> N
     assert revoked_push.json()["detail"]["code"] == "device_revoked"
 
 
-def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate(tmp_path) -> None:
-    client, db = _make_client(tmp_path)
+def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate(tmp_path, monkeypatch) -> None:
+    client, db = _make_client(tmp_path, monkeypatch)
     assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-a"}).status_code == 200
     assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-b"}).status_code == 200
     rev = client.get("/api/v1/sync/v2/chat/consent").json()["consent_revision"]
@@ -362,6 +364,9 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
     )
     assert fork_push.status_code == 200
 
+    # Pre-readiness manifest ChaCha isolation: conv-fork-2 MUST NOT be materialized before required blob is staged!
+    assert db.get_conversation_by_id("conv-fork-2") is None
+
     # Pull before blob staged -> conv-fork-2 is withheld AND cursor does NOT skip past it!
     pull_before = client.get(
         "/api/v1/sync/v2/chat/pull",
@@ -406,6 +411,9 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
     assert stage_resp.status_code == 200
     assert stage_resp.json()["state"] == "ready"
 
+    # Once manifest transitions to ready, conv-fork-2 is materialized into ChaChaNotes_DB!
+    assert db.get_conversation_by_id("conv-fork-2") is not None
+
     pull_after = client.get(
         "/api/v1/sync/v2/chat/pull",
         params={"dataset_id": "ds-main", "expected_consent_revision": rev, "after_cursor": held_cursor},
@@ -414,3 +422,184 @@ def test_cas_message_edits_conflicts_restore_idempotent_replay_and_manifest_gate
     delivered_ids = [e["object_id"] for e in pull_after["envelopes"]]
     assert "conv-fork-2" in delivered_ids
     assert "conv-after-held" in delivered_ids
+
+
+def test_revoked_device_blocked_on_all_five_endpoints_and_conflict_edge_cases(tmp_path, monkeypatch) -> None:
+    """Critical #4 & Important #1: revoked devices blocked everywhere; duplicate_rename inherits conversation_id; overwrite clears tombstone; native/workspace guarded."""
+    client, db = _make_client(tmp_path, monkeypatch)
+    assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-ok"}).status_code == 200
+    assert client.post("/api/v1/sync/v2/chat/devices/register", json={"device_id": "dev-revoked"}).status_code == 200
+    rev = client.get("/api/v1/sync/v2/chat/consent").json()["consent_revision"]
+
+    # Seed conversation + message + trigger an edit conflict whose payload OMITS conversation_id
+    assert client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={
+            "dataset_id": "ds-sec",
+            "device_id": "dev-ok",
+            "expected_consent_revision": rev,
+            "envelopes": [
+                {
+                    "client_envelope_id": "e1",
+                    "domain": "chat.conversation",
+                    "object_id": "conv-sec-1",
+                    "operation": "upsert",
+                    "payload": {"title": "Sec Thread"},
+                },
+                {
+                    "client_envelope_id": "e2",
+                    "domain": "chat.message",
+                    "object_id": "msg-sec-1",
+                    "operation": "append",
+                    "payload": {"conversation_id": "conv-sec-1", "sender": "assistant", "content": "v1"},
+                },
+                {
+                    "client_envelope_id": "e3",
+                    "domain": "chat.message",
+                    "object_id": "msg-sec-1",
+                    "operation": "edit",
+                    "base_revision": 1,
+                    "payload": {"content": "v2"},
+                },
+            ],
+        },
+    ).status_code == 200
+
+    # Stale edit OMITTING conversation_id triggers a conflict
+    conf_resp = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={
+            "dataset_id": "ds-sec",
+            "device_id": "dev-ok",
+            "expected_consent_revision": rev,
+            "envelopes": [
+                {
+                    "client_envelope_id": "e-stale-no-conv",
+                    "domain": "chat.message",
+                    "object_id": "msg-sec-1",
+                    "operation": "edit",
+                    "base_revision": 1,
+                    "payload": {"content": "offline edit without conv_id"},
+                }
+            ],
+        },
+    )
+    assert conf_resp.status_code == 200
+    conflict_id = conf_resp.json()["conflicts"][0]["conflict_id"]
+
+    # Register a manifest so we can test revoked device against stage-blob too
+    blob = b"abc"
+    bhash = "sha256:" + hashlib.sha256(blob).hexdigest()
+    assert client.post(
+        "/api/v1/sync/v2/chat/manifests",
+        json={
+            "dataset_id": "ds-sec",
+            "expected_consent_revision": rev,
+            "manifest_id": "man-sec-1",
+            "conversation_id": "conv-sec-1",
+            "required_blobs": [{"blob_hash": bhash, "size_bytes": len(blob)}],
+            "device_id": "dev-ok",
+        },
+    ).status_code == 200
+
+    # Revoke dev-revoked -> ALL 5 endpoints MUST reject dev-revoked with 403 device_revoked!
+    assert client.post("/api/v1/sync/v2/chat/devices/dev-revoked/revoke").status_code == 200
+
+    r_push = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={"dataset_id": "ds-sec", "device_id": "dev-revoked", "expected_consent_revision": rev, "envelopes": []},
+    )
+    assert r_push.status_code == 403 and r_push.json()["detail"]["code"] == "device_revoked"
+
+    r_pull = client.get(
+        "/api/v1/sync/v2/chat/pull",
+        params={"dataset_id": "ds-sec", "expected_consent_revision": rev, "device_id": "dev-revoked"},
+    )
+    assert r_pull.status_code == 403 and r_pull.json()["detail"]["code"] == "device_revoked"
+
+    r_pull_hdr = client.get(
+        "/api/v1/sync/v2/chat/pull",
+        params={"dataset_id": "ds-sec", "expected_consent_revision": rev},
+        headers={"X-Device-Id": "dev-revoked"},
+    )
+    assert r_pull_hdr.status_code == 403 and r_pull_hdr.json()["detail"]["code"] == "device_revoked"
+
+    r_man = client.post(
+        "/api/v1/sync/v2/chat/manifests",
+        json={
+            "dataset_id": "ds-sec",
+            "expected_consent_revision": rev,
+            "manifest_id": "man-sec-2",
+            "conversation_id": "conv-sec-1",
+            "required_blobs": [],
+            "device_id": "dev-revoked",
+        },
+    )
+    assert r_man.status_code == 403 and r_man.json()["detail"]["code"] == "device_revoked"
+
+    r_stage = client.post(
+        "/api/v1/sync/v2/chat/manifests/man-sec-1/stage-blob",
+        json={
+            "dataset_id": "ds-sec",
+            "expected_consent_revision": rev,
+            "blob_hash": bhash,
+            "content_base64": base64.b64encode(blob).decode("ascii"),
+            "device_id": "dev-revoked",
+        },
+    )
+    assert r_stage.status_code == 403 and r_stage.json()["detail"]["code"] == "device_revoked"
+
+    r_res = client.post(
+        f"/api/v1/sync/v2/chat/conflicts/{conflict_id}/resolve",
+        json={
+            "dataset_id": "ds-sec",
+            "expected_consent_revision": rev,
+            "action": "duplicate_rename",
+            "device_id": "dev-revoked",
+        },
+    )
+    assert r_res.status_code == 403 and r_res.json()["detail"]["code"] == "device_revoked"
+
+    # Active device resolves the edit conflict (missing conversation_id) via duplicate_rename -> succeeds (200)!
+    ok_res = client.post(
+        f"/api/v1/sync/v2/chat/conflicts/{conflict_id}/resolve",
+        json={
+            "dataset_id": "ds-sec",
+            "expected_consent_revision": rev,
+            "action": "duplicate_rename",
+            "device_id": "dev-ok",
+        },
+    )
+    assert ok_res.status_code == 200, ok_res.text
+    dup_id = ok_res.json()["created_duplicate_id"]
+    dup_msg = db.get_message_by_id(dup_id)
+    assert dup_msg is not None
+    assert dup_msg["conversation_id"] == "conv-sec-1"
+    assert dup_msg["content"] == "offline edit without conv_id"
+
+    # Native-fork conversations cannot be mutated by Sync v2 (_sync_cannot_carry_conversation guardrail -> 409)
+    native_conv_id = db.add_conversation({"title": "Native Protected", "character_id": None})
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE conversations SET required_projection_version = 'native-fork-v1' WHERE id = ?",
+            (native_conv_id,),
+        )
+    blocked_native = client.post(
+        "/api/v1/sync/v2/chat/push",
+        json={
+            "dataset_id": "ds-sec",
+            "device_id": "dev-ok",
+            "expected_consent_revision": rev,
+            "envelopes": [
+                {
+                    "client_envelope_id": "e-native-hijack",
+                    "domain": "chat.conversation",
+                    "object_id": native_conv_id,
+                    "operation": "upsert",
+                    "payload": {"title": "Hijacked"},
+                }
+            ],
+        },
+    )
+    assert blocked_native.status_code == 409
+    assert blocked_native.json()["detail"]["code"] == "sync_cannot_carry_conversation"

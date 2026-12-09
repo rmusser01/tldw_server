@@ -117,25 +117,37 @@ def resolve_frozen_child_behavior(
         if isinstance(snapshot, Mapping) and isinstance(snapshot.get("participants"), list)
         else []
     )
-    primary = next(
+    target_pid = str(binding.get("primary_participant_id") or "")
+
+    def _participant_id(entry: Mapping[str, Any]) -> str:
+        source = entry.get("source")
+        if isinstance(source, Mapping) and source.get("id") is not None:
+            return str(source.get("id"))
+        return str(entry.get("participant_id") or entry.get("id") or "")
+
+    primary: Mapping[str, Any] = next(
         (
             p
             for p in participants
-            if isinstance(p, Mapping)
-            and str(p.get("participant_id") or p.get("id") or "")
-            == str(binding.get("primary_participant_id") or "")
+            if isinstance(p, Mapping) and target_pid and _participant_id(p) == target_pid
         ),
         participants[0] if participants and isinstance(participants[0], Mapping) else {},
     )
+    identity = primary.get("identity") if isinstance(primary.get("identity"), Mapping) else {}
+    prompt = primary.get("prompt") if isinstance(primary.get("prompt"), Mapping) else {}
+    source = primary.get("source") if isinstance(primary.get("source"), Mapping) else {}
     return {
         "mode": "snapshot_v1",
         "assistant_id": binding.get("assistant_id"),
         "child_id": binding.get("child_id"),
-        "name": binding.get("display_name") or primary.get("name") or "Assistant",
+        "primary_participant_id": target_pid or _participant_id(primary) or None,
+        "source_kind": source.get("kind") or "character",
+        "name": binding.get("display_name") or identity.get("name") or primary.get("name") or "Assistant",
         "snapshot_digest": binding.get("snapshot_digest"),
-        "system_prompt": primary.get("system_prompt") or "",
-        "personality": primary.get("personality") or "",
-        "scenario": primary.get("scenario") or "",
+        "system_prompt": prompt.get("system_prompt") or primary.get("system_prompt") or "",
+        "personality": prompt.get("personality") or primary.get("personality") or "",
+        "scenario": prompt.get("scenario") or primary.get("scenario") or "",
+        "description": prompt.get("description") or primary.get("description") or "",
         "world_books": list(primary.get("world_books") or []),
         "dictionaries": list(primary.get("dictionaries") or []),
         "default_memory": primary.get("default_memory"),

@@ -47,3 +47,19 @@ def audio_pack_asset_roots_env(env: Mapping[str, str] | None = None) -> tuple[st
     """Return explicit operator-approved audio pack asset roots from ``TLDW_AUDIO_PACK_ASSET_ROOTS``."""
     raw = resolve(("TLDW_AUDIO_PACK_ASSET_ROOTS",), env=env, blank_env=True).value or ""
     return tuple(entry for entry in raw.split(os.pathsep) if entry)
+
+
+def speculative_voice_turn_config(
+    env: Mapping[str, str] | None = None,
+    *,
+    default_rollout_percent: int = 0,
+) -> tuple[bool, int]:
+    """Return ``(server_enabled, rollout_percent)`` for speculative voice turn gating."""
+    raw_enabled = resolve(("TLDW_VOICE_SPECULATIVE_TURN_ENABLED",), env=env, blank_env=True).value or "0"
+    server_enabled = str(raw_enabled).strip().lower() in {"1", "true", "yes", "on"}
+    raw_pct = resolve(("TLDW_VOICE_SPECULATIVE_ROLLOUT_PERCENT",), env=env, blank_env=True).value
+    try:
+        rollout_pct = int(raw_pct) if raw_pct is not None and str(raw_pct).strip() != "" else default_rollout_percent
+    except (TypeError, ValueError):
+        rollout_pct = default_rollout_percent
+    return server_enabled, max(0, min(100, rollout_pct))

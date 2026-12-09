@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync.v2.chat_h4_continuity import (
+    MAX_SYNC_BLOB_BYTES,
     ChatSyncH4Service,
     ConflictAction,
     SyncH4Domain,
@@ -24,25 +25,27 @@ from tldw_Server_API.app.core.Sync.v2.chat_h4_continuity import (
 
 router = APIRouter(prefix="/sync/v2/chat", tags=["sync-v2-chat-h4"])
 
+_MAX_BLOB_BASE64_CHARS = ((MAX_SYNC_BLOB_BYTES + 2) // 3) * 4 + 1024
+
 
 def _get_h4_service(chat_db: CharactersRAGDB, user: User) -> ChatSyncH4Service:
-    db_dir = Path(str(getattr(chat_db, "db_path", "."))).resolve().parent
-    return ChatSyncH4Service(db_dir / "sync_v2_chat_h4.db", chat_db, str(user.id))
+    user_dir = DatabasePaths.get_user_base_directory(user.id)
+    return ChatSyncH4Service(user_dir / "sync_v2_chat_h4.db", chat_db, str(user.id))
 
 
 class SyncH4ConsentUpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sync_enabled: bool
-    detach_dataset_id: str | None = None
-    reattach_dataset_id: str | None = None
+    detach_dataset_id: str | None = Field(default=None, max_length=256)
+    reattach_dataset_id: str | None = Field(default=None, max_length=256)
 
 
 class SyncH4RegisterDeviceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     device_id: str = Field(min_length=1, max_length=256)
-    dataset_ids: list[str] | None = None
+    dataset_ids: list[str] | None = Field(default=None, max_length=64)
 
 
 class SyncH4EnvelopeInput(BaseModel):
@@ -53,8 +56,8 @@ class SyncH4EnvelopeInput(BaseModel):
     object_id: str = Field(min_length=1, max_length=256)
     operation: SyncH4Operation
     base_revision: int | None = Field(default=None, ge=0)
-    base_content_hash: str | None = None
-    manifest_id: str | None = None
+    base_content_hash: str | None = Field(default=None, max_length=128)
+    manifest_id: str | None = Field(default=None, max_length=256)
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -64,7 +67,7 @@ class SyncH4PushBody(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=256)
     device_id: str = Field(min_length=1, max_length=256)
     expected_consent_revision: int = Field(ge=1)
-    envelopes: list[SyncH4EnvelopeInput] = Field(default_factory=list)
+    envelopes: list[SyncH4EnvelopeInput] = Field(default_factory=list, max_length=200)
 
 
 class SyncH4ManifestBody(BaseModel):
@@ -74,10 +77,11 @@ class SyncH4ManifestBody(BaseModel):
     expected_consent_revision: int = Field(ge=1)
     manifest_id: str = Field(min_length=1, max_length=256)
     conversation_id: str = Field(min_length=1, max_length=256)
-    required_blobs: list[dict[str, Any]] = Field(default_factory=list)
+    required_blobs: list[dict[str, Any]] = Field(default_factory=list, max_length=128)
     fork_lineage: dict[str, Any] | None = None
     settings: dict[str, Any] | None = None
-    tombstones: list[dict[str, Any]] = Field(default_factory=list)
+    tombstones: list[dict[str, Any]] = Field(default_factory=list, max_length=128)
+    device_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class SyncH4StageBlobBody(BaseModel):
@@ -86,7 +90,8 @@ class SyncH4StageBlobBody(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=256)
     expected_consent_revision: int = Field(ge=1)
     blob_hash: str = Field(min_length=1, max_length=256)
-    content_base64: str | None = None
+    content_base64: str | None = Field(default=None, max_length=_MAX_BLOB_BASE64_CHARS)
+    device_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class SyncH4ResolveConflictBody(BaseModel):
@@ -95,6 +100,7 @@ class SyncH4ResolveConflictBody(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=256)
     expected_consent_revision: int = Field(ge=1)
     action: ConflictAction
+    device_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 @router.get("/consent")
@@ -196,14 +202,17 @@ async def push_sync_h4(
 
 @router.get("/pull")
 async def pull_sync_h4(
-    dataset_id: str = Query(..., min_length=1),
+    dataset_id: str = Query(..., min_length=1, max_length=256),
     expected_consent_revision: int = Query(..., ge=1),
     after_cursor: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
+    device_id: str | None = Query(default=None, min_length=1, max_length=256),
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
     current_user: User = Depends(get_request_user),
     chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> dict[str, Any]:
     svc = _get_h4_service(chat_db, current_user)
+    effective_device_id = device_id or x_device_id
     try:
         return await asyncio.to_thread(
             svc.pull,
@@ -211,6 +220,7 @@ async def pull_sync_h4(
             expected_consent_revision=expected_consent_revision,
             after_cursor=after_cursor,
             limit=limit,
+            device_id=effective_device_id,
         )
     except SyncH4Error as exc:
         raise HTTPException(
@@ -222,10 +232,12 @@ async def pull_sync_h4(
 @router.post("/manifests")
 async def register_sync_h4_manifest(
     body: SyncH4ManifestBody,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
     current_user: User = Depends(get_request_user),
     chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> dict[str, Any]:
     svc = _get_h4_service(chat_db, current_user)
+    effective_device_id = body.device_id or x_device_id
     try:
         return await asyncio.to_thread(
             svc.register_manifest,
@@ -237,6 +249,7 @@ async def register_sync_h4_manifest(
             fork_lineage=body.fork_lineage,
             settings=body.settings,
             tombstones=body.tombstones,
+            device_id=effective_device_id,
         )
     except SyncH4Error as exc:
         raise HTTPException(
@@ -249,10 +262,12 @@ async def register_sync_h4_manifest(
 async def stage_sync_h4_manifest_blob(
     manifest_id: str,
     body: SyncH4StageBlobBody,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
     current_user: User = Depends(get_request_user),
     chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> dict[str, Any]:
     svc = _get_h4_service(chat_db, current_user)
+    effective_device_id = body.device_id or x_device_id
     try:
         return await asyncio.to_thread(
             svc.stage_manifest_blob,
@@ -261,6 +276,7 @@ async def stage_sync_h4_manifest_blob(
             manifest_id=manifest_id,
             blob_hash=body.blob_hash,
             content_base64=body.content_base64,
+            device_id=effective_device_id,
         )
     except SyncH4Error as exc:
         raise HTTPException(
@@ -273,10 +289,12 @@ async def stage_sync_h4_manifest_blob(
 async def resolve_sync_h4_conflict(
     conflict_id: str,
     body: SyncH4ResolveConflictBody,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
     current_user: User = Depends(get_request_user),
     chat_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> dict[str, Any]:
     svc = _get_h4_service(chat_db, current_user)
+    effective_device_id = body.device_id or x_device_id
     try:
         return await asyncio.to_thread(
             svc.resolve_conflict,
@@ -284,6 +302,7 @@ async def resolve_sync_h4_conflict(
             expected_consent_revision=body.expected_consent_revision,
             conflict_id=conflict_id,
             action=body.action,
+            device_id=effective_device_id,
         )
     except SyncH4Error as exc:
         raise HTTPException(

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -17,6 +20,76 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+_DATA_URL_IMAGE_RE = re.compile(
+    r"^data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$"
+)
+
+
+def _decode_data_url_image(data_url: str) -> tuple[bytes, str]:
+    """Decode a validated ``data:image/*;base64,...`` string into ``(raw_bytes, mime_type)``."""
+    if not isinstance(data_url, str):
+        raise ValueError("invalid_image_data_url")
+    match = _DATA_URL_IMAGE_RE.match(data_url.strip())
+    if not match:
+        raise ValueError("invalid_image_data_url")
+    mime_type = match.group(1).lower()
+    raw_b64 = match.group(2).strip()
+    try:
+        raw = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid_image_data_url") from exc
+    if not raw:
+        raise ValueError("invalid_image_data_url")
+    return raw, mime_type
+
+
+def _build_frozen_behavior_bundle(
+    *,
+    child_id: str,
+    root_id: str,
+    parent_conversation_id: str,
+    forked_from_message_id: str | None,
+    projected: Any,
+    asset_manifest: Any = (),
+    settings_revision: int = 1,
+    temporary: bool = False,
+) -> dict[str, Any]:
+    """Build the immutable ``native_bundle_json`` stored on a committed native fork child."""
+    bundle: dict[str, Any] = {
+        "version": 1,
+        "state": "ready",
+        "required_projection_version": "native-fork-v1",
+        "settings_revision": settings_revision,
+        "asset_manifest_revision": "1",
+        "temporary": bool(temporary),
+        "lineage": {
+            "root_id": root_id,
+            "parent_conversation_id": parent_conversation_id,
+            "forked_from_message_id": forked_from_message_id,
+        },
+        "retained_assets": [
+            asset.model_dump(mode="json") if hasattr(asset, "model_dump") else dict(asset)
+            for asset in asset_manifest
+        ],
+    }
+    binding = getattr(projected, "binding", None)
+    snapshot_json = getattr(projected, "snapshot_json", None)
+    if binding is not None:
+        binding_dump = (
+            binding.model_dump(mode="json")
+            if hasattr(binding, "model_dump")
+            else dict(binding)
+        )
+        bundle["assistant_binding"] = {
+            **binding_dump,
+            "child_id": child_id,
+            "assistant_id": f"snapshot:{child_id}",
+            "settings_revision": settings_revision,
+        }
+        if isinstance(snapshot_json, str) and snapshot_json:
+            bundle["behavior_snapshot"] = json.loads(snapshot_json)
+    return bundle
 
 
 class NativeForkStoreError(ValueError):
@@ -544,6 +617,236 @@ class NativeForkStore:
             temporary=temporary,
         )
 
+    def _validate_commit_attempt(
+        self,
+        owner: Any,
+        request: NativeForkRequestV1,
+        row: dict[str, Any],
+        attempt: NativeAttempt,
+        *,
+        now: datetime,
+        conn: Any,
+        allow_rich_fork: bool,
+    ) -> None:
+        """Verify attempt lease, workspace admission, and pending candidate reconciliation."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise NativeForkStoreError("attempt_now_must_be_aware")
+        try:
+            expiry = datetime.fromisoformat(row["lease_expires_at"])
+        except (TypeError, ValueError) as exc:
+            raise NativeForkStoreError("operation_lease_invalid") from exc
+        if expiry.tzinfo is None or expiry.utcoffset() is None:
+            raise NativeForkStoreError("operation_lease_invalid")
+        if (
+            type(attempt.generation) is not int
+            or attempt.generation < 1
+            or attempt.generation != row["attempt_generation"]
+            or attempt.lease_expires_at != row["lease_expires_at"]
+            or expiry <= now.astimezone(timezone.utc)
+        ):
+            raise NativeForkStoreError("stale_attempt")
+        self.lock_open_workspace(owner, conn=conn)
+        candidate = conn.execute(
+            "SELECT 1 FROM native_chat_asset_candidates WHERE client_id = ? "
+            "AND operation_kind = 'native_fork_v1' AND operation_id = ? AND state <> 'discarded' LIMIT 1",
+            (owner.client_id, request.operation_id),
+        ).fetchone()
+        if candidate is not None:
+            raise NativeForkStoreError("reconciliation_required")
+        if not allow_rich_fork and request.asset_manifest:
+            raise NativeForkStoreError("unsupported_native_fork_assets")
+
+    def _write_fork_messages(
+        self,
+        owner: Any,
+        request: NativeForkRequestV1,
+        child_id: str,
+        messages: Any,
+        message_map: dict[str, str],
+        call_map: dict[str, str],
+        *,
+        allow_rich_fork: bool,
+        wire_json: Any,
+        conn: Any,
+    ) -> None:
+        """Persist remapped fork messages, decoded images, metadata, and history provenance."""
+        parent = None
+        for item in messages:
+            mid = message_map[item["id"]]
+            extra = wire_json(item["extra_metadata"])
+            calls = wire_json(item["tool_calls"])
+            for call in calls:
+                call["id"] = call_map[call["id"]]
+            if "tool_call_id" in extra:
+                extra["tool_call_id"] = call_map[extra["tool_call_id"]]
+            text = item["message"]
+            if not text and item["role"] == "tool":
+                text = "[empty tool result]"
+                extra["content_placeholder_reason"] = "empty_tool_result"
+            decoded_images: list[dict[str, Any]] = []
+            if allow_rich_fork and item.get("images"):
+                for data_url in item["images"]:
+                    try:
+                        img_bytes, img_mime = _decode_data_url_image(data_url)
+                    except ValueError as exc:
+                        raise NativeForkStoreError("invalid_native_fork_image") from exc
+                    decoded_images.append({"data": img_bytes, "mime": img_mime})
+            msg_payload: dict[str, Any] = {
+                "id": mid,
+                "conversation_id": child_id,
+                "sender": item["role"],
+                "content": text or "[tool_call]",
+                "parent_message_id": parent,
+                "client_id": owner.client_id,
+            }
+            if decoded_images:
+                msg_payload["images"] = decoded_images
+            if self._db.add_message(msg_payload, conn=conn) != mid:
+                raise NativeForkStoreError("message_write_failed")
+            if not text:
+                if (
+                    conn.execute(
+                        "UPDATE messages SET content = '' WHERE id = ? AND conversation_id = ?", (mid, child_id)
+                    ).rowcount
+                    != 1
+                ):
+                    raise NativeForkStoreError("message_write_failed")
+            if (calls or extra) and not self._db.add_message_metadata(
+                mid, tool_calls=calls or None, extra=extra or None, conn=conn
+            ):
+                raise NativeForkStoreError("metadata_write_failed")
+            authority = {
+                "version": 1,
+                "interpretation": {"kind": "parent_graph_v1"},
+                "settled": True,
+                "native_fork": {
+                    "operation_id": request.operation_id,
+                    "owner_key": owner.owner_key,
+                    "conversation_id": child_id,
+                },
+            }
+            if (
+                conn.execute(
+                    "UPDATE messages SET history_admission_json = ? WHERE id = ? AND conversation_id = ?",
+                    (json.dumps(authority, sort_keys=True, separators=(",", ":")), mid, child_id),
+                ).rowcount
+                != 1
+            ):
+                raise NativeForkStoreError("provenance_write_failed")
+            parent = mid
+
+    def _finalize_fork_child(
+        self,
+        owner: Any,
+        request: NativeForkRequestV1,
+        attempt: NativeAttempt,
+        child_id: str,
+        fork_root_id: str,
+        forked_from_message_id: str | None,
+        projected: Any,
+        effective_assets: Any,
+        message_map: dict[str, str],
+        *,
+        allow_rich_fork: bool,
+        temporary: bool,
+        conn: Any,
+    ) -> NativeOperationResult:
+        """Persist snapshot, settings, retained asset claims/references, bundle, and commit receipt."""
+        if allow_rich_fork and projected.binding is not None and projected.snapshot_json:
+            self._db.conversation_resume_store.put_behavior_snapshot_json(
+                child_id,
+                projected.snapshot_json,
+                conn=conn,
+            )
+        settings = json.loads(projected.settings_json)
+        if "pinnedMessageIds" in settings:
+            settings["pinnedMessageIds"] = [message_map[mid] for mid in settings["pinnedMessageIds"]]
+        if not self._db.upsert_conversation_settings(child_id, settings, conn=conn, expected_settings_version=0):
+            raise NativeForkStoreError("settings_write_failed")
+        ref_id_map: dict[str, str] = {}
+        if allow_rich_fork:
+            ref_id_map = self._db.native_assets.clone_fork_asset_references(
+                owner,
+                request.source_conversation_id,
+                child_id,
+                request.operation_id,
+                attempt.generation,
+                conn=conn,
+            )
+        remapped_assets = []
+        for entry in effective_assets:
+            if hasattr(entry, "reference_id") and entry.reference_id in ref_id_map:
+                remapped_assets.append(entry.model_copy(update={"reference_id": ref_id_map[entry.reference_id]}))
+            elif isinstance(entry, dict) and entry.get("reference_id") in ref_id_map:
+                remapped_assets.append({**entry, "reference_id": ref_id_map[entry["reference_id"]]})
+            else:
+                remapped_assets.append(entry)
+        bundle = (
+            _build_frozen_behavior_bundle(
+                child_id=child_id,
+                root_id=fork_root_id,
+                parent_conversation_id=request.source_conversation_id,
+                forked_from_message_id=forked_from_message_id,
+                projected=projected,
+                asset_manifest=remapped_assets,
+                settings_revision=1,
+                temporary=temporary,
+            )
+            if allow_rich_fork
+            else {
+                "version": 1,
+                "state": "ready",
+                "required_projection_version": "native-fork-v1",
+                "settings_revision": 1,
+                "asset_manifest_revision": "1",
+            }
+        )
+        bundle_str = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
+        if allow_rich_fork and projected.binding is not None:
+            updated_child = conn.execute(
+                "UPDATE conversations SET required_projection_version = 'native-fork-v1', "
+                "native_creation_operation_kind = 'native_fork_v1', native_creation_operation_id = ?, "
+                "native_bundle_json = ?, assistant_kind = 'character', assistant_id = ? "
+                "WHERE id = ? AND client_id = ?",
+                (request.operation_id, bundle_str, f"snapshot:{child_id}", child_id, owner.client_id),
+            )
+        else:
+            updated_child = conn.execute(
+                "UPDATE conversations SET required_projection_version = 'native-fork-v1', "
+                "native_creation_operation_kind = 'native_fork_v1', native_creation_operation_id = ?, "
+                "native_bundle_json = ? WHERE id = ? AND client_id = ?",
+                (request.operation_id, bundle_str, child_id, owner.client_id),
+            )
+        if updated_child.rowcount != 1:
+            raise NativeForkStoreError("child_protection_write_failed")
+        receipt = NativeForkCommittedV1(
+            state="committed",
+            operation_id=request.operation_id,
+            owner_key=owner.owner_key,
+            child_id=child_id,
+            message_map=message_map,
+        )
+        if (
+            conn.execute(
+                "UPDATE native_chat_operations SET state = 'committed', source_conversation_id = ?, child_conversation_id = ?, "
+                "result_json = ?, updated_at = ? WHERE client_id = ? AND operation_kind = 'native_fork_v1' "
+                "AND operation_id = ? AND state = 'preparing' AND attempt_generation = ? AND lease_expires_at = ?",
+                (
+                    request.source_conversation_id,
+                    child_id,
+                    receipt.model_dump_json(),
+                    self._db._get_current_utc_timestamp_iso(),
+                    owner.client_id,
+                    request.operation_id,
+                    attempt.generation,
+                    attempt.lease_expires_at,
+                ),
+            ).rowcount
+            != 1
+        ):
+            raise NativeForkStoreError("operation_commit_conflict")
+        return NativeOperationResult("committed", child_id, receipt)
+
     def commit_fork(
         self,
         owner: Any,
@@ -564,10 +867,6 @@ class NativeForkStore:
         embedded images, asset manifests, frozen character/persona snapshots, and
         fork-of-fork lineage are retained atomically.
         """
-        from tldw_Server_API.app.core.Chat.frozen_history_behavior import (
-            build_frozen_behavior_bundle,
-            decode_data_url_image,
-        )
         from tldw_Server_API.app.core.Chat.history_selection import _wire_json
         from tldw_Server_API.app.core.Chat.native_fork_projection import (
             _embedded_asset_manifest,
@@ -598,32 +897,9 @@ class NativeForkStore:
         )
         if result.state != "preparing":
             return result
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise NativeForkStoreError("attempt_now_must_be_aware")
-        try:
-            expiry = datetime.fromisoformat(row["lease_expires_at"])
-        except (TypeError, ValueError) as exc:
-            raise NativeForkStoreError("operation_lease_invalid") from exc
-        if expiry.tzinfo is None or expiry.utcoffset() is None:
-            raise NativeForkStoreError("operation_lease_invalid")
-        if (
-            type(attempt.generation) is not int
-            or attempt.generation < 1
-            or attempt.generation != row["attempt_generation"]
-            or attempt.lease_expires_at != row["lease_expires_at"]
-            or expiry <= now.astimezone(timezone.utc)
-        ):
-            raise NativeForkStoreError("stale_attempt")
-        self.lock_open_workspace(owner, conn=conn)
-        candidate = conn.execute(
-            "SELECT 1 FROM native_chat_asset_candidates WHERE client_id = ? "
-            "AND operation_kind = 'native_fork_v1' AND operation_id = ? AND state <> 'discarded' LIMIT 1",
-            (owner.client_id, request.operation_id),
-        ).fetchone()
-        if candidate is not None:
-            raise NativeForkStoreError("reconciliation_required")
-        if not allow_rich_fork and request.asset_manifest:
-            raise NativeForkStoreError("unsupported_native_fork_assets")
+        self._validate_commit_attempt(
+            owner, request, row, attempt, now=now, conn=conn, allow_rich_fork=allow_rich_fork
+        )
         selection = request.input.selection
         view = {
             "view_session_id": "native-fork-commit-v1",
@@ -700,186 +976,33 @@ class NativeForkStore:
             conv_payload["parent_conversation_id"] = request.source_conversation_id
             if forked_from_message_id is not None:
                 conv_payload["forked_from_message_id"] = forked_from_message_id
-        inserted = self._db.add_conversation(
-            conv_payload,
+        if self._db.add_conversation(conv_payload, conn=conn) != child_id:
+            raise NativeForkStoreError("child_write_failed")
+        self._write_fork_messages(
+            owner,
+            request,
+            child_id,
+            messages,
+            message_map,
+            call_map,
+            allow_rich_fork=allow_rich_fork,
+            wire_json=_wire_json,
             conn=conn,
         )
-        if inserted != child_id:
-            raise NativeForkStoreError("child_write_failed")
-        parent = None
-        for item in messages:
-            mid = message_map[item["id"]]
-            extra = _wire_json(item["extra_metadata"])
-            calls = _wire_json(item["tool_calls"])
-            for call in calls:
-                call["id"] = call_map[call["id"]]
-            if "tool_call_id" in extra:
-                extra["tool_call_id"] = call_map[extra["tool_call_id"]]
-            text = item["message"]
-            if not text and item["role"] == "tool":
-                text = "[empty tool result]"
-                extra["content_placeholder_reason"] = "empty_tool_result"
-            decoded_images: list[dict[str, Any]] = []
-            if allow_rich_fork and item.get("images"):
-                for data_url in item["images"]:
-                    try:
-                        img_bytes, img_mime = decode_data_url_image(data_url)
-                    except ValueError as exc:
-                        raise NativeForkStoreError("invalid_native_fork_image") from exc
-                    decoded_images.append({"data": img_bytes, "mime": img_mime})
-            msg_payload: dict[str, Any] = {
-                "id": mid,
-                "conversation_id": child_id,
-                "sender": item["role"],
-                "content": text or "[tool_call]",
-                "parent_message_id": parent,
-                "client_id": owner.client_id,
-            }
-            if decoded_images:
-                msg_payload["images"] = decoded_images
-            if (
-                self._db.add_message(
-                    msg_payload,
-                    conn=conn,
-                )
-                != mid
-            ):
-                raise NativeForkStoreError("message_write_failed")
-            if not text:
-                # The public writer requires text; closed replay may truthfully retain an empty assistant.
-                if (
-                    conn.execute(
-                        "UPDATE messages SET content = '' WHERE id = ? AND conversation_id = ?", (mid, child_id)
-                    ).rowcount
-                    != 1
-                ):
-                    raise NativeForkStoreError("message_write_failed")
-            if (calls or extra) and not self._db.add_message_metadata(
-                mid, tool_calls=calls or None, extra=extra or None, conn=conn
-            ):
-                raise NativeForkStoreError("metadata_write_failed")
-            authority = {
-                "version": 1,
-                "interpretation": {"kind": "parent_graph_v1"},
-                "settled": True,
-                "native_fork": {
-                    "operation_id": request.operation_id,
-                    "owner_key": owner.owner_key,
-                    "conversation_id": child_id,
-                },
-            }
-            if (
-                conn.execute(
-                    "UPDATE messages SET history_admission_json = ? WHERE id = ? AND conversation_id = ?",
-                    (json.dumps(authority, sort_keys=True, separators=(",", ":")), mid, child_id),
-                ).rowcount
-                != 1
-            ):
-                raise NativeForkStoreError("provenance_write_failed")
-            parent = mid
-        settings = json.loads(projected.settings_json)
-        if "pinnedMessageIds" in settings:
-            settings["pinnedMessageIds"] = [message_map[mid] for mid in settings["pinnedMessageIds"]]
-        if not self._db.upsert_conversation_settings(child_id, settings, conn=conn, expected_settings_version=0):
-            raise NativeForkStoreError("settings_write_failed")
-        ref_id_map: dict[str, str] = {}
-        if allow_rich_fork:
-            # Propagate any retained source native_chat_asset_references onto child_id first so
-            # the frozen bundle's retained_assets use the exact child reference_ids.
-            source_refs = conn.execute(
-                "SELECT reference_id, claim_id, position, context_enabled FROM native_chat_asset_references "
-                "WHERE client_id = ? AND owner_key = ? AND conversation_id = ? ORDER BY position ASC",
-                (owner.client_id, owner.owner_key, request.source_conversation_id),
-            ).fetchall()
-            ts_now = self._db._get_current_utc_timestamp_iso()
-            for sref in source_refs:
-                new_ref_id = self._db._generate_uuid()
-                ref_id_map[str(sref["reference_id"])] = new_ref_id
-                conn.execute(
-                    "INSERT INTO native_chat_asset_references "
-                    "(client_id, reference_id, owner_key, conversation_id, claim_id, position, "
-                    "revision, context_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-                    (
-                        owner.client_id,
-                        new_ref_id,
-                        owner.owner_key,
-                        child_id,
-                        sref["claim_id"],
-                        sref["position"],
-                        bool(sref["context_enabled"]),
-                        ts_now,
-                        ts_now,
-                    ),
-                )
-        remapped_assets = []
-        for entry in effective_assets:
-            if hasattr(entry, "reference_id") and entry.reference_id in ref_id_map:
-                remapped_assets.append(entry.model_copy(update={"reference_id": ref_id_map[entry.reference_id]}))
-            elif isinstance(entry, dict) and entry.get("reference_id") in ref_id_map:
-                remapped_assets.append({**entry, "reference_id": ref_id_map[entry["reference_id"]]})
-            else:
-                remapped_assets.append(entry)
-        bundle = (
-            build_frozen_behavior_bundle(
-                child_id=child_id,
-                root_id=fork_root_id,
-                parent_conversation_id=request.source_conversation_id,
-                forked_from_message_id=forked_from_message_id,
-                projected=projected,
-                asset_manifest=remapped_assets,
-                settings_revision=1,
-                temporary=temporary,
-            )
-            if allow_rich_fork
-            else {
-                "version": 1,
-                "state": "ready",
-                "required_projection_version": "native-fork-v1",
-                "settings_revision": 1,
-                "asset_manifest_revision": "1",
-            }
+        return self._finalize_fork_child(
+            owner,
+            request,
+            attempt,
+            child_id,
+            fork_root_id,
+            forked_from_message_id,
+            projected,
+            effective_assets,
+            message_map,
+            allow_rich_fork=allow_rich_fork,
+            temporary=temporary,
+            conn=conn,
         )
-        if (
-            conn.execute(
-                "UPDATE conversations SET required_projection_version = 'native-fork-v1', native_creation_operation_kind = 'native_fork_v1', "
-                "native_creation_operation_id = ?, native_bundle_json = ? WHERE id = ? AND client_id = ?",
-                (
-                    request.operation_id,
-                    json.dumps(bundle, sort_keys=True, separators=(",", ":")),
-                    child_id,
-                    owner.client_id,
-                ),
-            ).rowcount
-            != 1
-        ):
-            raise NativeForkStoreError("child_protection_write_failed")
-        receipt = NativeForkCommittedV1(
-            state="committed",
-            operation_id=request.operation_id,
-            owner_key=owner.owner_key,
-            child_id=child_id,
-            message_map=message_map,
-        )
-        if (
-            conn.execute(
-                "UPDATE native_chat_operations SET state = 'committed', source_conversation_id = ?, child_conversation_id = ?, "
-                "result_json = ?, updated_at = ? WHERE client_id = ? AND operation_kind = 'native_fork_v1' "
-                "AND operation_id = ? AND state = 'preparing' AND attempt_generation = ? AND lease_expires_at = ?",
-                (
-                    request.source_conversation_id,
-                    child_id,
-                    receipt.model_dump_json(),
-                    self._db._get_current_utc_timestamp_iso(),
-                    owner.client_id,
-                    request.operation_id,
-                    attempt.generation,
-                    attempt.lease_expires_at,
-                ),
-            ).rowcount
-            != 1
-        ):
-            raise NativeForkStoreError("operation_commit_conflict")
-        return NativeOperationResult("committed", child_id, receipt)
 
     def promote_temporary_fork(
         self,
