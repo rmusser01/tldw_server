@@ -1757,6 +1757,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
               tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluations_v5_recovery.py
@@ -3578,6 +3579,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
               tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluations_v5_recovery.py
@@ -5205,6 +5207,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
               tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluations_v5_recovery.py
@@ -6736,6 +6739,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
               tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluations_v5_recovery.py
@@ -8258,6 +8262,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_run_terminal_writes.py
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
+              tldw_Server_API/tests/Evaluations/test_synthetic_eval_transactions.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
               tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluations_v5_recovery.py
