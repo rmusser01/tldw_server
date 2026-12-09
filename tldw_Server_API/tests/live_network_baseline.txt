@@ -1,8 +1,6 @@
 # Tests still allowed to reach a non-loopback host (TASK-15486), one pytest node id per line, sorted.
 # The autouse blocker in tests/conftest.py stands down for these; tests/lint/test_live_network_baseline_ratchet.py
 # keeps this file from growing. Stub the test's seam and delete its line. TASK-15559 stubs them by seam until this file is empty.
-tldw_Server_API/tests/Admin/test_admin_webhooks_service.py::test_delivery_warnings_log_only_the_url_origin[delivered]
-tldw_Server_API/tests/Admin/test_admin_webhooks_service.py::test_delivery_warnings_log_only_the_url_origin[transport]
 tldw_Server_API/tests/AuthNZ/unit/test_email_service.py::TestSMTPErrorHandling::test_smtp_connection_error_handled
 tldw_Server_API/tests/Chat_NEW/unit/test_llm_provider_details.py::test_provider_details_includes_capabilities_and_health
 tldw_Server_API/tests/Chat_NEW/unit/test_llm_providers_diagnostics_ui.py::test_llm_providers_includes_diagnostics_ui
