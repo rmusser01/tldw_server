@@ -879,8 +879,10 @@ async def _apply_password_reset(
     new_password_hash: str,
     token_record_id: int,
     now_utc: datetime,
-) -> None:
-    await _svc_apply_password_reset(
+) -> bool:
+    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
+    token was already spent."""
+    return await _svc_apply_password_reset(
         db,
         user_id=user_id,
         new_password_hash=new_password_hash,
@@ -2881,13 +2883,18 @@ async def reset_password(
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
-        await _apply_password_reset(
+        # A concurrent redemption that also read the token unused may have spent it since: refuse as reused.
+        if not await _apply_password_reset(
             db,
             user_id=user_id,
             new_password_hash=new_password_hash,
             token_record_id=int(token_record_id),
             now_utc=now_utc,
-        )
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This reset token has already been used",
+            )
 
         # Sign every session out on the request's connection: a failure rolls the reset back (TASK-15682).
         await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=db)
