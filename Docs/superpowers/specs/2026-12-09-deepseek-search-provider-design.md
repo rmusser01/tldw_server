@@ -1,6 +1,6 @@
 # DeepSeek Web Search Provider & Canonical Backend Search Engine Registry
 
-- **Status:** Draft for user review (2026-12-09)
+- **Status:** Approved for implementation planning on 2026-12-09
 - **Backlog:** `TASK-16146`
 - **Baseline:** `origin/dev` at `7298ce5032`
 - **ADR Check:** **ADR required: yes** — proposed `Docs/ADR/152-canonical-backend-search-engine-registry.md` (branch-local number verified against `origin/dev` and open PRs; verify again before merge). This change introduces a single canonical backend search-engine capability registry shared across REST, MCP, Deep Research, Workflows, and `Utils`, and establishes the `WebSearchValidationError` vs server-config error boundary, while following [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) and [ADR-090](../../ADR/090-configured-searx-egress-policy.md) unchanged (and staying compatible with proposed [ADR-148](../../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md)).
@@ -92,7 +92,7 @@ Exported constants and helpers:
 | `stract` | stub | Y | N | N | Y | Y | — |
 
 ### Preserved Symbol Contracts
-- `websearch_schemas.py`: `SUPPORTED_WEBSEARCH_ENGINES = set(get_engines_for_surface("rest"))`, `WEBSEARCH_ENGINE_ALIASES = dict(SEARCH_ENGINE_ALIASES)`. Uses `normalize_search_engine_name` (keeps `searxng -> searx`). Updates `WebSearchRequest.engine` description to include `deepseek`.
+- `websearch_schemas.py`: `SUPPORTED_WEBSEARCH_ENGINES = set(get_engines_for_surface("rest"))`, `WEBSEARCH_ENGINE_ALIASES = dict(SEARCH_ENGINE_ALIASES)`. Uses `normalize_search_engine_name` (keeps `searxng -> searx` and trims leading/trailing whitespace). Updates `WebSearchRequest.engine` description to include `deepseek`.
 - `web_search_module.py`: `_ALLOWED_ENGINES = frozenset(get_engines_for_surface("mcp"))`. Preserves canonical-only check (no alias expansion on MCP).
 - `Research/providers/config.py`: `_VALID_WEB_ENGINES = get_engines_for_surface("deep_research")`. Preserves canonical-only check.
 - `Workflows/adapters/rag/_config.py`: `WebSearchConfig.engine` replaces the hardcoded `Literal[...]` with a `str` field validated by a `field_validator` using `normalize_search_engine_name` + `get_engines_for_surface("workflow")` and `json_schema_extra={"enum": list(get_workflow_schema_engine_values())}`.
@@ -192,7 +192,7 @@ Pure helper exported from `search_providers/deepseek.py`:
   - Add `deepseek_need_content: Optional[bool] = Field(default=None, description="When engine=deepseek, request full webpage content in results (default: server config, false).")` to `WebSearchRequest`.
   - Add a Pydantic model validator on `WebSearchRequest`: when `self.engine == "deepseek"`, call `build_deepseek_query(search_query=self.query, site_blacklist=self.site_blacklist, exact_terms=self.exactTerms, exclude_terms=self.excludeTerms)` so oversized requests fail immediately with HTTP `422` and a clear message.
   - Forward `"deepseek_need_content": payload.deepseek_need_content` in `research.py`'s `search_params`.
-  - In `workflow.py`'s `generate_and_search`: track whether observed provider errors are validation errors (`raw_results.get("error_type") == "validation_error"`) and set `web_search_results_dict["error_type"] = "validation_error"` when zero results succeed and every observed error was a validation error.
+  - In `workflow.py`'s `generate_and_search`: track whether observed provider errors are validation errors (`raw_results.get("error_type") == "validation_error"`); when zero results succeed and every observed error was a validation error, set `web_search_results_dict["error_type"] = "validation_error"` alongside `web_search_results_dict["error"] = observed_provider_errors[0]`.
   - In `research.py`'s `_get_phase1_fatal_error`: if `web_search_results_dict.get("error_type") == "validation_error"` with zero results, return `HTTPException(status_code=422, detail=str(error_message))` instead of `502 Websearch failed`.
 - **MCP (`web_search_module.py`):**
   - In `_validate(...)`: when `engine == "deepseek"`, call `build_deepseek_query(search_query=query, site_whitelist=site_whitelist, site_blacklist=site_blacklist)` and map `WebSearchValidationError` → `WebToolError("invalid_arguments", str(exc))`.
@@ -200,7 +200,7 @@ Pure helper exported from `search_providers/deepseek.py`:
   - Keep `_ALLOWED_ARGS` unchanged (MCP keeps its bounded, provider-agnostic tool schema).
   - `web_research_module.py` delegates to `WebSearchModule`, so `web.research` gains `"deepseek"` automatically.
 - **Workflows (`Workflows/adapters/rag/_config.py` & `search.py`):**
-  - Add `deepseek_need_content: bool | None = Field(None, description="When engine=deepseek, request full webpage content via DeepSeek Search API (independent of local fetch_content scraping).")` to `WebSearchConfig` and forward `"deepseek_need_content"` in `search_params`.
+  - Add `deepseek_need_content: bool | None = Field(None, description="When engine=deepseek, request full webpage content via DeepSeek Search API (independent of local fetch_content scraping).")` to `WebSearchConfig`. In `search.py`, read `raw_need_content = _cfg("deepseek_need_content", "deepseekNeedContent")` and forward `None` when omitted (only coercing via `_as_bool` when explicitly provided) so workflow steps do not override server-wide `DEEPSEEK_SEARCH_NEED_CONTENT` / `config.txt` defaults.
   - Run `build_deepseek_query(...)` in `search.py` **after** template rendering (`{{...}}`) and optional `auto_query_rewrite`, and **before** `if is_test_mode():`, returning `{"error": "validation_error", "detail": str(exc), "query": query}` on failure (and likewise if `raw_results.get("error_type") == "validation_error"`).
   - Document that `deepseek_need_content=True` fetches content via DeepSeek's API, whereas `fetch_content=True` runs tldw's local `scrape_article` scraper (enabling both fetches pages twice).
 - **Deep Research (`Research/providers/web.py`):**
@@ -268,5 +268,6 @@ New unit tests import from canonical internal modules (`search_providers.deepsee
    - Extend `tldw_Server_API/tests/WebSearch/test_phase6_compatibility.py` to cover `"deepseek"` facade exports and outbound-policy checks alongside `tavily`, `exa`, and `firecrawl`.
    - Update `tldw_Server_API/app/core/Web_Scraping/README.md` (`Web Search Ownership` and `Extension Points`) to document `search/registry.py`.
    - Regenerate `Docs/Design/web_scraping_refactor_import_inventory.{json,md}` with `Helper_Scripts/web_scraping_refactor_inventory.py` and pass `tldw_Server_API/tests/WebScraping/test_refactor_import_inventory.py`.
-   - Draft `Docs/ADR/152-canonical-backend-search-engine-registry.md` and update `Docs/ADR/README.md` during implementation.
+   - Regenerate and verify OpenAPI contract artifacts (`apps/packages/api-types/openapi.fingerprint.json` and `apps/packages/api-types/paths.d.ts`) via `Helper_Scripts/export_openapi_schema.py` and pass `tldw_Server_API/tests/CI/test_openapi_contract_artifacts.py`.
+   - Draft `Docs/ADR/152-canonical-backend-search-engine-registry.md`, update `Docs/ADR/README.md`, mirror both to `Docs/Published/ADR/`, and pass `tldw_Server_API/tests/Docs/test_published_onboarding_parity.py`.
    - Run Bandit touched-scope security gate (`ADR-006`) on all touched Python files.
