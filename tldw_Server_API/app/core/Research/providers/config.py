@@ -8,19 +8,11 @@ from typing import Any
 
 from tldw_Server_API.app.core.config import get_config_value
 
+from tldw_Server_API.app.core.Web_Scraping.search.registry import get_engines_for_surface
+
 _VALID_LOCAL_SOURCES = ("media_db", "notes", "prompts", "kanban")
 _VALID_ACADEMIC_PROVIDERS = ("arxiv", "pubmed", "crossref")
-_VALID_WEB_ENGINES = (
-    "duckduckgo",
-    "brave",
-    "google",
-    "kagi",
-    "serper",
-    "tavily",
-    "searx",
-    "bing",
-    "yandex",
-)
+_VALID_WEB_ENGINES = get_engines_for_surface("deep_research")
 
 
 def _coerce_int(value: Any, *, default: int, minimum: int, maximum: int) -> int:

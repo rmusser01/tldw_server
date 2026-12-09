@@ -8,30 +8,17 @@ except Exception:
     from pydantic import validator as field_validator  # type: ignore
 
 
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    SEARCH_ENGINE_ALIASES,
+    get_engines_for_surface,
+    normalize_search_engine_name,
+)
+
 # Expose engines that are implemented or explicitly stubbed server-side.
 # Deprecated/placeholder engines return a processing_error rather than 422.
-SUPPORTED_WEBSEARCH_ENGINES = {
-    "google",
-    "duckduckgo",
-    "brave",
-    "kagi",
-    "tavily",
-    "searx",
-    "exa",
-    "firecrawl",
-    "baidu",
-    "bing",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-    "serper",
-    "4chan",
-}
+SUPPORTED_WEBSEARCH_ENGINES = set(get_engines_for_surface("rest"))
 
-WEBSEARCH_ENGINE_ALIASES = {
-    "searxng": "searx",
-}
+WEBSEARCH_ENGINE_ALIASES = dict(SEARCH_ENGINE_ALIASES)
 
 
 class WebSearchRequest(BaseModel):
@@ -40,7 +27,7 @@ class WebSearchRequest(BaseModel):
         "google",
         description=(
             "Search engine to use. Supported: google, duckduckgo, brave, kagi, tavily, "
-            "searx (alias: searxng), serper, exa, firecrawl, 4chan"
+            "searx (alias: searxng), serper, exa, firecrawl, deepseek, 4chan"
         ),
     )
     result_count: int = Field(10, ge=1, le=50)
@@ -92,8 +79,7 @@ class WebSearchRequest(BaseModel):
     @field_validator("engine")
     @classmethod
     def validate_engine(cls, value: str) -> str:
-        engine = value.lower()
-        engine = WEBSEARCH_ENGINE_ALIASES.get(engine, engine)
+        engine = normalize_search_engine_name(value)
         if engine not in SUPPORTED_WEBSEARCH_ENGINES:
             allowed = ", ".join(sorted(SUPPORTED_WEBSEARCH_ENGINES))
             raise ValueError(f"Unsupported engine '{value}'. Supported engines: {allowed}")

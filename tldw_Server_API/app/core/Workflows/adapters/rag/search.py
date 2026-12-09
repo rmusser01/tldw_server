@@ -23,6 +23,10 @@ from tldw_Server_API.app.core.http_client import create_client as _wf_create_cli
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    get_engines_for_surface,
+    normalize_search_engine_name,
+)
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.rag._config import (
@@ -291,9 +295,7 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
     original_query = query
 
     # Prefer "engine"; keep legacy "provider" for backwards compatibility.
-    engine = str(_cfg("engine", "provider", "search_engine", default="google")).strip().lower()
-    if engine == "searxng":
-        engine = "searx"
+    engine = normalize_search_engine_name(str(_cfg("engine", "provider", "search_engine", default="google")))
     auto_query_rewrite = _as_bool(_cfg("auto_query_rewrite", "rewrite_query", "enable_query_rewrite", default=False), default=False)
     query_rewrite_strategy = str(_cfg("query_rewrite_strategy", "rewrite_strategy", default="simplify")).strip().lower() or "simplify"
     query_rewrite_max_rewrites = max(1, int(_cfg("query_rewrite_max_rewrites", "rewrite_max_rewrites", default=1)))
@@ -320,10 +322,7 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
     searx_url = _cfg("searx_url", "searxUrl")
     searx_json_mode = _as_bool(_cfg("searx_json_mode", "searxJsonMode", default=False), default=False)
 
-    valid_engines = {
-        "google", "duckduckgo", "brave", "kagi", "tavily", "searx", "exa", "firecrawl",
-        "baidu", "bing", "yandex", "sogou", "startpage", "stract", "serper",
-    }
+    valid_engines = set(get_engines_for_surface("workflow"))
     if engine not in valid_engines:
         return {"error": f"invalid_engine:{engine}", "valid_engines": list(valid_engines)}
 

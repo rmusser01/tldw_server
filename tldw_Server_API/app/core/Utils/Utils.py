@@ -215,23 +215,9 @@ def ensure_directory_exists(path):
 
 global_api_endpoints = ["anthropic", "cohere", "google", "groq", "openai", "huggingface", "openrouter", "deepseek", "mistral", "custom_openai_api", "custom_openai_api_2", "llama", "ollama", "ooba", "kobold", "tabby", "vllm", "aphrodite"]
 
-global_search_engines = [
-    "baidu",
-    "bing",
-    "brave",
-    "duckduckgo",
-    "exa",
-    "firecrawl",
-    "google",
-    "kagi",
-    "searx",
-    "serper",
-    "tavily",
-    "yandex",
-    "sogou",
-    "startpage",
-    "stract",
-]
+from tldw_Server_API.app.core.Web_Scraping.search.registry import get_engines_for_surface
+
+global_search_engines = list(get_engines_for_surface("global"))
 
 openai_tts_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 

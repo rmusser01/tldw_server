@@ -16,6 +16,9 @@ from loguru import logger
 from tldw_Server_API.app.core.MCP_unified.tool_observability import (
     build_tool_eval_metadata,
 )
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    get_engines_for_surface,
+)
 
 from ..base import ModuleConfig, create_tool_definition
 from .web_tool_base import WebToolBase, WebToolError
@@ -38,21 +41,7 @@ _ALLOWED_ARGS = {
 
 # Curated provider allow-list. Mirrors the engines dispatched by
 # ``WebSearch_APIs.perform_websearch`` that return normalized results.
-_ALLOWED_ENGINES = frozenset(
-    {
-        "google",
-        "duckduckgo",
-        "brave",
-        "kagi",
-        "serper",
-        "tavily",
-        "exa",
-        "firecrawl",
-        "searx",
-        "yandex",
-        "baidu",
-    }
-)
+_ALLOWED_ENGINES = frozenset(get_engines_for_surface("mcp"))
 _DEFAULT_ENGINE = "duckduckgo"
 
 _DEFAULT_RESULT_COUNT = 10
