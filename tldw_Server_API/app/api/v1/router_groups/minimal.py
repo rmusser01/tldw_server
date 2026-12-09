@@ -957,6 +957,13 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
             skip_context=minimal_skip_context,
         ),
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.agent_lessons",
+            log_name="agent_lessons",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("agent-lessons",),
+            skip_context=minimal_skip_context,
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.setup",
             log_name="setup",
             prefix=f"{API_V1_PREFIX}",

@@ -6040,24 +6040,28 @@ class WorkspaceStore:
             if col in updates:
                 set_clauses.append(f"{col} = ?")
                 params.append(updates[col])
-        query = f"UPDATE workspace_notes SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
+        query = (
+            f"UPDATE workspace_notes SET {', '.join(set_clauses)} "  # nosec B608 - column names are fixed above
+            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 RETURNING *"
+        )
         params.extend([workspace_id, note_id, expected_version])
         with self._ctx.transaction() as conn:
-            cursor = conn.execute(query, tuple(params))
-            if cursor.rowcount == 0:
+            updated = conn.execute(query, tuple(params)).fetchone()
+            if updated is None:
                 raise ConflictError(  # noqa: TRY003
                     f"Note '{note_id}' concurrent update detected.",
                     entity="workspace_notes",
                     entity_id=str(note_id),
                 )
-        return self._get_workspace_note(workspace_id, note_id)  # type: ignore[return-value]
+            return dict(updated)
 
     def delete_workspace_note(self, workspace_id: str, note_id: int) -> None:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
             conn.execute(
-                "UPDATE workspace_notes SET deleted = 1, last_modified = ? WHERE workspace_id = ? AND id = ?",
+                "UPDATE workspace_notes SET deleted = 1, last_modified = ?, version = version + 1 "
+                "WHERE workspace_id = ? AND id = ? AND deleted = 0",
                 (now, workspace_id, note_id),
             )
 
