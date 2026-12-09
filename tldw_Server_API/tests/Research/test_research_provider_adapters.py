@@ -212,3 +212,27 @@ async def test_providers_return_deterministic_records_in_test_mode():
     assert "title" in local_records[0]
     assert "title" in web_records[0]
     assert "title" in academic_records[0]
+
+
+@pytest.mark.asyncio
+async def test_web_provider_surfaces_processing_error_for_overlong_deepseek_query(monkeypatch):
+    from tldw_Server_API.app.core.Research.providers.web import WebResearchProvider
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Research.providers.web.is_test_mode",
+        lambda: False,
+    )
+    provider = WebResearchProvider(
+        search_fn=lambda **_kwargs: {
+            "processing_error": "DeepSeek search query exceeds the 128-character limit (140 characters)",
+            "error_type": "validation_error",
+        }
+    )
+
+    with pytest.raises(ValueError, match="128-character limit"):
+        await provider.search(
+            focus_area="f" * 80,
+            query="q" * 80,
+            owner_user_id="1",
+            config={"engine": "deepseek", "result_count": 3},
+        )

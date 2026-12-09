@@ -80,6 +80,13 @@ class WebSearchConfig(BaseAdapterConfig):
     safe_search: bool = Field(True, description="Deprecated alias for safesearch")
     searx_url: str | None = Field(None, description="Optional custom Searx endpoint URL")
     searx_json_mode: bool = Field(False, description="Request JSON mode from Searx if available")
+    deepseek_need_content: bool | None = Field(
+        None,
+        description=(
+            "When engine=deepseek, request full webpage content via DeepSeek Search API "
+            "(independent of local fetch_content scraping)."
+        ),
+    )
     summarize: bool = Field(False, description="Summarize results with LLM")
     api_name: str | None = Field(None, description="LLM provider for summarization")
     api_provider: str | None = Field(None, description="Deprecated alias for api_name")

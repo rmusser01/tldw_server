@@ -946,6 +946,49 @@ class TestWebSearchAdapter:
         assert truncated.startswith("abcde")
         assert truncated.endswith("\n...[truncated]")
 
+    @pytest.mark.asyncio
+    async def test_web_search_adapter_deepseek_validates_after_template_and_preserves_none_need_content(
+        self, monkeypatch, base_context
+    ):
+        from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+        from tldw_Server_API.app.core.Workflows.adapters.rag.search import run_web_search_adapter
+
+        # Validation runs BEFORE is_test_mode() short-circuit
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.is_test_mode",
+            lambda: True,
+        )
+        overlong = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "x" * 129},
+            base_context,
+        )
+        assert overlong["error"] == "validation_error"
+        assert "128-character limit" in overlong["detail"]
+
+        # When omitted, deepseek_need_content stays None (does not override server default)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.rag.search.is_test_mode",
+            lambda: False,
+        )
+        captured: dict = {}
+
+        def fake_perform_websearch(**kwargs):
+            captured.update(kwargs)
+            return {
+                "results": [
+                    {"title": "DS", "url": "https://api-docs.deepseek.com/", "content": "Summary"}
+                ]
+            }
+
+        monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+        ok = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek"},
+            base_context,
+        )
+        assert ok["count"] == 1
+        assert captured["search_engine"] == "deepseek"
+        assert captured["search_params"]["deepseek_need_content"] is None
+
 
 # ---------------------------------------------------------------------------
 # RSS Fetch Adapter Tests

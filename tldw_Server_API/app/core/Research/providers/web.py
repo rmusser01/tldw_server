@@ -79,6 +79,9 @@ class WebResearchProvider:
         )
         raw_results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(raw_results, list):
+            processing_error = payload.get("processing_error") if isinstance(payload, dict) else None
+            if processing_error:
+                raise ValueError(str(processing_error))
             raise ValueError("web search returned invalid results payload")
         return [
             self._normalize_result(item, engine=engine, fallback_query=combined_query, position=index)
