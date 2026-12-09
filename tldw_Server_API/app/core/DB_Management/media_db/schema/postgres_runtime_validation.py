@@ -79,7 +79,8 @@ _ADDITIVE_COLUMNS = {
         "review_reason_code",
         "claim_cluster_id",
     },
-    "claims_monitoring_events": {"delivered_at"},
+    "claims_monitoring_events": {"delivered_at", "delivery_receipts"},
+    "claims_notifications": {"delivery_receipts"},
     "claims_analytics_exports": {"job_id", "error_code", "snapshot_at", "snapshot_event_id"},
     "data_tables": {
         "workspace_tag",
