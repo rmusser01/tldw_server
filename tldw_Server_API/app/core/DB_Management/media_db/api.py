@@ -359,7 +359,7 @@ def get_media_source_projection(
     current_content_only: bool = False,
     for_update: bool = False,
 ) -> dict[str, Any] | None:
-    """Return a bounded active text projection for generation from stored media."""
+    """Return a bounded active text projection and Media revision for generation from stored media."""
     db_instance = unwrap_media_database_like(db)
     if is_media_database_like(db_instance):
         return MediaLookupRepository.from_legacy_db(db_instance).source_projection_by_id(

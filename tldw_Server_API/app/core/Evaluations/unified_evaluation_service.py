@@ -941,7 +941,7 @@ class UnifiedEvaluationService:
                             evaluation_id=eval_id,
                             data={
                                 "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score", 0.0),
+                                "overall_score": results.get("overall_score"),
                                 "processing_time": evaluation_time
                             }
                         )
@@ -952,7 +952,7 @@ class UnifiedEvaluationService:
                             evaluation_id=eval_id,
                             data={
                                 "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score", 0.0),
+                                "overall_score": results.get("overall_score"),
                                 "processing_time": evaluation_time
                             }
                         ))

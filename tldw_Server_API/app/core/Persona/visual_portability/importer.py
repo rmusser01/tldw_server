@@ -14,13 +14,13 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
-from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
 from tldw_Server_API.app.core.Persona.companion_behavior import (
     CompanionBehaviorValidationError,
     normalize_companion_behavior,
 )
+from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
 from tldw_Server_API.app.core.Persona.visual_manifest_assets import remap_visual_manifest_assets
-from tldw_Server_API.app.core.Persona.visual_portability.archive import normalize_member_name
+from tldw_Server_API.app.core.Persona.visual_portability.archive import normalize_member_name, staged_video_member
 from tldw_Server_API.app.core.Persona.visual_portability.codex_pet import (
     CODEX_PET_SCHEMA_VERSION,
     load_codex_pet_archive,
@@ -165,17 +165,27 @@ class PersonaVisualPackImporter:
                     asset_path = normalize_member_name(str(asset.get("asset_path") or ""))
                     if asset_path not in members:
                         raise ValueError(f"missing_asset_file: {asset_path}")
-                    content = archive.read(members[asset_path])
-                    imported = self.service.create_asset_from_upload(
-                        persona_id=target_persona_id,
-                        user_id=self.user_id,
-                        pack_id=str(created_pack["id"]),
-                        content=content,
-                        mime_type=str(asset.get("mime_type") or "application/octet-stream"),
-                        original_filename=asset.get("original_filename"),
-                        asset_role=str(asset.get("asset_role") or "frame"),
-                        provenance="imported",
-                    )
+                    info = members[asset_path]
+                    if asset.get("asset_role") == "video_clip":
+                        with staged_video_member(archive, info) as path:
+                            imported = self.service.create_video_asset_from_file(
+                                persona_id=target_persona_id,
+                                user_id=self.user_id,
+                                pack_id=str(created_pack["id"]),
+                                source=path,
+                                provenance="imported",
+                            )
+                    else:
+                        imported = self.service.create_asset_from_upload(
+                            persona_id=target_persona_id,
+                            user_id=self.user_id,
+                            pack_id=str(created_pack["id"]),
+                            content=archive.read(info),
+                            mime_type=str(asset.get("mime_type") or "application/octet-stream"),
+                            original_filename=asset.get("original_filename"),
+                            asset_role=str(asset.get("asset_role") or "frame"),
+                            provenance="imported",
+                        )
                     source_asset_id = str(asset.get("source_asset_id") or "")
                     if source_asset_id:
                         id_maps["assets"][source_asset_id] = str(imported["id"])

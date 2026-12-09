@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -57,13 +58,13 @@ def _is_transient_chroma_segment_error(error: BaseException) -> bool:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     ChromaStorageError,
     ExistingClient,
     GuardedClient,
     StorageSession,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 # Import embeddings creation lazily/safely to avoid hard dependency at import time
 try:
@@ -435,6 +436,8 @@ class ChromaDBManager:
                         try:
                             facade._sdk()
                         except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
+                            if session.media_recovery_required:
+                                raise
                             if not allow_stub_fallback:
                                 raise RuntimeError("ChromaDB client initialization failed") from e
                             stub_key = f"{self.user_id}::{str(user_db_base_dir_str)}"
@@ -450,6 +453,9 @@ class ChromaDBManager:
                         self.client = cached_state.client
                         self._lock = cached_state.lock
                         self._persistent_client_cache_key = cache_key
+
+        if isinstance(self.client, _InMemoryChromaClient):
+            self._lock = self.client.media_publication_lock
 
         # Default embedding model_id for this manager instance.
         # Already initialized above; keep values consistent for non-stub client path.
@@ -1451,7 +1457,8 @@ class ChromaDBManager:
     def store_in_chroma(self, collection_name: Optional[str], texts: list[str],
                         embeddings: Union[np.ndarray, list[list[float]]],  # Type hint improved
                         ids: list[str], metadatas: list[dict[str, Any]],
-                        embedding_model_id_for_dim_check: Optional[str] = None):
+                        embedding_model_id_for_dim_check: Optional[str] = None, *,
+                        before_upsert: Optional[Callable[[Collection], None]] = None):
         """Stores embeddings and associated data into a ChromaDB collection."""
         if not texts or not ids or not metadatas or embeddings is None or len(
                 embeddings) == 0:  # Check embeddings has content
@@ -1486,6 +1493,7 @@ class ChromaDBManager:
             logger.info(
                 f"User '{self.user_id}': Attempting to store {len(embeddings_list)} embeddings (dim: {new_embedding_dim}) "
                 f"in ChromaDB Collection: '{target_collection.name}'.")
+            prepared = before_upsert is None
             try:
                 cleaned_metadatas = [self._clean_metadata(metadata) for metadata in metadatas]
 
@@ -1545,6 +1553,9 @@ class ChromaDBManager:
                 # Batch upsert for potentially large number of embeddings
                 # ChromaDB's upsert handles batching internally, but if we had extremely large lists,
                 # we might do it with self._batched here. For now, single upsert is fine.
+                if before_upsert is not None:
+                    before_upsert(target_collection)
+                    prepared = True
                 target_collection.upsert(
                     documents=texts,
                     embeddings=embeddings_list,
@@ -1555,7 +1566,7 @@ class ChromaDBManager:
                     f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} items to '{target_collection.name}'.")
 
             except chromadb.errors.ChromaError as ce:  # Catch specific ChromaDB errors
-                if _is_transient_chroma_segment_error(ce):
+                if prepared and _is_transient_chroma_segment_error(ce):
                     for retry_attempt, retry_delay in enumerate(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS, start=1):
                         logger.warning(
                             f"User '{self.user_id}': Retrying ChromaDB upsert for collection "
@@ -2067,6 +2078,27 @@ class ChromaDBManager:
                 # Depending on severity, either return 0 or raise
                 raise RuntimeError(f"Failed to count items in collection: {e}") from e
 
+    def require_media_recovery(self):
+        if isinstance(self._lock, StorageSession):
+            self._lock.media_recovery_required = True
+
+    def media_publication_database(self):
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import publication_database
+
+        if isinstance(self.client, _InMemoryChromaClient):
+            return publication_database(self.user_chroma_path, self.client.media_publication_state())
+        if not isinstance(self._lock, StorageSession) or self.existing_only:
+            raise ChromaStorageError("media_vector_publication_unsupported", retryable=False)
+        return publication_database(self._lock.path, None)
+
+    def publish_media_vectors(self, media_id: int, generation: int, *, texts, embeddings, metadatas, model):
+        """Replace this owner's generated chunks while preserving concurrent publications."""
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_media_vectors
+
+        return replace_media_vectors(
+            self, media_id, generation, texts=texts, embeddings=embeddings, metadatas=metadatas, model=model
+        )
+
     @property
     def is_persistent(self) -> bool:
         """Whether projection writes survive the lifetime of this process."""
@@ -2198,6 +2230,7 @@ class _InMemorySystem:
 class _InMemoryCollection:
     def __init__(self, name: str, metadata: Optional[dict[str, Any]] = None):
         self.name = name
+        self.id = str(uuid.uuid4())
         self._metadata: dict[str, Any] = dict(metadata or {})
         self._docs: dict[str, str] = {}
         self._embs: dict[str, list[float]] = {}
@@ -2330,8 +2363,17 @@ class _InMemoryCollection:
 
 class _InMemoryChromaClient:
     def __init__(self):
+        self.media_publication_lock = threading.RLock()
+        self._publication_db = None
         self._collections: dict[str, _InMemoryCollection] = {}
         self._system = _InMemorySystem()
+
+    def media_publication_state(self):
+        import sqlite3
+
+        if self._publication_db is None:
+            self._publication_db = sqlite3.connect(":memory:", check_same_thread=False)
+        return self._publication_db
 
     def close(self):
         return None

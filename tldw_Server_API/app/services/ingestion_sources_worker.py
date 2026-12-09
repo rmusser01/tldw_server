@@ -116,8 +116,13 @@ _SINK_ITEM_EXCEPTIONS = tuple(
 _SINK_FAILURE_ERROR_LABEL = "ingestion_source_sink_failed"
 _ITEM_FAILURE_ERROR_LABEL = "ingestion_source_item_failed"
 _SYNC_FAILURE_ERROR_LABEL = "ingestion_source_sync_failed"
+_DISABLED_SOURCE_ERROR = "Ingestion source is disabled. Re-enable the source and sync again."
 _LEASE_SECONDS = 120
 _RENEW_INTERVAL = 30
+
+
+class _SourceDisabled(ValueError):
+    """Leave an accepted archive staged rather than marking it failed on disable."""
 
 
 class _AccountTokenPool(Protocol):
@@ -581,7 +586,13 @@ async def _publish_archive_stage(pool, source, stage, artifact, items, failures,
         if result is not None:
             if result["status"] == "superseded" and stage["status"] != "superseded":
                 await update_source_snapshot(db, snapshot_id=stage["id"], status="superseded")
-        elif not current["enabled"] or current["sink_type"] != source["sink_type"]:
+        elif not current["enabled"]:
+            if current.get("active_job_id") == str(jid):
+                await finish_source_sync_job(
+                    db, source_id=source_id, job_id=str(jid), outcome="failure", error=_DISABLED_SOURCE_ERROR,
+                )
+            result = {"status": "failed", "source_id": source_id, "error": _DISABLED_SOURCE_ERROR}
+        elif current["sink_type"] != source["sink_type"]:
             raise ValueError("Archive source changed during extraction.")
         else:
             previous = current.get("active_job_id")
@@ -604,6 +615,8 @@ async def _publish_archive_stage(pool, source, stage, artifact, items, failures,
             await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="success",
                                          snapshot_id=stage["id"])
         await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+    if result.get("status") == "failed":
+        return result
     # Retention unlinks raw files. Its input must be the committed publication
     # head, including when the lease is lost at the preceding catalog boundary.
     with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
@@ -617,6 +630,7 @@ async def _publish_archive_stage(pool, source, stage, artifact, items, failures,
 async def _process_archive_job(*, pool, source, snapshot_id, attempt, user_id):
     source_id, jid = int(source["id"]), attempt.jid
     stage = artifact = None
+    disabled_before_extract = False
     try:
         async with pool.transaction() as db:
             if snapshot_id is None:
@@ -625,16 +639,19 @@ async def _process_archive_job(*, pool, source, snapshot_id, attempt, user_id):
                 stage = await _owned_archive_snapshot(db, source_id, int(snapshot_id))
             if stage and _archive_receipt(stage, source) is None:
                 if not source["enabled"]:
-                    raise ValueError("Archive source is disabled.")
-                artifact_id = stage["summary"].get("artifact_id")
-                if stage["summary"].get("upload_job") and artifact_id is None:
-                    raise ValueError("Uploaded archive snapshot is missing its artifact.")
-                if artifact_id is not None:
-                    row = await get_source_artifact_by_id(db, artifact_id=int(artifact_id))
-                    if (not row or row["source_id"] != source_id or row["snapshot_id"] != stage["id"]
-                            or row["artifact_kind"] != "archive_upload"):
-                        raise ValueError("Archive artifact does not belong to this snapshot.")
-                    artifact = row
+                    disabled_before_extract = True
+                else:
+                    artifact_id = stage["summary"].get("artifact_id")
+                    if stage["summary"].get("upload_job") and artifact_id is None:
+                        raise ValueError("Uploaded archive snapshot is missing its artifact.")
+                    if artifact_id is not None:
+                        row = await get_source_artifact_by_id(db, artifact_id=int(artifact_id))
+                        if (not row or row["source_id"] != source_id or row["snapshot_id"] != stage["id"]
+                                or row["artifact_kind"] != "archive_upload"):
+                            raise ValueError("Archive artifact does not belong to this snapshot.")
+                        artifact = row
+        if disabled_before_extract:
+            raise _SourceDisabled(_DISABLED_SOURCE_ERROR)
         if not stage:
             result = {"status": "no_staged_snapshot", "source_id": source_id, "processed": 0}
             async with attempt.transaction(pool, archive=True) as (db, _state, _record):
@@ -650,15 +667,26 @@ async def _process_archive_job(*, pool, source, snapshot_id, attempt, user_id):
             ))
     except SourceUnavailable:
         return {"status": "failed", "source_id": source_id}
-    except _NONCRITICAL_EXCEPTIONS:
-        result = {"status": "failed", "source_id": source_id}
+    except _NONCRITICAL_EXCEPTIONS as exc:
+        disabled = isinstance(exc, _SourceDisabled)
+        result = {
+            "status": "failed",
+            "source_id": source_id,
+            **({"error": _DISABLED_SOURCE_ERROR} if disabled else {}),
+        }
         try:
             async with attempt.transaction(pool, archive=True) as (db, _state, _record):
                 if stage:
                     current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
                     if current:
                         owned = await _owned_archive_snapshot(db, source_id, stage["id"])
-                        if owned["status"] in {"staged", "pending_enqueue"}:
+                        if disabled:
+                            if current.get("active_job_id") == str(jid):
+                                await finish_source_sync_job(
+                                    db, source_id=source_id, job_id=str(jid),
+                                    outcome="failure", error=_DISABLED_SOURCE_ERROR,
+                                )
+                        elif owned["status"] in {"staged", "pending_enqueue"}:
                             await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
                                                          summary={"error": _SYNC_FAILURE_ERROR_LABEL})
                             if artifact:
@@ -711,7 +739,9 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
             if snapshot_id is not None and not archive:
                 await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
                 return
-            claimed, receipt = await attempt.claim(pool, reserve=not archive)
+            claimed, receipt = await attempt.claim(
+                pool, reserve=not archive, disabled_error=_DISABLED_SOURCE_ERROR,
+            )
             if not claimed:
                 await asyncio.to_thread(jm.fail_job, jid, error=f"Active sync job already exists for source {source_id}",
                             retryable=True, backoff_seconds=30, **ack)
@@ -725,7 +755,13 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
             elif receipt is None:
                 receipt = await _publish_sync_job(pool, source, attempt, user_id)
         if receipt["status"] == "failed":
-            await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
+            await asyncio.to_thread(
+                jm.fail_job,
+                jid,
+                error=str(receipt.get("error") or _SYNC_FAILURE_ERROR_LABEL),
+                retryable=False,
+                **ack,
+            )
         else:
             await asyncio.to_thread(jm.complete_job, jid, result=receipt, **ack)
     except SourceUnavailable:
@@ -745,8 +781,6 @@ async def _publish_sync_job(pool, source, attempt, user_id):
     """Publish an acquired source job and persist its immutable queue acknowledgement."""
     source_id, jid = attempt.source_id, attempt.jid
     try:
-        if not source.get("enabled", True):
-            raise ValueError(f"Ingestion source {source_id} is disabled.")
         sink_type = str(source.get("sink_type") or "").strip().lower()
         policy = str(source.get("policy") or "canonical").strip().lower()
         current_items, extraction_failures = await _load_current_source_snapshot(
@@ -757,6 +791,20 @@ async def _publish_sync_job(pool, source, attempt, user_id):
         )
 
         async with attempt.transaction(pool) as (db, _state, _record):
+            current = await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
+            if not current:
+                raise SourceUnavailable()
+            if not current["enabled"]:
+                result = {"status": "failed", "source_id": source_id, "error": _DISABLED_SOURCE_ERROR}
+                await finish_source_sync_job(
+                    db,
+                    source_id=source_id,
+                    job_id=str(jid),
+                    outcome="failure",
+                    error=_DISABLED_SOURCE_ERROR,
+                )
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+                return result
             sink_db = await asyncio.to_thread(_create_sink_db, sink_type=sink_type, user_id=user_id)
             result_summary = await _apply_snapshot_changes(
                 db=db,
@@ -788,8 +836,14 @@ async def _publish_sync_job(pool, source, attempt, user_id):
         return result_summary
     except SourceUnavailable:
         return {"status": "failed", "source_id": source_id}
-    except _NONCRITICAL_EXCEPTIONS:
-        result = {"status": "failed", "source_id": source_id}
+    except _NONCRITICAL_EXCEPTIONS as exc:
+        disabled = isinstance(exc, _SourceDisabled)
+        error = _DISABLED_SOURCE_ERROR if disabled else _SYNC_FAILURE_ERROR_LABEL
+        result = {
+            "status": "failed",
+            "source_id": source_id,
+            **({"error": _DISABLED_SOURCE_ERROR} if disabled else {}),
+        }
         try:
             async with attempt.transaction(pool) as (db, _state, _record):
                 await finish_source_sync_job(
@@ -797,7 +851,7 @@ async def _publish_sync_job(pool, source, attempt, user_id):
                     source_id=source_id,
                     job_id=str(jid),
                     outcome="failure",
-                    error=_SYNC_FAILURE_ERROR_LABEL,
+                    error=error,
                 )
                 await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
         except SourceUnavailable:

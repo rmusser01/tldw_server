@@ -36,6 +36,7 @@ type NotesGraphCanvasProps = {
   showProvisional: boolean
   onSelectNode: (nodeId: string) => void
   onSelectEdge?: (edgeId: string) => void
+  onSelectProvisional?: () => void
 }
 
 const layoutOptions = (layout: NotesGraphLayout) =>
@@ -63,7 +64,8 @@ const NotesGraphCanvas = React.forwardRef<
       provisionalOverlays,
       showProvisional,
       onSelectNode,
-      onSelectEdge
+      onSelectEdge,
+      onSelectProvisional
     },
     ref
   ) => {
@@ -73,25 +75,50 @@ const NotesGraphCanvas = React.forwardRef<
     const selectedNodeIdRef = React.useRef(selectedNodeId)
     const onSelectNodeRef = React.useRef(onSelectNode)
     const onSelectEdgeRef = React.useRef(onSelectEdge)
+    const onSelectProvisionalRef = React.useRef(onSelectProvisional)
+    const [themeTick, setThemeTick] = React.useState(0)
     const { t, i18n } = useTranslation("option")
     const language = i18n?.resolvedLanguage ?? i18n?.language
     const translationRef = React.useRef(t)
+    const summaryId = React.useId()
     focusNoteIdRef.current = focusNoteId
     selectedNodeIdRef.current = selectedNodeId
     onSelectNodeRef.current = onSelectNode
     onSelectEdgeRef.current = onSelectEdge
+    onSelectProvisionalRef.current = onSelectProvisional
     translationRef.current = t
 
+    // React to runtime Light/Dark theme and preset changes on <html> so Cytoscape
+    // repaints with fresh semantic tokens without breaking getComputedTokens mocks.
+    React.useEffect(() => {
+      if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+        return
+      }
+      const root = document.documentElement
+      const observer = new MutationObserver(() => {
+        setThemeTick((current) => current + 1)
+      })
+      observer.observe(root, {
+        attributes: true,
+        attributeFilter: ["class", "data-theme", "data-preset", "style"]
+      })
+      return () => observer.disconnect()
+    }, [])
+
+    const compactNodeLabels = graph.nodes.length <= 40
     const syncNodeState = React.useCallback((cy: Core) => {
       if (typeof cy.$id !== "function") return
       cy.nodes().removeClass("graph-focus-node graph-label-visible").unselect()
+      if (compactNodeLabels) {
+        cy.nodes().addClass("graph-label-visible")
+      }
       if (focusNoteIdRef.current) {
         cy.$id(`note:${normalizeGraphNoteId(focusNoteIdRef.current)}`).addClass(
           "graph-focus-node graph-label-visible"
         )
       }
       if (selectedNodeIdRef.current) cy.$id(selectedNodeIdRef.current).select()
-    }, [])
+    }, [compactNodeLabels])
 
     React.useImperativeHandle(
       ref,
@@ -250,7 +277,12 @@ const NotesGraphCanvas = React.forwardRef<
           },
           {
             selector: 'node[type="source"]',
-            style: { "background-color": tokens.surface2, shape: "diamond" }
+            style: {
+              "background-color": tokens.surface2,
+              "border-color": tokens.accent,
+              "border-width": 2,
+              shape: "diamond"
+            }
           },
           {
             selector:
@@ -268,16 +300,16 @@ const NotesGraphCanvas = React.forwardRef<
           {
             selector: "edge",
             style: {
-              width: 1.5,
-              "line-color": tokens.borderStrong,
+              width: 1.75,
+              "line-color": tokens.textMuted,
               "curve-style": "bezier",
               "target-arrow-shape": "none",
-              "target-arrow-color": tokens.borderStrong,
+              "target-arrow-color": tokens.textMuted,
               label: largeGraph ? "" : "data(displayLabel)",
-              "font-size": "8px",
+              "font-size": "9px",
               color: tokens.textMuted,
               "text-background-color": tokens.surface,
-              "text-background-opacity": 0.9
+              "text-background-opacity": 0.92
             }
           },
           {
@@ -324,11 +356,17 @@ const NotesGraphCanvas = React.forwardRef<
       })
 
       cy.on("tap", "node", (event) => {
-        if (event.target.hasClass("provisional")) return
+        if (event.target.hasClass("provisional")) {
+          onSelectProvisionalRef.current?.()
+          return
+        }
         onSelectNodeRef.current(event.target.id())
       })
       cy.on("tap", "edge", (event) => {
-        if (event.target.hasClass("provisional")) return
+        if (event.target.hasClass("provisional")) {
+          onSelectProvisionalRef.current?.()
+          return
+        }
         const edgeId = event.target.data("primaryEdgeId")
         if (typeof edgeId === "string") onSelectEdgeRef.current?.(edgeId)
       })
@@ -359,6 +397,7 @@ const NotesGraphCanvas = React.forwardRef<
       provisionalOverlays,
       showProvisional,
       syncNodeState,
+      themeTick,
       visibleEdgeTypes
     ])
 
@@ -379,10 +418,19 @@ const NotesGraphCanvas = React.forwardRef<
           className="h-full w-full bg-bg"
           data-testid="notes-graph-canvas"
           role="img"
+          aria-describedby={summaryId}
           aria-label={t("notesSearch.graphCanvasAria", {
             defaultValue: "Notes graph canvas"
           })}
         />
+        <p id={summaryId} className="sr-only">
+          {t("notesSearch.graphCanvasSummary", {
+            defaultValue:
+              "Interactive graph with {{nodes}} items and {{edges}} links. Switch to Relationships view for full keyboard navigation.",
+            nodes: graph.nodes.length,
+            edges: graph.edges.length
+          })}
+        </p>
         <NotesGraphLegend nodeTypes={nodeTypes} />
       </div>
     )

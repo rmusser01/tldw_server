@@ -123,6 +123,12 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value if value is not None else {}, sort_keys=True)
 
 
+async def ingestion_source_belongs_to_user(db, *, source_id: int, user_id: int) -> bool:
+    """Check item browse scope without loading any source configuration JSON."""
+    cursor = await db.execute("SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?", (source_id, user_id))
+    return await cursor.fetchone() is not None
+
+
 async def postgres_source_schema_is_ready(db: Any) -> bool:
     """Prove base relations in the creation namespace without taking DDL locks."""
     cursor = await db.execute(
