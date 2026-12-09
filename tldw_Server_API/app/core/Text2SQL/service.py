@@ -31,14 +31,14 @@ def _normalize_budgeted_row(row: Any) -> tuple[Any, int]:
     return (_trim(row), truncated_cells)
 
 
-def _resolve_max_rows(requested_max_rows: int) -> int:
+def _resolve_max_rows(requested_max_rows: int | None, guard: SqlGuard) -> int:
     try:
-        value = int(requested_max_rows)
+        value = int(requested_max_rows or guard.default_limit)
     except (TypeError, ValueError):
-        value = 100
+        value = guard.default_limit
     if value <= 0:
-        value = 100
-    return min(value, MAX_ROWS)
+        value = guard.default_limit
+    return min(value, MAX_ROWS, guard.max_limit)
 
 
 class Text2SQLCoreService:
@@ -47,7 +47,7 @@ class Text2SQLCoreService:
     def __init__(self, *, generator: Any, executor: Any, guard: SqlGuard | None = None) -> None:
         self.generator = generator
         self.executor = executor
-        self.guard = guard or SqlGuard(default_limit=100, max_limit=500)
+        self.guard = guard or SqlGuard(default_limit=100, max_limit=MAX_ROWS)
 
     async def generate_and_execute(
         self,
@@ -55,7 +55,7 @@ class Text2SQLCoreService:
         query: str,
         target_id: str,
         timeout_ms: int = 5000,
-        max_rows: int = 100,
+        max_rows: int | None = None,
     ) -> dict[str, Any]:
         start = time.perf_counter()
         generated = await self.generator.generate(query=query, target_id=target_id)
@@ -63,15 +63,16 @@ class Text2SQLCoreService:
         if not isinstance(sql, str) or not sql.strip():
             raise ValueError("SQL generator must return a non-empty 'sql' string")
 
-        guarded = self.guard.validate_and_rewrite(sql)
-        applied_max_rows = _resolve_max_rows(max_rows)
+        applied_max_rows = _resolve_max_rows(max_rows, self.guard)
+        guarded = self.guard.validate_and_rewrite(sql, row_budget=applied_max_rows)
         out = await self.executor.execute(guarded.sql, timeout_ms=timeout_ms, max_rows=applied_max_rows)
 
         raw_rows = out.get("rows", [])
         if not isinstance(raw_rows, list):
             raw_rows = []
         rows_before_budget = len(raw_rows)
-        rows_truncated = rows_before_budget > applied_max_rows
+        executor_truncated = bool(out.get("truncated", False))
+        rows_truncated = executor_truncated or rows_before_budget > applied_max_rows
         bounded_rows = raw_rows[:applied_max_rows]
 
         budgeted_rows: list[Any] = []
@@ -81,15 +82,12 @@ class Text2SQLCoreService:
             cells_truncated += int(truncated_count)
             budgeted_rows.append(normalized_row)
 
-        pre_truncated = bool(out.get("truncated", False))
-        any_budget_truncation = rows_truncated or cells_truncated > 0
-
         return {
             "sql": guarded.sql,
             "columns": out["columns"],
             "rows": budgeted_rows,
             "row_count": len(budgeted_rows),
-            "row_count_total": rows_before_budget,
+            "row_count_total": None if executor_truncated else rows_before_budget,
             "duration_ms": int((time.perf_counter() - start) * 1000),
             "guardrail": {
                 "limit_injected": guarded.limit_injected,
@@ -101,6 +99,6 @@ class Text2SQLCoreService:
                     "cells_truncated": cells_truncated,
                 },
             },
-            "truncated": bool(pre_truncated or any_budget_truncation),
+            "truncated": rows_truncated or cells_truncated > 0,
             "target_id": target_id,
         }
