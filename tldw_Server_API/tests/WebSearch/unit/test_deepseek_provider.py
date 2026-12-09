@@ -1,11 +1,57 @@
 from __future__ import annotations
 
 import configparser
+import json
+import math
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 pytestmark = pytest.mark.unit
+
+
+def _make_fetch_response(
+    payload: object,
+    *,
+    status_code: int = 200,
+    content_type: str = "application/json",
+    content: bytes | None = None,
+    json_exc: Exception | None = None,
+) -> SimpleNamespace:
+    if content is None:
+        try:
+            content = json.dumps(payload).encode("utf-8")
+        except (TypeError, ValueError):
+            content = b"{}"
+
+    def _json() -> object:
+        if json_exc is not None:
+            raise json_exc
+        return payload
+
+    return SimpleNamespace(
+        status_code=status_code,
+        headers={"content-type": content_type} if content_type else {},
+        content=content,
+        json=_json,
+        close=Mock(),
+    )
+
+
+def _clear_deepseek_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for env_key in (
+        "DEEPSEEK_SEARCH_API_KEY",
+        "SEARCH_ENGINE_API_KEY_DEEPSEEK",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_SEARCH_API_URL",
+        "SEARCH_ENGINE_API_URL_DEEPSEEK",
+        "DEEPSEEK_SEARCH_NEED_CONTENT",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
 
 
 def test_search_support_exports_validation_error_and_redacts_deepseek_keys() -> None:
@@ -85,12 +131,6 @@ def test_load_and_log_configs_populates_deepseek_search_settings() -> None:
     assert alias_cfg["search_engines"]["deepseek_search_api_key"] == "sk-ds-alias"
 
 
-import math
-from unittest.mock import Mock
-
-from hypothesis import given, settings, strategies as st
-
-
 def test_build_deepseek_query_assembles_operators_and_enforces_128_unicode_chars() -> None:
     from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
         build_deepseek_query,
@@ -123,16 +163,7 @@ def test_search_web_deepseek_key_url_and_need_content_precedence(monkeypatch: py
     from tldw_Server_API.app.core import http_client
     from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
 
-    for env_key in (
-        "DEEPSEEK_SEARCH_API_KEY",
-        "SEARCH_ENGINE_API_KEY_DEEPSEEK",
-        "DEEPSEEK_API_KEY",
-        "DEEPSEEK_SEARCH_API_URL",
-        "SEARCH_ENGINE_API_URL_DEEPSEEK",
-        "DEEPSEEK_SEARCH_NEED_CONTENT",
-    ):
-        monkeypatch.delenv(env_key, raising=False)
-
+    _clear_deepseek_env(monkeypatch)
     monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
     monkeypatch.setattr(
         ds,
@@ -140,33 +171,202 @@ def test_search_web_deepseek_key_url_and_need_content_precedence(monkeypatch: py
         lambda: {
             "search_engines": {
                 "deepseek_search_api_key": "<deepseek_api_key>",
+                "deepseek_search_api_url": "https://cfg.example.test/v1/tools/search",
                 "deepseek_search_need_content": "False",
             },
             "deepseek_api": {"api_key": "sk-llm-fallback"},
         },
     )
 
-    fetch = Mock(return_value={"results": []})
-    monkeypatch.setattr(http_client, "fetch_json", fetch)
+    responses: list[SimpleNamespace] = []
+
+    def fake_fetch(**_kwargs: object) -> SimpleNamespace:
+        resp = _make_fetch_response({"results": []})
+        responses.append(resp)
+        return resp
+
+    fetch = Mock(side_effect=fake_fetch)
+    monkeypatch.setattr(http_client, "fetch", fetch)
 
     ds.search_web_deepseek("hello world", result_count=5)
     kwargs = fetch.call_args.kwargs
-    assert kwargs["url"] == "https://api.deepseek.com/v1/tools/search"
+    assert kwargs["url"] == "https://cfg.example.test/v1/tools/search"
     assert kwargs["headers"]["Authorization"] == "Bearer sk-llm-fallback"
     assert kwargs["json"] == {"query": "hello world", "count": 5, "need_content": False}
     assert kwargs["timeout"] == 20.0
-    assert kwargs["max_bytes"] == 2 * 1024 * 1024
+    assert kwargs["max_response_bytes"] == 2 * 1024 * 1024
+    assert kwargs["allow_redirects"] is False
+    responses[-1].close.assert_called_once()
 
-    # Dedicated env key overrides fallback; need_content=True raises timeout & max_bytes
-    monkeypatch.setenv("DEEPSEEK_SEARCH_API_KEY", "sk-search-env")
+    # Dedicated env key + URL alias + need_content override
+    monkeypatch.setenv("SEARCH_ENGINE_API_KEY_DEEPSEEK", "sk-search-alias")
+    monkeypatch.setenv("SEARCH_ENGINE_API_URL_DEEPSEEK", "https://alias-env.example.test/v1/tools/search")
     monkeypatch.setenv("DEEPSEEK_SEARCH_NEED_CONTENT", "true")
     fetch.reset_mock()
     ds.search_web_deepseek("hello world", result_count=3)
     kwargs = fetch.call_args.kwargs
-    assert kwargs["headers"]["Authorization"] == "Bearer sk-search-env"
+    assert kwargs["url"] == "https://alias-env.example.test/v1/tools/search"
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-search-alias"
     assert kwargs["json"]["need_content"] is True
     assert kwargs["timeout"] == 30.0
-    assert kwargs["max_bytes"] == 10 * 1024 * 1024
+    assert kwargs["max_response_bytes"] == 10 * 1024 * 1024
+
+    # Primary env vars beat aliases and config; explicit args beat everything
+    monkeypatch.setenv("DEEPSEEK_SEARCH_API_KEY", "sk-search-primary")
+    monkeypatch.setenv("DEEPSEEK_SEARCH_API_URL", "https://primary-env.example.test/v1/tools/search")
+    fetch.reset_mock()
+    ds.search_web_deepseek("hello world", result_count=2)
+    kwargs = fetch.call_args.kwargs
+    assert kwargs["url"] == "https://primary-env.example.test/v1/tools/search"
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-search-primary"
+
+    fetch.reset_mock()
+    ds.search_web_deepseek(
+        "hello world",
+        result_count=2,
+        need_content=False,
+        deepseek_api_key="sk-explicit",
+        deepseek_api_url="https://explicit.example.test/v1/tools/search",
+    )
+    kwargs = fetch.call_args.kwargs
+    assert kwargs["url"] == "https://explicit.example.test/v1/tools/search"
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-explicit"
+    assert kwargs["json"]["need_content"] is False
+
+
+def test_search_web_deepseek_real_outbound_policy_blocks_loopback_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+
+    _clear_deepseek_env(monkeypatch)
+    for key in ("EGRESS_ALLOWLIST", "EGRESS_DENYLIST", "WORKFLOWS_EGRESS_ALLOWLIST", "WORKFLOWS_EGRESS_DENYLIST"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
+    monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
+    fetch = Mock()
+    monkeypatch.setattr(http_client, "fetch", fetch)
+
+    with pytest.raises(ValueError, match="Blocked by outbound policy:"):
+        ds.search_web_deepseek(
+            "hello",
+            deepseek_api_key="sk-test",
+            deepseek_api_url="http://127.0.0.1/v1/tools/search",
+        )
+    fetch.assert_not_called()
+
+
+def test_search_web_deepseek_fails_closed_on_http_errors_and_invalid_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.exceptions import JSONDecodeError as CoreJSONDecodeError
+    from tldw_Server_API.app.core.exceptions import NetworkError
+    from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+
+    _clear_deepseek_env(monkeypatch)
+    monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
+    monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
+    monkeypatch.setenv("DEEPSEEK_SEARCH_API_KEY", "sk-secret-do-not-leak")
+
+    for status_code in (401, 429, 502):
+        resp = _make_fetch_response(
+            {"error": {"message": "secret-body-token"}},
+            status_code=status_code,
+        )
+        monkeypatch.setattr(http_client, "fetch", Mock(return_value=resp))
+
+        with pytest.raises(NetworkError, match=f"DeepSeek search HTTP {status_code}") as exc_info:
+            ds.search_web_deepseek("hello")
+        assert "sk-secret-do-not-leak" not in str(exc_info.value)
+        assert "secret-body-token" not in str(exc_info.value)
+        resp.close.assert_called_once()
+
+        dispatched = dispatch.perform_websearch("deepseek", "hello", "US", "en", "en", 5)
+        assert dispatched == {"processing_error": "Error performing web search"}
+
+    # Non-JSON Content-Type
+    html_resp = _make_fetch_response({}, content_type="text/html", content=b"<html></html>")
+    monkeypatch.setattr(http_client, "fetch", Mock(return_value=html_resp))
+    with pytest.raises(CoreJSONDecodeError, match="not application/json"):
+        ds.search_web_deepseek("hello")
+    html_resp.close.assert_called_once()
+
+    # Oversized body (belt-and-suspenders when fetch is mocked)
+    big_resp = _make_fetch_response({"results": []}, content=b"x" * (2 * 1024 * 1024 + 1))
+    monkeypatch.setattr(http_client, "fetch", Mock(return_value=big_resp))
+    with pytest.raises(CoreJSONDecodeError, match="exceeds max_bytes"):
+        ds.search_web_deepseek("hello")
+    big_resp.close.assert_called_once()
+
+    # Non-dict JSON payload (e.g. list [])
+    list_resp = _make_fetch_response([])
+    monkeypatch.setattr(http_client, "fetch", Mock(return_value=list_resp))
+    with pytest.raises(CoreJSONDecodeError, match="must be a JSON object"):
+        ds.search_web_deepseek("hello")
+    list_resp.close.assert_called_once()
+    assert dispatch.perform_websearch("deepseek", "hello", "US", "en", "en", 5) == {
+        "processing_error": "Error performing web search"
+    }
+
+    # Invalid JSON payload
+    bad_json_resp = _make_fetch_response({}, json_exc=ValueError("bad json"))
+    monkeypatch.setattr(http_client, "fetch", Mock(return_value=bad_json_resp))
+    with pytest.raises(CoreJSONDecodeError, match="invalid JSON"):
+        ds.search_web_deepseek("hello")
+    bad_json_resp.close.assert_called_once()
+
+
+def test_search_web_deepseek_need_content_invalid_server_config_vs_caller_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
+    from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
+
+    _clear_deepseek_env(monkeypatch)
+    monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
+    fetch = Mock()
+    monkeypatch.setattr(http_client, "fetch", fetch)
+
+    # Caller typo -> WebSearchValidationError (HTTP 422 / validation_error)
+    monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
+    with pytest.raises(WebSearchValidationError, match="need_content must be a boolean"):
+        ds.search_web_deepseek("hello", need_content="maybe", deepseek_api_key="sk-test")
+    caller_dispatched = dispatch.perform_websearch(
+        "deepseek",
+        "hello",
+        "US",
+        "en",
+        "en",
+        5,
+        search_params={"deepseek_need_content": "maybe"},
+    )
+    assert caller_dispatched["error_type"] == "validation_error"
+
+    # Env typo -> plain ValueError (NOT WebSearchValidationError)
+    monkeypatch.setenv("DEEPSEEK_SEARCH_NEED_CONTENT", "maybe")
+    with pytest.raises(ValueError, match="need_content") as env_exc:
+        ds.search_web_deepseek("hello", deepseek_api_key="sk-test")
+    assert not isinstance(env_exc.value, WebSearchValidationError)
+    assert dispatch.perform_websearch("deepseek", "hello", "US", "en", "en", 5) == {
+        "processing_error": "Error performing web search"
+    }
+
+    # Config typo -> plain ValueError (NOT WebSearchValidationError)
+    monkeypatch.delenv("DEEPSEEK_SEARCH_NEED_CONTENT", raising=False)
+    monkeypatch.setattr(
+        ds,
+        "get_loaded_config",
+        lambda: {"search_engines": {"deepseek_search_need_content": "maybe"}},
+    )
+    with pytest.raises(ValueError, match="need_content") as cfg_exc:
+        ds.search_web_deepseek("hello", deepseek_api_key="sk-test")
+    assert not isinstance(cfg_exc.value, WebSearchValidationError)
+    fetch.assert_not_called()
 
 
 def test_search_web_deepseek_missing_key_raises_plain_value_error_not_validation_error(
@@ -175,8 +375,7 @@ def test_search_web_deepseek_missing_key_raises_plain_value_error_not_validation
     from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
     from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
 
-    for env_key in ("DEEPSEEK_SEARCH_API_KEY", "SEARCH_ENGINE_API_KEY_DEEPSEEK", "DEEPSEEK_API_KEY"):
-        monkeypatch.delenv(env_key, raising=False)
+    _clear_deepseek_env(monkeypatch)
     monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
 
     with pytest.raises(ValueError, match="DeepSeek API key") as exc_info:
@@ -191,9 +390,11 @@ def test_search_web_deepseek_validates_count_ori_question_and_localization(
     from tldw_Server_API.app.core.Web_Scraping.search_providers import deepseek as ds
     from tldw_Server_API.app.core.Web_Scraping.search_support import WebSearchValidationError
 
+    _clear_deepseek_env(monkeypatch)
     monkeypatch.setattr(ds, "_enforce_provider_outbound_policy", lambda url, **kwargs: None)
-    fetch = Mock(return_value={"results": []})
-    monkeypatch.setattr(http_client, "fetch_json", fetch)
+    monkeypatch.setattr(ds, "get_loaded_config", lambda: {"search_engines": {}})
+    fetch = Mock(return_value=_make_fetch_response({"results": []}))
+    monkeypatch.setattr(http_client, "fetch", fetch)
 
     with pytest.raises(WebSearchValidationError, match="between 1 and 50"):
         ds.search_web_deepseek("ok", result_count=True, deepseek_api_key="sk-test")  # type: ignore[arg-type]
@@ -218,6 +419,27 @@ def test_search_web_deepseek_validates_count_ori_question_and_localization(
         "ori_question": "What is ok?",
         "localization": "2001:db8::1",
     }
+
+
+def test_oversized_rerank_score_preserves_results() -> None:
+    """An out-of-range score must not discard this result or later results."""
+    from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+        parse_deepseek_results,
+    )
+
+    out: dict = {}
+    parse_deepseek_results(
+        {
+            "results": [
+                {"title": "First", "rerank_score": 10**400},
+                {"title": "Second", "rerank_score": 0.5},
+            ]
+        },
+        out,
+    )
+    assert [
+        (item["title"], item["metadata"]["relevance_score"]) for item in out["results"]
+    ] == [("First", None), ("Second", 0.5)]
 
 
 def test_parse_deepseek_results_maps_summary_snippet_content_and_scores() -> None:
@@ -259,6 +481,10 @@ def test_parse_deepseek_results_maps_summary_snippet_content_and_scores() -> Non
     malformed_out: dict = {"results": []}
     parse_deepseek_results({"results": "not-a-list"}, malformed_out)
     assert malformed_out["processing_error"] is not None
+
+    error_only_out: dict = {"results": []}
+    parse_deepseek_results({"error": "upstream timeout"}, error_only_out)
+    assert error_only_out["processing_error"] == "Error processing DeepSeek results: provider error"
 
 
 @settings(max_examples=50, deadline=None)

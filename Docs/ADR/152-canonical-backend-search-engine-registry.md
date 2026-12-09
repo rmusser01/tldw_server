@@ -9,7 +9,7 @@
 
 ## Decision
 
-Establish `tldw_Server_API/app/core/Web_Scraping/search/registry.py` as the single stdlib-only canonical owner of backend web-search engine capabilities, aliases, and per-surface allowlists (REST, MCP, Deep Research, Workflows, and `Utils`), and distinguish caller input validation failures (`WebSearchValidationError`) from server-side credential/provider errors across those surfaces.
+Establish `tldw_Server_API/app/core/Utils/search_registry.py` (re-exported via `tldw_Server_API/app/core/Web_Scraping/search/registry.py`) as the single stdlib-only canonical owner of backend web-search engine capabilities, aliases, and per-surface allowlists (REST, MCP, Deep Research, Workflows, and `Utils`), and distinguish caller input validation failures (`WebSearchValidationError`) from server-side credential/provider errors across those surfaces.
 
 ## Context
 
@@ -25,8 +25,8 @@ Backend search-engine allowlists were previously duplicated across six modules (
 
 ## Consequences
 
-- Adding or changing a backend search engine requires registering one `SearchEngineSpec` in `Web_Scraping/search/registry.py` (alongside its `search_providers/` adapter and `search/dispatch.py` branch).
-- `registry.py` stays stdlib-only so `Utils.py` and higher layers can import it without circular imports or startup I/O.
+- Adding or changing a backend search engine requires registering one `SearchEngineSpec` in `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`, alongside its `search_providers/` adapter and `search/dispatch.py` branch).
+- `Utils/search_registry.py` stays stdlib-only inside the foundation `core.Utils` package so `Utils.py` and higher layers can import it without circular dependencies, layering breaches, or startup I/O.
 - Callers receive explicit `422` / `invalid_arguments` / `validation_error` responses for `WebSearchValidationError` inputs, while missing server credentials and transport errors stay redacted and non-leaky.
 - Search providers continue to enforce ordinary raw outbound egress policy (`ADR-026`, `ADR-090`) unless granted an explicit separate ADR.
 

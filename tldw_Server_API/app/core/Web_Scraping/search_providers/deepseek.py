@@ -8,13 +8,23 @@ from __future__ import annotations
 import configparser
 import ipaddress
 import math
-import os
 import re
 from typing import Any
 
+from tldw_Server_API.app.core.config_sections.search_engines import (
+    DeepSeekSearchEnvOverrides,
+    get_deepseek_search_env_overrides,
+)
+from tldw_Server_API.app.core.exceptions import (
+    JSONDecodeError as CoreJSONDecodeError,
+)
+from tldw_Server_API.app.core.exceptions import (
+    NetworkError,
+)
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
     WebSearchValidationError,
+    _close_response,
     _enforce_provider_outbound_policy,
     _set_processing_error,
     _truncate_text,
@@ -58,7 +68,12 @@ def _normalize_url(value: Any) -> str | None:
     return stripped or None
 
 
-def _parse_optional_bool(value: Any, *, field_name: str) -> bool | None:
+def _parse_optional_bool(
+    value: Any,
+    *,
+    field_name: str,
+    validation_error: bool = True,
+) -> bool | None:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -69,7 +84,9 @@ def _parse_optional_bool(value: Any, *, field_name: str) -> bool | None:
             return None
         if cleaned in configparser.ConfigParser.BOOLEAN_STATES:
             return configparser.ConfigParser.BOOLEAN_STATES[cleaned]
-    raise WebSearchValidationError(f"DeepSeek {field_name} must be a boolean")
+    if validation_error:
+        raise WebSearchValidationError(f"DeepSeek {field_name} must be a boolean")
+    raise ValueError(f"Invalid DeepSeek server config boolean for {field_name}")
 
 
 def _as_domain_list(value: list[str] | str | None) -> list[str]:
@@ -88,6 +105,20 @@ def _as_domain_list(value: list[str] | str | None) -> list[str]:
         if cleaned:
             domains.append(cleaned)
     return domains
+
+
+def _extract_content_type(headers: Any) -> str:
+    if not headers:
+        return ""
+    items = getattr(headers, "items", None)
+    if callable(items):
+        values = [str(v) for k, v in items() if str(k).lower() == "content-type"]
+        if values:
+            return ", ".join(values).lower()
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        return str(getter("content-type") or getter("Content-Type") or "").lower()
+    return ""
 
 
 def build_deepseek_query(
@@ -132,7 +163,12 @@ def build_deepseek_query(
     return assembled
 
 
-def _resolve_deepseek_api_key(explicit_key: str | None, loaded_cfg: dict[str, Any]) -> str | None:
+def _resolve_deepseek_api_key(
+    explicit_key: str | None,
+    loaded_cfg: dict[str, Any],
+    env_overrides: DeepSeekSearchEnvOverrides | None = None,
+) -> str | None:
+    overrides = env_overrides or get_deepseek_search_env_overrides()
     search_cfg = loaded_cfg.get("search_engines")
     search_cfg_dict = search_cfg if isinstance(search_cfg, dict) else {}
     llm_cfg = loaded_cfg.get("deepseek_api")
@@ -140,10 +176,10 @@ def _resolve_deepseek_api_key(explicit_key: str | None, loaded_cfg: dict[str, An
 
     candidates = (
         explicit_key,
-        os.getenv("DEEPSEEK_SEARCH_API_KEY"),
-        os.getenv("SEARCH_ENGINE_API_KEY_DEEPSEEK"),
+        overrides.deepseek_search_api_key,
+        overrides.search_engine_api_key_deepseek,
         search_cfg_dict.get("deepseek_search_api_key"),
-        os.getenv("DEEPSEEK_API_KEY"),
+        overrides.deepseek_api_key,
         llm_cfg_dict.get("api_key"),
     )
     for candidate in candidates:
@@ -153,13 +189,18 @@ def _resolve_deepseek_api_key(explicit_key: str | None, loaded_cfg: dict[str, An
     return None
 
 
-def _resolve_deepseek_api_url(explicit_url: str | None, loaded_cfg: dict[str, Any]) -> str:
+def _resolve_deepseek_api_url(
+    explicit_url: str | None,
+    loaded_cfg: dict[str, Any],
+    env_overrides: DeepSeekSearchEnvOverrides | None = None,
+) -> str:
+    overrides = env_overrides or get_deepseek_search_env_overrides()
     search_cfg = loaded_cfg.get("search_engines")
     search_cfg_dict = search_cfg if isinstance(search_cfg, dict) else {}
     candidates = (
         explicit_url,
-        os.getenv("DEEPSEEK_SEARCH_API_URL"),
-        os.getenv("SEARCH_ENGINE_API_URL_DEEPSEEK"),
+        overrides.deepseek_search_api_url,
+        overrides.search_engine_api_url_deepseek,
         search_cfg_dict.get("deepseek_search_api_url"),
     )
     for candidate in candidates:
@@ -169,14 +210,24 @@ def _resolve_deepseek_api_url(explicit_url: str | None, loaded_cfg: dict[str, An
     return DEEPSEEK_DEFAULT_API_URL
 
 
-def _resolve_deepseek_need_content(explicit_need_content: Any, loaded_cfg: dict[str, Any]) -> bool:
-    explicit_parsed = _parse_optional_bool(explicit_need_content, field_name="need_content")
+def _resolve_deepseek_need_content(
+    explicit_need_content: Any,
+    loaded_cfg: dict[str, Any],
+    env_overrides: DeepSeekSearchEnvOverrides | None = None,
+) -> bool:
+    explicit_parsed = _parse_optional_bool(
+        explicit_need_content,
+        field_name="need_content",
+        validation_error=True,
+    )
     if explicit_parsed is not None:
         return explicit_parsed
 
+    overrides = env_overrides or get_deepseek_search_env_overrides()
     env_parsed = _parse_optional_bool(
-        os.getenv("DEEPSEEK_SEARCH_NEED_CONTENT"),
+        overrides.deepseek_search_need_content,
         field_name="need_content",
+        validation_error=False,
     )
     if env_parsed is not None:
         return env_parsed
@@ -186,6 +237,7 @@ def _resolve_deepseek_need_content(explicit_need_content: Any, loaded_cfg: dict[
     cfg_parsed = _parse_optional_bool(
         search_cfg_dict.get("deepseek_search_need_content"),
         field_name="need_content",
+        validation_error=False,
     )
     return bool(cfg_parsed) if cfg_parsed is not None else False
 
@@ -219,8 +271,9 @@ def search_web_deepseek(
 
     raw_cfg = get_loaded_config()
     loaded_cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
+    env_overrides = get_deepseek_search_env_overrides()
 
-    resolved_need_content = _resolve_deepseek_need_content(need_content, loaded_cfg)
+    resolved_need_content = _resolve_deepseek_need_content(need_content, loaded_cfg, env_overrides)
 
     payload: dict[str, Any] = {
         "query": query,
@@ -245,11 +298,11 @@ def search_web_deepseek(
                 raise WebSearchValidationError("DeepSeek localization must be a valid IP address") from exc
             payload["localization"] = cleaned_loc
 
-    api_key = _resolve_deepseek_api_key(deepseek_api_key, loaded_cfg)
+    api_key = _resolve_deepseek_api_key(deepseek_api_key, loaded_cfg, env_overrides)
     if not api_key:
         raise ValueError("Please provide a valid DeepSeek API key")
 
-    api_url = _resolve_deepseek_api_url(deepseek_api_url, loaded_cfg)
+    api_url = _resolve_deepseek_api_url(deepseek_api_url, loaded_cfg, env_overrides)
     _enforce_provider_outbound_policy(api_url, source="websearch_deepseek")
 
     headers = {
@@ -259,16 +312,38 @@ def search_web_deepseek(
     timeout = DEEPSEEK_CONTENT_TIMEOUT_S if resolved_need_content else DEEPSEEK_DEFAULT_TIMEOUT_S
     max_bytes = DEEPSEEK_CONTENT_MAX_BYTES if resolved_need_content else DEEPSEEK_DEFAULT_MAX_BYTES
 
-    from tldw_Server_API.app.core.http_client import fetch_json
+    from tldw_Server_API.app.core.http_client import fetch
 
-    return fetch_json(
+    resp = fetch(
         method="POST",
         url=api_url,
         headers=headers,
         json=payload,
         timeout=timeout,
-        max_bytes=max_bytes,
+        max_response_bytes=max_bytes,
+        allow_redirects=False,
     )
+    try:
+        status_code = int(resp.status_code)
+        if status_code < 200 or status_code >= 300:
+            raise NetworkError(f"DeepSeek search HTTP {status_code}")
+        ctype = _extract_content_type(getattr(resp, "headers", None))
+        if "application/json" not in ctype:
+            raise CoreJSONDecodeError("DeepSeek search response is not application/json")
+        content = getattr(resp, "content", None)
+        if isinstance(content, (bytes, bytearray)) and len(content) > max_bytes:
+            raise CoreJSONDecodeError("DeepSeek search response exceeds max_bytes limit")
+        try:
+            data = resp.json()
+        except CoreJSONDecodeError:
+            raise
+        except (ValueError, TypeError) as exc:
+            raise CoreJSONDecodeError("DeepSeek search response contains invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise CoreJSONDecodeError("DeepSeek search response must be a JSON object")
+        return data
+    finally:
+        _close_response(resp)
 
 
 def _parse_finite_score(raw_score: Any) -> float | None:
@@ -276,7 +351,7 @@ def _parse_finite_score(raw_score: Any) -> float | None:
         return None
     try:
         score = float(raw_score)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return score if math.isfinite(score) else None
 
@@ -298,6 +373,12 @@ def parse_deepseek_results(
             return
 
         raw_items = deepseek_search_results.get("results")
+        if raw_items is None and deepseek_search_results.get("error"):
+            _set_processing_error(
+                web_search_results_dict,
+                "Error processing DeepSeek results: provider error",
+            )
+            return
         if raw_items is not None and not isinstance(raw_items, list):
             _set_processing_error(
                 web_search_results_dict,

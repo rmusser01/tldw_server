@@ -13,6 +13,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.exceptions import (
     JSONDecodeError as CoreJSONDecodeError,
+)
+from tldw_Server_API.app.core.exceptions import (
     NetworkError,
     RetryExhaustedError,
 )
@@ -86,7 +88,7 @@ def _truncate_text(value: str | None, max_len: int = 600) -> str:
 @lru_cache(maxsize=1)
 def get_loaded_config() -> dict[str, Any]:
     """Lazy, cached config loader to avoid import-time I/O and duplicate logs."""
-    return load_and_log_configs()
+    return load_and_log_configs() or {}
 
 
 def _provider_outbound_policy_decision(
@@ -98,12 +100,19 @@ def _provider_outbound_policy_decision(
 ) -> WebOutboundPolicyDecision:
     """Return the shared outbound-policy decision for a websearch provider URL."""
     try:
+        if configured_endpoint is not None:
+            return decide_web_outbound_policy_sync(
+                url,
+                respect_robots=False,
+                source=source,
+                stage=stage,
+                configured_endpoint=configured_endpoint,
+            )
         return decide_web_outbound_policy_sync(
             url,
             respect_robots=False,
             source=source,
             stage=stage,
-            **({"configured_endpoint": configured_endpoint} if configured_endpoint is not None else {}),
         )
     except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as exc:
         raise ValueError(f"Outbound policy evaluation failed: {exc}") from exc
