@@ -22,17 +22,17 @@ type Props = {
 const TIER_COLORS: Record<string, string> = {
   free: "text-success",
   low: "text-success",
-  medium: "text-warning",
+  medium: "text-warn",
   high: "text-warn",
-  premium: "text-error"
+  premium: "text-danger"
 }
 
 const TIER_BG_COLORS: Record<string, string> = {
   free: "bg-success/10",
   low: "bg-success/10",
-  medium: "bg-warning/10",
+  medium: "bg-warn/10",
   high: "bg-warn/10",
-  premium: "bg-error/10"
+  premium: "bg-danger/10"
 }
 
 export const CostEstimation: React.FC<Props> = ({
@@ -164,7 +164,7 @@ export const CostEstimation: React.FC<Props> = ({
       placement="bottomRight">
       <button
         type="button"
-        className={`flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm transition-colors hover:bg-surface-hover ${className || ""}`}>
+        className={`flex items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm transition-colors hover:bg-surface2 ${className || ""}`}>
         {pricing ? (
           <>
             <span

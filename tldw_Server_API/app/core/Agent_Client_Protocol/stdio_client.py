@@ -51,10 +51,15 @@ class ACPStdioClient(ACPProtocolClient):
     async def _unregister_permission_session(self, session_id: str) -> None:
         """Retire the session before joining its permission handler."""
         self._permission_sessions.discard(session_id)
-        task = self._tails.pop(("permission", session_id), None)
-        if task is not None:
+        tasks = [
+            task
+            for key in (("permission", session_id), ("ask_user", session_id))
+            if (task := self._tails.pop(key, None)) is not None
+        ]
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def set_notification_handler(self, handler: NotificationHandler | None) -> None:
         self._notification_handler = handler
