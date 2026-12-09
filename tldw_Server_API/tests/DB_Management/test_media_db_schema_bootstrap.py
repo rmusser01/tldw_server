@@ -1560,10 +1560,15 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         sqlite_helpers as sqlite_helpers_module,
     )
 
+    receipt_checks = []
+    monkeypatch.setattr(sqlite_helpers_module, "ensure_sqlite_claims_delivery_receipts", lambda *args: receipt_checks.append(args))
     calls: list[object] = []
     audio_presets_sql = "CREATE TABLE IF NOT EXISTS audio_presets (id INTEGER PRIMARY KEY);"
 
     class FakeConn:
+        def execute(self, statement: str) -> None:
+            calls.append(("claim_vector_work", statement))
+
         def executescript(self, script: str) -> None:
             label = "audio_presets_sql" if script == audio_presets_sql else "collections_sql"
             calls.append((label, script))
@@ -1591,6 +1596,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
     )
 
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
+    assert receipt_checks == [(db, conn)]
 
     assert calls.pop(0) == ("claims_extensions", conn)
     assert [entry[0] for entry in calls] == [
@@ -1601,6 +1607,8 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
+        "claim_vector_work",
+        "claim_vector_work",
         "email_schema",
     ]
     assert calls[0] == ("data_tables", conn)
@@ -1609,12 +1617,14 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
     assert "CREATE TABLE IF NOT EXISTS content_items" in calls[2][1]
     assert "CREATE VIRTUAL TABLE IF NOT EXISTS content_items_fts" in calls[2][1]
     assert calls[3] == ("audio_presets_sql", audio_presets_sql)
-    assert calls[4:] == [
+    assert calls[4:7] == [
         ("document_workspace", conn),
         ("visibility", conn),
         ("source_hash", conn),
-        ("email_schema", conn),
     ]
+    assert "CREATE TABLE IF NOT EXISTS claim_vector_work" in calls[7][1]
+    assert "CREATE INDEX IF NOT EXISTS idx_claim_vector_work_chunk" in calls[8][1]
+    assert calls[9] == ("email_schema", conn)
 
 
 @pytest.mark.unit
