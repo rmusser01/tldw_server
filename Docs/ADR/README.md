@@ -150,9 +150,12 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-126](126-pdf-visual-detection-identity.md) | Proposed | Reconcile completed PDF detections by durable generated identity while preserving hand-authored visual records. |
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
 | [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
+| [ADR-129](129-archive-upload-snapshot-publication.md) | Proposed | Bind each upload to its own staged snapshot, retry its Jobs handoff and preserve source publication order. |
 | [ADR-131](131-embedding-abtest-score-publication.md) | Proposed | Keep per-execution A/B measurements and publish status from the most recently admitted run. |
+| [ADR-135](135-evaluations-execution-ownership.md) | Accepted | Keep core API runs with the in-process evaluation runner and queued recipe execution with Jobs, with Evaluations owning recipe records and reports. |
 | [ADR-141](141-watchlists-cadence-ia-and-ecosystem-boundaries.md) | Accepted | Establish `/watchlists` 5-tab cadence IA (`Briefing`, `Updates`, `Alerts`, `Reports`, `Setup & Health`) with `"Flat tab bar"` operator toggle, unify Templates & recurring-synthesis ownership with `/collections`, remove the unmounted legacy `watchlist_alert_rules.py` router, and add server-backed overview, run-status, CSV-scoping, and WS `source_statuses` contracts. |
 | [ADR-143](143-media-library-ia-server-collections-and-multimodal-boundaries.md) | Accepted | Establish `/media` unified Inspector IA, server-backed Library Collections with `"Reading List"` rename and `/items` -> `/reading` redirect, removal of `/media` Notes toggle, PDF/EPUB Document Reader handoff, Range-capable media streaming + batch progress/filter contracts, and `/media?view=compare` consolidation. |
+| [ADR-148](148-reviewed-outbound-destinations-and-privacy-modes.md) | Proposed | Require reviewed outbound destination and asset declarations, and qualify deployment-wide strict modes against enabled network boundaries. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
