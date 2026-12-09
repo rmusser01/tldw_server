@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -12,12 +13,20 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
     ArchiveTextFile,
     build_archive_snapshot_from_file,
     prune_archive_source_retention,
+)
+from tldw_Server_API.app.core.Ingestion_Sources.attempt import (
+    LeaseLost,
+    SourceAttempt,
+    SourceUnavailable,
+    jobs_scope,
+    terminal_job,
 )
 from tldw_Server_API.app.core.Ingestion_Sources.diffing import diff_snapshots
 from tldw_Server_API.app.core.Ingestion_Sources.git_repository import (
@@ -32,17 +41,21 @@ from tldw_Server_API.app.core.Ingestion_Sources.jobs import (
 from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
     build_local_directory_snapshot_with_failures,
 )
+from tldw_Server_API.app.core.Ingestion_Sources.product_publication import commit_product
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
+    acknowledge_sink_receipt,
     create_source_snapshot,
     finish_source_sync_job,
+    get_latest_legacy_archive_stage,
     get_source_artifact_by_id,
     get_source_by_id,
     get_source_snapshot_by_id,
+    list_source_items,
     lock_archive_source,
     pending_archive_uploads,
-    get_latest_legacy_archive_stage,
-    list_source_items,
     record_ingestion_item_event,
+    record_source_result,
+    source_sink_acks,
     start_source_sync_job,
     update_source_artifact,
     update_source_snapshot,
@@ -103,6 +116,8 @@ _SINK_ITEM_EXCEPTIONS = tuple(
 _SINK_FAILURE_ERROR_LABEL = "ingestion_source_sink_failed"
 _ITEM_FAILURE_ERROR_LABEL = "ingestion_source_item_failed"
 _SYNC_FAILURE_ERROR_LABEL = "ingestion_source_sync_failed"
+_LEASE_SECONDS = 120
+_RENEW_INTERVAL = 30
 
 
 class _AccountTokenPool(Protocol):
@@ -330,6 +345,35 @@ async def _load_current_source_snapshot(
     raise NotImplementedError(f"Sync execution not implemented for source type '{source_type}'.")
 
 
+def _product_projection(sink_db, sink_type, *, binding, previous, change, policy):
+    """Capture the product binding and version at commit time."""
+    result = _apply_change_to_sink(sink_db=sink_db, sink_type=sink_type, binding=binding,
+                                   change=change, policy=policy)
+    status = _sync_status_for_result(sink_type=sink_type, event_type=change["event_type"],
+                                     result=result, previous_row=previous)
+    return {
+        "action": result["action"], "status": status,
+        "binding": (_build_notes_binding(sink_db, result, binding) if sink_type == "notes"
+                    else _build_media_binding(result, binding)),
+    }
+
+
+async def _publish_item_receipt(db, source_id, receipt):
+    """The catalog binding, event and acknowledgement advance together."""
+    present = receipt["event"] != "deleted"
+    row = await upsert_source_item(
+        db, source_id=source_id, normalized_relative_path=receipt["path"],
+        content_hash=receipt["hash"] if present else None, sync_status=receipt["status"],
+        binding=receipt["binding"], present_in_source=present,
+    )
+    await record_ingestion_item_event(
+        db, source_id=source_id, item_path=receipt["path"], event_type=receipt["event"],
+        payload={"action": receipt["action"], "job_id": str(receipt["jid"]), "sync_status": receipt["status"]},
+    )
+    await acknowledge_sink_receipt(db, source_id, receipt["path"], receipt["receipt_id"])
+    return row
+
+
 async def _apply_snapshot_changes(
     *,
     db,
@@ -340,7 +384,25 @@ async def _apply_snapshot_changes(
     jid: int,
     current_items: dict[str, dict[str, Any]],
     extraction_failures: dict[str, dict[str, Any]],
+    attempt: SourceAttempt,
 ) -> dict[str, Any]:
+    recovered = []
+    apply = partial(_product_projection, sink_db, sink_type)
+    receipts = IngestionSinkReceipts(sink_db, sink_type, source_id)
+    acknowledged = await source_sink_acks(db, source_id)
+    for path, receipt_id in await asyncio.to_thread(receipts.identities):
+        if receipt_id == acknowledged.get(path):
+            continue
+        receipt = await asyncio.to_thread(receipts.load, path)
+        if "intent" in receipt:
+            receipt = await await_cancellation_safe_cleanup(asyncio.to_thread(
+                commit_product, receipts, attempt, apply, pending=receipt, **receipt["intent"]
+            ))
+            if not receipt or receipt["receipt_id"] == acknowledged.get(receipt["path"]):
+                continue
+        await _publish_item_receipt(db, source_id, receipt)
+        if receipt["job_uuid"] == attempt.job_uuid:
+            recovered.append(receipt)
     previous_rows = await list_source_items(db, source_id=source_id, include_absent=False)
     all_rows = await list_source_items(db, source_id=source_id, include_absent=True)
     previous_map = _previous_snapshot_map(previous_rows)
@@ -374,6 +436,15 @@ async def _apply_snapshot_changes(
         "current_item_count": len(current_items) + len(extraction_failures),
     }
 
+    unchanged = {item["relative_path"] for item in diff_result["unchanged"]}
+    for receipt in recovered:
+        result_summary["processed"] += 1
+        result_summary[receipt["event"]] += 1
+        if receipt["path"] in unchanged:
+            result_summary["unchanged"] -= 1
+        if receipt["status"] == "conflict_detached":
+            result_summary["detached_conflicts"] += 1
+
     for event_type, raw_change in _iter_changes(diff_result):
         change = dict(raw_change)
         change["event_type"] = event_type
@@ -389,13 +460,10 @@ async def _apply_snapshot_changes(
             if isinstance(change.get("text"), ArchiveTextFile):
                 with change["text"].path.open(encoding="utf-8", newline="") as handle:
                     change["text"] = handle.read()
-            result = _apply_change_to_sink(
-                sink_db=sink_db,
-                sink_type=sink_type,
-                binding=existing_binding,
-                change=change,
-                policy=policy,
-            )
+            receipt = await await_cancellation_safe_cleanup(asyncio.to_thread(
+                commit_product, receipts, attempt, apply, binding=existing_binding,
+                previous=existing_row, change=change, policy=policy,
+            ))
         except _SINK_ITEM_EXCEPTIONS as exc:
             preserved_content_hash = None if existing_row is None else existing_row.get("content_hash")
             preserved_present_in_source = (
@@ -431,44 +499,10 @@ async def _apply_snapshot_changes(
             result_summary["sink_failed_items"] += 1
             continue
 
-        action = str(result.get("action") or "").strip().lower()
-        if sink_type == "notes":
-            binding = _build_notes_binding(sink_db, result, existing_binding)
-        else:
-            binding = _build_media_binding(result, existing_binding)
-        sync_status = _sync_status_for_result(
-            sink_type=sink_type,
-            event_type=event_type,
-            result=result,
-            previous_row=existing_row,
-        )
-        if sync_status == "conflict_detached":
-            result_summary["detached_conflicts"] += 1
-        present_in_source = event_type != "deleted"
-        content_hash = change.get("content_hash") if present_in_source else None
-
-        updated_row = await upsert_source_item(
-            db,
-            source_id=source_id,
-            normalized_relative_path=relative_path,
-            content_hash=None if content_hash is None else str(content_hash),
-            sync_status=sync_status,
-            binding=binding,
-            present_in_source=present_in_source,
-        )
-        all_rows_map[relative_path] = updated_row
-        await record_ingestion_item_event(
-            db,
-            source_id=source_id,
-            item_path=relative_path,
-            event_type=event_type,
-            payload={
-                "action": action,
-                "job_id": str(jid),
-                "sync_status": sync_status,
-            },
-        )
+        all_rows_map[relative_path] = await _publish_item_receipt(db, source_id, receipt)
         result_summary["processed"] += 1
+        if receipt["status"] == "conflict_detached":
+            result_summary["detached_conflicts"] += 1
 
     for relative_path in sorted(failed_paths):
         failure = extraction_failures[relative_path]
@@ -527,7 +561,7 @@ def _archive_receipt(stage, source) -> dict[str, Any] | None:
 
 async def _extract_archive_for_job(stage, artifact, sink_type, text_dir):
     if artifact is None:
-        return dict(stage["summary"].get("items") or {}), {}
+        return {path: dict(item, relative_path=path) for path, item in (stage["summary"].get("items") or {}).items()}, {}
     filename = str((artifact.get("metadata") or {}).get("filename") or stage["summary"].get("filename") or "archive.zip")
     # Finish using the spool before a cancelled worker removes the directory.
     return await await_cancellation_safe_cleanup(asyncio.to_thread(
@@ -535,10 +569,10 @@ async def _extract_archive_for_job(stage, artifact, sink_type, text_dir):
     ))
 
 
-async def _publish_archive_stage(pool, source, stage, artifact, items, failures, *, jid, user_id):
+async def _publish_archive_stage(pool, source, stage, artifact, items, failures, *, attempt, user_id):
     """Finish publication and save its receipt while holding the per-source write lock."""
-    source_id = source["id"]
-    async with pool.transaction() as db:
+    source_id, jid = source["id"], attempt.jid
+    async with attempt.transaction(pool, archive=True) as (db, _state, _record):
         current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
         if not current or current["source_type"] != "archive_snapshot":
             raise ValueError("Archive source is unavailable.")
@@ -549,12 +583,16 @@ async def _publish_archive_stage(pool, source, stage, artifact, items, failures,
                 await update_source_snapshot(db, snapshot_id=stage["id"], status="superseded")
         elif not current["enabled"] or current["sink_type"] != source["sink_type"]:
             raise ValueError("Archive source changed during extraction.")
-        elif current.get("active_job_id") not in (None, "", str(jid)):
-            return None
         else:
+            previous = current.get("active_job_id")
+            if previous and previous != str(jid):
+                if not await asyncio.to_thread(terminal_job, attempt.jm, previous):
+                    return None
+                await finish_source_sync_job(db, source_id=source_id, job_id=previous, outcome="interrupted")
             await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
             result = await _apply_snapshot_changes(
-                db=db, sink_db=_create_sink_db(sink_type=current["sink_type"], user_id=user_id),
+                db=db, sink_db=await asyncio.to_thread(_create_sink_db, sink_type=current["sink_type"], user_id=user_id),
+                attempt=attempt,
                 sink_type=current["sink_type"], policy=current["policy"], source_id=source_id, jid=jid,
                 current_items=items, extraction_failures=failures,
             )
@@ -565,14 +603,19 @@ async def _publish_archive_stage(pool, source, stage, artifact, items, failures,
                 await update_source_artifact(db, artifact_id=artifact["id"], status="active")
             await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="success",
                                          snapshot_id=stage["id"])
-        with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-            await prune_archive_source_retention(db, source_id=source_id)
+        await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+    # Retention unlinks raw files. Its input must be the committed publication
+    # head, including when the lease is lost at the preceding catalog boundary.
+    with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
+        async with pool.transaction() as db:
+            current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
+            if current and not current.get("active_job_id"):
+                await prune_archive_source_retention(db, source_id=source_id)
     return result
 
 
-async def _process_archive_job(jm, *, pool, source, snapshot_id, jid, lease_id, worker_id, user_id):
-    source_id = int(source["id"])
-    ack = {"worker_id": worker_id, "lease_id": lease_id or None, "completion_token": lease_id or None}
+async def _process_archive_job(*, pool, source, snapshot_id, attempt, user_id):
+    source_id, jid = int(source["id"]), attempt.jid
     stage = artifact = None
     try:
         async with pool.transaction() as db:
@@ -593,26 +636,25 @@ async def _process_archive_job(jm, *, pool, source, snapshot_id, jid, lease_id, 
                         raise ValueError("Archive artifact does not belong to this snapshot.")
                     artifact = row
         if not stage:
-            jm.complete_job(jid, result={"status": "no_staged_snapshot", "source_id": source_id, "processed": 0}, **ack)
-            return
+            result = {"status": "no_staged_snapshot", "source_id": source_id, "processed": 0}
+            async with attempt.transaction(pool, archive=True) as (db, _state, _record):
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+            return result
 
         with tempfile.TemporaryDirectory(prefix="tldw-source-archive-") as directory:
             items = failures = {}
             if _archive_receipt(stage, source) is None:
                 items, failures = await _extract_archive_for_job(stage, artifact, source["sink_type"], Path(directory))
-            result = await await_cancellation_safe_cleanup(_publish_archive_stage(
-                pool, source, stage, artifact, items, failures, jid=jid, user_id=user_id,
+            return await await_cancellation_safe_cleanup(_publish_archive_stage(
+                pool, source, stage, artifact, items, failures, attempt=attempt, user_id=user_id,
             ))
-            if result is None:
-                jm.release_job(jid, worker_id=worker_id, lease_id=lease_id, reason="source already syncing")
-                return
-    except asyncio.CancelledError:
-        jm.release_job(jid, worker_id=worker_id, lease_id=lease_id, reason="worker stopped")
-        raise
+    except SourceUnavailable:
+        return {"status": "failed", "source_id": source_id}
     except _NONCRITICAL_EXCEPTIONS:
-        if stage:
-            with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                async with pool.transaction() as db:
+        result = {"status": "failed", "source_id": source_id}
+        try:
+            async with attempt.transaction(pool, archive=True) as (db, _state, _record):
+                if stage:
                     current = await lock_archive_source(db, source_id=source_id, user_id=user_id)
                     if current:
                         owned = await _owned_archive_snapshot(db, source_id, stage["id"])
@@ -620,21 +662,17 @@ async def _process_archive_job(jm, *, pool, source, snapshot_id, jid, lease_id, 
                             await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
                                                          summary={"error": _SYNC_FAILURE_ERROR_LABEL})
                             if artifact:
-                                await update_source_artifact(
-                                    db,
-                                    artifact_id=artifact["id"],
-                                    status="failed",
-                                    metadata={"error": _SYNC_FAILURE_ERROR_LABEL},
-                                )
+                                await update_source_artifact(db, artifact_id=artifact["id"], status="failed",
+                                                             metadata={"error": _SYNC_FAILURE_ERROR_LABEL})
                             if (current.get("active_job_id") in (None, "", str(jid))
                                     and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
                                 await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
                                 await finish_source_sync_job(db, source_id=source_id, job_id=str(jid), outcome="failure",
                                                              error=_SYNC_FAILURE_ERROR_LABEL)
-        jm.fail_job(jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
-        return
-    # A lost queue acknowledgement never invalidates an already committed receipt.
-    jm.complete_job(jid, result=result, **ack)
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        except SourceUnavailable:
+            pass
+        return result
 
 
 @owns_chacha_checkouts
@@ -647,44 +685,65 @@ async def _process_sync_job(
     user_id: int,
     snapshot_id: int | None = None,
 ) -> None:
+    with jobs_scope(user_id):
+        await _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_id, snapshot_id)
+
+
+async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_id, snapshot_id):
     if get_db_pool is None:
         raise RuntimeError("Database pool unavailable for ingestion sources worker.")
-
+    job = await asyncio.to_thread(jm.get_job, jid)
+    if not job or not lease_id:
+        return
     pool = await get_db_pool()
-
-    async with pool.transaction() as db:
-        source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
-        if not source:
-            if snapshot_id is not None:
-                jm.fail_job(jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, worker_id=worker_id,
-                            lease_id=lease_id, completion_token=lease_id)
+    attempt = SourceAttempt(jm, jid, job["uuid"], lease_id, worker_id, source_id)
+    ack = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id, "enforce": True}
+    max_seconds = max(1, int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"))
+    interval = min(_RENEW_INTERVAL, max_seconds / 4)
+    try:
+        async with attempt.renewable(seconds=_LEASE_SECONDS, interval=interval):
+            async with pool.transaction() as db:
+                source = await get_source_by_id(db, source_id=source_id, user_id=user_id)
+            if not source:
+                await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
                 return
-            raise ValueError("Ingestion source not found or not owned by user.")
-        archive = source["source_type"] == "archive_snapshot"
-        if not archive:
-            if snapshot_id is not None:
-                jm.fail_job(jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, worker_id=worker_id,
-                            lease_id=lease_id, completion_token=lease_id)
+            archive = source["source_type"] == "archive_snapshot"
+            if snapshot_id is not None and not archive:
+                await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
                 return
-            state = await start_source_sync_job(db, source_id=source_id, job_id=str(jid))
-
-    if archive:
-        await _process_archive_job(jm, pool=pool, source=source, snapshot_id=snapshot_id, jid=jid,
-                                   lease_id=lease_id, worker_id=worker_id, user_id=user_id)
-        return
-
-    if str(state.get("active_job_id") or "") != str(jid):
-        jm.fail_job(
-            jid,
-            error=f"Active sync job already exists for source {source_id}",
-            retryable=True,
-            backoff_seconds=30,
-            worker_id=worker_id,
-            lease_id=lease_id or None,
-            completion_token=lease_id or None,
+            claimed, receipt = await attempt.claim(pool, reserve=not archive)
+            if not claimed:
+                await asyncio.to_thread(jm.fail_job, jid, error=f"Active sync job already exists for source {source_id}",
+                            retryable=True, backoff_seconds=30, **ack)
+                return
+            if receipt is None and archive:
+                receipt = await _process_archive_job(pool=pool, source=source, snapshot_id=snapshot_id,
+                                                     attempt=attempt, user_id=user_id)
+                if receipt is None:
+                    await asyncio.to_thread(jm.release_job, jid, worker_id=worker_id, lease_id=lease_id, enforce=True, reason="source already syncing")
+                    return
+            elif receipt is None:
+                receipt = await _publish_sync_job(pool, source, attempt, user_id)
+        if receipt["status"] == "failed":
+            await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
+        else:
+            await asyncio.to_thread(jm.complete_job, jid, result=receipt, **ack)
+    except SourceUnavailable:
+        await asyncio.to_thread(jm.fail_job, jid, error=_SYNC_FAILURE_ERROR_LABEL, retryable=False, **ack)
+    except LeaseLost:
+        current = await asyncio.to_thread(jm.get_job, jid)
+        if current and current.get("cancel_requested_at"):
+            await asyncio.to_thread(jm.finalize_cancelled, jid, expected_uuid=attempt.job_uuid, worker_id=worker_id, lease_id=lease_id)
+    except asyncio.CancelledError:
+        await await_cancellation_safe_cleanup(
+            asyncio.to_thread(jm.release_job, jid, worker_id=worker_id, lease_id=lease_id, enforce=True, reason="worker stopped")
         )
-        return
+        raise
 
+
+async def _publish_sync_job(pool, source, attempt, user_id):
+    """Publish an acquired source job and persist its immutable queue acknowledgement."""
+    source_id, jid = attempt.source_id, attempt.jid
     try:
         if not source.get("enabled", True):
             raise ValueError(f"Ingestion source {source_id} is disabled.")
@@ -696,9 +755,9 @@ async def _process_sync_job(
             sink_type=sink_type,
             user_id=user_id,
         )
-        sink_db = _create_sink_db(sink_type=sink_type, user_id=user_id)
 
-        async with pool.transaction() as db:
+        async with attempt.transaction(pool) as (db, _state, _record):
+            sink_db = await asyncio.to_thread(_create_sink_db, sink_type=sink_type, user_id=user_id)
             result_summary = await _apply_snapshot_changes(
                 db=db,
                 sink_db=sink_db,
@@ -706,6 +765,7 @@ async def _process_sync_job(
                 policy=policy,
                 source_id=source_id,
                 jid=jid,
+                attempt=attempt,
                 current_items=current_items,
                 extraction_failures=extraction_failures,
             )
@@ -724,17 +784,14 @@ async def _process_sync_job(
                 outcome="success",
                 snapshot_id=int(snapshot["id"]),
             )
-
-        jm.complete_job(
-            jid,
-            result=result_summary,
-            worker_id=worker_id,
-            lease_id=lease_id or None,
-            completion_token=lease_id or None,
-        )
+            await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result_summary)
+        return result_summary
+    except SourceUnavailable:
+        return {"status": "failed", "source_id": source_id}
     except _NONCRITICAL_EXCEPTIONS:
-        with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-            async with pool.transaction() as db:
+        result = {"status": "failed", "source_id": source_id}
+        try:
+            async with attempt.transaction(pool) as (db, _state, _record):
                 await finish_source_sync_job(
                     db,
                     source_id=source_id,
@@ -742,14 +799,10 @@ async def _process_sync_job(
                     outcome="failure",
                     error=_SYNC_FAILURE_ERROR_LABEL,
                 )
-        jm.fail_job(
-            jid,
-            error=_SYNC_FAILURE_ERROR_LABEL,
-            retryable=False,
-            worker_id=worker_id,
-            lease_id=lease_id or None,
-            completion_token=lease_id or None,
-        )
+                await record_source_result(db, source_id, attempt.job_uuid, attempt.lease, result)
+        except SourceUnavailable:
+            pass
+        return result
 
 
 async def _recover_archive_uploads(pool, after_id: int) -> int:
@@ -765,11 +818,16 @@ async def _recover_archive_uploads(pool, after_id: int) -> int:
 
 
 async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) -> None:
+    with jobs_scope(None):
+        await _poll_ingestion_sources_worker(stop_event)
+
+
+async def _poll_ingestion_sources_worker(stop_event: asyncio.Event | None) -> None:
     if JobManager is None:
         logger.warning("Jobs manager unavailable; ingestion sources worker disabled")
         return
 
-    jm = JobManager()
+    jm = None
     worker_id = "ingestion-sources-worker"
     poll_sleep = float(os.getenv("INGESTION_SOURCES_POLL_INTERVAL_SECONDS", "1.0") or "1.0")
     queue_name = ingestion_sources_queue()
@@ -784,6 +842,8 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
             logger.info("Stopping ingestion sources worker on shutdown signal")
             return
         try:
+            if jm is None:
+                jm = await asyncio.to_thread(JobManager)
             if loop.time() >= next_recovery and get_db_pool is not None:
                 next_recovery = loop.time() + 30
                 try:
@@ -792,10 +852,11 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
                     receipt_cursor = await reconcile_archive_upload_page(pool, receipt_cursor)
                 except Exception as exc:  # noqa: BLE001 - a storage failure must not stop normal job polling
                     logger.warning("Archive handoff recovery unavailable ({})", type(exc).__name__)
-            job = jm.acquire_next_job(
+            job = await asyncio.to_thread(
+                jm.acquire_next_job,
                 domain=DOMAIN,
                 queue=queue_name,
-                lease_seconds=120,
+                lease_seconds=_LEASE_SECONDS,
                 worker_id=worker_id,
             )
             if not job:
@@ -815,21 +876,23 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
                     )
                 )
             ):
-                jm.fail_job(
+                await asyncio.to_thread(
+                    jm.fail_job,
                     int(job["id"]),
                     error="Missing or invalid ingestion source job owner",
                     retryable=False,
                     worker_id=worker_id,
                     lease_id=str(job.get("lease_id") or "") or None,
                     completion_token=str(job.get("lease_id") or "") or None,
+                    enforce=True,
                 )
                 continue
             payload = job.get("payload") or {}
             if "snapshot_id" in payload:
                 snapshot_id = payload["snapshot_id"]
                 if type(snapshot_id) is not int or not 0 < snapshot_id < 2**63:
-                    jm.fail_job(int(job["id"]), error="Invalid archive snapshot identifier", retryable=False,
-                                worker_id=worker_id, lease_id=job.get("lease_id"), completion_token=job.get("lease_id"))
+                    await asyncio.to_thread(jm.fail_job, int(job["id"]), error="Invalid archive snapshot identifier", retryable=False,
+                                worker_id=worker_id, lease_id=job.get("lease_id"), completion_token=job.get("lease_id"), enforce=True)
                     continue
             with scoped_context(user_id=int(owner), is_admin=False):
                 await _process_sync_job(
@@ -841,7 +904,8 @@ async def run_ingestion_sources_worker(stop_event: asyncio.Event | None = None) 
                     user_id=int(owner),
                     **({"snapshot_id": payload["snapshot_id"]} if "snapshot_id" in payload else {}),
                 )
-        except _NONCRITICAL_EXCEPTIONS:
+        except Exception as exc:  # noqa: BLE001 - driver/connection loss must not stop the polling service
+            logger.warning("Ingestion Jobs poll interrupted ({})", type(exc).__name__)
             await asyncio.sleep(poll_sleep)
 
 

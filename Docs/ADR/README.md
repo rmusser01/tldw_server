@@ -154,6 +154,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
 | [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
 | [ADR-129](129-archive-upload-snapshot-publication.md) | Proposed | Bind each upload to its own staged snapshot, retry its Jobs handoff and preserve source publication order. |
+| [ADR-130](130-ingestion-source-attempt-and-sink-recovery.md) | Proposed | Fence source publications with the live Jobs lease and recover independent sink commits by their stored bindings. |
 | [ADR-131](131-embedding-abtest-score-publication.md) | Proposed | Keep per-execution A/B measurements and publish status from the most recently admitted run. |
 | [ADR-132](132-claim-edit-vector-reconciliation.md) | Proposed | Commit owner-scoped claim edit intent in Media DB and fence retryable publication to persistent Chroma. |
 | [ADR-135](135-evaluations-execution-ownership.md) | Accepted | Keep core API runs with the in-process evaluation runner and queued recipe execution with Jobs, with Evaluations owning recipe records and reports. |
