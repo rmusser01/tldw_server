@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
+
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-001](001-adr-workflow-and-governance.md) | Accepted | Adopt `Docs/ADR/` as the canonical ADR workflow. |
@@ -152,6 +154,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
 | [ADR-129](129-archive-upload-snapshot-publication.md) | Proposed | Bind each upload to its own staged snapshot, retry its Jobs handoff and preserve source publication order. |
 | [ADR-131](131-embedding-abtest-score-publication.md) | Proposed | Keep per-execution A/B measurements and publish status from the most recently admitted run. |
+| [ADR-132](132-claim-edit-vector-reconciliation.md) | Proposed | Commit owner-scoped claim edit intent in Media DB and fence retryable publication to persistent Chroma. |
 | [ADR-135](135-evaluations-execution-ownership.md) | Accepted | Keep core API runs with the in-process evaluation runner and queued recipe execution with Jobs, with Evaluations owning recipe records and reports. |
 | [ADR-136](136-chat-macros-acp-history-only-restore.md) | Accepted | Stop ACP macro runtimes and restore retained owner-authorized history through durable operation receipts. |
 | [ADR-141](141-watchlists-cadence-ia-and-ecosystem-boundaries.md) | Accepted | Establish `/watchlists` 5-tab cadence IA (`Briefing`, `Updates`, `Alerts`, `Reports`, `Setup & Health`) with `"Flat tab bar"` operator toggle, unify Templates & recurring-synthesis ownership with `/collections`, remove the unmounted legacy `watchlist_alert_rules.py` router, and add server-backed overview, run-status, CSV-scoping, and WS `source_statuses` contracts. |
