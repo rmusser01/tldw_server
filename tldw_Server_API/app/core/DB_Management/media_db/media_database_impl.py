@@ -162,9 +162,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification
     get_claim_notification,
     get_claim_notifications_by_ids,
     get_latest_claim_notification,
+    insert_claim_assignment_notifications,
     insert_claim_notification,
     list_claim_notifications,
     mark_claim_notifications_delivered,
+    update_claims_delivery_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_read_ops import (
     get_claim_with_media,
@@ -552,6 +554,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_str
 from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_schema_version import (
     get_db_version,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import VERIFICATION_COUNTS_DDL
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
@@ -1075,7 +1078,7 @@ class MediaDatabase:
     END;
     """
 
-    _CLAIMS_TABLE_SQL = """
+    _CLAIMS_TABLE_SQL = VERIFICATION_COUNTS_DDL + """
     -- Claims table for ingestion-time factual statements tied to media chunks
     CREATE TABLE IF NOT EXISTS Claims (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1207,7 +1210,8 @@ class MediaDatabase:
         severity TEXT,
         payload_json TEXT,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user ON claims_monitoring_events(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);
@@ -1307,7 +1311,8 @@ class MediaDatabase:
         resource_id TEXT,
         payload_json TEXT NOT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_user ON claims_notifications(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_kind ON claims_notifications(kind);
@@ -2163,6 +2168,8 @@ class MediaDatabase:
     cleanup_claims_analytics_exports = cleanup_claims_analytics_exports
     delete_claims_analytics_exports = delete_claims_analytics_exports
     insert_claim_notification = insert_claim_notification
+    insert_claim_assignment_notifications = insert_claim_assignment_notifications
+    update_claims_delivery_receipts = update_claims_delivery_receipts
     get_claim_notification = get_claim_notification
     get_latest_claim_notification = get_latest_claim_notification
     list_claim_notifications = list_claim_notifications

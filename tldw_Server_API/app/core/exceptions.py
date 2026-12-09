@@ -14,6 +14,14 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from .exception_types import (  # noqa: F401 - centralized compatibility exports.
+    CalendarError,
+    CalendarItemNotFound,
+    CalendarNotFound,
+    CalendarPermissionDenied,
+    CalendarReadOnlyError,
+    CalendarSyncError,
+    CalendarValidationError,
+    ModerationExecutionError,
     PersonaArtworkValidationError,
     PromptCatalogError,
     ProviderUsageReservationError,
@@ -2098,6 +2106,7 @@ FILE_ARTIFACTS_ERROR_STATUS: dict[str, int] = {
     "row_limit_exceeded": DEFAULT_VALIDATION_STATUS,
     "cell_limit_exceeded": DEFAULT_VALIDATION_STATUS,
     "export_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
+    "export_request_conflict": status.HTTP_409_CONFLICT,
     "export_job_enqueue_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
     "image_generation_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
 }

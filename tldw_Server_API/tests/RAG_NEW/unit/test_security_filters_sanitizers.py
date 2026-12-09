@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import rag_security_audit
 from tldw_Server_API.app.core.RAG.rag_service import security_filters
 from tldw_Server_API.app.core.RAG.rag_service.security_filters import (
     AccessController,
@@ -14,7 +17,6 @@ from tldw_Server_API.app.core.RAG.rag_service.security_filters import (
     SecurityFilters,
     SensitivityLevel,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -40,8 +42,8 @@ class _LoggerStub:
     def debug(self, message: str) -> None:
         self.records.append(("debug", str(message)))
 
-    def error(self, message: str) -> None:
-        self.records.append(("error", str(message)))
+    def error(self, message: str, *args) -> None:
+        self.records.append(("error", message.format(*args)))
 
     def info(self, message: str) -> None:
         self.records.append(("info", str(message)))
@@ -87,62 +89,44 @@ def test_audit_rotation_fallback_log_omits_path_and_exception_details(
     tmp_path: Path,
 ) -> None:
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(security_filters, "logger", logger_stub)
-    auditor = SecurityAuditor(db_path=str(tmp_path / "audit.db"))
+    monkeypatch.setattr(rag_security_audit, "logger", logger_stub)
+    auditor = SecurityAuditor(str(tmp_path / "audit.db"), max_size_mb=0, rotation_check_interval=0)
 
-    def fail_rename(self, target) -> None:
-        raise OSError(
-            "rotation failed for /private/security/audit.db?token=secret-audit-token"
-        )
+    def fail_archive():
+        raise OSError("rotation failed for /private/security/audit.db?token=secret-audit-token")
 
-    monkeypatch.setattr(security_filters.Path, "rename", fail_rename)
-
-    auditor._rotate_by_size()
-
+    monkeypatch.setattr(auditor.store, "_archive", fail_archive)
+    auditor.log_access("reader", "query", "search", SensitivityLevel.PUBLIC, [], True)
     assert logger_stub.records[-1] == ("error", "Error rotating audit log: OSError")
     _assert_logs_are_sanitized(logger_stub)
 
 
-def test_audit_rotation_check_fallback_log_omits_path_and_exception_details(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_audit_rotation_check_fallback_log_omits_path_and_exception_details(monkeypatch, tmp_path):
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(security_filters, "logger", logger_stub)
-    auditor = SecurityAuditor(db_path=str(tmp_path / "audit.db"))
-    auditor._last_rotation_check = 0
+    monkeypatch.setattr(rag_security_audit, "logger", logger_stub)
+    auditor = SecurityAuditor(str(tmp_path / "audit.db"), rotation_check_interval=0)
 
-    def fail_delete_old_records() -> None:
-        raise RuntimeError(
-            "check failed for /private/security/audit.db?token=secret-check-token"
-        )
+    def fail_check():
+        raise RuntimeError("check failed for /private/security/audit.db?token=secret-check-token")
 
-    monkeypatch.setattr(auditor, "_delete_old_records", fail_delete_old_records)
-
-    auditor._check_rotation()
-
-    assert logger_stub.records[-1] == ("error", "Error checking rotation: RuntimeError")
+    monkeypatch.setattr(auditor.store, "_maintain", fail_check)
+    auditor.log_access("reader", "query", "search", SensitivityLevel.PUBLIC, [], True)
+    assert logger_stub.records[-1] == ("error", "Error checking audit maintenance: RuntimeError")
     _assert_logs_are_sanitized(logger_stub)
 
 
-def test_audit_delete_fallback_log_omits_path_and_exception_details(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_audit_delete_fallback_log_omits_path_and_exception_details(monkeypatch, tmp_path):
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(security_filters, "logger", logger_stub)
-    auditor = SecurityAuditor(db_path=str(tmp_path / "audit.db"))
-
-    def fail_connect(*_args, **_kwargs):
-        raise RuntimeError(
-            "delete failed for /private/security/audit.db?token=secret-delete-token"
-        )
-
-    monkeypatch.setattr(security_filters.sqlite3, "connect", fail_connect)
-
-    auditor._delete_old_records()
-
-    assert logger_stub.records[-1] == ("error", "Error deleting old records: RuntimeError")
+    monkeypatch.setattr(rag_security_audit, "logger", logger_stub)
+    path = tmp_path / "audit.db"
+    auditor = SecurityAuditor(str(path), rotation_check_interval=0)
+    auditor.log_access("reader", "query", "search", SensitivityLevel.PUBLIC, [], True)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE audit_log SET timestamp='2000-01-01'")
+        conn.execute("""CREATE TRIGGER refuse_cleanup BEFORE DELETE ON audit_log
+                        BEGIN SELECT RAISE(ABORT, 'delete failed: secret-delete-token'); END""")
+    auditor.log_access("reader", "query", "search", SensitivityLevel.PUBLIC, [], True)
+    assert logger_stub.records[-1] == ("error", "Error deleting old audit records: IntegrityError")
     _assert_logs_are_sanitized(logger_stub)
 
 

@@ -59,6 +59,7 @@ MINIMAL_REQUIRED_ROUTER_NAMES = (
     "admin",
     "billing",
     "workspace_eligibility",
+    "calendar",
 )
 MINIMAL_REQUIRED_ROUTER_OVERRIDES = {
     name: RouterSpecOverride(skip_exceptions=REQUIRED_ROUTER_SKIP_EXCEPTIONS) for name in MINIMAL_REQUIRED_ROUTER_NAMES
@@ -950,6 +951,13 @@ def iter_minimal_optional_router_specs() -> Iterable[RouterSpec]:
             log_name="agent_orchestration",
             prefix=f"{API_V1_PREFIX}",
             tags=("agent-orchestration",),
+            skip_context=minimal_skip_context,
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.agent_lessons",
+            log_name="agent_lessons",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("agent-lessons",),
             skip_context=minimal_skip_context,
         ),
         ImportedRouterSpec(

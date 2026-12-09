@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
     ensure_postgres_sync_log_contract,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
-    POSTGRES_CLAIMS_PUBLICATION_TABLES,
+    POSTGRES_OWNER_SCOPED_TABLES,
     PostgresPolicy,
     postgres_policy_sets,
 )
@@ -39,6 +39,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "document_reading_progress",
     "document_annotations",
     "document_parsed_references_cache",
+    "claim_vector_work",
     "claims_review_log",
     "claims_review_extractor_metrics_daily",
     "claims_review_rules",
@@ -52,7 +53,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "claim_clusters",
     "claim_cluster_membership",
     "claim_cluster_links",
-    *POSTGRES_CLAIMS_PUBLICATION_TABLES,
+    *POSTGRES_OWNER_SCOPED_TABLES,
     "email_sources",
     "email_messages",
     "email_attachments",
@@ -64,6 +65,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "email_backfill_state",
 }
 _ADDITIVE_COLUMNS = {
+    "claim_vector_work": {"owner_user_id", "claim_uuid", "media_id", "chunk_index", "revision", "vector_id"},
     "media": _EXPECTED_MEDIA_COLUMNS,
     "document_reading_progress": {"cfi", "percentage"},
     "document_annotations": {"chapter_title", "percentage", "client_id"},
@@ -77,7 +79,8 @@ _ADDITIVE_COLUMNS = {
         "review_reason_code",
         "claim_cluster_id",
     },
-    "claims_monitoring_events": {"delivered_at"},
+    "claims_monitoring_events": {"delivered_at", "delivery_receipts"},
+    "claims_notifications": {"delivery_receipts"},
     "claims_analytics_exports": {"job_id", "error_code", "snapshot_at", "snapshot_event_id"},
     "data_tables": {
         "workspace_tag",

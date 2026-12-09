@@ -674,6 +674,85 @@ async def list_source_snapshots(
 
 
 @_with_service_connection
+async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, Any] | None:
+    """Find a stage predating bound Jobs payloads without claiming a modern upload."""
+    first_page_query = (
+        "SELECT id, summary_json FROM ingestion_source_snapshots WHERE source_id = ? "
+        "AND snapshot_kind = 'archive_snapshot' AND status = 'staged'"
+    )
+    query = first_page_query
+    params = (source_id,)
+    while True:
+        cursor = await db.execute(query + " ORDER BY id DESC LIMIT 32", params)
+        rows = await cursor.fetchall()
+        for row in rows:
+            if not _json_loads(row["summary_json"], {}).get("upload_job"):
+                return await get_source_snapshot_by_id(db, snapshot_id=row["id"])
+        if len(rows) < 32:
+            return None
+        query = first_page_query + " AND id < ?"
+        params = (source_id, rows[-1]["id"])
+
+
+@_with_service_connection
+async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, Any]:
+    """Serialize archive publication/replays through the transaction's source-state row."""
+    if db.backend == "postgres":
+        await db.execute(
+            "SELECT source_id FROM ingestion_source_state WHERE source_id = ? "
+            "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?) FOR UPDATE",
+            (source_id, source_id, user_id),
+        )
+        return await get_source_by_id(db, source_id=source_id, user_id=user_id)
+    await db.execute(
+        "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
+        "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
+        (source_id, source_id, user_id),
+    )
+    return await get_source_by_id(db, source_id=source_id, user_id=user_id)
+
+
+@_with_service_connection
+async def pending_archive_uploads(db, *, after_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+    """Read a bounded page of upload intents committed before their queue acknowledgement."""
+    cursor = await db.execute(
+        """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status = 'pending_enqueue' AND snap.id > ? AND snap.snapshot_kind = 'archive_snapshot'
+        ORDER BY snap.id LIMIT ?
+        """, (after_id, limit),
+    )
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
+async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """Read a descending page so newer arrivals cannot prolong a sweep."""
+    query = """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
+        """
+    params = (limit,)
+    if before_id is not None:
+        query += " AND snap.id < ?"
+        params = (before_id, limit)
+    cursor = await db.execute(query + " ORDER BY snap.id DESC LIMIT ?", params)
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
+async def acknowledge_archive_enqueue(db, *, source_id: int, snapshot_id: int) -> None:
+    """A fast worker may already have finished before the submitting thread returns."""
+    await db.execute(
+        "UPDATE ingestion_source_snapshots SET status = 'staged' "
+        "WHERE id = ? AND source_id = ? AND status = 'pending_enqueue'",
+        (snapshot_id, source_id),
+    )
+
+
+@_with_service_connection
 async def update_source_snapshot(
     db,
     *,
@@ -1244,3 +1323,69 @@ async def finish_source_sync_job(
         (int(source_id),),
     )
     return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def lock_source_state(db, source_id: int) -> dict[str, Any]:
+    """Serialize only this source on PostgreSQL. SQLite takes its catalog writer lock."""
+    if db.backend == "postgres":
+        cursor = await db.execute(
+            "SELECT active_job_id FROM ingestion_source_state WHERE source_id = ? FOR UPDATE",
+            (source_id,),
+        )
+        return _row_to_dict(await cursor.fetchone())
+    await db.execute("UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ?", (source_id,))
+    cursor = await db.execute("SELECT active_job_id FROM ingestion_source_state WHERE source_id = ?", (source_id,))
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def source_attempt(db, source_id: int, job_uuid: str) -> dict[str, Any]:
+    """Load the exact job incarnation and its durable publication result."""
+    cursor = await db.execute(
+        "SELECT lease_id, result_json FROM ingestion_source_attempts WHERE source_id = ? AND job_uuid = ?",
+        (source_id, job_uuid),
+    )
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def set_source_attempt(db, source_id: int, job_uuid: str, lease_id: str) -> None:
+    """Transfer an unpublished source job to its currently admitted Jobs delivery."""
+    await db.execute(
+        """INSERT INTO ingestion_source_attempts(source_id, job_uuid, lease_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, job_uuid) DO UPDATE SET lease_id = excluded.lease_id
+        WHERE ingestion_source_attempts.result_json IS NULL""",
+        (source_id, job_uuid, lease_id),
+    )
+
+
+@_with_service_connection
+async def record_source_result(db, source_id: int, job_uuid: str, lease_id: str, result: dict) -> None:
+    """Record the acknowledgement payload atomically with source state and snapshot."""
+    cursor = await db.execute(
+        """UPDATE ingestion_source_attempts SET result_json = ?
+        WHERE source_id = ? AND job_uuid = ? AND lease_id = ? AND result_json IS NULL""",
+        (_json_dumps(result), source_id, job_uuid, lease_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("Source publication attempt changed")
+
+
+@_with_service_connection
+async def source_sink_acks(db, source_id: int) -> dict[str, str]:
+    """Read the last sink receipt incorporated into each source item."""
+    cursor = await db.execute(
+        "SELECT item_path, receipt_id FROM ingestion_source_sink_acks WHERE source_id = ?", (source_id,)
+    )
+    return {row["item_path"]: row["receipt_id"] for row in await cursor.fetchall()}
+
+
+@_with_service_connection
+async def acknowledge_sink_receipt(db, source_id: int, path: str, receipt_id: str) -> None:
+    """Advance the path receipt in the same transaction as its binding and event."""
+    await db.execute(
+        """INSERT INTO ingestion_source_sink_acks(source_id, item_path, receipt_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, item_path) DO UPDATE SET receipt_id = excluded.receipt_id""",
+        (source_id, path, receipt_id),
+    )

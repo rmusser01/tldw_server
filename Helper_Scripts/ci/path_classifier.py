@@ -3,7 +3,24 @@ from __future__ import annotations
 from collections.abc import Iterable
 from fnmatch import fnmatch
 
+_OUTBOUND_SHARED_GLOBS = [
+    "Dockerfiles/Dockerfile.outbound-check",
+    "Helper_Scripts/ci/outbound_*",
+    "tldw_Server_API/tests/CI/test_outbound_*.py",
+    "tldw_Server_API/tests/helpers/offline_network.py",
+    "apps/mcp-unified/pyproject.toml",
+    "apps/mcp-unified/src/**",
+    "packages/tldw_profile_core/pyproject.toml",
+    "packages/tldw_profile_core/src/**",
+    "pyproject.toml",
+    "uv.lock",
+]
+
 BACKEND_GLOBS = [
+    *_OUTBOUND_SHARED_GLOBS,
+    "apps/extension/entrypoints/background.ts",
+    "apps/extension/wxt.config.ts",
+    "apps/packages/ui/src/components/Option/ResearchWorkspace/SourcesPane/AddSourceModal.tsx",
     "apps/packages/api-types/**",
     "Helper_Scripts/export_openapi_schema.py",
     "tldw_Server_API/**",
@@ -12,9 +29,8 @@ BACKEND_GLOBS = [
     "Helper_Scripts/ci/path_classifier.py",
     "Helper_Scripts/ci/vitest_base_ratchet.py",
     "Helper_Scripts/rag_split/**",
+    "Helper_Scripts/TTS_Installers/install_tts_omnivoice_sidecar.py",
     "tools/backlog-py/**",
-    "pyproject.toml",
-    "uv.lock",
     ".github/actions/**",
     ".github/workflows/**",
 ]
@@ -25,7 +41,27 @@ COVERAGE_GLOBS = [
     "uv.lock",
 ]
 
+OUTBOUND_BROWSER_GLOBS = [
+    *_OUTBOUND_SHARED_GLOBS,
+    ".github/actions/detect-required-gate-changes/action.yml",
+    ".github/actions/outbound-privacy/action.yml",
+    ".github/workflows/frontend-required.yml",
+    "Helper_Scripts/ci/emit_ci_gate_flags.py",
+    "Helper_Scripts/ci/path_classifier.py",
+    "tldw_Server_API/app/**",
+    "tldw_Server_API/Config_Files/**",
+    "tldw_Server_API/scripts/run_server_guarded_mcp.py",
+    "apps/package.json",
+    "apps/bun.lock",
+    "apps/patches/**",
+    "apps/packages/**",
+    "apps/tldw-frontend/**",
+    "apps/extension/**",
+]
+
 TLDW_FRONTEND_GLOBS = [
+    ".github/workflows/frontend-required.yml",
+    "apps/package.json",
     "apps/packages/api-types/**",
     "apps/tldw-frontend/**",
     "apps/packages/ui/**",
@@ -36,6 +72,10 @@ TLDW_FRONTEND_GLOBS = [
     "Helper_Scripts/ci/vitest_deterministic.config.ts",
     "Helper_Scripts/ci/vitest_execution_order_reporter.mjs",
 ]
+
+TLDW_FRONTEND_NON_RUNTIME_PATHS = {
+    "apps/tldw-frontend/lib/api/openapi.fingerprint.json",
+}
 
 # Paths that run the required `chacha-owner-isolation` job (TASK-13950.23). The marked test files are
 # listed explicitly; test_license_first_workflow_contracts.py checks the list equals the marked set.
@@ -141,11 +181,13 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_batch_resume_api",
     "test_rag_convenience_endpoint_credentials",
     "test_rag_doc_researcher_api",
+    "test_rag_document_view_audit",
     "test_rag_integration",
     "test_rag_request_contract_parity",
     "test_rag_retrieval_owner",
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
+    "test_research_planner_outcomes",
 ]
 _RAG_OLD = [
     "test_unified_pipeline_document_serialization",
@@ -323,11 +365,6 @@ ADMIN_UI_GLOBS = [
     "Helper_Scripts/ci/vitest_execution_order_reporter.mjs",
 ]
 
-FRONTEND_GLOBS = [
-    *TLDW_FRONTEND_GLOBS,
-    *ADMIN_UI_GLOBS,
-]
-
 E2E_BACKEND_GLOBS = [
     "tldw_Server_API/app/api/v1/endpoints/**",
     "tldw_Server_API/app/api/v1/schemas/**",
@@ -361,12 +398,13 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     normalized_paths = list(paths)
     backend_changed = any(_matches_any(path, BACKEND_GLOBS) for path in normalized_paths)
     coverage_required = any(_matches_any(path, COVERAGE_GLOBS) for path in normalized_paths)
-    tldw_frontend_changed = any(_matches_any(path, TLDW_FRONTEND_GLOBS) for path in normalized_paths)
-    family_guardrails_changed = any(
-        _matches_any(path, FAMILY_GUARDRAILS_GLOBS) for path in normalized_paths
+    tldw_frontend_changed = any(
+        path not in TLDW_FRONTEND_NON_RUNTIME_PATHS and _matches_any(path, TLDW_FRONTEND_GLOBS)
+        for path in normalized_paths
     )
+    family_guardrails_changed = any(_matches_any(path, FAMILY_GUARDRAILS_GLOBS) for path in normalized_paths)
     admin_ui_changed = any(_matches_any(path, ADMIN_UI_GLOBS) for path in normalized_paths)
-    frontend_changed = any(_matches_any(path, FRONTEND_GLOBS) for path in normalized_paths)
+    frontend_changed = tldw_frontend_changed or admin_ui_changed
     e2e_changed = tldw_frontend_changed or any(_matches_any(path, E2E_BACKEND_GLOBS) for path in normalized_paths)
     chacha_owner_scope_changed = any(
         _matches_any(path, CHACHA_OWNER_SCOPE_GLOBS) for path in normalized_paths
@@ -381,6 +419,9 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
         "backend_changed": backend_changed,
         "frontend_changed": frontend_changed,
         "tldw_frontend_changed": tldw_frontend_changed,
+        "outbound_browser_changed": any(
+            _matches_any(path, OUTBOUND_BROWSER_GLOBS) for path in normalized_paths
+        ),
         "family_guardrails_changed": family_guardrails_changed,
         "admin_ui_changed": admin_ui_changed,
         "e2e_changed": e2e_changed,

@@ -8,21 +8,27 @@ Provides CRUD operations and query methods for:
 - Datasets
 """
 
-import json
-import importlib.util
 import collections.abc
+import importlib.util
+import json
 import os
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+    ABTestDefinitionConflict,
+    EmbeddingsABTestConfig,
+)
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -68,6 +74,18 @@ _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     json.JSONDecodeError,
 )
+
+
+@contextmanager
+def _sqlite_connection(db_path: str):
+    """Open an evaluations connection with the same adapters and constraints as the runtime."""
+    with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+        sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
+    with closing(sqlite3.connect(db_path, detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)) as conn:
+        conn.row_factory = sqlite3.Row
+        with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+            conn.execute("PRAGMA foreign_keys = ON")
+        yield conn
 
 
 def _normalize_sqlalchemy_postgres_url(db_url: str) -> str:
@@ -307,8 +325,7 @@ class EvaluationsDatabase:
         self._abtest_store = None
 
         if self.backend_type == BackendType.SQLITE:
-            self._initialize_database()
-            self._apply_migrations()
+            self.initialize_sqlite_schema(self.db_path, require_migrations=False)
         else:
             if self._backend is None:
                 raise RuntimeError("Evaluations backend is not configured")
@@ -319,17 +336,8 @@ class EvaluationsDatabase:
     def get_connection(self):
         """Context manager for database connections (backend-aware)."""
         if self.backend_type == BackendType.SQLITE:
-            # Register explicit adapters to avoid deprecated defaults on Python 3.12+
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
-            conn = sqlite3.connect(self.db_path, detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)
-            conn.row_factory = sqlite3.Row
-            with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
-                conn.execute("PRAGMA foreign_keys = ON")
-            try:
+            with _sqlite_connection(self.db_path) as conn:
                 yield conn
-            finally:
-                conn.close()
             return
 
         if self.backend is None:
@@ -435,9 +443,16 @@ class EvaluationsDatabase:
         )
         return converted_query, converted_params
 
-    def _initialize_database(self):
-        """Create database tables if they don't exist"""
-        with self.get_connection() as conn:
+    @classmethod
+    def initialize_sqlite_schema(cls, db_path: str, *, require_migrations: bool = True) -> None:
+        """Bootstrap one SQLite file independently of the configured serving backend."""
+        cls._initialize_database(db_path)
+        cls._apply_migrations(db_path, required=require_migrations)
+
+    @staticmethod
+    def _initialize_database(db_path: str) -> None:
+        """Create the base evaluations tables."""
+        with _sqlite_connection(db_path) as conn:
             cursor = conn.cursor()
 
             # Evaluations table
@@ -626,29 +641,6 @@ class EvaluationsDatabase:
                 )
             """)
 
-            # Create indexes
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_evals_created ON evaluations(created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_runs_eval ON evaluation_runs(eval_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_runs_status ON evaluation_runs(status)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_datasets_created ON datasets(created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_recipe_id ON evaluation_recipe_runs(recipe_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_status ON evaluation_recipe_runs(status)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_created_at ON evaluation_recipe_runs(created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_parent ON evaluation_recipe_run_children(parent_run_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_child ON evaluation_recipe_run_children(child_run_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_recipe ON synthetic_eval_draft_samples(recipe_kind)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_type ON internal_evaluations(evaluation_type)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_webhooks_active ON webhook_registrations(active)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_pipeline_presets_updated ON pipeline_presets(updated_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_ephemeral_created ON ephemeral_collections(created_at DESC)")
-
             # Idempotency mapping table (generic, scoped by user and entity type)
             cursor.execute(
                 """
@@ -753,16 +745,45 @@ class EvaluationsDatabase:
                 except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                     logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
 
-            # Indexes for A/B test tables
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_created ON embedding_abtests(created_at DESC)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_status ON embedding_abtests(status)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_arms_test ON embedding_abtest_arms(test_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_test ON embedding_abtest_results(test_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_arm ON embedding_abtest_results(arm_id)")
-            cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_query ON embedding_abtest_results(query_id)")
+            EvaluationsDatabase._create_sqlite_indexes(cursor)
 
             conn.commit()
             logger.info("Evaluations database initialized")
+
+    @staticmethod
+    def _create_sqlite_indexes(cursor: sqlite3.Cursor) -> None:
+        """Create indexes for the base SQLite evaluations tables."""
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_evals_created ON evaluations(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_runs_eval ON evaluation_runs(eval_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_runs_status ON evaluation_runs(status)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_datasets_created ON datasets(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_recipe_id ON evaluation_recipe_runs(recipe_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_status ON evaluation_recipe_runs(status)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_runs_created_at ON evaluation_recipe_runs(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_parent ON evaluation_recipe_run_children(parent_run_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_eval_recipe_children_child ON evaluation_recipe_run_children(child_run_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_recipe ON synthetic_eval_draft_samples(recipe_kind)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_type ON internal_evaluations(evaluation_type)")
+        # Pre-v2 records have no owner. V5 reconciles them with a NULL owner.
+        if cursor.execute(
+            "SELECT 1 FROM pragma_table_info('internal_evaluations') WHERE name = 'user_id' COLLATE NOCASE"
+        ).fetchone():
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_internal_evals_user ON internal_evaluations(user_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_webhooks_active ON webhook_registrations(active)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_pipeline_presets_updated ON pipeline_presets(updated_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ephemeral_created ON ephemeral_collections(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_created ON embedding_abtests(created_at DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtests_status ON embedding_abtests(status)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_arms_test ON embedding_abtest_arms(test_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_test ON embedding_abtest_results(test_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_arm ON embedding_abtest_results(arm_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_abtest_results_query ON embedding_abtest_results(query_id)")
 
     def _initialize_database_postgres(self) -> None:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
@@ -1123,7 +1144,8 @@ class EvaluationsDatabase:
         )
         backend.create_tables(schema, connection=connection)
 
-    def _apply_migrations(self):
+    @staticmethod
+    def _apply_migrations(db_path: str, *, required: bool) -> None:
         """Apply database migrations including the unified schema."""
         try:
             from tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations import (
@@ -1136,24 +1158,21 @@ class EvaluationsDatabase:
                 migrate_to_synthetic_eval_workflow,
             )
 
-            # Apply the unified evaluations migration
-            if migrate_to_unified_evaluations(self.db_path):
-                logger.info("Applied unified evaluations migration successfully")
-            else:
-                logger.warning("Unified evaluations migration already applied or failed")
-
-            if migrate_to_evaluation_recipes(self.db_path):
-                logger.info("Applied evaluation recipe migration successfully")
-            else:
-                logger.warning("Evaluation recipe migration already applied or failed")
-            if migrate_to_synthetic_eval_workflow(self.db_path):
-                logger.info("Applied synthetic eval workflow migration successfully")
-            else:
-                logger.warning("Synthetic eval workflow migration already applied or failed")
-        except ImportError:
-            logger.warning("Migration module not found, skipping")
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error applying migrations: {e}")
+            for name, migrate in (
+                ("unified evaluations", partial(migrate_to_unified_evaluations, verify_existing=required)),
+                ("evaluation recipes", migrate_to_evaluation_recipes),
+                ("synthetic eval workflow", migrate_to_synthetic_eval_workflow),
+            ):
+                if migrate(db_path):
+                    logger.info("Applied {} migration successfully", name)
+                elif required:
+                    raise RuntimeError(f"Failed to apply {name} migration")
+                else:
+                    logger.warning("Could not apply {} migration", name)
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS as exc:
+            if required:
+                raise
+            logger.error("Error applying evaluation migrations: {}", exc)
 
     def _use_unified_table(self) -> bool:
         """Check if the unified table exists and should be used."""
@@ -1397,6 +1416,110 @@ class EvaluationsDatabase:
 
     # ============= Embeddings A/B Test Operations =============
 
+    @staticmethod
+    def _saved_abtest_config(raw: Any) -> EmbeddingsABTestConfig:
+        """Normalize both text and native JSON, including historical defaults."""
+        try:
+            value = EvaluationsDatabase._decode_abtest_json(raw)
+            return EmbeddingsABTestConfig.model_validate(value).with_default_chunking()
+        except ValueError as exc:
+            raise ABTestDefinitionConflict("Stored A/B definition is incomplete or invalid") from exc
+
+    def create_or_get_abtest(
+        self, *, name: str, config: EmbeddingsABTestConfig, created_by: str,
+        idempotency_key: str | None = None, recipe_run_id: str | None = None,
+        validate_new: collections.abc.Callable[[EmbeddingsABTestConfig], None] | None = None,
+    ) -> tuple[str, bool]:
+        """Publish definition and owner-scoped claim together. Return (test_id, replayed)."""
+        config = config.with_default_chunking()
+        entity_type = "emb_abtest_recipe" if recipe_run_id else "emb_abtest"
+        key = recipe_run_id or idempotency_key
+        with self._abtest_collection_transaction(created_by) as conn:
+            if key:
+                prior = conn.execute(
+                    """SELECT k.entity_id, t.name, t.config_json FROM idempotency_keys k
+                       LEFT JOIN embedding_abtests t ON t.test_id = k.entity_id AND t.created_by = k.user_id
+                       WHERE k.user_id = ? AND k.entity_type = ? AND k.idempotency_key = ?""",
+                    (created_by, entity_type, key),
+                ).fetchone()
+                if prior:
+                    if prior["name"] != name or self._saved_abtest_config(prior["config_json"]) != config:
+                        raise ABTestDefinitionConflict("Idempotency key already belongs to a different A/B definition")
+                    return prior["entity_id"], True
+
+            if validate_new is not None:
+                validate_new(config)
+            test_id = f"abtest_{uuid.uuid4().hex[:12]}"
+            inserted = conn.execute(
+                """INSERT INTO embedding_abtests (test_id, name, created_by, created_at, status, config_json)
+                   VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'pending', ?)""",
+                (test_id, name, created_by, config.model_dump_json()),
+            )
+            inserted_arms = conn.executemany(
+                """INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions, status)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending')""",
+                [(f"arm_{test_id}_{i}", test_id, i, arm.provider, arm.model, arm.dimensions)
+                 for i, arm in enumerate(config.arms)],
+            )
+            inserted_queries = conn.executemany(
+                """INSERT INTO embedding_abtest_queries (query_id, test_id, text, ground_truth_ids, metadata_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+                [(f"q_{uuid.uuid4().hex[:12]}", test_id, query.text,
+                  json.dumps(query.expected_ids) if query.expected_ids is not None else None,
+                  json.dumps(query.metadata) if query.metadata is not None else None)
+                 for query in config.queries],
+            )
+            if (inserted.rowcount, inserted_arms.rowcount, inserted_queries.rowcount) != (
+                1, len(config.arms), len(config.queries)
+            ):
+                raise DatabaseError("Incomplete A/B definition write")
+            if key:
+                claim = conn.execute(
+                    """INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id)
+                       VALUES (?, ?, ?, ?)""",
+                    (created_by, entity_type, key, test_id),
+                )
+                if claim.rowcount != 1:
+                    raise DatabaseError("A/B idempotency claim was not recorded")
+            return test_id, False
+
+    def resolve_abtest_run_config(
+        self, row: dict[str, Any], requested: EmbeddingsABTestConfig | None,
+    ) -> EmbeddingsABTestConfig:
+        """Require the saved definition and its historical arm and query rows to agree."""
+        saved = self._saved_abtest_config(row.get("config_json"))
+        if requested is not None and saved != requested.with_default_chunking():
+            raise ABTestDefinitionConflict("Run configuration differs from the saved A/B definition")
+        test_id = row["test_id"]
+        arms = self.get_abtest_arms(test_id)
+        # A built arm can carry its actual embedding dimensions.
+        if [(arm["arm_index"], arm["provider"], arm["model_id"]) for arm in arms] != [
+            (i, arm.provider, arm.model) for i, arm in enumerate(saved.arms)
+        ]:
+            raise ABTestDefinitionConflict("Saved A/B arm rows differ from the definition")
+        # Query IDs predate the definition transaction and have no ordinal.
+        # Compare the multiset, retaining duplicate observations and their labels.
+        def query_key(text: str, expected_ids: Any, metadata: Any) -> str:
+            return json.dumps([text, expected_ids or [], metadata or {}], sort_keys=True)
+
+        expected = Counter(query_key(q.text, q.expected_ids, q.metadata) for q in saved.queries)
+        try:
+            actual = Counter(
+                query_key(q["text"], self._decode_abtest_json(q["ground_truth_ids"]),
+                          self._decode_abtest_json(q["metadata_json"]))
+                for q in self.get_abtest_queries(test_id)
+            )
+        except ValueError as exc:
+            raise ABTestDefinitionConflict("Saved A/B query rows are invalid") from exc
+        if actual != expected:
+            raise ABTestDefinitionConflict("Saved A/B query rows differ from the definition")
+        return saved
+
+    @staticmethod
+    def _decode_abtest_json(value: Any) -> Any:
+        """Decode SQLite JSON text or pass through a native PostgreSQL JSON value."""
+        return json.loads(value) if isinstance(value, str) else value
+
     def create_abtest(self, name: str, config: dict[str, Any], created_by: Optional[str] = None) -> str:
         if self._abtest_store:
             return self._abtest_store.create_abtest(name=name, config=config, created_by=created_by)
@@ -1503,7 +1626,7 @@ class EvaluationsDatabase:
 
     @contextmanager
     def _abtest_collection_transaction(self, owner: str | None):
-        """Serialize reference changes for this actor, including final Chroma deletion."""
+        """Serialize definition and collection changes for this actor, including final Chroma deletion."""
         with self.get_connection() as conn:
             if self.backend_type == BackendType.SQLITE:
                 with conn:
@@ -2049,7 +2172,44 @@ class EvaluationsDatabase:
                     (test_id, limit, offset)
                 )
             rows = [dict(r) for r in cursor.fetchall()]
+            for result in rows:
+                if isinstance(result.get("created_at"), datetime):
+                    result["created_at"] = result["created_at"].isoformat()
         return rows, total
+
+    def iter_abtest_result_metrics(
+        self, test_id: str, batch_size: int, *, result_prefix: str | None = None
+    ) -> Iterator[tuple[str, str, Any]]:
+        """Read only the paired metric inputs for this test, in bounded batches."""
+        if self._abtest_store:
+            yield from self._abtest_store.iter_abtest_result_metrics(
+                test_id, batch_size, result_prefix=result_prefix
+            )
+            return
+        statement = """
+            SELECT r.query_id, r.arm_id, r.metrics_json
+            FROM embedding_abtest_results r
+            JOIN embedding_abtest_queries q ON q.query_id = r.query_id AND q.test_id = r.test_id
+            WHERE r.test_id = ?
+        """
+        params: tuple[Any, ...] = (test_id,)
+        if result_prefix:
+            statement += " AND substr(r.result_id, 1, ?) = ?"
+            params = (test_id, len(result_prefix), result_prefix)
+        statement += " ORDER BY r.query_id, r.created_at ASC NULLS FIRST, r.result_id"
+        with ExitStack() as stack:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The ordinary backend cursor materializes all rows before fetchmany.
+                connection = stack.enter_context(self.backend.transaction())
+                cursor = stack.enter_context(connection.cursor(name="abtest_result_metrics"))
+                statement, params = self._prepare_backend_statement(statement, params)
+            else:
+                connection = stack.enter_context(self.get_connection())
+                cursor = stack.enter_context(closing(connection.cursor()))
+            cursor.execute(statement, params)
+            while rows := cursor.fetchmany(batch_size):
+                for row in rows:
+                    yield row["query_id"], row["arm_id"], row["metrics_json"]
 
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
@@ -2126,12 +2286,7 @@ class EvaluationsDatabase:
                         """,
                         (uid, entity_type, key, entity_id),
                     )
-                conn = getattr(cursor, "connection", None)
-                try:
-                    if conn:
-                        conn.commit()
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    pass
+                conn.commit()
             except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
                 # Best-effort; safe to ignore failures
                 pass
@@ -2257,7 +2412,7 @@ class EvaluationsDatabase:
                     cursor.execute(
                         """
                         DELETE FROM idempotency_keys
-                        WHERE created_at < (NOW() - (INTERVAL '1 hour' * %s))
+                        WHERE entity_type <> 'emb_abtest_recipe' AND created_at < (NOW() - (INTERVAL '1 hour' * %s))
                         """,
                         (ttl_hours,),
                     )
@@ -2268,7 +2423,8 @@ class EvaluationsDatabase:
                     cursor = conn.cursor()
                     # SQLite: datetime('now', '-{ttl} hours')
                     cursor.execute(
-                        "DELETE FROM idempotency_keys WHERE datetime(created_at) < datetime('now', ?)",
+                        "DELETE FROM idempotency_keys WHERE entity_type <> 'emb_abtest_recipe' "
+                        "AND datetime(created_at) < datetime('now', ?)",
                         (f"-{int(ttl_hours)} hours",),
                     )
                     conn.commit()
@@ -2448,7 +2604,7 @@ class EvaluationsDatabase:
         status: str,
         error_message: Optional[str] = None
     ) -> bool:
-        """Update run status"""
+        """Transition an active run and report whether this writer changed the row."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
@@ -2468,7 +2624,7 @@ class EvaluationsDatabase:
             update_run_sql_template = """
                 UPDATE evaluation_runs
                 SET {set_clause}
-                WHERE id = ?
+                WHERE id = ? AND status IN ('pending', 'running')
             """
             update_run_sql = update_run_sql_template.format_map(locals())  # nosec B608
             cursor.execute(update_run_sql, values)
@@ -2516,7 +2672,7 @@ class EvaluationsDatabase:
                 cursor.execute("""
                     UPDATE evaluation_runs
                     SET progress = ?
-                    WHERE id = ?
+                    WHERE id = ? AND status = 'running'
                 """, (json.dumps(progress), run_id))
             conn.commit()
             return cursor.rowcount > 0
@@ -2533,7 +2689,7 @@ class EvaluationsDatabase:
             cursor.execute("""
                 UPDATE evaluation_runs
                 SET results = ?, usage = ?, status = 'completed', completed_at = CURRENT_TIMESTAMP
-                WHERE id = ?
+                WHERE id = ? AND status IN ('pending', 'running')
             """, (
                 json.dumps(results),
                 json.dumps(usage) if usage else None,
@@ -2552,27 +2708,38 @@ class EvaluationsDatabase:
         created_by: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None
     ) -> str:
-        """Create a new dataset"""
-        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
-
+        """Create and commit a dataset."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                dataset_id,
-                name,
-                description,
-                json.dumps(samples),
-                len(samples),
-                created_by,
-                json.dumps(metadata) if metadata else None
-            ))
+            dataset_id, _ = self.insert_dataset(
+                conn.cursor(), name=name, samples=samples, description=description,
+                created_by=created_by, metadata=metadata,
+            )
             conn.commit()
 
         logger.info(f"Created dataset: {dataset_id} with {len(samples)} samples")
         return dataset_id
+
+    def insert_dataset(
+        self,
+        cursor: Any,
+        *,
+        name: str,
+        samples: list[dict[str, Any]],
+        description: Optional[str],
+        created_by: Optional[str],
+        metadata: Optional[dict[str, Any]],
+    ) -> tuple[str, int]:
+        """Insert on the caller's transaction and return the ID and persisted creation version."""
+        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
+        cursor.execute("""
+            INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING created_at
+        """, (
+            dataset_id, name, description, json.dumps(samples), len(samples),
+            created_by, json.dumps(metadata) if metadata else None,
+        ))
+        created = self._ensure_unix_timestamp(cursor.fetchone()["created_at"], fallback_now=True)
+        return dataset_id, created
 
     def get_dataset(
         self,
@@ -2866,7 +3033,9 @@ class EvaluationsDatabase:
         )
         metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
-        metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
+        metadata_update, metadata_params = self._recipe_metadata_replacement(
+            metadata_payload, (("inline_dataset", "array"),)
+        )
         update_sql = """
             UPDATE evaluation_recipe_runs
             SET

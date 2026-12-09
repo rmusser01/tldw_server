@@ -408,6 +408,8 @@ This prevents reranking gains from hiding a degraded first-pass retriever.
 
 If only one relevance level exists in the dataset, the scoring model should degrade cleanly to that level.
 
+Live tuning runs resolve the scoped owner's media, notes and vector identity together and disable generation and retrieval caching. Each query records the ordered identities and character offsets at first-pass retrieval and final evidence selection, up to the candidate's respective cutoffs. An observed empty list has zero hits. A run that cannot observe the first pass or encounters a pipeline error records a Jobs failure. This evaluation-only capture does not require the HTTP debug response or persist document bodies, titles, or paths.
+
 ### Hard Gates
 
 Candidates should be disqualified or heavily penalized for:
