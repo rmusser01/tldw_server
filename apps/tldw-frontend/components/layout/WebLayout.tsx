@@ -571,7 +571,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 ? 'contents'
                 : isViewportConstrainedRoute
                   ? 'relative flex min-h-0 min-w-0 flex-1 flex-col'
-                  : 'relative flex w-full min-w-0 max-w-full flex-col min-h-[135vh]',
+                  : 'relative flex w-full min-w-0 max-w-full flex-col min-h-screen',
               !hideHeader && isViewportConstrainedRoute
                 ? stickyChatLayoutActive
                   ? 'overflow-hidden'

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -41,6 +42,7 @@ class ACPStdioClient(ACPProtocolClient):
         self._permission_sessions: set[str] = set()
         self._request_handler: RequestHandler | None = None
         self._notification_handler: NotificationHandler | None = None
+        self._stderr_handler: Callable[[str], None] | None = None
 
     def _register_permission_session(self, session_id: str) -> None:
         """Register only a successfully created, owner-bound runner session."""
@@ -58,6 +60,12 @@ class ACPStdioClient(ACPProtocolClient):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def set_notification_handler(self, handler: NotificationHandler | None) -> None:
+        self._notification_handler = handler
+
+    def set_stderr_handler(self, handler: Callable[[str], None] | None) -> None:
+        self._stderr_handler = handler
 
     @property
     def is_running(self) -> bool:
@@ -158,3 +166,9 @@ class ACPStdioClient(ACPProtocolClient):
             if not line:
                 break
             logger.debug("ACP runner stderr: {}", redact_agent_output(line).rstrip())
+            handler = self._stderr_handler
+            if handler is not None:
+                try:
+                    handler(line.decode("utf-8", errors="replace").rstrip("\r\n"))
+                except Exception:  # noqa: BLE001 - stderr observer failures must not disrupt stderr draining
+                    logger.warning("ACP stderr handler failed")

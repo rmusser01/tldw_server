@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.operations.contracts import NoTransitionReason, OperationOutcome
+from tldw_Server_API.app.core.Utils.claims_owner_identity import existing_sqlite_claim_owner_ids
 from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 
@@ -153,14 +154,7 @@ def _enumerate_sqlite_user_ids(*, single_user_mode: bool | None = None) -> list[
     except Exception as exc:  # noqa: BLE001 - sanitize resolver failures at the discovery boundary.
         logger.bind(error_type=type(exc).__name__).debug("claims_review_metrics: failed to resolve user db base dir")
         return []
-    ids = set()
-    try:
-        for entry in base.iterdir():
-            if is_routable_claims_owner_id_text(entry.name) and entry.is_dir():
-                if (entry / DatabasePaths.MEDIA_DB_NAME).is_file():
-                    ids.add(int(entry.name))
-    except FileNotFoundError:
-        pass
+    ids = existing_sqlite_claim_owner_ids(base, DatabasePaths.MEDIA_DB_NAME)
     if single_user_mode is None:
         single_user_mode = (
             str(settings.get("AUTH_MODE") or load_auth_config().mode).lower() == "single_user"
