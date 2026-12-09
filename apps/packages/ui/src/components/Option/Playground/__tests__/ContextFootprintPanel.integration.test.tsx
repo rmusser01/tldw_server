@@ -48,7 +48,10 @@ describe("ContextFootprintPanel context-breakdown integration", () => {
       />
     )
 
-    expect(screen.getByText("Context footprint estimate")).toBeInTheDocument()
+    const breakdown = screen.getByText("Context footprint estimate").parentElement
+    expect(breakdown).toHaveClass("text-caption")
+    const trim = screen.getByRole("button", { name: "Trim largest contributor" })
+    expect(breakdown).toContainElement(trim)
     expect(screen.getByText("Character + world book")).toBeInTheDocument()
     expect(screen.getByText("540 tokens")).toBeInTheDocument()
     expect(screen.getByText("Non-message context share: 47%")).toBeInTheDocument()
@@ -65,9 +68,7 @@ describe("ContextFootprintPanel context-breakdown integration", () => {
       screen.getByRole("button", { name: "Create checkpoint summary" })
     )
     await user.click(screen.getByRole("button", { name: "Review character" }))
-    await user.click(
-      screen.getByRole("button", { name: "Trim largest contributor" })
-    )
+    await user.click(trim)
 
     expect(onClearPromptContext).toHaveBeenCalledTimes(1)
     expect(onClearPinnedSourceContext).toHaveBeenCalledTimes(1)
