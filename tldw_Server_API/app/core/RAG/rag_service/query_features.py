@@ -8,10 +8,12 @@ and other advanced query processing capabilities.
 
 import contextlib
 import re
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
+from itertools import islice
 from typing import Any, Optional, cast
 
 from loguru import logger
@@ -20,14 +22,13 @@ from loguru import logger
 # scipy, sklearn and pandas (~1.0 s, ~1,800 modules) into every process that
 # imported the RAG package -- which route registration does at startup, whether
 # or not any query-feature code ever runs.
-
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
     is_test_mode,
 )
 
-
+from .synonym_rewrites import synonym_rewrites
 
 # --- lazy nltk access -------------------------------------------------------
 # `import nltk` at module scope cost ~1.0 s and pulled scipy, sklearn and pandas
@@ -38,6 +39,17 @@ from tldw_Server_API.app.core.testing import (
 # `monkeypatch.setattr(query_features, "wordnet", ...)` keeps working, and
 # __getattr__ below keeps `query_features.nltk` readable from outside.
 _NLTK_SYMBOLS = ("nltk", "wordnet", "stopwords", "word_tokenize")
+_NLTK_CORPUS_LOAD_LOCK = threading.Lock()
+
+
+def _ensure_nltk_corpus_loaded(value: Any) -> Any:
+    """Serialize first-time NLTK LazyCorpusLoader loading across worker threads."""
+    if type(value).__name__ != "LazyCorpusLoader":
+        return value
+    with _NLTK_CORPUS_LOAD_LOCK:
+        if type(value).__name__ == "LazyCorpusLoader":
+            value.ensure_loaded()
+    return value
 
 
 def _import_nltk_symbol(name: str) -> Any:
@@ -87,7 +99,6 @@ def _download_with_timeout(resource: str, timeout_s: int = 60) -> bool:
     it never blocks process shutdown if the network hangs.
     """
     import queue
-    import threading
 
     q: queue.Queue[bool] = queue.Queue(maxsize=1)
 
@@ -209,15 +220,17 @@ class QueryRewrite:
 class QueryAnalyzer:
     """Analyzes queries to understand intent and structure."""
 
-    def __init__(self):
-        """Initialize query analyzer."""
+    def __init__(self, *, local_only: bool = False):
+        """Initialize analysis, optionally restricting NLP resources to installed files."""
+        self.local_only = local_only
         # Stopwords may be unavailable if download failed; fall back gracefully.
         # _has_stopwords() runs the download path (when enabled) on first use --
         # it used to run at import, which is what made the module expensive.
         try:
-            _has_stopwords()
-            self.stop_words = set(_lazy_nltk("stopwords").words('english'))
-        except LookupError:
+            if not local_only:
+                _has_stopwords()
+            self.stop_words = set(_ensure_nltk_corpus_loaded(_lazy_nltk("stopwords")).words('english'))
+        except (ImportError, LookupError):
             logger.warning("NLTK stopwords not available; using minimal fallback set")
             self.stop_words = {
                 'the', 'is', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with',
@@ -226,14 +239,14 @@ class QueryAnalyzer:
         self.intent_patterns = self._compile_intent_patterns()
         self.domain_keywords = self._load_domain_keywords()
 
-    @staticmethod
-    def _safe_word_tokenize(text: str) -> list[str]:
+    def _safe_word_tokenize(self, text: str) -> list[str]:
         """Tokenize text, falling back if punkt is unavailable."""
         try:
             # Resolves (and downloads, when enabled) punkt on first tokenization.
-            _has_punkt()
+            if not self.local_only:
+                _has_punkt()
             return cast(list[str], _lazy_nltk("word_tokenize")(text))
-        except LookupError:
+        except (ImportError, LookupError):
             import re
             # Simple fallback: split into words and punctuation
             return re.findall(r"\w+|[^\w\s]", text, re.UNICODE)
@@ -474,9 +487,9 @@ class QueryAnalyzer:
 class QueryRewriter:
     """Rewrites queries for better retrieval."""
 
-    def __init__(self):
-        """Initialize query rewriter."""
-        self.analyzer = QueryAnalyzer()
+    def __init__(self, *, local_only: bool = False):
+        """Initialize the rewriter with the same resource policy as its analyzer."""
+        self.analyzer = QueryAnalyzer(local_only=local_only)
 
     def rewrite_query(
         self,
@@ -508,6 +521,10 @@ class QueryRewriter:
         for strategy in strategies:
             if strategy == "synonym":
                 rewrites.extend(self._rewrite_with_synonyms(query, analysis))
+            elif strategy == "semantic":
+                expanded = self._expand_with_related_concepts(query, analysis)
+                if expanded:
+                    rewrites.append(QueryRewrite(expanded, "semantic", 0.55, "Added a broader WordNet concept"))
             elif strategy == "decompose":
                 rewrites.extend(self._decompose_query(query, analysis))
             elif strategy == "generalize":
@@ -532,15 +549,13 @@ class QueryRewriter:
         for term in analysis.key_terms:
             synonyms = self._get_synonyms(term)
 
-            for synonym in synonyms[:2]:  # Limit to 2 synonyms per term
-                rewritten = query.replace(term, synonym)
-                if rewritten != query:
-                    rewrites.append(QueryRewrite(
-                        rewritten_query=rewritten,
-                        rewrite_type="synonym",
-                        confidence=0.8,
-                        explanation=f"Replaced '{term}' with synonym '{synonym}'"
-                    ))
+            for synonym, rewritten in islice(synonym_rewrites(query, term, synonyms), 2):
+                rewrites.append(QueryRewrite(
+                    rewritten_query=rewritten,
+                    rewrite_type="synonym",
+                    confidence=0.8,
+                    explanation=f"Replaced '{term}' with synonym '{synonym}'"
+                ))
 
         return rewrites
 
@@ -659,13 +674,13 @@ class QueryRewriter:
 
     def _get_synonyms(self, word: str) -> list[str]:
         """Get synonyms for a word using WordNet."""
-        if not _has_wordnet():
+        if not self.analyzer.local_only and not _has_wordnet():
             return []
-        synonyms = set()
+        synonyms: dict[str, None] = {}
 
         try:
-            synsets = _lazy_nltk("wordnet").synsets(word)
-        except LookupError as exc:
+            synsets = _ensure_nltk_corpus_loaded(_lazy_nltk("wordnet")).synsets(word)
+        except (ImportError, LookupError) as exc:
             logger.debug(
                 "NLTK WordNet unavailable; skipping synonym expansion for '{}': {}",
                 word,
@@ -677,7 +692,7 @@ class QueryRewriter:
             for lemma in synset.lemmas():
                 synonym = lemma.name().replace('_', ' ')
                 if synonym.lower() != word.lower():
-                    synonyms.add(synonym)
+                    synonyms[synonym] = None
 
         return list(synonyms)
 
@@ -904,31 +919,19 @@ class QueryRewriter:
         analysis: QueryAnalysis,
     ) -> Optional[str]:
         """Expand query with semantically related concepts."""
-        # Get hypernyms (broader concepts) for key terms
-        expanded_terms = []
-        for term in analysis.key_terms[:3]:  # Limit to first 3 key terms
+        for term in analysis.key_terms[:3]:
             try:
-                synsets = _lazy_nltk("wordnet").synsets(term)
-                for syn in synsets[:1]:  # First synset
-                    hypernyms = syn.hypernyms()
-                    for hyp in hypernyms[:1]:  # First hypernym
-                        lemma = hyp.lemmas()[0].name().replace('_', ' ')
-                        if lemma.lower() not in query.lower():
-                            expanded_terms.append(lemma)
-                            break
-            except LookupError as exc:
-                logger.debug(
-                    "NLTK WordNet unavailable; skipping related concept expansion for '{}': {}",
-                    term,
-                    exc,
-                )
-                continue
-
-        if not expanded_terms:
-            return None
-
-        # Add the first expanded term
-        return f"{query} ({expanded_terms[0]})"
+                for synset in _ensure_nltk_corpus_loaded(_lazy_nltk("wordnet")).synsets(term)[:1]:
+                    for hypernym in synset.hypernyms()[:1]:
+                        lemmas = hypernym.lemmas()
+                        if lemmas:
+                            concept = lemmas[0].name().replace("_", " ")
+                            if concept.lower() not in query.lower():
+                                return f"{query} ({concept})"
+            except (ImportError, LookupError):
+                logger.debug("WordNet unavailable; skipping related concept expansion")
+                return None
+        return None
 
     def _keyword_fallback_for_retrieval(
         self,
