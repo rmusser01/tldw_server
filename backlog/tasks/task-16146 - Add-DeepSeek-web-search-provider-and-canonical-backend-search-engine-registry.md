@@ -9,6 +9,7 @@ labels:
 - backend
 references:
 - Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md
+- Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md
 ---
 
 ## Description
@@ -29,6 +30,7 @@ Add DeepSeek official Search API (POST https://api.deepseek.com/v1/tools/search)
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Design spec: Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md. ADR check: ADR required: yes (proposed Docs/ADR/152-canonical-backend-search-engine-registry.md); introduces canonical cross-surface backend search-engine capability registry and WebSearchValidationError contract while following ADR-026 and ADR-090 unchanged.
+Implementation plan written: Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md (7 TDD tasks).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
