@@ -1006,6 +1006,11 @@ def _get_llm_registry():
     return _adapter_registry.get_registry()
 
 
+def has_provider_adapter(provider: str) -> bool:
+    """Return whether the active LLM adapter registry provides an adapter for ``provider``."""
+    return _get_llm_registry().get_adapter(provider) is not None
+
+
 def _map_provider_egress_error(
     provider: str,
     exc: EgressPolicyError,
@@ -1177,7 +1182,7 @@ def _raise_inventory_failure(provider: str, status: str, *, refreshable_oauth: b
     raise ChatConfigurationError(provider=provider, message="Provider model inventory is not supported.")
 
 
-def _validate_provider_model_selection(
+def validate_provider_model_selection(
     provider: str, request: dict[str, Any], *, refreshable_oauth: bool | None = None,
 ) -> None:
     """Authorize current IDs, confirmed aliases and explicit router fallback IDs."""
@@ -1237,6 +1242,9 @@ def _validate_provider_model_selection(
     request["base_url"] = base_url
     if fallback_models is not None:
         request["extra_body"] = {**(extra_body or {}), "models": fallback_models}
+
+
+_validate_provider_model_selection = validate_provider_model_selection
 
 
 def _call_policy_after_model_discovery(

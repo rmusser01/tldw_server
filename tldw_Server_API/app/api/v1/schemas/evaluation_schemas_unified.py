@@ -589,7 +589,9 @@ class PropositionEvaluationResponse(BaseModel):
 class RAGEvaluationResponse(BaseModel):
     """RAG evaluation response"""
     metrics: dict[str, EvaluationMetric]
-    overall_score: float = Field(..., ge=0.0, le=1.0)
+    overall_score: Optional[float] = Field(
+        ..., ge=0.0, le=1.0, description="Aggregate over available metrics, or null when none were scored."
+    )
     retrieval_quality: float = Field(..., ge=0.0, le=1.0)
     generation_quality: float = Field(..., ge=0.0, le=1.0)
     suggestions: Optional[list[str]] = None
