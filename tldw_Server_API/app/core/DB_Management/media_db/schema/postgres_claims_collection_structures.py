@@ -161,6 +161,64 @@ def ensure_postgres_collections_tables(
         logger.warning(f"Could not ensure collections tables on PostgreSQL: {exc}")
 
 
+def _ensure_postgres_claims_notifications_table(
+    backend: Any, conn: Any, ident: Any
+) -> None:
+    """Create the PostgreSQL claims_notifications table, columns, and indexes."""
+
+    backend.execute(
+        (
+            f"CREATE TABLE IF NOT EXISTS {ident('claims_notifications')} ("
+            "id BIGSERIAL PRIMARY KEY, "
+            "user_id TEXT NOT NULL, "
+            "kind TEXT NOT NULL, "
+            "target_user_id TEXT, "
+            "target_review_group TEXT, "
+            "resource_type TEXT, "
+            "resource_id TEXT, "
+            "payload_json TEXT NOT NULL, "
+            "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+            "delivered_at TIMESTAMPTZ)"
+        ),
+        connection=conn,
+    )
+    backend.execute(
+        f"ALTER TABLE {ident('claims_notifications')} "
+        "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_user')} "
+        f"ON {ident('claims_notifications')} ({ident('user_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_kind')} "
+        f"ON {ident('claims_notifications')} ({ident('kind')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_target_user')} "
+        f"ON {ident('claims_notifications')} ({ident('target_user_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_review_group')} "
+        f"ON {ident('claims_notifications')} ({ident('target_review_group')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_resource')} "
+        f"ON {ident('claims_notifications')} ({ident('resource_type')}, {ident('resource_id')})",
+        connection=conn,
+    )
+    backend.execute(
+        f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_delivered')} "
+        f"ON {ident('claims_notifications')} ({ident('delivered_at')})",
+        connection=conn,
+    )
+
+
 def ensure_postgres_claims_extensions(
     db: PostgresClaimsCollectionsDB, conn: Any
 ) -> None:
@@ -417,6 +475,11 @@ def ensure_postgres_claims_extensions(
             f"ADD COLUMN IF NOT EXISTS {ident('delivered_at')} TIMESTAMPTZ",
             connection=conn,
         )
+        backend.execute(
+            f"ALTER TABLE {ident('claims_monitoring_events')} "
+            "ADD COLUMN IF NOT EXISTS delivery_receipts TEXT NOT NULL DEFAULT '{}'",
+            connection=conn,
+        )
         for statement in POSTGRES_CLAIMS_JSON_HELPER_DDL:
             backend.execute(statement, connection=conn)
         backend.execute(
@@ -533,52 +596,7 @@ def ensure_postgres_claims_extensions(
             connection=conn,
         )
 
-        backend.execute(
-            (
-                f"CREATE TABLE IF NOT EXISTS {ident('claims_notifications')} ("
-                "id BIGSERIAL PRIMARY KEY, "
-                "user_id TEXT NOT NULL, "
-                "kind TEXT NOT NULL, "
-                "target_user_id TEXT, "
-                "target_review_group TEXT, "
-                "resource_type TEXT, "
-                "resource_id TEXT, "
-                "payload_json TEXT NOT NULL, "
-                "created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, "
-                "delivered_at TIMESTAMPTZ)"
-            ),
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_user')} "
-            f"ON {ident('claims_notifications')} ({ident('user_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_kind')} "
-            f"ON {ident('claims_notifications')} ({ident('kind')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_target_user')} "
-            f"ON {ident('claims_notifications')} ({ident('target_user_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_review_group')} "
-            f"ON {ident('claims_notifications')} ({ident('target_review_group')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_resource')} "
-            f"ON {ident('claims_notifications')} ({ident('resource_type')}, {ident('resource_id')})",
-            connection=conn,
-        )
-        backend.execute(
-            f"CREATE INDEX IF NOT EXISTS {ident('idx_claims_notifications_delivered')} "
-            f"ON {ident('claims_notifications')} ({ident('delivered_at')})",
-            connection=conn,
-        )
+        _ensure_postgres_claims_notifications_table(backend, conn, ident)
 
         backend.execute(
             (

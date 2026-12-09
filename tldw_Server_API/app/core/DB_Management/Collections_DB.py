@@ -5795,11 +5795,16 @@ class CollectionsDatabase:
         """
         if not new_content_hash:
             return 0
+        return self.mark_highlights_stale_on_backend(self.backend, self.user_id, item_id, new_content_hash)
+
+    @staticmethod
+    def mark_highlights_stale_on_backend(backend, user_id, item_id, new_content_hash, *, connection=None) -> int:
+        """Join an existing Media transaction when its caller owns the content write."""
         q = (
             "UPDATE reading_highlights SET state = 'stale' WHERE user_id = ? AND item_id = ? "
             "AND content_hash_ref IS NOT NULL AND content_hash_ref <> ?"
         )
-        res = self.backend.execute(q, (self.user_id, item_id, new_content_hash))
+        res = backend.execute(q, (user_id, item_id, new_content_hash), connection=connection)
         return int(res.rowcount or 0)
 
     def reanchor_highlights_for_item(

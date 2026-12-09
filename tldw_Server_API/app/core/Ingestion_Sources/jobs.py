@@ -39,21 +39,23 @@ def enqueue_ingestion_source_job(
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     jm = JobManager()
+    owner = str(user_id)
     base_payload = {
         "source_id": int(source_id),
-        "user_id": str(user_id),
+        "user_id": owner,
     }
     if payload:
         base_payload.update(payload)
-    return jm.create_job(
-        domain=DOMAIN,
-        queue=ingestion_sources_queue(),
-        job_type=str(job_type or JOB_TYPE_SYNC),
-        payload=base_payload,
-        owner_user_id=str(user_id),
-        idempotency_key=idempotency_key,
-        max_retries=0,
-    )
+    with jm.scoped_rls_context(is_admin=False, domain_allowlist=DOMAIN, owner_user_id=owner):
+        return jm.create_job(
+            domain=DOMAIN,
+            queue=ingestion_sources_queue(),
+            job_type=str(job_type or JOB_TYPE_SYNC),
+            payload=base_payload,
+            owner_user_id=owner,
+            idempotency_key=idempotency_key,
+            max_retries=0,
+        )
 
 
 async def dispatch_archive_upload(pool, *, user_id: int, source_id: int, snapshot_id: int) -> dict[str, Any]:
