@@ -331,3 +331,30 @@ it("rejects ambiguous credential-bearing provider extensions before creating pro
     model.prepareClientManagedRequest([new HumanMessage("question")])
   ).toThrow("unsupported_history_custom_provider_body")
 })
+
+it("forwards default and custom max_tool_calls on tool-enabled chat requests", async () => {
+  const { HumanMessage } = await import("@/types/messages")
+  useStoreMessageOption.setState({ toolChoice: "auto" })
+
+  const defaultToolModel = await pageAssistModel({
+    model: "tool-model",
+    clientManagedHistory: true,
+    toolChoice: "auto",
+    tools: [
+      {
+        type: "function",
+        function: { name: "watchlists.list", parameters: { type: "object", properties: {} } }
+      }
+    ]
+  })
+  const defaultBody = defaultToolModel.prepareClientManagedRequest([new HumanMessage("hi")])
+  expect(defaultBody.max_tool_calls).toBe(250)
+
+  const customToolModel = await pageAssistModel({
+    model: "tool-model",
+    clientManagedHistory: true,
+    maxToolCalls: 420
+  })
+  const customBody = customToolModel.prepareClientManagedRequest([new HumanMessage("hi")])
+  expect(customBody.max_tool_calls).toBe(420)
+})

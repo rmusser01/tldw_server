@@ -195,12 +195,14 @@ describe("usePlaygroundContextItems role-play state", () => {
     );
   });
 
-  it("clears selected character identity through the existing role-play identity action", () => {
+  it("inspects character setup on click and clears identity only via explicit dismiss", () => {
     const onClearRolePlayIdentity = vi.fn();
+    const onOpenRolePlaySetup = vi.fn();
     const { result } = renderHook(() =>
       usePlaygroundContextItems(
         createDeps({
           onClearRolePlayIdentity,
+          onOpenRolePlaySetup,
           rolePlayState: {
             ...baseRolePlayState,
             identity: {
@@ -213,21 +215,27 @@ describe("usePlaygroundContextItems role-play state", () => {
       ),
     );
 
+    const chip = result.current.find((item) => item.id === "rolePlayIdentity");
     act(() => {
-      result.current
-        .find((item) => item.id === "rolePlayIdentity")
-        ?.onClick?.();
+      chip?.onClick?.();
     });
+    expect(onOpenRolePlaySetup).toHaveBeenCalledTimes(1);
+    expect(onClearRolePlayIdentity).not.toHaveBeenCalled();
 
+    act(() => {
+      chip?.onDismiss?.();
+    });
     expect(onClearRolePlayIdentity).toHaveBeenCalledTimes(1);
   });
 
-  it("resets generation style through the supplied Balanced reset handler", () => {
+  it("opens setup on generation style click and resets only via explicit dismiss", () => {
     const onResetRolePlayGenerationStyle = vi.fn();
+    const onOpenRolePlaySetup = vi.fn();
     const { result } = renderHook(() =>
       usePlaygroundContextItems(
         createDeps({
           onResetRolePlayGenerationStyle,
+          onOpenRolePlaySetup,
           rolePlayState: {
             ...baseRolePlayState,
             generationStyle: {
@@ -239,12 +247,18 @@ describe("usePlaygroundContextItems role-play state", () => {
       ),
     );
 
+    const chip = result.current.find(
+      (item) => item.id === "rolePlayGenerationStyle",
+    );
     act(() => {
-      result.current
-        .find((item) => item.id === "rolePlayGenerationStyle")
-        ?.onClick?.();
+      chip?.onClick?.();
     });
+    expect(onOpenRolePlaySetup).toHaveBeenCalledTimes(1);
+    expect(onResetRolePlayGenerationStyle).not.toHaveBeenCalled();
 
+    act(() => {
+      chip?.onDismiss?.();
+    });
     expect(onResetRolePlayGenerationStyle).toHaveBeenCalledTimes(1);
   });
 

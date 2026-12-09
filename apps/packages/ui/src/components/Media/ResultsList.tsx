@@ -1,7 +1,48 @@
 import { mediaResultKey } from './types'
 import { memo, useCallback, useState, useMemo } from 'react'
-import { CheckCircle2, Circle, Clock, FileText, List, LayoutGrid, Loader2, Star, User, AlertCircle, Upload } from 'lucide-react'
+import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  Circle,
+  Clock,
+  Code2,
+  FileText,
+  Globe,
+  Headphones,
+  List,
+  Loader2,
+  Mail,
+  Rows3,
+  Star,
+  Upload,
+  User,
+  Video
+} from 'lucide-react'
 import { Tooltip, Button, Input } from 'antd'
+
+const renderMediaTypeIcon = (type?: string) => {
+  const normalized = String(type || '').toLowerCase().trim()
+  if (normalized === 'video' || normalized === 'youtube' || normalized === 'mp4') {
+    return <Video className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+  }
+  if (normalized === 'audio' || normalized === 'podcast' || normalized === 'mp3' || normalized === 'wav') {
+    return <Headphones className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+  }
+  if (normalized === 'epub' || normalized === 'ebook' || normalized === 'book') {
+    return <BookOpen className="w-4 h-4 text-warn shrink-0" aria-hidden="true" />
+  }
+  if (normalized === 'html' || normalized === 'web' || normalized === 'url' || normalized === 'article' || normalized === 'web_document') {
+    return <Globe className="w-4 h-4 text-accent shrink-0" aria-hidden="true" />
+  }
+  if (normalized === 'email') {
+    return <Mail className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+  }
+  if (normalized === 'code') {
+    return <Code2 className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+  }
+  return <FileText className="w-4 h-4 text-text-subtle shrink-0" aria-hidden="true" />
+}
 import { useTranslation } from 'react-i18next'
 import { formatRelativeTime } from '@/utils/dateFormatters'
 import { highlightMatches } from '@/components/Media/highlightMatches'
@@ -88,78 +129,75 @@ const ResultRow = memo(function ResultRow({
 
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={() => {
-        if (selectionMode && onToggleSelected) {
-          onToggleSelected(mediaResultKey(result))
-          return
-        }
-        onSelect(result.id)
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          if (selectionMode && onToggleSelected) {
-            onToggleSelected(mediaResultKey(result))
-            return
-          }
-          onSelect(result.id)
-        }
-      }}
-      aria-label={t('mediaPage.selectResult', 'Select {{type}}: {{title}}', {
-        type: result.kind,
-        title: result.title || `${result.kind} ${result.id}`
-      })}
-
-      className={`w-full ${isCompact ? 'py-2' : 'py-3'} text-left hover:bg-surface2/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset cursor-pointer ${
+      className={`w-full ${isCompact ? 'py-2' : 'py-2.5'} px-3 flex items-start gap-2 transition-colors ${
         showSelectedStyle
-          ? 'bg-surface2/90 border-l-4 border-l-primary px-3.5'
-          : 'px-4'
+          ? 'bg-primary/10 ring-1 ring-inset ring-primary/30'
+          : 'hover:bg-surface2/80'
       }`}
     >
-      <div className="flex items-start gap-3">
-        {selectionMode && (
-          <label className="flex min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 items-center justify-center" onClick={event => event.stopPropagation()}>
+      {selectionMode && (
+        <label className="flex min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 items-center justify-center shrink-0">
           <input
             type="checkbox"
             checked={bulkSelected}
             onChange={() => onToggleSelected?.(mediaResultKey(result))}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={event => event.stopPropagation()}
-            className="mt-1 h-4 w-4 rounded border-border bg-surface"
+            className="mt-0.5 h-4 w-4 rounded border-border bg-surface"
             aria-label={t('mediaPage.selectResultCheckbox', {
               defaultValue: 'Select {{title}}',
               title: result.title || `${result.kind} ${result.id}`
             })}
             data-testid={`results-select-${String(result.id)}`}
           />
-          </label>
+        </label>
+      )}
+      <div className="mt-0.5 flex flex-col items-center gap-1 shrink-0">
+        {renderMediaTypeIcon(result.meta?.type)}
+        {!isCompact && onToggleFavorite && (
+          <Tooltip title={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}>
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(String(result.id))}
+              className="inline-flex min-h-[36px] min-w-[36px] md:min-h-[26px] md:min-w-[26px] items-center justify-center p-1.5 hover:bg-surface2 rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              aria-label={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}
+              aria-pressed={favorites?.has(String(result.id)) === true}
+              title={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}
+            >
+              <Star className={`w-3.5 h-3.5 ${
+                favorites?.has(String(result.id))
+                  ? 'text-warn fill-warn'
+                  : 'text-text-subtle'
+              }`} />
+            </button>
+          </Tooltip>
         )}
-        <div className="mt-0.5 flex flex-col items-center gap-1">
-          <FileText className="w-4 h-4 text-text-subtle" />
-          {!isCompact && onToggleFavorite && (
-            <Tooltip title={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onToggleFavorite(String(result.id))
-                }}
-                className="p-1.5 hover:bg-surface2 rounded transition-colors"
-                aria-label={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}
-                title={favorites?.has(String(result.id)) ? t('mediaPage.unfavorite', 'Remove from favorites') : t('mediaPage.favorite', 'Add to favorites')}
-              >
-                <Star className={`w-3.5 h-3.5 ${
-                  favorites?.has(String(result.id))
-                    ? 'text-warn fill-warn'
-                    : 'text-text-subtle'
-                }`} />
-              </button>
-            </Tooltip>
-          )}
-        </div>
-        <Tooltip placement="right" title={inspectorTooltip}>
-          <div className="flex-1 min-w-0">
+      </div>
+      <Tooltip placement="right" title={inspectorTooltip}>
+        <button
+          type="button"
+          onClick={() => {
+            if (selectionMode && onToggleSelected) {
+              onToggleSelected(mediaResultKey(result))
+              return
+            }
+            onSelect(result.id)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              if (selectionMode && onToggleSelected) {
+                onToggleSelected(mediaResultKey(result))
+                return
+              }
+              onSelect(result.id)
+            }
+          }}
+          aria-label={t('mediaPage.selectResult', 'Select {{type}}: {{title}}', {
+            type: result.kind,
+            title: result.title || `${result.kind} ${result.id}`
+          })}
+          aria-current={!selectionMode && showSelectedStyle ? 'true' : undefined}
+          className="flex-1 min-w-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded cursor-pointer"
+        >
             {/* Badge row: kind, type, processing status, date */}
             <div className="mb-0.5 flex items-center gap-1.5">
               <span className="inline-flex items-center rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primaryStrong">
@@ -269,13 +307,12 @@ const ResultRow = memo(function ResultRow({
             )}
             {/* Source - hidden in compact mode */}
             {!isCompact && result.meta?.source && (
-              <div className="mt-0.5 text-[11px] text-text-subtle">
+              <div className="mt-0.5 truncate text-[11px] text-text-subtle">
                 {result.meta.source}
               </div>
             )}
-          </div>
-        </Tooltip>
-      </div>
+        </button>
+      </Tooltip>
     </div>
   )
 })
@@ -354,9 +391,9 @@ export function ResultsList({
     <div data-testid="media-results-list">
       {/* Results Header */}
       <div
-        className={`flex items-center justify-between border-b border-border px-4 py-2.5 ${
+        className={`flex items-center justify-between border-b border-border px-4 py-2 ${
           stickyHeader
-            ? 'sticky top-0 z-10 bg-surface2/70 backdrop-blur-[1px]'
+            ? 'sticky top-0 z-10 bg-surface2'
             : 'bg-surface'
         }`}
       >
@@ -370,22 +407,22 @@ export function ResultsList({
         </div>
         {onViewModeChange && (
           <div className="flex items-center gap-0.5">
-            <Tooltip title={t('mediaPage.standardView', 'Standard view')}>
+            <Tooltip title={t('mediaPage.standardView', 'Comfortable list')}>
               <button
                 type="button"
                 onClick={() => onViewModeChange('standard')}
-                className={`p-1 rounded transition-colors ${viewMode === 'standard' ? 'bg-primary/10 text-primaryStrong' : 'text-text-muted hover:text-text hover:bg-surface'}`}
+                className={`inline-flex min-h-[36px] min-w-[36px] md:min-h-[28px] md:min-w-[28px] items-center justify-center p-1 rounded transition-colors ${viewMode === 'standard' ? 'bg-primary/10 text-primaryStrong' : 'text-text-muted hover:text-text hover:bg-surface'}`}
                 aria-label={t('mediaPage.standardView', 'Standard view')}
                 aria-pressed={viewMode === 'standard'}
               >
-                <LayoutGrid className="w-3.5 h-3.5" />
+                <Rows3 className="w-3.5 h-3.5" />
               </button>
             </Tooltip>
-            <Tooltip title={t('mediaPage.compactView', 'Compact view')}>
+            <Tooltip title={t('mediaPage.compactView', 'Compact list')}>
               <button
                 type="button"
                 onClick={() => onViewModeChange('compact')}
-                className={`p-1 rounded transition-colors ${viewMode === 'compact' ? 'bg-primary/10 text-primaryStrong' : 'text-text-muted hover:text-text hover:bg-surface'}`}
+                className={`inline-flex min-h-[36px] min-w-[36px] md:min-h-[28px] md:min-w-[28px] items-center justify-center p-1 rounded transition-colors ${viewMode === 'compact' ? 'bg-primary/10 text-primaryStrong' : 'text-text-muted hover:text-text hover:bg-surface'}`}
                 aria-label={t('mediaPage.compactView', 'Compact view')}
                 aria-pressed={viewMode === 'compact'}
               >

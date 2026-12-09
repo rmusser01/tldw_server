@@ -118,11 +118,26 @@ async def _select_auto_llm_router_choice(
 
     async def execute_router_call(router_model: Any, router_messages: list[dict[str, str]]) -> Any:
         nonlocal router_credential_source
+        # Capture one server config snapshot off the event loop so credential
+        # resolution and billed_credential_source read the same generation.
+        server_config_snapshot = await asyncio.to_thread(load_server_config_snapshot)
+        fallback_override: str | None = None
+        try:
+            resolved_fallback = await asyncio.to_thread(fallback_resolver, router_model.provider)
+            if isinstance(resolved_fallback, str) and resolved_fallback.strip():
+                fallback_override = resolved_fallback
+        except _NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(
+                "Auto chat router fallback key resolution skipped provider={} error_type={}",
+                router_model.provider,
+                type(exc).__name__,
+            )
         byok_resolution = await resolve_byok_credentials_fn(
             router_model.provider,
             user_id=user_id_int,
             request=request,
-            fallback_resolver=fallback_resolver,
+            fallback_override=fallback_override,
+            server_config_snapshot=server_config_snapshot,
         )
         # The adapter takes a raw key here, so its base URL is the app_config's or else the environment's
         # (in the snapshot): both decide whether a user key is the user's own spend (ADR-083).
@@ -130,7 +145,7 @@ async def _select_auto_llm_router_choice(
             router_model.provider,
             getattr(byok_resolution, "source", None),
             getattr(byok_resolution, "app_config", None),
-            load_server_config_snapshot(),
+            server_config_snapshot,
         )
         try:
             with llm_call_context(records_itself=True, credential_source=router_credential_source):

@@ -213,7 +213,9 @@ async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> N
                                 redacted = redact_pii_fn(doc.content)
                                 doc.content = await redacted if inspect.isawaitable(redacted) else redacted
                 else:
-                    filter_documents = getattr(security_filter, "filter_documents", None)
+                    filter_documents = getattr(security_filter, "filter_documents_async", None) or getattr(
+                        security_filter, "filter_documents", None
+                    )
                     if callable(filter_documents):
                         serialized_docs = [
                             {

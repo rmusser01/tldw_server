@@ -26,9 +26,9 @@ from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_ant
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import ProviderCallPolicy
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscoveryResult
 from tldw_Server_API.app.core.Moderation.gateway_hooks import (
-    moderate_anthropic_request,
-    moderate_input_messages_for_surface,
-    moderate_output_text_for_surface,
+    moderate_anthropic_request_async,
+    moderate_input_messages_for_surface_async,
+    moderate_output_text_for_surface_async,
 )
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Slides.standalone_html_config import (
@@ -456,7 +456,7 @@ def _build_request(
 _SURFACE = "slides.standalone_html"
 
 
-def _moderate_request(target: ResolvedExecutionTarget, payload: dict[str, Any]) -> dict[str, Any]:
+async def _moderate_request(target: ResolvedExecutionTarget, payload: dict[str, Any]) -> dict[str, Any]:
     """The payload to post: the same dict when nothing changes; a refusal is ``llm_policy_refused`` (R7).
 
     This call has no gateway, so it moderates the user text itself: the source and options in ``user_content``.
@@ -465,17 +465,21 @@ def _moderate_request(target: ResolvedExecutionTarget, payload: dict[str, Any]) 
     user_id = current_llm_user_id()
     try:
         if target.provider == "anthropic":
-            return moderate_anthropic_request(payload, surface=_SURFACE, user_id=user_id)
-        messages = moderate_input_messages_for_surface(payload["messages"], surface=_SURFACE, user_id=user_id)
+            return await moderate_anthropic_request_async(payload, surface=_SURFACE, user_id=user_id)
+        messages = await moderate_input_messages_for_surface_async(
+            payload["messages"], surface=_SURFACE, user_id=user_id,
+        )
     except Exception:  # noqa: BLE001 - a refusal, or a policy that could not be resolved: fail closed, terminal
         _fail("llm_policy_refused")
     return payload if messages is payload["messages"] else {**payload, "messages": messages}
 
 
-def _moderate_text(text: str) -> str:
+async def _moderate_text(text: str) -> str:
     """The generated document text: redacted, or a refusal. Unchanged and unevaluated when moderation is off."""
     try:
-        moderated, action = moderate_output_text_for_surface(text, surface=_SURFACE, user_id=current_llm_user_id())
+        moderated, action = await moderate_output_text_for_surface_async(
+            text, surface=_SURFACE, user_id=current_llm_user_id(),
+        )
     except Exception:  # noqa: BLE001 - the policy could not be resolved: fail closed, terminal, not a retried worker error
         _fail("llm_policy_refused")
     if action == "block":
@@ -612,32 +616,9 @@ async def _request_once(
         response_limit, document_limit = _validated_runtime_limits(current)
         limits = current.provider_limits
         attempt_started = current_time()
-        with fail_after(limits.overall_timeout_seconds) as deadline_scope:
-            headers, payload = _build_request(
-                target,
-                system_prompt=system_prompt,
-                user_content=user_content,
-                provider_api_key=provider_api_key,
-                max_output_tokens=limits.max_output_tokens,
-            )
-            current = _verify_current_target(target, current)
-            if target.provider in {"openai", "anthropic"}:
-                await _verify_model_inventory(
-                    target,
-                    provider_api_key,
-                    deadline=deadline_scope.deadline,
-                )
-                # Discovery yields: reload permissions and limits, then keep
-                # the fresh authorization check adjacent to the POST.
-                current = _load_current_config(current_config_loader)
-                response_limit, document_limit = _validated_runtime_limits(current)
-                limits = current.provider_limits
-                deadline_scope.deadline = min(
-                    deadline_scope.deadline,
-                    attempt_started + limits.overall_timeout_seconds,
-                )
-                if current_time() >= deadline_scope.deadline:
-                    _fail("standalone_html_provider_timeout")
+        provider_finished = False
+        try:
+            with fail_after(limits.overall_timeout_seconds) as deadline_scope:
                 headers, payload = _build_request(
                     target,
                     system_prompt=system_prompt,
@@ -645,18 +626,49 @@ async def _request_once(
                     provider_api_key=provider_api_key,
                     max_output_tokens=limits.max_output_tokens,
                 )
-            payload = _moderate_request(target, payload)
-            request_timeout = _provider_timeout(current)
-            current = _verify_current_target(target, current)
-            return await _consume_response(
-                client,
-                target=target,
-                headers=headers,
-                payload=payload,
-                timeout=request_timeout,
-                response_limit=response_limit,
-                document_limit=document_limit,
-            )
+                current = _verify_current_target(target, current)
+                if target.provider in {"openai", "anthropic"}:
+                    await _verify_model_inventory(
+                        target,
+                        provider_api_key,
+                        deadline=deadline_scope.deadline,
+                    )
+                    # Discovery yields: reload permissions and limits, then keep
+                    # the fresh authorization check adjacent to the POST.
+                    current = _load_current_config(current_config_loader)
+                    response_limit, document_limit = _validated_runtime_limits(current)
+                    limits = current.provider_limits
+                    deadline_scope.deadline = min(
+                        deadline_scope.deadline,
+                        attempt_started + limits.overall_timeout_seconds,
+                    )
+                    if current_time() >= deadline_scope.deadline:
+                        _fail("standalone_html_provider_timeout")
+                    headers, payload = _build_request(
+                        target,
+                        system_prompt=system_prompt,
+                        user_content=user_content,
+                        provider_api_key=provider_api_key,
+                        max_output_tokens=limits.max_output_tokens,
+                    )
+                payload = await _moderate_request(target, payload)
+                request_timeout = _provider_timeout(current)
+                current = _verify_current_target(target, current)
+                text = await _consume_response(
+                    client,
+                    target=target,
+                    headers=headers,
+                    payload=payload,
+                    timeout=request_timeout,
+                    response_limit=response_limit,
+                )
+                provider_finished = True
+                return _document_bytes(await _moderate_text(text), max_document_bytes=document_limit)
+        except TimeoutError:
+            if provider_finished:
+                # The provider already answered; do not retry a paid call after a local moderation deadline.
+                _fail("llm_policy_refused")
+            raise
 
 
 def _configured_scope(target: ResolvedExecutionTarget) -> ConfiguredEndpointScope | None:
@@ -678,8 +690,7 @@ async def _consume_response(
     payload: dict[str, Any],
     timeout: httpx.Timeout,
     response_limit: int,
-    document_limit: int,
-) -> bytes:
+) -> str:
     seen: dict[str, Any] = {}
 
     def on_response(status_code: int, response_headers: Mapping[str, str]) -> None:
@@ -725,8 +736,7 @@ async def _consume_response(
         _fail("standalone_html_provider_http_error", status_code=status)
     preflight.finish()
     decoded = _strict_json_loads(bytes(body))
-    text = _moderate_text(_extract_text(decoded, target))
-    return _document_bytes(text, max_document_bytes=document_limit)
+    return _extract_text(decoded, target)
 
 
 async def generate_standalone_html(

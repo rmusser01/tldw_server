@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router-dom"
 import { RouteErrorBoundary } from "@/components/Common/RouteErrorBoundary"
 import { buildMediaPermalinkSearch } from "@/components/Review/mediaPermalink"
 import { ConferenceCollectionReview } from "@/components/Review/ConferenceCollectionReview"
+import { buildKnowledgeMediaScopePath } from "@/utils/knowledge-scope-handoff"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { MediaCollection } from "@/services/tldw/conference-collections"
 
@@ -67,10 +68,10 @@ const OptionMediaCollectionInner = () => {
         </p>
         <button
           type="button"
-          onClick={() => navigate("/media-multi")}
+          onClick={() => navigate("/media")}
           className="mt-4 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-text hover:bg-surface2"
         >
-          Back to Media Review
+          Back to Media Library
         </button>
       </div>
     )
@@ -80,9 +81,16 @@ const OptionMediaCollectionInner = () => {
     <ConferenceCollectionReview
       collection={collection}
       onOpenMedia={(mediaId) => navigate(`/media${buildMediaPermalinkSearch("", String(mediaId))}`)}
-      onAskCollection={({ collectionId: scopedCollectionId }) =>
+      onAskCollection={({ collectionId: scopedCollectionId }) => {
+        const savedMediaIds = (collection.items || [])
+          .map((item) => Number(item.mediaId))
+          .filter((id) => Number.isSafeInteger(id) && id > 0)
+        if (savedMediaIds.length > 0) {
+          navigate(buildKnowledgeMediaScopePath(savedMediaIds))
+          return
+        }
         navigate(`/knowledge?collection_id=${encodeURIComponent(String(scopedCollectionId))}`)
-      }
+      }}
     />
   )
 }

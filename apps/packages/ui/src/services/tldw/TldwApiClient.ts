@@ -967,6 +967,8 @@ export type ChatMessage =
       name?: string | null
       tool_calls?: ChatCompletionToolCall[] | null
       moonshot_reasoning_content?: string
+      reasoning_content?: string
+      reasoning_details?: Array<Record<string, unknown>>
       function_call?: FunctionCall | null
     }
   | {
@@ -1096,6 +1098,7 @@ export interface ChatCompletionRequest {
   reasoning_effort?: "low" | "medium" | "high"
   tool_choice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  max_tool_calls?: number
   save_to_db?: boolean
   conversation_id?: string
   history_message_limit?: number
@@ -2110,11 +2113,15 @@ export class TldwApiClientBase {
   }
 
   async request<T = any>(init: any, requireAuth = true): Promise<T> {
-    const documentSignal = captureDocumentGetSignal(init?.method)
+    const normalizedInit =
+      init && typeof init === "object" && !init.abortSignal && init.signal
+        ? { ...init, abortSignal: init.signal }
+        : init
+    const documentSignal = captureDocumentGetSignal(normalizedInit?.method)
     documentSignal?.throwIfAborted()
-    await this.ensureConfigForRequest(requireAuth && !init?.noAuth)
+    await this.ensureConfigForRequest(requireAuth && !normalizedInit?.noAuth)
     documentSignal?.throwIfAborted()
-    const result = await bgRequest<T>(init)
+    const result = await bgRequest<T>(normalizedInit)
     documentSignal?.throwIfAborted()
     return result
   }
@@ -2132,7 +2139,14 @@ export class TldwApiClientBase {
     const cfg = await this.ensureConfigForRequest(
       requireAuth && !staticInit?.noAuth
     )
-    const resolvedInit = typeof init === "function" ? init(cfg) : init
+    const rawResolvedInit = typeof init === "function" ? init(cfg) : init
+    const resolvedInit =
+      rawResolvedInit &&
+      typeof rawResolvedInit === "object" &&
+      !rawResolvedInit.abortSignal &&
+      rawResolvedInit.signal
+        ? { ...rawResolvedInit, abortSignal: rawResolvedInit.signal }
+        : rawResolvedInit
     const documentSignal = String(resolvedInit?.method || "GET").toUpperCase() === "GET" ? preparedDocument : undefined
     documentSignal?.throwIfAborted()
     if (!useDirectWebRequest) {
@@ -5647,6 +5661,19 @@ import {
   readScopedProfilePreferences,
   type ProfilePreferences
 } from "./profile-preferences-read"
+import { personalContextMethods } from "./domains/personal-context"
+
+export type {
+  PersonalContextProposalItem,
+  PersonalContextProposalListResponse,
+  PersonalContextReviewPayload,
+  PersonalContextRuntimeResponse,
+  PersonalContextSnapshotExcludedCounts,
+  PersonalContextSnapshotItem,
+  PersonalContextSnapshotResponse,
+  WorkspaceInstructionItem,
+  WorkspaceInstructionsResponse
+} from "./domains/personal-context"
 
 export type {
   TldwSpeechDetailedResult,
@@ -5688,7 +5715,8 @@ export interface TldwApiClient
     TldwDomainMethods<typeof workspaceApiMethods>,
     TldwDomainMethods<typeof webClipperMethods>,
     TldwDomainMethods<typeof visualIdentityMethods>,
-    TldwDomainMethods<typeof servicePromptMethods> {}
+    TldwDomainMethods<typeof servicePromptMethods>,
+    TldwDomainMethods<typeof personalContextMethods> {}
 
 // Apply domain methods to the prototype
 Object.assign(
@@ -5705,7 +5733,8 @@ Object.assign(
   workspaceApiMethods,
   webClipperMethods,
   visualIdentityMethods,
-  servicePromptMethods
+  servicePromptMethods,
+  personalContextMethods
 )
 
 // createChatCompletion remains canonical on TldwApiClientBase. TTS synthesis is

@@ -11,7 +11,7 @@ from tldw_Server_API.app.core.Evaluations.eval_runner import EvaluationRunner
 async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeypatch):
     runner = EvaluationRunner(str(tmp_path / "evals_stage2.db"), max_concurrent_evals=2, eval_timeout=10)
 
-    monkeypatch.setattr(runner.db, "update_run_progress", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner.db, "update_run_progress", lambda *_args, **_kwargs: True)
 
     build_user_ids: list[str] = []
     cleanup_user_ids: list[str] = []
