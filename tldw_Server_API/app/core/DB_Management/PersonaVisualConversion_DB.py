@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 
 PERSONA_VIDEO_SOURCE_TTL_SECONDS = 86_400
 PERSONA_VIDEO_CONVERSION_SCHEMA = (
-    """CREATE TABLE persona_visual_conversion_sources (
+    """CREATE TABLE IF NOT EXISTS persona_visual_conversion_sources (
        id TEXT PRIMARY KEY,
        user_id TEXT NOT NULL,
        persona_id TEXT NOT NULL REFERENCES persona_profiles(id) ON DELETE CASCADE,
@@ -26,9 +26,9 @@ PERSONA_VIDEO_CONVERSION_SCHEMA = (
        authority_uuid TEXT,
        publication_generation BIGINT NOT NULL DEFAULT 0
     )""",
-    """CREATE INDEX idx_persona_video_source_owner_expiry
+    """CREATE INDEX IF NOT EXISTS idx_persona_video_source_owner_expiry
        ON persona_visual_conversion_sources (user_id, persona_id, expires_at)""",
-    """CREATE TABLE persona_visual_conversion_publications (
+    """CREATE TABLE IF NOT EXISTS persona_visual_conversion_publications (
        source_id TEXT NOT NULL REFERENCES persona_visual_conversion_sources(id) ON DELETE CASCADE,
        user_id TEXT NOT NULL,
        persona_id TEXT NOT NULL,

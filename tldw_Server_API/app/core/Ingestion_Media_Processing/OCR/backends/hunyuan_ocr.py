@@ -99,7 +99,7 @@ class HunyuanOCRBackend(OCRBackend):
                     "url": os.getenv("HUNYUAN_VLLM_URL"),
                     "model": os.getenv("HUNYUAN_VLLM_MODEL", "HunyuanOCR"),
                     "timeout": int(os.getenv("HUNYUAN_VLLM_TIMEOUT", "60")),
-                    "use_data_url": os.getenv("HUNYUAN_VLLM_USE_DATA_URL", "true"),
+                    "use_data_url": str(env_bool("HUNYUAN_VLLM_USE_DATA_URL", default=True)).lower(),
                 }
             )
         else:

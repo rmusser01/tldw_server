@@ -2343,8 +2343,7 @@ def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
         )
 
 
-def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
-    """Add Document Workspace chat links and force owner-only row access."""
+def _install_document_chat_links_postgres(ctx, conn: Any) -> None:
     for statement in (
         *schema_sql.DOCUMENT_CHAT_LINK_SCHEMA,
         "ALTER TABLE document_chat_links ENABLE ROW LEVEL SECURITY",
@@ -2354,6 +2353,11 @@ def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
            WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
     ):
         ctx.backend.execute(statement, connection=conn)
+
+
+def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
+    """Add Document Workspace chat links and force owner-only row access."""
+    _install_document_chat_links_postgres(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 92 WHERE schema_name = %s AND version = 91",
         (ctx.schema_name,), connection=conn,
@@ -2363,6 +2367,27 @@ def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Converge the two v92 schemas and enforce owner RLS before the version bump."""
+    from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import build_research_study_rls_sql
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
+
+    if not ctx.backend.table_exists("document_chat_links", connection=conn):
+        _install_document_chat_links_postgres(ctx, conn)
+    if not ctx.backend.table_exists("research_study_outputs", connection=conn):
+        for statement in RESEARCH_STUDY_SCHEMA:
+            ctx.backend.execute(statement, connection=conn)
+    for statement in build_research_study_rls_sql():
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = 92",
+        (93, ctx.schema_name),
+        connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
+        raise SchemaError("Research Study publication migration V92->V93 failed version verification.")
+
+
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
     """Extend renderer and asset CHECK constraints while retaining row policies."""
     for statement in (
         """ALTER TABLE persona_visual_packs
@@ -2376,15 +2401,15 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
     ):
         ctx.backend.execute(statement, connection=conn)
     ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
         (ctx.schema_name,),
         connection=conn,
     )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 94:
         raise SchemaError("Persona video PostgreSQL migration failed version verification.")
 
 
-def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
     """Add private conversion staging and receipts with forced owner RLS."""
     from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
 
@@ -2392,21 +2417,23 @@ def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
         *PERSONA_VIDEO_CONVERSION_SCHEMA,
         "ALTER TABLE persona_visual_conversion_sources ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE persona_visual_conversion_sources FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS persona_video_sources_owner ON persona_visual_conversion_sources",
         """CREATE POLICY persona_video_sources_owner ON persona_visual_conversion_sources
            USING (user_id = current_setting('app.current_user_id', true))
            WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
         "ALTER TABLE persona_visual_conversion_publications ENABLE ROW LEVEL SECURITY",
         "ALTER TABLE persona_visual_conversion_publications FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS persona_video_publications_owner ON persona_visual_conversion_publications",
         """CREATE POLICY persona_video_publications_owner ON persona_visual_conversion_publications
            USING (user_id = current_setting('app.current_user_id', true))
            WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
     ):
         ctx.backend.execute(statement, connection=conn)
     ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
+        "UPDATE db_schema_version SET version = 95 WHERE schema_name = %s AND version = 94",
         (ctx.schema_name,), connection=conn,
     )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 94:
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 95:
         raise SchemaError("Persona conversion PostgreSQL migration failed version verification.")
 
 
@@ -2437,4 +2464,5 @@ POSTGRES_STEPS: dict[int, str] = {
     91: "_migrate_from_v91_to_v92_postgres",
     92: "_migrate_from_v92_to_v93_postgres",
     93: "_migrate_from_v93_to_v94_postgres",
+    94: "_migrate_from_v94_to_v95_postgres",
 }

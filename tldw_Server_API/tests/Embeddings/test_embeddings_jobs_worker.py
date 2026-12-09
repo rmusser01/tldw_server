@@ -305,21 +305,15 @@ async def test_embeddings_worker_storage_uses_user_scoped_chroma_manager(monkeyp
             captured["user_id"] = user_id
             captured["user_embedding_config"] = user_embedding_config
 
-        def store_in_chroma(
-            self,
-            collection_name,
-            texts,
-            embeddings,
-            ids,
-            metadatas,
-            embedding_model_id_for_dim_check=None,
-        ):
-            captured["collection_name"] = collection_name
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            captured["media_id"] = media_id
             captured["texts"] = texts
             captured["embeddings"] = embeddings
-            captured["ids"] = ids
             captured["metadatas"] = metadatas
-            captured["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
+            captured["embedding_model_id_for_dim_check"] = model
 
     monkeypatch.setattr(jobs_worker, "ChromaDBManager", FakeChromaDBManager)
 
@@ -335,8 +329,7 @@ async def test_embeddings_worker_storage_uses_user_scoped_chroma_manager(monkeyp
 
     assert result["embedding_count"] == 1
     assert captured["user_id"] == "user-42"
-    assert captured["collection_name"] == "user_user-42_media_embeddings"
-    assert captured["ids"] == ["media_42_chunk_0"]
+    assert captured["media_id"] == 42  # nosec B101
     assert captured["embedding_model_id_for_dim_check"] == "test-model"
     assert captured["metadatas"][0]["chunk_type"] == "text"
 
@@ -376,21 +369,15 @@ async def test_embeddings_worker_storage_uses_first_normalized_chunk_type(monkey
             captured["user_id"] = user_id
             captured["user_embedding_config"] = user_embedding_config
 
-        def store_in_chroma(
-            self,
-            collection_name,
-            texts,
-            embeddings,
-            ids,
-            metadatas,
-            embedding_model_id_for_dim_check=None,
-        ):
-            captured["collection_name"] = collection_name
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            captured["media_id"] = media_id
             captured["texts"] = texts
             captured["embeddings"] = embeddings
-            captured["ids"] = ids
             captured["metadatas"] = metadatas
-            captured["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
+            captured["embedding_model_id_for_dim_check"] = model
 
     monkeypatch.setattr(jobs_worker, "ChromaDBManager", FakeChromaDBManager)
 

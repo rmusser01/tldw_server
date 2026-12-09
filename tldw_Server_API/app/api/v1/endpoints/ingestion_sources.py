@@ -7,11 +7,14 @@ import contextlib
 import hashlib
 import os
 import tempfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
 from loguru import logger
+from pydantic import BaseModel
 
 import tldw_Server_API.app.core.AuthNZ.database as _database
 import tldw_Server_API.app.core.config as _config
@@ -24,7 +27,9 @@ from tldw_Server_API.app.api.v1.schemas.ingestion_sources import (
     IngestionSourceCreateRequest,
     IngestionSourceDirectoryBrowseResponse,
     IngestionSourceDirectoryEntryResponse,
+    IngestionSourceItemPage,
     IngestionSourceItemResponse,
+    IngestionSourcePage,
     IngestionSourcePatchRequest,
     IngestionSourceResponse,
     IngestionSourceSyncTriggerResponse,
@@ -408,13 +413,54 @@ async def create_ingestion_source(
     return row
 
 
-@router.get("/", response_model=list[IngestionSourceResponse])
-async def list_ingestion_sources(current_user: User = Depends(get_request_user)):
-    """List ingestion sources owned by the authenticated user."""
+_PageSize = Annotated[int | None, Query(ge=1, le=200)]
+_DEFAULT_PAGE_SIZE = 50
+
+
+def _legacy_collection(
+    rows: list[dict], limit: int, cursor_key: str, model: type[BaseModel],
+    fetch: Callable[..., Awaitable[list[dict]]],
+):
+    """Keep the old complete array, streaming larger collections one database page at a time."""
+    if len(rows) <= limit:
+        return rows
+
+    async def chunks():
+        page = rows
+        yield b"["
+        separator = b""
+        while page:
+            values = (model.model_validate(row).model_dump_json().encode() for row in page[:limit])
+            yield separator + b",".join(values)
+            if len(page) <= limit:
+                break
+            separator = b","
+            page = await fetch(page[limit - 1][cursor_key])
+        yield b"]"
+
+    return StreamingResponse(chunks(), media_type="application/json")
+
+
+@router.get("/", response_model=IngestionSourcePage | list[IngestionSourceResponse])
+async def list_ingestion_sources(
+    current_user: User = Depends(get_request_user),
+    paged: bool = False,
+    limit: _PageSize = None,
+    cursor: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
+):
+    """Browse owned sources by ID. Set paged, limit or cursor for a bounded page."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.acquire() as db:
-        rows = await list_sources_by_user(db, user_id=int(current_user.id))
-    return rows
+    page_size = limit or _DEFAULT_PAGE_SIZE
+
+    async def fetch(after_id: int):
+        async with db_pool.acquire() as db:
+            return await list_sources_by_user(db, user_id=int(current_user.id), after_id=after_id, limit=page_size + 1)
+
+    rows = await fetch(cursor or 0)
+    if paged or limit is not None or cursor is not None:
+        next_cursor = rows[page_size - 1]["id"] if len(rows) > page_size else None
+        return {"sources": rows[:page_size], "next_cursor": next_cursor}
+    return _legacy_collection(rows, page_size, "id", IngestionSourceResponse, fetch)
 
 
 @router.get("/capabilities", response_model=IngestionSourceCapabilitiesResponse)
@@ -519,22 +565,57 @@ async def patch_ingestion_source(
     return row
 
 
-@router.get("/{source_id}/items", response_model=list[IngestionSourceItemResponse])
-async def list_ingestion_source_items(source_id: int, current_user: User = Depends(get_request_user)):
-    """List tracked items currently bound to an ingestion source."""
+@router.get("/{source_id}/items", response_model=IngestionSourceItemPage | list[IngestionSourceItemResponse])
+async def list_ingestion_source_items(
+    source_id: int,
+    current_user: User = Depends(get_request_user),
+    paged: bool = False,
+    limit: _PageSize = None,
+    cursor: Annotated[str | None, Query(min_length=1, pattern=r"^[^\x00]+$")] = None,
+    present_in_source: bool | None = None,
+    sync_status: Annotated[str | None, Query(min_length=1, pattern=r"^[^\x00]+$")] = None,
+):
+    """Browse owned item history by path. Filter presence or sync status before pagination."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.acquire() as db:
-        row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
-        if not row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
-        items = await list_source_items(db, source_id=source_id)
-    return items
+    user_id = int(current_user.id)
+    page_size = limit or _DEFAULT_PAGE_SIZE
+
+    async def fetch(after_path: str | None, verify_owner: bool = False):
+        async with db_pool.acquire() as db:
+            if verify_owner and not await _service.source_belongs_to_user(
+                db, source_id=source_id, user_id=user_id
+            ):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
+            return await list_source_items(
+                db,
+                source_id=source_id,
+                user_id=user_id,
+                after_path=after_path,
+                present_in_source=present_in_source,
+                sync_status=sync_status,
+                limit=page_size + 1,
+            )
+
+    rows = await fetch(cursor, verify_owner=True)
+    if paged or limit is not None or cursor is not None:
+        next_cursor = rows[page_size - 1]["normalized_relative_path"] if len(rows) > page_size else None
+        return {"items": rows[:page_size], "next_cursor": next_cursor}
+    return _legacy_collection(rows, page_size, "normalized_relative_path", IngestionSourceItemResponse, fetch)
+
+
+def _require_enabled_source(source: dict[str, Any]) -> None:
+    """Keep foreign sources concealed and reject disabled sources before accepting work."""
+    if not source:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
+    if not source["enabled"]:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ingestion source is disabled")
 
 
 @router.post(
     "/{source_id}/sync",
     response_model=IngestionSourceSyncTriggerResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "Ingestion source is disabled"}},
     dependencies=[Depends(check_rate_limit)],
 )
 async def trigger_ingestion_source_sync(source_id: int, current_user: User = Depends(get_request_user)):
@@ -542,9 +623,9 @@ async def trigger_ingestion_source_sync(source_id: int, current_user: User = Dep
     db_pool = await _database.get_db_pool()
     async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
-    if not row:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
-
+        _require_enabled_source(row)
+    # Keep manual sync admission non-blocking on SQLite readers; the worker checks
+    # any concurrent disable under a write lock before claiming work and before publication.
     job = await asyncio.to_thread(
         _jobs.enqueue_ingestion_source_job,
         user_id=int(current_user.id),
@@ -577,6 +658,7 @@ async def _discard_uncommitted_archive(db_pool, artifact_id: int, storage_path: 
     "/{source_id}/archive",
     response_model=IngestionSourceSyncTriggerResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "Ingestion source is disabled"}},
     dependencies=[Depends(check_rate_limit)],
 )
 async def upload_ingestion_source_archive(
@@ -585,17 +667,11 @@ async def upload_ingestion_source_archive(
     current_user: User = Depends(get_request_user),
 ):
     """Stage a new archive payload for an archive-backed ingestion source."""
-    try:
-        filename = validate_archive_upload_filename(archive.filename or "")
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
     user_id = int(current_user.id)
     db_pool = await _database.get_db_pool()
     async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=user_id)
-        if not row:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
+        _require_enabled_source(row)
         if str(row.get("source_type") or "").strip().lower() != "archive_snapshot":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -605,6 +681,11 @@ async def upload_ingestion_source_archive(
             None if row.get("last_successful_snapshot_id") is None else int(row["last_successful_snapshot_id"])
         )
         sink_type = str(row.get("sink_type") or "notes")
+
+    try:
+        filename = validate_archive_upload_filename(archive.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     storage_path = await run_archive_file_io(
         archive_artifact_path, user_id=user_id, source_id=source_id, filename=filename
@@ -623,6 +704,10 @@ async def upload_ingestion_source_archive(
         try:
             await run_archive_file_io(move_archive_file, staged_path, storage_path)
             async with db_pool.transaction() as db:
+                admitted = await _service.get_source_by_id(
+                    db, source_id=source_id, user_id=user_id, for_update=True,
+                )
+                _require_enabled_source(admitted)
                 snapshot = await create_source_snapshot(
                     db,
                     source_id=source_id,

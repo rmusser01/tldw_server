@@ -10,6 +10,12 @@ A/B testing of embeddings compares two or more embedding models on the same corp
 - Observability via structured logs and Prometheus metrics for arm builds and run durations.
 - Export tooling with stable JSON/CSV schema and contract coverage.
 
+## Retrieval judgments
+
+The default `metric_level: "media"` uses integer media IDs in each query's `expected_ids`. For `metric_level: "chunk"`, give each query an `expected_chunk_ids` list with exact indexed IDs such as `["mid101_ch0", "mid101_ch2"]`. The chunk suffix is the zero-based index for that chunking configuration. Omit labels to collect rankings and latency for later review.
+
+A/B scores use the first k distinct retrieved identities in rank order and count each distinct relevant identity once. The search still requests k candidates, so repeated chunks can yield fewer than k distinct media. The result row retains the ranked chunk IDs, metadata, text and scores in retrieval or reranker order. A judged miss scores zero. A query without labels has no quality scores and contributes only to operational measurements. Each arm reports its `judged_query_count`. The embeddings selection recipe reserves its review sample and leaves quality recommendations unavailable until there are judged results. Independently supplied retrieval judgments can also provide support, including genuine zero scores.
+
 ## Key Capabilities
 - Multiple arms: each defined by `provider`, `model`, optional `dimensions`.
 - Corpus selection: list of media IDs from the user’s Media DB.
