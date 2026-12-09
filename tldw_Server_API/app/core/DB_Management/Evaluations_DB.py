@@ -1465,7 +1465,13 @@ class EvaluationsDatabase:
                 """INSERT INTO embedding_abtest_queries (query_id, test_id, text, ground_truth_ids, metadata_json, created_at)
                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
                 [(f"q_{uuid.uuid4().hex[:12]}", test_id, query.text,
-                  json.dumps(query.expected_ids) if query.expected_ids is not None else None,
+                  json.dumps(labels) if (
+                      labels := (
+                          query.expected_chunk_ids
+                          if query.expected_chunk_ids is not None
+                          else query.expected_ids
+                      )
+                  ) is not None else None,
                   json.dumps(query.metadata) if query.metadata is not None else None)
                  for query in config.queries],
             )
@@ -1502,7 +1508,9 @@ class EvaluationsDatabase:
         def query_key(text: str, expected_ids: Any, metadata: Any) -> str:
             return json.dumps([text, expected_ids or [], metadata or {}], sort_keys=True)
 
-        expected = Counter(query_key(q.text, q.expected_ids, q.metadata) for q in saved.queries)
+        expected = Counter(
+            query_key(q.text, q.expected_chunk_ids or q.expected_ids, q.metadata) for q in saved.queries
+        )
         try:
             actual = Counter(
                 query_key(q["text"], self._decode_abtest_json(q["ground_truth_ids"]),
@@ -1886,6 +1894,7 @@ class EvaluationsDatabase:
             for q in queries:
                 qid = f"q_{uuid.uuid4().hex[:10]}"
                 ids.append(qid)
+                labels = q.get("expected_chunk_ids") or q.get("expected_ids")
                 cursor.execute(
                     """
                     INSERT INTO embedding_abtest_queries (
@@ -1902,7 +1911,7 @@ class EvaluationsDatabase:
                         qid,
                         test_id,
                         q.get('text', ''),
-                        json.dumps(q.get('expected_ids')) if q.get('expected_ids') else None,
+                        json.dumps(labels) if labels else None,
                         json.dumps(q.get('metadata')) if q.get('metadata') else None,
                         datetime.utcnow().isoformat(sep=" "),
                     )
