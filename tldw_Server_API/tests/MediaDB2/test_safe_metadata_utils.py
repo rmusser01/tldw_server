@@ -15,6 +15,8 @@ class _FakeMetadataDB:
         from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
         self.backend_type = BackendType.SQLITE
+        self.client_id = "writer"
+        self.events = []
         self.index_error = index_error
         self.probe_result = probe_result
         self.probe_error = probe_error
@@ -32,7 +34,10 @@ class _FakeMetadataDB:
             return SimpleNamespace(fetchone=lambda: self.probe_result)
         if "DocumentVersionIdentifiers" in query and self.index_error is not None:
             raise self.index_error
-        return SimpleNamespace(rowcount=1)
+        return SimpleNamespace(rowcount=1, fetchone=lambda: {"uuid": "uuid", "version": 2})
+
+    def _log_sync_event(self, *args, **kwargs):
+        self.events.append((args, kwargs))
 
 
 def test_normalize_safe_metadata_doi_valid():
@@ -133,7 +138,7 @@ def test_update_version_safe_metadata_skips_missing_identifier_table_for_legacy_
         connection=object(),
     )
 
-    assert len(db.queries) == 2
+    assert sum("DocumentVersion" in query for query, _, _ in db.queries) == 2  # nosec B101
 
 
 def test_update_version_safe_metadata_uses_on_conflict_upsert_and_savepoint_on_postgres():

@@ -413,6 +413,7 @@ export const AlertsTab: React.FC = () => {
     severity: severityFilter === "all" ? undefined : severityFilter,
     rule_id: ruleFilter === "all" ? undefined : Number(ruleFilter),
     source_id: sourceFilter === "all" ? undefined : Number(sourceFilter),
+    item_id: alertsItemFilter ?? undefined,
     q: debouncedSearchText.trim() || undefined,
     page: alertsPage,
     size: ALERTS_PAGE_SIZE
@@ -501,13 +502,8 @@ export const AlertsTab: React.FC = () => {
   const { isFetching: alertsLoading, refetch: reloadAlerts } = alertsQuery
   const rules = Array.isArray(rulesQuery.data?.items) ? rulesQuery.data.items : EMPTY_RULES
   const rulesTotal = Number(catalog.first.data?.total ?? rulesQuery.data?.total ?? rules.length)
-  const rawAlerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
-  const alerts = useMemo(() => {
-    if (alertsItemFilter == null) return rawAlerts
-    return rawAlerts.filter((entry) => entry.item_id === alertsItemFilter)
-  }, [alertsItemFilter, rawAlerts])
-  const alertsTotal =
-    alertsItemFilter != null ? alerts.length : Number(alertsQuery.data?.total || 0)
+  const alerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
+  const alertsTotal = Number(alertsQuery.data?.total ?? alerts.length)
   const error = alertsQuery.isError
     ? t("watchlists:alerts.loadAlertsError", "Failed to load content alerts")
     : rulesQuery.isError
@@ -555,7 +551,7 @@ export const AlertsTab: React.FC = () => {
 
   useEffect(() => {
     setAlertsPage(1)
-  }, [debouncedSearchText, sourceFilter, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
+  }, [alertsItemFilter, debouncedSearchText, sourceFilter, ruleFilter, selectedWatchlistId, severityFilter, statusFilter])
 
   useEffect(() => {
     editorSession.current = null
@@ -1367,7 +1363,7 @@ export const AlertsTab: React.FC = () => {
               })
             )}
           </div>
-          {alertsTotal > ALERTS_PAGE_SIZE && alertsItemFilter == null && (
+          {alertsTotal > ALERTS_PAGE_SIZE && (
             <Pagination
               className="mt-4"
               current={alertsPage}

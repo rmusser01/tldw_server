@@ -2099,6 +2099,11 @@ class ChromaDBManager:
             self, media_id, generation, texts=texts, embeddings=embeddings, metadatas=metadatas, model=model
         )
 
+    @property
+    def is_persistent(self) -> bool:
+        """Whether projection writes survive the lifetime of this process."""
+        return self._persistent_client_cache_key is not None
+
     def storage_access(self):
         """Hold a complete session across related validation/read/write operations.
 

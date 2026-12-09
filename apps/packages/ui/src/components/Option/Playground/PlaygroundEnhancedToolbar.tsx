@@ -240,7 +240,7 @@ export const PlaygroundQuickSettings: React.FC<QuickSettingsProps> = ({
         placement="top">
         <button
           type="button"
-          className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface-hover hover:text-text">
+          className="flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface2 hover:text-text">
           <Settings2 className="h-4 w-4" />
           <span className="hidden sm:inline">
             {t("playground:toolbar.settings", "Settings")}

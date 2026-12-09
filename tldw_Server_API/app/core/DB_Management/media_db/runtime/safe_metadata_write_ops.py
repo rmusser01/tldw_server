@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
@@ -16,7 +17,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     ConstraintViolationError,
     TransientContentionError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
 _KNOWN_NON_MISSING_TABLE_ERRORS = (
@@ -86,33 +87,42 @@ def update_version_safe_metadata_in_transaction(
     safe_metadata_json: str | None,
     merged_metadata: Mapping[str, Any],
     connection: Any,
+    *,
+    expected_version: int | None = None,
 ) -> None:
+    """Update one live version and index its metadata on the caller's transaction."""
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    query = """
+        UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=?, client_id=?
+        WHERE id=? AND deleted=0 AND EXISTS (
+            SELECT 1 FROM Media m WHERE m.id=DocumentVersions.media_id
+            AND m.deleted=0 AND m.is_trash=0 AND m.system_operation_id IS NULL
+        )
     """
-    Update DocumentVersions.safe_metadata (and bump version/last_modified)
-    for a specific version and keep the identifier index in sync.
+    params = [safe_metadata_json, now, db.client_id, dv_id]
+    if expected_version is not None:
+        query += " AND version=?"
+        params.append(expected_version)
+    query += " RETURNING uuid, version"
+    with version_write_savepoint(db, connection):
+        changed = db.execute_query(query, tuple(params), connection=connection).fetchone()
+        if changed is None:
+            raise ConflictError(entity="DocumentVersions", identifier=dv_id)
+        write_version_identifiers(db, dv_id, merged_metadata, connection)
+        db._log_sync_event(
+            connection, "DocumentVersions", changed["uuid"], "update", changed["version"],
+            {"safe_metadata": safe_metadata_json}, timestamp=now,
+        )
 
-    This helper encapsulates the repeated SQL + identifier upsert logic used
-    by the safe-metadata write endpoints.
-    """
+
+def index_replayed_version_metadata(db: Any, uuid: str, serialized: str | None, connection: Any) -> None:
+    """Refresh the peer's identifier projection using its local version row ID."""
+    version = db._fetchone_with_connection(connection, "SELECT id FROM DocumentVersions WHERE uuid=?", (uuid,))
     try:
-        now_ts = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    except Exception:  # pragma: no cover - extremely unlikely
-        now_ts = None
-
-    if now_ts is not None:
-        db.execute_query(
-            "UPDATE DocumentVersions SET safe_metadata=?, version=version+1, last_modified=? WHERE id=? AND deleted=0",
-            (safe_metadata_json, now_ts, dv_id),
-            connection=connection,
-        )
-    else:
-        db.execute_query(
-            "UPDATE DocumentVersions SET safe_metadata=?, version=version+1 WHERE id=? AND deleted=0",
-            (safe_metadata_json, dv_id),
-            connection=connection,
-        )
-
-    write_version_identifiers(db, dv_id, merged_metadata, connection)
+        metadata = json.loads(serialized) if serialized else {}
+    except (ValueError, RecursionError):
+        metadata = {}  # Historical version rows may carry a non-JSON metadata string.
+    write_version_identifiers(db, version["id"], metadata if isinstance(metadata, dict) else {}, connection)
 
 
 def write_version_identifiers(db: Any, dv_id: int, metadata: Mapping[str, Any], connection: Any) -> None:

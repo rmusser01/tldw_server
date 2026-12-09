@@ -14,8 +14,8 @@ import hashlib
 import re
 import threading
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
@@ -23,7 +23,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
+    BoundedDaemonPool,
+    DaemonCapacityError,
+    await_bounded_sync_call,
+)
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     parse_structured_output,
@@ -57,6 +63,12 @@ except ImportError:
 
 
 _INTRA_DOC_VEC_CACHE: dict[str, Any] = {}
+# A cancelled planner or sync model retains its request slot until it actually exits.
+_TOOL_CAPACITY = 4
+_TOOL_ADMISSION = threading.BoundedSemaphore(_TOOL_CAPACITY)
+_TOOL_WORKERS = BoundedDaemonPool(_TOOL_CAPACITY)
+_PENDING_TOOL_TASKS: set[asyncio.Task] = set()
+_SPAN_SEPARATOR = "\n\n---\n\n"
 _EMBEDDING_SECRET_FIELD_MARKERS = (
     "api_key",
     "authorization",
@@ -277,11 +289,7 @@ def build_agentic_execution_context(
 
 
 def _now() -> float:
-    return time.time()
-
-
-def _token_estimate(text: str) -> int:
-    return max(1, int(len(text) / 4))
+    return time.monotonic()
 
 
 def _keyword_terms(query: str) -> list[str]:
@@ -295,45 +303,38 @@ def _keyword_terms(query: str) -> list[str]:
     return out[:12]
 
 
-def _split_headings_and_paragraphs(text: str) -> tuple[list[tuple[str, int, int]], list[tuple[int, int]]]:
-    if not text:
-        return [], []
+def _heading_spans(text: str, stopped: threading.Event | None = None) -> list[tuple[str, int, int]]:
+    """Find heading boundaries at exact offsets in the original source."""
+    lines = text.splitlines(keepends=True)
+    headings: list[tuple[str, int]] = []
+    position = 0
+    for index, raw in enumerate(lines):
+        if stopped is not None and stopped.is_set():
+            return []
+        line = raw.strip()
+        marker = re.match(r"^(?:#{1,6}|\d+[.)])\s+(.+)", line)
+        underline = lines[index + 1].strip() if index + 1 < len(lines) else ""
+        if marker:
+            headings.append((marker.group(1), position))
+        elif line and (
+            (underline and len(underline) >= min(3, len(line)) and set(underline) <= {"=", "-"})
+            or (3 <= len(line) <= 80 and line.isupper())
+        ):
+            headings.append((line, position))
+        position += len(raw)
+    ends = [start for _, start in headings[1:]] + [len(text)]
+    return [(title, start, end) for (title, start), end in zip(headings, ends)]
 
-    lines = text.splitlines()
-    offsets: list[int] = []
-    pos = 0
-    for line in lines:
-        offsets.append(pos)
-        pos += len(line) + 1
 
-    section_indices: list[int] = []
-    section_titles: list[str] = []
-    for idx, line in enumerate(lines):
-        if re.match(r"^\s*#{1,6}\s+", line):
-            section_indices.append(idx)
-            section_titles.append(re.sub(r"^\s*#+\s+", "", line).strip())
-        elif (
-            idx + 1 < len(lines)
-            and set(lines[idx + 1].strip()) <= set("=-")
-            and len(lines[idx + 1].strip()) >= min(3, len(line))
-        ) or (3 <= len(line) <= 80 and line.strip().isupper()):
-            section_indices.append(idx)
-            section_titles.append(line.strip())
-
-    sections: list[tuple[str, int, int]] = []
-    for idx, title in zip(section_indices, section_titles):
-        start = offsets[idx]
-        next_idx = None
-        for candidate in section_indices:
-            if candidate > idx:
-                next_idx = candidate
-                break
-        end = len(text) if next_idx is None else offsets[next_idx]
-        sections.append((title, start, end))
-
+def _split_headings_and_paragraphs(
+    text: str, stopped: threading.Event | None = None
+) -> tuple[list[tuple[str, int, int]], list[tuple[int, int]]]:
+    sections = _heading_spans(text, stopped)
     paragraphs: list[tuple[int, int]] = []
     start = 0
-    for match in re.finditer(r"\n\s*\n", text):
+    for match in re.finditer(r"(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r|\n)", text):
+        if stopped is not None and stopped.is_set():
+            return [], []
         end = match.start()
         if end > start:
             paragraphs.append((start, end))
@@ -343,12 +344,14 @@ def _split_headings_and_paragraphs(text: str) -> tuple[list[tuple[str, int, int]
     return sections, paragraphs
 
 
-def _hash_embed(text: str, dim: int = 2048) -> np.ndarray:
+def _hash_embed(text: str, dim: int = 2048, stopped: threading.Event | None = None) -> np.ndarray:
     vector = np.zeros(dim, dtype=np.float32)
     if not text:
         return vector
-    for token in re.findall(r"[A-Za-z0-9_-]{2,}", text.lower()):
-        digest = hashlib.md5(token.encode("utf-8"), usedforsecurity=False).hexdigest()
+    for token in re.finditer(r"[A-Za-z0-9_-]{2,}", text.lower()):
+        if stopped is not None and stopped.is_set():
+            break
+        digest = hashlib.md5(token.group().encode("utf-8"), usedforsecurity=False).hexdigest()
         vector[int(digest, 16) % dim] += 1.0
     norm = np.linalg.norm(vector)
     if norm > 0:
@@ -485,53 +488,80 @@ def build_agentic_derived_evidence(
     )
 
 
+class _EvidenceBudget:
+    """Keep printable source spans and separators inside the four-character token estimate."""
+
+    def __init__(self, cfg: Any):
+        self.remaining = max(0, int(cfg.max_tokens_read)) * 4
+        self.spans: list[tuple[Document, int, int]] = []
+
+    @property
+    def available(self) -> int:
+        return self.remaining - (len(_SPAN_SEPARATOR) if self.spans else 0)
+
+    def append(self, doc: Document, start: int, end: int) -> str:
+        text = doc.content or ""
+        start = max(0, start)
+        end = min(len(text), end, start + max(0, self.available))
+        source = text[start:end]
+        snippet = source.strip()
+        if not snippet:
+            return ""
+        start += len(source) - len(source.lstrip())
+        self.remaining = self.available - len(snippet)
+        self.spans.append((doc, start, start + len(snippet)))
+        return snippet
+
+    def render(self, toolbox=None) -> tuple[str, list[dict[str, Any]]]:
+        parts, provenance = [], []
+        for doc, start, end in self.spans:
+            snippet = doc.content[start:end]
+            parts.append(snippet)
+            span = {
+                "document_id": doc.id,
+                "title": (doc.metadata or {}).get("title"),
+                "start": start,
+                "end": end,
+                "snippet_preview": snippet[:120],
+            }
+            if toolbox is not None:
+                span["section_title"] = toolbox.section_title_for(doc, start)
+            provenance.append(span)
+        return _SPAN_SEPARATOR.join(parts), provenance
+
+
+def _fallback(docs: list[Document], cfg: Any) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    budget = _EvidenceBudget(cfg)
+    if docs:
+        budget.append(docs[0], 0, cfg.window_chars)
+    text, provenance = budget.render()
+    return text, provenance, []
+
+
 def assemble_ephemeral_chunk(
     docs: list[Document],
     query: str,
     cfg: Any,
 ) -> tuple[str, list[dict[str, Any]]]:
     terms = _keyword_terms(query)
-    remaining_tokens = int(getattr(cfg, "max_tokens_read", 0) or 0)
-    parts: list[str] = []
-    provenance: list[dict[str, Any]] = []
-
-    for doc in docs[: max(1, int(getattr(cfg, "top_k_docs", 1) or 1))]:
-        if remaining_tokens <= 0:
+    budget = _EvidenceBudget(cfg)
+    for doc in docs[: max(1, cfg.top_k_docs)]:
+        if budget.available <= 0:
             break
         text = doc.content or ""
-        spans = _find_spans(text, terms, max_spans=4, window=int(getattr(cfg, "window_chars", 1200) / 4))
-        for start, end in spans:
-            snippet = text[start:end]
-            tokens = _token_estimate(snippet)
-            if tokens > remaining_tokens:
-                allowed_chars = max(50, remaining_tokens * 4)
-                snippet = snippet[:allowed_chars]
-                tokens = _token_estimate(snippet)
-            if tokens <= 0:
-                continue
-            parts.append(snippet.strip())
-            provenance.append(
-                {
-                    "document_id": doc.id,
-                    "title": (doc.metadata or {}).get("title"),
-                    "start": int(start),
-                    "end": int(start + len(snippet)),
-                    "snippet_preview": snippet[:120],
-                }
-            )
-            if getattr(cfg, "enable_metrics", False):
+        for start, end in _find_spans(text, terms, max_spans=4, window=cfg.window_chars // 4):
+            snippet = budget.append(doc, start, end)
+            if snippet and getattr(cfg, "enable_metrics", False):
                 with contextlib.suppress(ImportError, AttributeError, RuntimeError, TypeError, ValueError):
                     from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter, observe_histogram
 
                     observe_histogram("agentic_span_length_chars", float(len(snippet)), labels={"phase": "assemble"})
-                    increment_counter("span_bytes_read_total", float(len(snippet.encode("utf-8"))), labels={"tool": "heuristic"})
-            remaining_tokens -= tokens
-            if remaining_tokens <= 0:
+                    increment_counter(
+                        "span_bytes_read_total", float(len(snippet.encode("utf-8"))), labels={"tool": "heuristic"}
+                    )
+            if budget.available <= 0:
                 break
-
-    glue = "\n\n---\n\n"
-    chunk_text = glue.join(parts) if parts else (docs[0].content[: getattr(cfg, "window_chars", 1200)] if docs else "")
-    return chunk_text, provenance
+    return budget.render() if budget.spans else _fallback(docs, cfg)[:2]
 
 
 class AgenticToolbox:
@@ -549,6 +579,7 @@ class AgenticToolbox:
         embedding_call_kwargs: dict[str, Any] | None = None,
         provider_embeddings_allowed: bool = True,
         stage_metadata: dict[str, Any] | None = None,
+        stopped: threading.Event | None = None,
     ):
         self.docs = docs
         self.cfg = cfg
@@ -560,17 +591,24 @@ class AgenticToolbox:
         self.provider_embeddings_allowed = provider_embeddings_allowed
         self.stage_metadata = stage_metadata
         self.provider_embedding_used = False
+        self.stopped = stopped or threading.Event()
+        self.cache_updates: dict[str, Any] = {}
+        self._goal_vectors: dict[str, Any] = {}
         self._sections: dict[str, list[tuple[str, int, int]]] = {}
         self._paragraphs: dict[str, list[tuple[int, int]]] = {}
         self._para_vecs: dict[str, list[Any]] = {}
         self._query_vecs: dict[str, Any] = {}
         if getattr(cfg, "enable_section_index", True) or getattr(cfg, "enable_semantic_within", True):
             self._build_indexes()
+            if stopped is None:
+                _INTRA_DOC_VEC_CACHE.update(self.cache_updates)
 
     def _build_indexes(self) -> None:
         for doc in self.docs:
+            if self.stopped.is_set():
+                break
             text = doc.content or ""
-            sections, paragraphs = _split_headings_and_paragraphs(text)
+            sections, paragraphs = _split_headings_and_paragraphs(text, self.stopped)
             self._sections[doc.id] = sections
             self._paragraphs[doc.id] = paragraphs
             if getattr(self.cfg, "enable_semantic_within", True):
@@ -580,11 +618,7 @@ class AgenticToolbox:
                 ):
                     try:
                         endpoint = str(
-                            _credential_base_url(
-                                self.embedding_call_kwargs.get(
-                                    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY
-                                )
-                            )
+                            _credential_base_url(self.embedding_call_kwargs.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY))
                             or self.embedding_call_kwargs.get("base_url_override")
                             or _effective_embedding_endpoint(
                                 self.embedding_app_config,
@@ -592,106 +626,113 @@ class AgenticToolbox:
                             )
                             or ""
                         )
-                        endpoint_identity = (
-                            hashlib.sha256(endpoint.encode("utf-8")).hexdigest()
-                            if endpoint
-                            else ""
+                        endpoint_identity = hashlib.sha256(endpoint.encode("utf-8")).hexdigest() if endpoint else ""
+                        spec = _embedding_model_spec_from_config(
+                            self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id
+                        )
+                        dimensions = (
+                            spec.get("dimensions") if isinstance(spec, dict) else getattr(spec, "dimensions", None)
                         )
                         key = (
-                            f"{doc.id}|{len(text)}|{hash(text)}|{hash(self.query)}|"
+                            f"{doc.id}|{len(text)}|{hash(text)}|"
                             f"{self.embedding_provider}|{self.embedding_model_id}|"
-                            f"{endpoint_identity}|prov"
+                            f"{endpoint_identity}|{self.cfg.agentic_provider_embedding_model_id}|{dimensions}|prov"
                         )
                         cache_allowed = (
                             self.embedding_call_kwargs.get("credentials_resolved") is not True
-                            and PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY
-                            not in self.embedding_call_kwargs
+                            and PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY not in self.embedding_call_kwargs
                         )
                         cached = _INTRA_DOC_VEC_CACHE.get(key) if cache_allowed else None
                         if cached is not None:
-                            self._query_vecs[doc.id] = cached[0]
-                            self._para_vecs[doc.id] = cached[1:]
-                            if getattr(self.cfg, "enable_metrics", False):
-                                with contextlib.suppress(ImportError, AttributeError, RuntimeError, TypeError, ValueError):
-                                    from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
-
-                                    increment_counter("agentic_cache_hits_total", 1, labels={"cache_type": "intra_doc"})
-                            continue
+                            cached_query, query_vector, paragraphs_vectors = cached
+                            if cached_query == self.query:
+                                self._goal_vectors[self.query] = query_vector
+                            if self.query not in self._goal_vectors:
+                                self._goal_vectors[self.query] = self._embed([self.query])[0]
+                            self._query_vecs[doc.id] = self._goal_vectors[self.query]
+                            self._para_vecs[doc.id] = paragraphs_vectors
                         else:
-                            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                                create_embeddings_batch,
-                            )
-
-                            texts = [self.query] + [text[start:end] for (start, end) in paragraphs]
-                            vecs_list = create_embeddings_batch(
-                                texts,
-                                self.embedding_app_config,
-                                getattr(self.cfg, "agentic_provider_embedding_model_id", None),
-                                **self.embedding_call_kwargs,
-                            )
-                            vecs_np = [np.array(v, dtype=np.float32) for v in vecs_list]
-                            for idx, vector in enumerate(vecs_np):
-                                norm = float((vector ** 2).sum()) ** 0.5
-                                if norm > 0:
-                                    vecs_np[idx] = vector / norm
-                            self._query_vecs[doc.id] = vecs_np[0]
-                            self._para_vecs[doc.id] = vecs_np[1:]
-                            if cache_allowed:
-                                _INTRA_DOC_VEC_CACHE[key] = vecs_np
-                            self.provider_embedding_used = True
-                            continue
-                    except (ImportError, AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError) as exc:
+                            vectors = self._embed([self.query] + [text[start:end] for start, end in paragraphs])
+                            self._query_vecs[doc.id] = self._goal_vectors[self.query] = vectors[0]
+                            self._para_vecs[doc.id] = vectors[1:]
+                        if cache_allowed:
+                            self.cache_updates[key] = (self.query, self._query_vecs[doc.id], self._para_vecs[doc.id])
+                        continue
+                    except (
+                        ImportError,
+                        AttributeError,
+                        ConnectionError,
+                        OSError,
+                        RuntimeError,
+                        TypeError,
+                        ValueError,
+                        TimeoutError,
+                    ) as exc:
                         _record_embedding_degraded(self.stage_metadata, exc)
                         self.provider_embeddings_allowed = False
-                self._para_vecs[doc.id] = [_hash_embed(text[start:end], getattr(self.cfg, "semantic_dim", 2048)) for (start, end) in paragraphs]
+                if self.stopped.is_set():
+                    break
+                self._para_vecs[doc.id] = self._hash_paragraphs(doc)
+
+    def _embed(self, texts: list[str]) -> list[np.ndarray]:
+        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch
+
+        if self.stopped.is_set():
+            raise TimeoutError("Agentic indexing stopped")
+        rows = create_embeddings_batch(
+            texts, self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id, **self.embedding_call_kwargs
+        )
+        vectors = np.asarray(rows, dtype=np.float32)
+        if vectors.ndim != 2 or len(vectors) != len(texts) or not vectors.shape[1] or not np.isfinite(vectors).all():
+            raise ValueError("Invalid paragraph embedding batch")
+        self.provider_embedding_used = True
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        return list(vectors / np.where(norms > 0, norms, 1))
+
+    def _hash_paragraphs(self, doc: Document) -> list[np.ndarray]:
+        vectors = []
+        for start, end in self._paragraphs[doc.id]:
+            if self.stopped.is_set():
+                break
+            vectors.append(_hash_embed(doc.content[start:end], self.cfg.semantic_dim, self.stopped))
+        return vectors
 
     def search_within(self, doc: Document, query: str, max_hits: int = 8, window: int = 300) -> list[tuple[int, int]]:
-        if getattr(self.cfg, "enable_semantic_within", True) and doc.id in self._para_vecs:
+        if doc.id not in self._para_vecs:
+            return _find_spans(doc.content or "", _keyword_terms(query), max_spans=max_hits, window=window)
+        vectors = self._para_vecs[doc.id]
+        if not vectors or self.stopped.is_set():
+            return []
+        query_vector = None
+        if doc.id in self._query_vecs and self.provider_embeddings_allowed:
             try:
-                qv = self._query_vecs.get(doc.id)
-                if qv is None:
-                    qv = _hash_embed(query, getattr(self.cfg, "semantic_dim", 2048))
-                vecs = self._para_vecs.get(doc.id) or []
-                if not vecs:
-                    return []
-                sims = [float(np.dot(qv, vector)) for vector in vecs]
-                idxs = sorted(range(len(sims)), key=lambda idx: sims[idx], reverse=True)[:max_hits]
-                paras = self._paragraphs.get(doc.id) or []
-                return [paras[idx] for idx in idxs]
-            except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
-                pass
-        return _find_spans(doc.content or "", _keyword_terms(query), max_spans=max_hits, window=window)
+                if query not in self._goal_vectors:
+                    self._goal_vectors[query] = self._embed([query])[0]
+                candidate = self._goal_vectors[query]
+                if candidate.shape != vectors[0].shape:
+                    raise ValueError("Embedding query and paragraph dimensions differ")
+                query_vector = candidate
+            except (ImportError, AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                _record_embedding_degraded(self.stage_metadata, exc)
+                self.provider_embeddings_allowed = False
+        if query_vector is None:
+            if doc.id in self._query_vecs:
+                del self._query_vecs[doc.id]
+                self._para_vecs[doc.id] = vectors = self._hash_paragraphs(doc)
+            query_vector = _hash_embed(query, self.cfg.semantic_dim, self.stopped)
+        scores = [float(np.dot(query_vector, vector)) for vector in vectors]
+        ranked = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:max_hits]
+        return [self._paragraphs[doc.id][index] for index in ranked]
 
     def open_section(self, doc: Document, heading: str) -> tuple[int, int] | None:
         structure_span = _lookup_section_from_structure_index(doc, heading)
         if structure_span is not None:
             return structure_span
 
-        if getattr(self.cfg, "enable_section_index", True) and doc.id in self._sections:
-            for title, start, end in self._sections.get(doc.id) or []:
-                if heading.lower() in (title or "").lower():
-                    return (start, end)
-
-        text = doc.content or ""
-        if not text:
-            return None
-
-        lines = text.splitlines()
-        offsets: list[int] = []
-        pos = 0
-        for line in lines:
-            offsets.append(pos)
-            pos += len(line) + 1
-
-        for idx, line in enumerate(lines):
-            if re.match(r"^\s*(#+|\d+[\)\.]\s+)\s+", line) and heading.lower() in line.lower():
-                start = offsets[idx]
-                next_idx = idx + 1
-                while next_idx < len(lines) and not re.match(r"^\s*(#+|\d+[\)\.]\s+)\s+", lines[next_idx]):
-                    next_idx += 1
-                end = len(text) if next_idx >= len(lines) else offsets[next_idx]
-                return (start, end)
-        return None
+        sections = self._sections.get(doc.id)
+        if sections is None:
+            sections = _heading_spans(doc.content or "")
+        return next(((start, end) for title, start, end in sections if heading.lower() in title.lower()), None)
 
     def expand_window(self, doc: Document, start: int, end: int, delta: int = 200) -> tuple[int, int]:
         text = doc.content or ""
@@ -736,59 +777,119 @@ async def tool_loop(
     credential_runtime: Any = None,
     stage_metadata: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
-    deadline = (
-        _now() + float(cfg.time_budget_sec)
-        if getattr(cfg, "time_budget_sec", None) is not None
-        else None
+    """Bound all tool work from admission through final evidence publication."""
+    deadline = _now() + cfg.time_budget_sec if cfg.time_budget_sec is not None else None
+    eligible = docs[: max(1, cfg.top_k_docs)]
+    if not eligible or cfg.max_tokens_read <= 0:
+        return "", [], []
+    admission = _TOOL_ADMISSION
+    if not admission.acquire(blocking=False):
+        if stage_metadata is not None:
+            stage_metadata["tool_status"] = "capacity_exhausted"
+        return _fallback(eligible, cfg)
+    stopped = threading.Event()
+    local_metadata: dict[str, Any] = {}
+    task = asyncio.create_task(
+        _run_tool_loop(eligible, query, cfg, credential_runtime, local_metadata, stopped, deadline)
     )
+    task.add_done_callback(lambda _: admission.release())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(0, deadline - _now()) if deadline is not None else None)
+        if task in done and (deadline is None or _now() < deadline):
+            result, cache_updates = task.result()
+            _INTRA_DOC_VEC_CACHE.update(cache_updates)
+            if stage_metadata is not None:
+                stage_metadata.update(local_metadata)
+            return result
+        reason = "time_budget_exhausted"
+    except DaemonCapacityError:
+        reason = "capacity_exhausted"
+    finally:
+        stopped.set()
+        if not task.done():
+            _PENDING_TOOL_TASKS.add(task)
+            task.cancel()
+            task.add_done_callback(_forget_tool_task)
+        elif not task.cancelled():
+            task.exception()
+    if stage_metadata is not None:
+        stage_metadata["tool_status"] = reason
+    return _fallback(eligible, cfg)
+
+
+def _forget_tool_task(task: asyncio.Task) -> None:
+    _PENDING_TOOL_TASKS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+def _embedding_setup(cfg: AgenticConfig, scoped: bool):
+    # Importing the provider registry can itself perform substantial cold setup.
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+    config = get_embedding_config()
+    override = cfg.agentic_provider_embedding_model_id
+    provider = _embedding_provider_from_config(config, override)
+    kwargs = {}
+    if scoped and provider in {"local", "local_api"}:
+        kwargs = _runtime_local_embedding_call_kwargs(config, provider, override)
+    snapshot = _embedding_config_snapshot(config, scrub_secrets=scoped)
+    if scoped and provider not in {"openai", "local", "local_api"}:
+        kwargs = _runtime_local_embedding_call_kwargs(snapshot, provider, override)
+    return (
+        snapshot,
+        provider,
+        _effective_embedding_model_id(config, override),
+        _embedding_model_from_config(config, override),
+        kwargs,
+    )
+
+
+async def _tool_worker(operation: Callable[[], Any], *, on_cancel_result=None) -> Any:
+    # Copy the database authorization scope, not request-owned connection contexts.
+    scope = get_scope()
+
+    def run():
+        with scoped_context(**asdict(scope)) if scope is not None else contextlib.nullcontext():
+            return operation()
+
+    return await await_bounded_sync_call(
+        run,
+        pool=_TOOL_WORKERS,
+        exhaustion_message="Agentic worker capacity exhausted",
+        on_cancel_result=on_cancel_result,
+    )
+
+
+async def _run_tool_loop(
+    docs: list[Document],
+    query: str,
+    cfg: AgenticConfig,
+    credential_runtime: Any,
+    stage_metadata: dict[str, Any],
+    stopped: threading.Event,
+    deadline: float | None,
+):
     embedding_call_kwargs: dict[str, Any] = {}
     embedding_app_config: dict[str, Any] = {"embedding_config": {}}
     embedding_provider: str | None = None
     embedding_model_id = ""
     handle = None
     provider_embeddings_allowed = True
-    if getattr(cfg, "agentic_use_provider_embeddings_within", False):
+    if cfg.agentic_use_provider_embeddings_within and cfg.enable_semantic_within:
         try:
-            # The app's [Embeddings] settings, built into the shape the embedding helpers read (as HyDE does).
-            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
-
-            loaded_config = get_embedding_config()
-            embedding_provider = _embedding_provider_from_config(
-                loaded_config,
-                getattr(cfg, "agentic_provider_embedding_model_id", None),
-            )
-            embedding_model_id = _effective_embedding_model_id(
-                loaded_config,
-                getattr(cfg, "agentic_provider_embedding_model_id", None),
-            )
-            if credential_runtime is not None and embedding_provider in {"local", "local_api"}:
-                embedding_call_kwargs = _runtime_local_embedding_call_kwargs(
-                    loaded_config,
-                    embedding_provider,
-                    getattr(cfg, "agentic_provider_embedding_model_id", None),
+            (
+                embedding_app_config,
+                embedding_provider,
+                embedding_model_id,
+                model,
+                embedding_call_kwargs,
+            ) = await _tool_worker(lambda: _embedding_setup(cfg, credential_runtime is not None))
+            if credential_runtime is not None and embedding_provider == "openai":
+                handle, embedding_call_kwargs = await _resolve_runtime_embedding_call(
+                    credential_runtime, embedding_provider, model
                 )
-            embedding_app_config = _embedding_config_snapshot(
-                loaded_config,
-                scrub_secrets=credential_runtime is not None,
-            )
-            # Hugging Face in this synchronous service is an in-process provider.
-            if credential_runtime is not None:
-                if embedding_provider == "openai":
-                    handle, embedding_call_kwargs = await _resolve_runtime_embedding_call(
-                        credential_runtime,
-                        embedding_provider,
-                        _embedding_model_from_config(
-                            loaded_config,
-                            getattr(cfg, "agentic_provider_embedding_model_id", None),
-                        ),
-                    )
-                elif embedding_provider not in {"local", "local_api"}:
-                    embedding_call_kwargs = _runtime_local_embedding_call_kwargs(
-                        embedding_app_config,
-                        embedding_provider,
-                        getattr(cfg, "agentic_provider_embedding_model_id", None),
-                    )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, DaemonCapacityError):
             raise
         except (
             ByokResolutionError,
@@ -804,29 +905,29 @@ async def tool_loop(
             _record_embedding_degraded(stage_metadata, exc)
             provider_embeddings_allowed = False
 
-    tb = AgenticToolbox(
-        docs,
-        cfg,
-        query=query,
-        embedding_app_config=embedding_app_config,
-        embedding_provider=embedding_provider,
-        embedding_model_id=embedding_model_id,
-        embedding_call_kwargs=embedding_call_kwargs,
-        provider_embeddings_allowed=provider_embeddings_allowed,
-        stage_metadata=stage_metadata,
-    )
-    if handle is not None and tb.provider_embedding_used:
-        await credential_runtime.mark_used(handle)
-    registry = make_default_registry(tb)
-    remaining_tokens = int(getattr(cfg, "max_tokens_read", 0) or 0)
-    max_steps = min(100, max(1, int(getattr(cfg, "max_tool_calls", 1) or 1)))
+    def build():
+        return AgenticToolbox(
+            docs,
+            cfg,
+            query=query,
+            embedding_app_config=embedding_app_config,
+            embedding_provider=embedding_provider,
+            embedding_model_id=embedding_model_id,
+            embedding_call_kwargs=embedding_call_kwargs,
+            provider_embeddings_allowed=provider_embeddings_allowed,
+            stage_metadata=stage_metadata,
+            stopped=stopped,
+        )
 
-    assembled: list[tuple[Document, int, int]] = []
-    steps = 0
-    tool_trace: list[dict[str, Any]] = []
+    async def mark_provider_use(toolbox: AgenticToolbox) -> None:
+        if handle is not None and toolbox.provider_embedding_used:
+            await credential_runtime.mark_used(handle)
+
+    tb = await _tool_worker(build, on_cancel_result=mark_provider_use)
+    await mark_provider_use(tb)
 
     def time_left() -> bool:
-        return (deadline is None) or (_now() < deadline)
+        return not stopped.is_set() and (deadline is None or _now() < deadline)
 
     planned_headings: list[str] = []
     planned_terms: list[str] = []
@@ -838,7 +939,9 @@ async def tool_loop(
             planner_kwargs: dict[str, Any] = {"model": None}
             if credential_runtime is not None:
                 planner_kwargs["credential_runtime"] = credential_runtime
-            planner = planner_cls(**planner_kwargs)
+            planner = await _tool_worker(lambda: planner_cls(**planner_kwargs))
+            if not time_left():
+                return _fallback(docs, cfg), {}
             gen = await planner.generate(query=query, context="", prompt_template="default", max_tokens=200)
             text = gen.get("answer", "") if isinstance(gen, dict) else str(gen)
             payload = parse_structured_output(
@@ -858,6 +961,8 @@ async def tool_loop(
                     planned_headings = [str(item)[:80] for item in obj["headings"]][:5]
                 if isinstance(obj.get("keywords"), list):
                     planned_terms = [str(item)[:40] for item in obj["keywords"]][:8]
+        except DaemonCapacityError:
+            raise
         except (ByokResolutionError, ChatAPIError, LLMQuotaExceededError) as exc:
             _record_planner_degraded(stage_metadata, exc)
             planned_headings = []
@@ -866,6 +971,27 @@ async def tool_loop(
             planned_headings = []
             planned_terms = []
 
+    if not time_left():
+        return _fallback(docs, cfg), {}
+    result = await _tool_worker(lambda: _select_spans(tb, docs, query, cfg, planned_terms, planned_headings, time_left))
+    return result, tb.cache_updates
+
+
+def _select_spans(
+    tb: AgenticToolbox,
+    docs: list[Document],
+    query: str,
+    cfg: AgenticConfig,
+    planned_terms: list[str],
+    planned_headings: list[str],
+    time_left: Callable[[], bool],
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    registry = make_default_registry(tb)
+    budget = _EvidenceBudget(cfg)
+    max_steps = min(100, max(1, int(cfg.max_tool_calls)))
+    assembled = budget.spans
+    steps = 0
+    tool_trace: list[dict[str, Any]] = []
     subgoals = decompose_query(query, cfg) if getattr(cfg, "enable_query_decomposition", False) else [query]
 
     def _compute_progress_metrics() -> dict[str, Any]:
@@ -900,8 +1026,10 @@ async def tool_loop(
         return {"coverage": coverage, "unique_docs": unique_docs, "redundancy": redundancy}
 
     for goal in subgoals:
-        for doc in docs[: max(1, int(getattr(cfg, "top_k_docs", 1) or 1))]:
-            if steps >= max_steps or not time_left():
+        if budget.available <= 0 or steps >= max_steps or not time_left():
+            break
+        for doc in docs:
+            if budget.available <= 0 or steps >= max_steps or not time_left():
                 break
             local_query = " ".join([goal] + planned_terms) if planned_terms else goal
 
@@ -958,10 +1086,11 @@ async def tool_loop(
 
                         increment_counter("agentic_tool_calls_total", 1, labels={"tool": "expand_window"})
                         observe_histogram("agentic_tool_duration_seconds", (t1 - t0), labels={"tool": "expand_window"})
-                assembled.append((doc, expanded_start, expanded_end))
                 steps += 1
-                snippet = (doc.content or "")[expanded_start:expanded_end]
-                remaining_tokens -= _token_estimate(snippet)
+                snippet = budget.append(doc, expanded_start, expanded_end)
+                if not snippet:
+                    continue
+                _, expanded_start, expanded_end = assembled[-1]
                 if getattr(cfg, "enable_metrics", False):
                     with contextlib.suppress(ImportError, AttributeError, RuntimeError, TypeError, ValueError):
                         from tldw_Server_API.app.core.Metrics.metrics_manager import (
@@ -983,7 +1112,7 @@ async def tool_loop(
                             "reason": "around-hit",
                         }
                     )
-                if remaining_tokens <= 0:
+                if budget.available <= 0:
                     break
 
                 if getattr(cfg, "adaptive_budgets", True):
@@ -996,27 +1125,9 @@ async def tool_loop(
                         break
 
     if not assembled and docs:
-        first_doc = docs[0]
-        assembled = [(first_doc, 0, min(len(first_doc.content or ""), int(getattr(cfg, "window_chars", 1200) or 1200)))]
-
-    parts: list[str] = []
-    provenance: list[dict[str, Any]] = []
-    for doc, start, end in assembled:
-        snippet = (doc.content or "")[start:end]
-        parts.append(snippet.strip())
-        provenance.append(
-            {
-                "document_id": doc.id,
-                "title": (doc.metadata or {}).get("title"),
-                "start": int(start),
-                "end": int(end),
-                "section_title": tb.section_title_for(doc, start),
-                "snippet_preview": snippet[:120],
-            }
-        )
-
-    glue = "\n\n---\n\n"
-    return glue.join(parts), provenance, tool_trace
+        budget.append(docs[0], 0, cfg.window_chars)
+    text, provenance = budget.render(tb)
+    return text, provenance, tool_trace
 
 
 __all__ = [

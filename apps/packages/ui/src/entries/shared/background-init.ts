@@ -53,6 +53,23 @@ const getServerUrl = (cfg: any): string => {
   return String(cfg.serverUrl || "").trim()
 }
 
+const getAuthConfigFingerprint = (cfg: any): string => {
+  if (!cfg || typeof cfg !== "object") return ""
+  return JSON.stringify([
+    String(cfg.authMode || "").trim(),
+    String(cfg.authSource || "").trim(),
+    String(cfg.credentialSource || "").trim(),
+    String(cfg.apiKey || "").trim(),
+    String(cfg.apiBearer || "").trim(),
+    String(cfg.accessToken || "").trim(),
+    cfg.orgId ?? null,
+    String(cfg.apiKeyPersistence || "").trim(),
+    String(cfg.apiKeyServerOrigin || "").trim()
+  ])
+}
+
+type ClipperSyncState = "pending" | "enabled" | "disabled" | "failed"
+
 const scheduleModelWarmAlarm = async (enabled: boolean) => {
   try {
     if (!browser?.alarms) return
@@ -72,7 +89,10 @@ const scheduleModelWarmAlarm = async (enabled: boolean) => {
   }
 }
 
-const syncWebClipperContextMenu = async (menuId: string) => {
+const syncWebClipperContextMenu = async (
+  menuId: string,
+  options?: { forceRefresh?: boolean; isCurrent?: () => boolean }
+): Promise<Exclude<ClipperSyncState, "pending">> => {
   try {
     await browser.contextMenus.remove(menuId)
   } catch {
@@ -80,24 +100,44 @@ const syncWebClipperContextMenu = async (menuId: string) => {
   }
 
   let hasWebClipper = false
+  let resolvedAuthoritatively = false
   try {
     // Cold start must not bypass the persisted capability cache; the cache
     // key is scoped to the connection, so config changes still miss.
-    const capabilities = await getServerCapabilities()
-    hasWebClipper = Boolean(capabilities.hasWebClipper)
+    // Same-URL recovery forces a refresh so a cached fallback response does
+    // not keep the clipper menu hidden once the server recovers.
+    const capabilities = options?.forceRefresh
+      ? await getServerCapabilities({ forceRefresh: true })
+      : await getServerCapabilities()
+    hasWebClipper = Boolean(capabilities?.hasWebClipper)
+    resolvedAuthoritatively = capabilities?.specSource !== "fallback"
   } catch {
     hasWebClipper = false
+    resolvedAuthoritatively = false
+  }
+
+  if (options?.isCurrent && !options.isCurrent()) {
+    return resolvedAuthoritatively
+      ? hasWebClipper
+        ? "enabled"
+        : "disabled"
+      : "failed"
   }
 
   if (!hasWebClipper) {
-    return
+    return resolvedAuthoritatively ? "disabled" : "failed"
   }
 
-  browser.contextMenus.create({
-    id: menuId,
-    title: browser.i18n.getMessage("contextSaveToClipper"),
-    contexts: ["page", "selection"]
-  })
+  try {
+    browser.contextMenus.create({
+      id: menuId,
+      title: browser.i18n.getMessage("contextSaveToClipper"),
+      contexts: ["page", "selection"]
+    })
+    return "enabled"
+  } catch {
+    return "failed"
+  }
 }
 
 const shouldSkipOpenApiDriftCheck = async (
@@ -325,21 +365,44 @@ export const initBackground = async (
       }
     }
   })
+  let clipperSyncState: ClipperSyncState = "pending"
+  let clipperSyncSeq = 0
+
+  const runClipperMenuSync = async (syncOptions?: { forceRefresh?: boolean }) => {
+    const seq = ++clipperSyncSeq
+    const state = await syncWebClipperContextMenu(saveToClipperMenuId, {
+      forceRefresh: syncOptions?.forceRefresh,
+      isCurrent: () => seq === clipperSyncSeq
+    })
+    if (seq === clipperSyncSeq) {
+      clipperSyncState = state
+    }
+  }
+
   storage.watch({
     tldwConfig: (value) => {
       const nextUrl = getServerUrl(value?.newValue)
       const prevUrl = getServerUrl(value?.oldValue)
       const hasServer = nextUrl.length > 0
       void scheduleModelWarmAlarm(hasServer)
-      // WP-62: the clipper context menu only depends on the connected
-      // server, so re-sync it (and re-warm models) only when the URL actually
-      // changed — unrelated config writes (e.g. credential refreshes) used to
-      // rebuild the menu and re-resolve capabilities on every write.
-      if (nextUrl !== prevUrl) {
-        void syncWebClipperContextMenu(saveToClipperMenuId)
-        if (hasServer) {
-          void warmModels(true)
-        }
+      const urlChanged = nextUrl !== prevUrl
+      const authChanged =
+        getAuthConfigFingerprint(value?.newValue) !==
+        getAuthConfigFingerprint(value?.oldValue)
+      // WP-62: when the clipper menu is already enabled for the same server URL,
+      // unrelated config writes (e.g. routine credential refreshes) stay a no-op.
+      // When the prior sync failed/used fallback, or auth/connection config changed
+      // while the menu is missing, re-sync so same-URL recovery restores the menu.
+      const shouldRecoverClipperMenu =
+        hasServer &&
+        (clipperSyncState === "failed" ||
+          clipperSyncState === "pending" ||
+          (clipperSyncState === "disabled" && authChanged))
+      if (urlChanged || shouldRecoverClipperMenu) {
+        void runClipperMenuSync({ forceRefresh: !urlChanged })
+      }
+      if (urlChanged && hasServer) {
+        void warmModels(true)
       }
     }
   })
@@ -410,7 +473,7 @@ export const initBackground = async (
     title: browser.i18n.getMessage("contextSaveToNotes") || "Save to Notes",
     contexts: ["selection"]
   })
-  void syncWebClipperContextMenu(saveToClipperMenuId)
+  void runClipperMenuSync()
   browser.contextMenus.create({
     id: saveToCompanionMenuId,
     parentId: "tldw-save",

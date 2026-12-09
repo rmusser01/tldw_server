@@ -190,6 +190,7 @@ class ProcessContextResponse(BaseModel):
         None,
         description="Number of matched entries skipped due to token budget",
     )
+    skipped_entry_ids: list[int] = Field(default_factory=list, description="IDs of entries skipped due to a token budget")
     diagnostics: list[ProcessContextDiagnostic] = Field(
         default_factory=list,
         description="Matched entry diagnostics for debugging",

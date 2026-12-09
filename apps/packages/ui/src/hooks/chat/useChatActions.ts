@@ -3316,6 +3316,7 @@ export const useChatActions = ({
           role: message.role ?? (message.isBot ? "assistant" : "user"),
           content: message.message,
           image: message.images?.[0],
+          images: message.images,
           messageType: message.messageType
         })),
     [greetingEnabled]
@@ -5310,12 +5311,16 @@ export const useChatActions = ({
   const createChatBranch = (
     messageId: string,
     comparison?: { model_id: string; cluster_id: string | null },
-    onOpened?: (childId: string) => void
+    onOpened?: (childId: string) => void,
+    nativeForkCapabilities?:
+      | import("@/services/native-fork-client").NativeForkCapabilitiesV1
+      | null
   ) => createSelectedForkAction(
     historySelection,
     onOpened ? createBranchMessage({ ...branchOptions, onOpened }) : branchHandler,
     historyId,
-    notification
+    notification,
+    nativeForkCapabilities !== undefined ? { nativeForkCapabilities } : undefined
   )(messageId, comparison)
 
   const createServerOnlyChatBranch = async (
@@ -5407,14 +5412,23 @@ export const useChatActions = ({
       for (const original of prefix) {
         const role = original.role ?? (original.name === "System" ? "system" : original.isBot ? "assistant" : "user")
         const content = original.message || ""
-        const image = original.images?.find(Boolean) || ""
-        const imageBase64 = image.includes(",") ? image.slice(image.indexOf(",") + 1) : image
+        const rawImages = (original.images ?? []).filter(
+          (img): img is string => typeof img === "string" && img.trim().length > 0
+        )
+        const imagesBase64 = rawImages.map((img) =>
+          img.includes(",") ? img.slice(img.indexOf(",") + 1) : img
+        )
+        const imageBase64 = imagesBase64[0] || ""
         if (!content.trim() && !imageBase64) continue
         const parentId = original.parentMessageId ? copiedIds.get(original.parentMessageId) : undefined
         const receipt = await tldwClient.addChatMessage(chatId, {
           role,
           ...(content ? { content } : {}),
-          ...(imageBase64 ? { image_base64: imageBase64 } : {}),
+          ...(imagesBase64.length > 1
+            ? { images_base64: imagesBase64 }
+            : imageBase64
+              ? { image_base64: imageBase64 }
+              : {}),
           ...(parentId ? { parent_message_id: parentId } : {})
         }, requestOptions)
         if (!isCurrent()) return null

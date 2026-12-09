@@ -1661,6 +1661,10 @@ def load_settings():
         "SANDBOX_CANCEL_GRACE_SECONDS": SANDBOX_CANCEL_GRACE_SECONDS,
         "SANDBOX_ENABLE_EXECUTION": SANDBOX_ENABLE_EXECUTION,
 
+        "NOTES_ATTACHMENT_MAX_BYTES": _env_or_config_value(
+            ("NOTES_ATTACHMENT_MAX_BYTES",), load_comprehensive_config(), "Notes", "attachment_max_bytes",
+        ),
+
         # Notes/Auto-Title configuration
         # Enable LLM-backed title generation and choose default strategy
         # Precedence: ENV > config.txt [Notes] > defaults

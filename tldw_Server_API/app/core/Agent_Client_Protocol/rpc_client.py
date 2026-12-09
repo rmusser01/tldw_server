@@ -55,6 +55,7 @@ class ACPProtocolClient:
         self._callback_tasks: set[asyncio.Task[None]] = set()
         self._tails: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._permission_sessions: set[str] | None = None
+        self._active_requests: int = 0
 
     def set_request_handler(self, handler: RequestHandler) -> None:
         self._request_handler = handler
@@ -161,7 +162,14 @@ class ACPProtocolClient:
         session = session if isinstance(session, str) else ""
         if msg.id is None:
             self._dispatch(("messages", session), partial(self._handle_notification, msg))
-        elif msg.method == "session/request_permission":
+            return
+
+        max_requests = getattr(self, "max_concurrent_requests", None)
+        if max_requests is not None and self._active_requests >= max(1, int(max_requests)):
+            self._dispatch(("rejections", session), partial(self._send_error, msg.id, -32001, "runner overloaded"))
+            return
+
+        if msg.method == "session/request_permission":
             prior = self._tails.get(("permission", session))
             if self._permission_sessions is not None and session not in self._permission_sessions:
                 reason = "unknown permission session"
@@ -171,6 +179,11 @@ class ACPProtocolClient:
                 self._dispatch(("permission", session), partial(self._handle_request, msg))
                 return
             self._dispatch(("rejections", session), partial(self._send_error, msg.id, -32600, reason))
+        elif msg.method == "session/ask_user":
+            if self._permission_sessions is not None and session not in self._permission_sessions:
+                self._dispatch(("rejections", session), partial(self._send_error, msg.id, -32600, "unknown permission session"))
+                return
+            self._dispatch(("ask_user", session), partial(self._handle_request, msg))
         else:
             self._dispatch(("messages", session), partial(self._handle_request, msg))
 
@@ -227,11 +240,14 @@ class ACPProtocolClient:
         if self._request_handler is None:
             await self._send_error(msg.id, -32601, "method not found")
             return
+        self._active_requests += 1
         try:
             response = await self._request_handler(msg)
         except Exception as exc:  # noqa: BLE001 - translate application handler failures to JSON-RPC
             await self._send_error(msg.id, -32603, str(exc))
             return
+        finally:
+            self._active_requests = max(0, self._active_requests - 1)
         if response is None:
             await self._send_error(msg.id, -32603, "empty response")
             return
