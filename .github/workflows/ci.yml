@@ -1090,9 +1090,14 @@ jobs:
           - name: db-management-m
             paths: >-
               tldw_Server_API/tests/DB_Management/test_m*.py
-          - name: db-management-n
+          # ~1100 tests, half with a per-test Postgres database: one shard ran 28-55+ min.
+          - name: db-management-n-assets-notes
             paths: >-
-              tldw_Server_API/tests/DB_Management/test_n*.py
+              tldw_Server_API/tests/DB_Management/test_native_[a-c]*.py
+              tldw_Server_API/tests/DB_Management/test_note*.py
+          - name: db-management-n-forks-retention
+            paths: >-
+              tldw_Server_API/tests/DB_Management/test_native_[d-z]*.py
           - name: db-management-o-r
             paths: >-
               tldw_Server_API/tests/DB_Management/test_[o-r]*.py
@@ -1157,6 +1162,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_overlap_clamp.py
               tldw_Server_API/tests/Chunking/test_phase3_3_sanitizers.py
               tldw_Server_API/tests/Chunking/test_propositions*.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_rolling_summarize_fail_closed.py
               tldw_Server_API/tests/Chunking/test_security*.py
               tldw_Server_API/tests/Chunking/test_semantic_*.py
@@ -1845,6 +1851,8 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
+              tldw_Server_API/tests/Watchlists/test_source_*.py
+              tldw_Server_API/tests/Watchlists/test_starter_lists_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
               tldw_Server_API/tests/Watchlists/test_template_*.py
               tldw_Server_API/tests/Watchlists/test_templates_*.py
@@ -2922,9 +2930,14 @@ jobs:
           - name: db-management-m
             paths: >-
               tldw_Server_API/tests/DB_Management/test_m*.py
-          - name: db-management-n
+          # ~1100 tests, half with a per-test Postgres database: one shard ran 28-55+ min.
+          - name: db-management-n-assets-notes
             paths: >-
-              tldw_Server_API/tests/DB_Management/test_n*.py
+              tldw_Server_API/tests/DB_Management/test_native_[a-c]*.py
+              tldw_Server_API/tests/DB_Management/test_note*.py
+          - name: db-management-n-forks-retention
+            paths: >-
+              tldw_Server_API/tests/DB_Management/test_native_[d-z]*.py
           - name: db-management-o-r
             paths: >-
               tldw_Server_API/tests/DB_Management/test_[o-r]*.py
@@ -2990,6 +3003,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_overlap_clamp.py
               tldw_Server_API/tests/Chunking/test_phase3_3_sanitizers.py
               tldw_Server_API/tests/Chunking/test_propositions*.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_rolling_summarize_fail_closed.py
               tldw_Server_API/tests/Chunking/test_security*.py
               tldw_Server_API/tests/Chunking/test_semantic_*.py
@@ -3678,6 +3692,8 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
+              tldw_Server_API/tests/Watchlists/test_source_*.py
+              tldw_Server_API/tests/Watchlists/test_starter_lists_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
               tldw_Server_API/tests/Watchlists/test_template_*.py
               tldw_Server_API/tests/Watchlists/test_templates_*.py
@@ -3768,6 +3784,10 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+          # The Python 3.12 job runs all of Agent_Client_Protocol in platform-acp;
+          # this job keeps running only the MCP result-context files it always ran.
+          - name: platform-acp
+            paths: >-
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
@@ -4564,9 +4584,14 @@ jobs:
           - name: db-management-m
             paths: >-
               tldw_Server_API/tests/DB_Management/test_m*.py
-          - name: db-management-n
+          # ~1100 tests, half with a per-test Postgres database: one shard ran 28-55+ min.
+          - name: db-management-n-assets-notes
             paths: >-
-              tldw_Server_API/tests/DB_Management/test_n*.py
+              tldw_Server_API/tests/DB_Management/test_native_[a-c]*.py
+              tldw_Server_API/tests/DB_Management/test_note*.py
+          - name: db-management-n-forks-retention
+            paths: >-
+              tldw_Server_API/tests/DB_Management/test_native_[d-z]*.py
           - name: db-management-o-r
             paths: >-
               tldw_Server_API/tests/DB_Management/test_[o-r]*.py
@@ -4632,6 +4657,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_overlap_clamp.py
               tldw_Server_API/tests/Chunking/test_phase3_3_sanitizers.py
               tldw_Server_API/tests/Chunking/test_propositions*.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_rolling_summarize_fail_closed.py
               tldw_Server_API/tests/Chunking/test_security*.py
               tldw_Server_API/tests/Chunking/test_semantic_*.py
@@ -5314,6 +5340,8 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
+              tldw_Server_API/tests/Watchlists/test_source_*.py
+              tldw_Server_API/tests/Watchlists/test_starter_lists_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
               tldw_Server_API/tests/Watchlists/test_template_*.py
               tldw_Server_API/tests/Watchlists/test_templates_*.py
@@ -5404,6 +5432,10 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+          # The Python 3.12 job runs all of Agent_Client_Protocol in platform-acp;
+          # this job keeps running only the MCP result-context files it always ran.
+          - name: platform-acp
+            paths: >-
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
@@ -6110,9 +6142,14 @@ jobs:
           - name: db-management-m
             paths: >-
               tldw_Server_API/tests/DB_Management/test_m*.py
-          - name: db-management-n
+          # ~1100 tests, half with a per-test Postgres database: one shard ran 28-55+ min.
+          - name: db-management-n-assets-notes
             paths: >-
-              tldw_Server_API/tests/DB_Management/test_n*.py
+              tldw_Server_API/tests/DB_Management/test_native_[a-c]*.py
+              tldw_Server_API/tests/DB_Management/test_note*.py
+          - name: db-management-n-forks-retention
+            paths: >-
+              tldw_Server_API/tests/DB_Management/test_native_[d-z]*.py
           - name: db-management-o-r
             paths: >-
               tldw_Server_API/tests/DB_Management/test_[o-r]*.py
@@ -6178,6 +6215,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_overlap_clamp.py
               tldw_Server_API/tests/Chunking/test_phase3_3_sanitizers.py
               tldw_Server_API/tests/Chunking/test_propositions*.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_rolling_summarize_fail_closed.py
               tldw_Server_API/tests/Chunking/test_security*.py
               tldw_Server_API/tests/Chunking/test_semantic_*.py
@@ -6860,6 +6898,8 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
+              tldw_Server_API/tests/Watchlists/test_source_*.py
+              tldw_Server_API/tests/Watchlists/test_starter_lists_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
               tldw_Server_API/tests/Watchlists/test_template_*.py
               tldw_Server_API/tests/Watchlists/test_templates_*.py
@@ -6950,6 +6990,10 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+          # The Python 3.12 job runs all of Agent_Client_Protocol in platform-acp;
+          # this job keeps running only the MCP result-context files it always ran.
+          - name: platform-acp
+            paths: >-
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
@@ -7647,9 +7691,14 @@ jobs:
           - name: db-management-m
             paths: >-
               tldw_Server_API/tests/DB_Management/test_m*.py
-          - name: db-management-n
+          # ~1100 tests, half with a per-test Postgres database: one shard ran 28-55+ min.
+          - name: db-management-n-assets-notes
             paths: >-
-              tldw_Server_API/tests/DB_Management/test_n*.py
+              tldw_Server_API/tests/DB_Management/test_native_[a-c]*.py
+              tldw_Server_API/tests/DB_Management/test_note*.py
+          - name: db-management-n-forks-retention
+            paths: >-
+              tldw_Server_API/tests/DB_Management/test_native_[d-z]*.py
           - name: db-management-o-r
             paths: >-
               tldw_Server_API/tests/DB_Management/test_[o-r]*.py
@@ -7715,6 +7764,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_overlap_clamp.py
               tldw_Server_API/tests/Chunking/test_phase3_3_sanitizers.py
               tldw_Server_API/tests/Chunking/test_propositions*.py
+              tldw_Server_API/tests/Chunking/test_requested_tokenizer_windows.py
               tldw_Server_API/tests/Chunking/test_rolling_summarize_fail_closed.py
               tldw_Server_API/tests/Chunking/test_security*.py
               tldw_Server_API/tests/Chunking/test_semantic_*.py
@@ -8397,6 +8447,8 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_output_policy.py
               tldw_Server_API/tests/Watchlists/test_outputs_run_media_selection.py
               tldw_Server_API/tests/Watchlists/test_site_*.py
+              tldw_Server_API/tests/Watchlists/test_source_*.py
+              tldw_Server_API/tests/Watchlists/test_starter_lists_*.py
               tldw_Server_API/tests/Watchlists/test_subscriptions_*.py
               tldw_Server_API/tests/Watchlists/test_template_*.py
               tldw_Server_API/tests/Watchlists/test_templates_*.py
@@ -8487,6 +8539,10 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+          # The Python 3.12 job runs all of Agent_Client_Protocol in platform-acp;
+          # this job keeps running only the MCP result-context files it always ran.
+          - name: platform-acp
+            paths: >-
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
               tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
