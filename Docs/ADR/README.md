@@ -136,6 +136,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-111](111-merge-queue-batching.md) | Proposed | The dev merge queue tests up to MERGE_QUEUE_BATCH_MAX armed PRs on one candidate and lands them with one never-forced fast-forward made by a GitHub App token (amends ADR-063's no-App-key rule); a red batch sends its members one at a time. |
 | [ADR-112](112-file-artifact-export-cleanup-ownership.md) | Proposed | Retain owner-scoped cleanup references for retired temporary file exports until the filesystem result is known. |
 | [ADR-113](113-revocable-recipient-share-library.md) | Accepted | Ordinary workspace and Chatbook imports create recipient library links that follow the owner's token lifetime. |
+| [ADR-114](114-chat-document-storage-version.md) | Proposed | Install Chatbook document storage under its own version in the ChaCha schema registry. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 | [ADR-117](117-legacy-output-retention-recovery.md) | Proposed | Retain the owner’s original output row and requested effects until legacy manual or scheduled retention cleanup finishes. |
