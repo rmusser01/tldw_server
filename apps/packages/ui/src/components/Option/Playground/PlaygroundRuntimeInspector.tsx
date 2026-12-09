@@ -236,6 +236,19 @@ export const PlaygroundRuntimeInspector = ({
     (setting) => setting.source !== "override",
   );
 
+  const statusColorClass =
+    status === "error"
+      ? "text-danger"
+      : status === "degraded"
+        ? "text-warn"
+        : status === "streaming" || status === "loading"
+          ? "text-primary"
+          : "text-text";
+  const showVisibleRegenerateReason = Boolean(
+    !regenerateControlEnabled && !streaming && regenerateUnavailableReason,
+  );
+  const hasSelectedModel = Boolean(modelName || selectedModel);
+
   return (
     <div
       data-testid="playground-runtime-inspector"
@@ -246,7 +259,9 @@ export const PlaygroundRuntimeInspector = ({
         label={t("cockpit.runControls", "Run controls")}
         title={t("cockpit.currentRun", "Current run")}
       >
-        <p className={cockpitRailStyles.value}>{statusLabel}</p>
+        <p className={`text-sm font-semibold ${statusColorClass}`}>
+          {statusLabel}
+        </p>
         {runtimeStatusDetail && (
           <p className={cockpitRailStyles.muted}>{runtimeStatusDetail}</p>
         )}
@@ -271,6 +286,7 @@ export const PlaygroundRuntimeInspector = ({
             disabled={!stopControlEnabled}
             onClick={stopControlEnabled ? onStopStreaming : undefined}
             className={`${cockpitRailDisabledActionClass} justify-center gap-1.5`}
+            title={stopDisabledReason || undefined}
             aria-label={t("cockpit.stopGeneration", "Stop generation")}
             aria-describedby={!stopControlEnabled ? stopReasonId : undefined}
           >
@@ -282,6 +298,7 @@ export const PlaygroundRuntimeInspector = ({
             disabled={!regenerateControlEnabled}
             onClick={regenerateControlEnabled ? onRegenerate : undefined}
             className={`${cockpitRailDisabledActionClass} justify-center gap-1.5`}
+            title={regenerateDisabledReason || undefined}
             aria-label={t(
               "cockpit.regenerateLastResponse",
               "Regenerate last response",
@@ -295,12 +312,17 @@ export const PlaygroundRuntimeInspector = ({
           </button>
         </div>
         {stopDisabledReason && (
-          <p id={stopReasonId} className={cockpitRailStyles.muted}>
+          <p id={stopReasonId} className="sr-only">
             {stopDisabledReason}
           </p>
         )}
         {regenerateDisabledReason && (
-          <p id={regenerateReasonId} className={cockpitRailStyles.muted}>
+          <p
+            id={regenerateReasonId}
+            className={
+              showVisibleRegenerateReason ? cockpitRailStyles.muted : "sr-only"
+            }
+          >
             {regenerateDisabledReason}
           </p>
         )}
@@ -381,10 +403,15 @@ export const PlaygroundRuntimeInspector = ({
         ) : (
           !overrides.length && (
             <p className={cockpitRailStyles.muted}>
-              {t(
-                "cockpit.settingsDefault",
-                "Default settings for this provider:model.",
-              )}
+              {hasSelectedModel
+                ? t(
+                    "cockpit.settingsDefault",
+                    "Default settings for this provider:model.",
+                  )
+                : t(
+                    "cockpit.settingsSelectModelFirst",
+                    "Select a model to view or customize generation settings.",
+                  )}
             </p>
           )
         )}
@@ -446,21 +473,28 @@ export const PlaygroundRuntimeInspector = ({
                 className="mt-3 grid grid-cols-3 gap-1"
                 aria-label={t("cockpit.mcpToolChoice", "MCP tool choice")}
               >
-                {toolChoices.map((choice) => (
-                  <button
-                    key={choice.value}
-                    type="button"
-                    className={cockpitRailStyles.action}
-                    aria-label={t(
-                      `cockpit.mcpToolChoice.${choice.value}`,
-                      `MCP tool choice ${choice.label}`,
-                    )}
-                    aria-pressed={toolChoice === choice.value}
-                    onClick={() => onToolChoiceChange(choice.value)}
-                  >
-                    {choice.label}
-                  </button>
-                ))}
+                {toolChoices.map((choice) => {
+                  const selected = toolChoice === choice.value;
+                  return (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      className={`${cockpitRailStyles.action} justify-center ${
+                        selected
+                          ? "border-primary bg-primary/15 text-primaryStrong font-semibold"
+                          : ""
+                      }`}
+                      aria-label={t(
+                        `cockpit.mcpToolChoice.${choice.value}`,
+                        `MCP tool choice ${choice.label}`,
+                      )}
+                      aria-pressed={selected}
+                      onClick={() => onToolChoiceChange(choice.value)}
+                    >
+                      {choice.label}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
             {onOpenMcpSettings ? (

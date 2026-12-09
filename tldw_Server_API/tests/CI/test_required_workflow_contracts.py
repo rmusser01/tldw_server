@@ -410,7 +410,7 @@ def test_frontend_required_uses_isolated_vitest_shards() -> None:
     assert Path("apps/patches/jsdom@28.1.0.patch").is_file()
 
     final_job = jobs["frontend-required"]
-    assert final_job["needs"] == ["frontend-unit-tests"]
+    assert final_job["needs"] == ["frontend-unit-tests", "outbound-browser"]
     assert final_job["timeout-minutes"] == 120
     final_steps = final_job["steps"]
     assert not any(step.get("name") == "Run frontend unit tests" for step in final_steps)
@@ -862,6 +862,7 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         "matrix.shard.name == 'ai-embeddings-media-validation' || "
         "matrix.shard.name == 'rag-new-unit-media-ingest' || "
         "matrix.shard.name == 'product-claims-service' || "
+        "matrix.shard.name == 'auth-integration-single-user' || "
         "matrix.shard.name == 'auth-integration-s-z' || "
         "(matrix.shard.name == 'platform-services-core' || "
         "matrix.shard.name == 'platform-services-main-routing' || "
@@ -1075,6 +1076,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "auth-integration-b-o",
             "auth-integration-postgres-profiles",
             "auth-integration-prompts-providers",
+            "auth-integration-single-user",
             "auth-integration-s-z",
             "auth-postgres",
             "auth-sqlite",
@@ -1086,7 +1088,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "db-management-a-c",
             "db-management-d-l",
             "db-management-m",
-            "db-management-n",
+            "db-management-n-assets-notes",
+            "db-management-n-forks-retention",
             "db-management-o-r",
             "db-management-s-z",
             "db-privileges",
@@ -1473,6 +1476,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "helpers",
             "http_client",
             "lint",
+            "perf",
             "sanity_tests",
             "schemas",
             "unit",
@@ -1620,6 +1624,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         # a feature directory rather than a DB-specific one).
         auth_db_extra_files = {
             "tldw_Server_API/tests/Media_DB/test_media_clone_snapshot_repository.py",
+            "tldw_Server_API/tests/Workspaces/test_workspaces_api.py",
             "tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_creation.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py",
@@ -2099,7 +2104,8 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         ),
         "db-management-d-l": ("test_[d-l]*.py",),
         "db-management-m": ("test_m*.py",),
-        "db-management-n": ("test_n*.py",),
+        "db-management-n-assets-notes": ("test_native_[a-c]*.py", "test_note*.py"),
+        "db-management-n-forks-retention": ("test_native_[d-z]*.py",),
         "db-management-o-r": ("test_[o-r]*.py",),
         "db-management-s-z": ("test_[s-z]*.py",),
     }
@@ -2118,6 +2124,7 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         }
         assert "db-management-a-l" not in shards
         assert "db-management-m-r" not in shards
+        assert "db-management-n" not in shards
         assert (root / "test_chacha_*.py").as_posix() in shards["chacha-core-stores"]
         covered: list[str] = [
             filename for filename in files
@@ -2181,10 +2188,16 @@ def test_writing_partitions_isolate_app_setup_and_preserve_every_module() -> Non
         )
 
 def test_auth_integration_separates_expensive_suites_and_preserves_every_file() -> None:
-    """Keep the four expensive auth families independent under existing job budgets."""
+    """Keep expensive auth families and VN independent under existing job budgets."""
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests/AuthNZ/integration")
     files = {path.as_posix() for path in root.glob("test_[b-z]*.py")}
+    single_user = {path.as_posix() for path in root.glob("test_si*.py")}
+    s_z = {path.as_posix() for path in root.glob("test_[s-z]*.py")} - single_user
+    partitions = {
+        "auth-integration-single-user": single_user,
+        "auth-integration-s-z": s_z,
+    }
     expensive = (
         "test_evaluations_cookie_session.py",
         "test_postgres_runtime_schema.py",
@@ -2230,6 +2243,8 @@ def test_auth_integration_separates_expensive_suites_and_preserves_every_file() 
             job,
             assignments,
         )  # nosec B101 -- Independent real-app/database workloads need separate job budgets.
+        for shard, expected in partitions.items():
+            assert {path for path, names in owners.items() if names == [shard]} == expected, (job, shard)
 
 
 def test_auth_core_unit_partitions_cover_each_file_once() -> None:
@@ -2833,3 +2848,27 @@ def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
                     owners[path].append(shard["name"])
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omitted or repeated module.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Four complete independent budgets.
+
+
+def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() -> None:
+    """The shared release steps need Compose before rendering, but never brew on Windows."""
+    jobs = _load(".github/workflows/ci.yml")["jobs"]
+    for job_name in (
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ):
+        steps = jobs[job_name]["steps"]
+        install = _get_step(steps, "Install Docker Compose CLI for monitoring render contract")
+        assert install["if"] == "runner.os == 'macOS' && matrix.shard.name == 'core-utils-tooling'"
+        assert install["shell"] == "bash"
+        assert not install.get("continue-on-error", False)
+        script = install["run"]
+        for command in (
+            "brew install docker docker-compose",
+            'mkdir -p "$HOME/.docker/cli-plugins"',
+            'ln -s "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" '
+            '"$HOME/.docker/cli-plugins/docker-compose"',
+            "docker compose version",
+        ):
+            assert command in script
+        assert steps.index(install) < steps.index(_get_step(steps, "Run release OS shard tests"))

@@ -19,6 +19,7 @@ class ACPStreamClient(ACPProtocolClient):
     send_bytes: Callable[[bytes], Awaitable[None]]
     rpc_timeout_sec: float | None = None
     max_buffer_bytes: int = ACP_STREAM_BUFFER_MAX_BYTES
+    max_concurrent_requests: int = 32
     _request_handler: RequestHandler | None = None
     _notification_handler: NotificationHandler | None = None
 
@@ -50,10 +51,13 @@ class ACPStreamClient(ACPProtocolClient):
             await self._end_connection("ACP stream buffer exceeded limit")
             raise ACPResponseError("ACP stream buffer exceeded limit")
         self._buffer.extend(data)
+        spawned_request = False
         while True:
             try:
                 idx = self._buffer.index(b"\n")
             except ValueError:
+                if spawned_request:
+                    await asyncio.sleep(0)
                 return
             line = bytes(self._buffer[:idx]).strip()
             del self._buffer[: idx + 1]

@@ -6231,7 +6231,6 @@ def _ensure_postgres_fts(ctx, conn) -> None:
             columns=columns,
             connection=conn,
         )
-    ctx.db.refresh_postgres_tsvectors(connection=conn)
 
 
 def _convert_sqlite_schema_to_postgres_statements(ctx, sql: str) -> list[str]:
@@ -6505,25 +6504,18 @@ def _ensure_postgres_flashcards_tsvector(ctx, conn) -> None:
             "ALTER TABLE flashcards ADD COLUMN IF NOT EXISTS flashcards_fts_tsv tsvector",
             connection=conn,
         )
-        # Backfill existing rows
-        ctx.backend.execute(
-            (
-                "UPDATE flashcards "
-                "SET flashcards_fts_tsv = to_tsvector('english', "
-                "coalesce(front_search,'') || ' ' || coalesce(back_search,'') || ' ' || coalesce(notes_search,''))"
-            ),
-            connection=conn,
-        )
+        # The canonical FTS configuration populates historical rows once after migration.
         # Index
         ctx.backend.execute(
             "CREATE INDEX IF NOT EXISTS idx_flashcards_fts_tsv ON flashcards USING GIN (flashcards_fts_tsv)",
             connection=conn,
         )
-        # Trigger to maintain tsvector
-        ctx.backend.execute(
-            "DROP TRIGGER IF EXISTS flashcards_fts_tsv_update ON flashcards",
-            connection=conn,
-        )
+        # Keep the legacy shadow-field trigger stable on repeated migration passes.
+        if ctx.backend.execute(
+            "SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='flashcards'::regclass "
+            "AND tgname='flashcards_fts_tsv_update')", connection=conn,
+        ).scalar:
+            return
         ctx.backend.execute(
             (
                 "CREATE TRIGGER flashcards_fts_tsv_update "

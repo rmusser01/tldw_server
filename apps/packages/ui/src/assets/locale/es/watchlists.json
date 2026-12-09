@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Empezar desde el objetivo del informe",
         "description": "Define primero el objetivo del informe y después conecta fuentes y plantillas."
-      }
+      },
+      "custom": "Lista de seguimiento personalizada",
+      "starterPack": "Empezar desde un paquete inicial"
     },
     "boundaries": {
       "alerts": "Las alertas por coincidencia de contenido se configuran más adelante. Esta configuración define la lista de seguimiento y su alcance inicial de recopilación."
@@ -1016,7 +1018,9 @@
       "openOverview": "Abrir Resumen",
       "openAlerts": "Abrir Alertas",
       "exportRuns": "Exportar actividad en CSV",
-      "exportSources": "Exportar fuentes en OPML"
+      "exportSources": "Exportar fuentes en OPML",
+      "discoverFeeds": "Descubrir fuentes con IA",
+      "browseStarterLists": "Explorar listas iniciales de fuentes"
     },
     "keyHint": "Pulsa . en esta página para abrir los comandos.",
     "categories": {
@@ -3097,5 +3101,122 @@
     "pageOf": "Página {{page}} de {{pages}}",
     "workspacePages": "Páginas de listas de seguimiento",
     "rulePages": "Páginas de reglas"
+  },
+  "discoveryChat": {
+    "title": "Descubrir fuentes",
+    "findFeedsButton": "Buscar fuentes",
+    "discoverWithAi": "Descubrir con IA",
+    "targetWatchlistLabel": "Lista de seguimiento destino",
+    "defaultWatchlistBadge": "Lista predeterminada",
+    "watchlistFallbackName": "Lista de seguimiento #{{id}}",
+    "clearChat": "Limpiar chat",
+    "openInChat": "Abrir en Chat",
+    "offlineTitle": "El servidor está sin conexión",
+    "offlineDescription": "Conéctate a tu servidor tldw en Ajustes antes de descubrir fuentes.",
+    "noModelTitle": "No hay ningún modelo de IA configurado",
+    "noModelDescription": "Configura o selecciona un modelo de IA en Ajustes -> Proveedores para empezar a descubrir fuentes.",
+    "unreachableModelTitle": "El modelo seleccionado no está disponible",
+    "unreachableModelDescription": "Comprueba la conexión de tu proveedor de modelos en Ajustes -> Proveedores o elige otro modelo.",
+    "openProviderSettings": "Ajustes -> Proveedores",
+    "noToolsTitle": "El modelo seleccionado no admite llamadas a herramientas en vivo",
+    "noToolsDescription": "Aún puedes pedir sugerencias de fuentes y usar los botones integrados de Probar URL para verificarlas en vivo.",
+    "capabilityWebSearchOff": "Búsqueda web desactivada",
+    "capabilityWebSearchOffHint": "La búsqueda web está desactivada. Pega URL o pide recomendaciones para verificar en vivo.",
+    "capabilityPreviewOff": "Vista previa en vivo desactivada",
+    "capabilityPreviewOffHint": "La vista previa en vivo de fuentes está desactivada por política del servidor.",
+    "emptyTitle": "Encuentra fuentes fiables para tu lista de seguimiento",
+    "emptyDescription": "Pide fuentes RSS, blogs, boletines o sitios monitorizados. Las fuentes descubiertas se verifican en vivo antes de añadirlas.",
+    "starterAiTech": "Buscar las mejores fuentes RSS de noticias sobre IA y tecnología",
+    "starterReliableNews": "Sugerir fuentes de noticias fiables para esta lista de seguimiento",
+    "starterCybersecurity": "Descubrir blogs y boletines sobre ciberseguridad",
+    "starterReleaseNotes": "Buscar notas de lanzamiento oficiales y blogs de ingeniería",
+    "thinking": "Buscando y verificando fuentes...",
+    "toolActivity": {
+      "webSearch": "Búsqueda web",
+      "verifyFeed": "Verificar fuente",
+      "addFeed": "Añadir fuente",
+      "readWatchlists": "Comprobar listas"
+    },
+    "untestedUrlsLabel": "URL mencionadas sin probar",
+    "testUrl": "Probar URL",
+    "inputLabel": "Consulta de descubrimiento",
+    "inputPlaceholder": "Pide fuentes RSS o blogs, o pega la URL de un sitio...",
+    "send": "Enviar",
+    "stop": "Detener",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Sitio",
+      "forum": "Foro"
+    },
+    "added": "Añadida",
+    "alreadyInWatchlist": "Ya está en la lista",
+    "itemCount_one": "{{count}} actualización reciente",
+    "itemCount_other": "{{count}} actualizaciones recientes",
+    "feedNameLabel": "Nombre de la fuente",
+    "openFeedUrl": "Abrir URL de la fuente: {{url}}",
+    "headlinesHeading": "Actualizaciones de muestra",
+    "addToWatchlist": "Añadir a la lista",
+    "addedToWatchlist": "Añadida a la lista",
+    "addAllVerified": "Añadir todas las verificadas ({{count}})",
+    "discoveredFeedsLabel": "Fuentes descubiertas para probar",
+    "testAndAdd": "Probar y añadir"
+  },
+  "starterLists": {
+    "toolbarButton": "Listas iniciales",
+    "emptyStateButton": "Explorar listas iniciales",
+    "modalTitle": "Listas iniciales de fuentes",
+    "loading": "Cargando listas iniciales de fuentes...",
+    "errorContext": "listas iniciales de fuentes",
+    "emptyCatalog": "No hay listas iniciales de fuentes disponibles.",
+    "noMatchingPacks": "Ninguna lista inicial coincide con tu filtro.",
+    "resetFilters": "Restablecer filtros",
+    "searchPlaceholder": "Buscar listas iniciales o fuentes...",
+    "searchLabel": "Buscar listas iniciales",
+    "domains": {
+      "filterLabel": "Filtrar por dominio",
+      "all": "Todas",
+      "news": "Noticias",
+      "general": "General",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} fuente",
+    "feedCount_other": "{{count}} fuentes",
+    "alreadyAddedCount": "{{count}} ya añadidas",
+    "backToLists": "Volver a las listas iniciales",
+    "targetMode": {
+      "label": "Destino",
+      "createNew": "Crear nueva lista de seguimiento",
+      "addToCurrent": "Añadir a la lista actual ({{name}})"
+    },
+    "watchlistNameLabel": "Nombre de la lista de seguimiento",
+    "watchlistNamePlaceholder": "Introduce un nombre para la lista",
+    "scheduleStarterMonitor": "Programar monitor inicial",
+    "schedulePresetLabel": "Programación del monitor",
+    "schedule": {
+      "daily": "Diariamente (08:00)",
+      "weekdays": "Días laborables (lun-vie 08:00)",
+      "hourly": "Cada hora",
+      "none": "Solo manual (sin programación)"
+    },
+    "timezoneLabel": "Zona horaria",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Fuentes de este paquete",
+    "selectAll": "Seleccionar todo",
+    "deselectAll": "Deseleccionar todo",
+    "selectedCount": "{{selected}} de {{total}} seleccionadas",
+    "inThisWatchlist": "En esta lista de seguimiento",
+    "inAnotherWatchlist": "En otra lista de seguimiento",
+    "paywallFree": "Sin muro de pago",
+    "allFeedsAlreadyAdded": "Todas las fuentes de este paquete ya están en esta lista",
+    "applyCreate": "Crear lista y añadir fuentes",
+    "applyAddToCurrent": "Añadir a la lista actual",
+    "applyOperation": "aplicar lista inicial",
+    "appliedCreatedTitle": "Se creó {{name}}",
+    "appliedUpdatedTitle": "Se actualizó {{name}}",
+    "appliedSummary_one": "Se añadió {{count}} fuente a {{name}}.",
+    "appliedSummary_other": "Se añadieron {{count}} fuentes a {{name}}.",
+    "appliedSummaryWithExisting_one": "Se añadió {{count}} fuente nueva ({{existing}} ya seguidas) a {{name}}.",
+    "appliedSummaryWithExisting_other": "Se añadieron {{count}} fuentes nuevas ({{existing}} ya seguidas) a {{name}}.",
+    "discoverMoreWithAi": "Descubrir más con IA"
   }
 }

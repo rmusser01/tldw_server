@@ -74,6 +74,8 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 
         async def execute(self, *args, **kwargs):
             class _C:
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
+
                 async def fetchone(self):
                     return (1, None)
             return _C()

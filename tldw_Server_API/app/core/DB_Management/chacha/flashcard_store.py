@@ -1261,6 +1261,19 @@ class FlashcardStore:
             finally:
                 conn.execute("RELEASE SAVEPOINT flashcard_creation")
 
+    @contextlib.contextmanager
+    def _flashcard_write_transaction(self) -> Iterator[Any]:
+        """Isolate a card write even when a caller catches its error inside a larger transaction."""
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT flashcard_write")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT flashcard_write")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT flashcard_write")
+
     def add_flashcard(self, card_data: dict[str, Any]) -> str:
         """
         Create a flashcard. card_data keys: deck_id (optional), front, back, notes?, is_cloze?, tags? (linked keywords) or tags_json?,
@@ -1317,7 +1330,7 @@ class FlashcardStore:
         if reverse_flag is None:
             reverse_flag = 1 if model_type == 'basic_reverse' else 0
         try:
-            with self._creation_transaction() as conn:
+            with self._flashcard_write_transaction() as conn:
                 self._require_live_card_deck(conn, deck_id, card_data.get("workspace_id"))
                 tags_json, keyword_ids = self._creation_tags(conn, card_data)
                 insert_sql = (
@@ -1369,6 +1382,9 @@ class FlashcardStore:
                 conn.execute(insert_sql, params)
                 if keyword_ids:
                     self._link_created_flashcard(conn, uuid_val, keyword_ids)
+                referenced = extract_flashcard_asset_uuids(front, back, extra, notes)
+                if referenced:
+                    self._reconcile_flashcard_assets_locked(conn, uuid_val, referenced)
                 return uuid_val
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to add flashcard: {e}") from e  # noqa: TRY003
@@ -1384,7 +1400,7 @@ class FlashcardStore:
         """
         uuids: list[str] = []
         try:
-            with self._creation_transaction() as conn:
+            with self._flashcard_write_transaction() as conn:
                 insert_sql = (
                     """
                     INSERT INTO flashcards(
@@ -1398,6 +1414,8 @@ class FlashcardStore:
                 )
 
                 params_list: list[tuple] = []
+                assets_by_card: dict[str, list[str]] = {}
+                reserved_assets: set[str] = set()
                 tagged_cards: dict[str, set[int]] = {}
                 for card_data in cards:
                     uuid_val = self._ctx.new_uuid()
@@ -1455,6 +1473,17 @@ class FlashcardStore:
                     if reverse_flag is None:
                         reverse_flag = (model_type == 'basic_reverse')
 
+                    references = extract_flashcard_asset_uuids(front, back, extra, notes)
+                    if references:
+                        for asset_uuid in references:
+                            if asset_uuid in reserved_assets:
+                                raise ConflictError(
+                                    "Flashcard asset is referenced by multiple cards",
+                                    entity="flashcard_assets", identifier=asset_uuid,
+                                )
+                            reserved_assets.add(asset_uuid)
+                        assets_by_card[uuid_val] = references
+
                     params_list.append(
                         (
                             uuid_val,
@@ -1495,6 +1524,8 @@ class FlashcardStore:
                 self._ctx.execute_many(insert_sql, params_list, commit=False)
                 for card_uuid, keyword_ids in tagged_cards.items():
                     self._link_created_flashcard(conn, card_uuid, keyword_ids)
+                for card_uuid, references in assets_by_card.items():
+                    self._reconcile_flashcard_assets_locked(conn, card_uuid, references)
             return uuids  # noqa: TRY300
         except KeyError as e:
             raise InputError(f"Missing required field in bulk flashcard: {e}") from e  # noqa: TRY003
@@ -3095,6 +3126,52 @@ class FlashcardStore:
             return blob.tobytes()
         return bytes(blob) if blob is not None else None
 
+    def _reconcile_flashcard_assets_locked(
+        self, conn: Any, card_uuid: str, referenced: list[str]
+    ) -> None:
+        """Claim new references and release removed ones within the card's transaction."""
+        owner_filter, owner_params = self._flashcard_owner_filter()
+        lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        card = conn.execute(
+            "SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter + lock,  # nosec B608 -- Fixed owner and lock clauses.
+            (card_uuid, *owner_params),
+        ).fetchone()
+        if not card:
+            raise CharactersRAGDBError("Flashcard not found or deleted")
+        card_id = int(card["id"])
+        attached_rows = conn.execute(
+            "SELECT uuid FROM flashcard_assets WHERE card_id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clause.
+            (card_id, *owner_params),
+        ).fetchall()
+        to_detach = {str(row["uuid"]) for row in attached_rows}
+        now = self._ctx.utc_now_iso()
+        for asset_uuid in referenced:
+            if asset_uuid in to_detach:
+                to_detach.remove(asset_uuid)
+                continue
+            claimed = conn.execute(
+                "UPDATE flashcard_assets SET card_id = ?, last_modified = ?, version = version + 1, client_id = ? "
+                "WHERE uuid = ? AND card_id IS NULL AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clause.
+                (card_id, now, self._ctx.client_id, asset_uuid, *owner_params),
+            ).rowcount
+            if claimed == 1:
+                continue
+            existing = conn.execute(
+                "SELECT card_id FROM flashcard_assets WHERE uuid = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clause.
+                (asset_uuid, *owner_params),
+            ).fetchone()
+            if not existing:
+                raise InputError(f"Flashcard asset not found: {asset_uuid}")
+            raise ConflictError(
+                "Flashcard asset is attached to a different card", entity="flashcard_assets", identifier=asset_uuid,
+            )
+        for asset_uuid in to_detach:
+            conn.execute(
+                "UPDATE flashcard_assets SET card_id = NULL, last_modified = ?, version = version + 1, client_id = ? "
+                "WHERE uuid = ? AND card_id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clause.
+                (now, self._ctx.client_id, asset_uuid, card_id, *owner_params),
+            )
+
     def reconcile_flashcard_asset_refs(
         self,
         card_uuid: str,
@@ -3104,71 +3181,14 @@ class FlashcardStore:
         extra: str | None,
         notes: str | None,
     ) -> list[str]:
-        """Attach referenced assets to a card and detach removed assets."""
-        owner_filter, owner_params = self._flashcard_owner_filter()
-        referenced_asset_uuids: list[str] = []
-        for text in (front, back, extra, notes):
-            for asset_uuid in extract_flashcard_asset_uuids(text):
-                if asset_uuid not in referenced_asset_uuids:
-                    referenced_asset_uuids.append(asset_uuid)
-
+        """Reconcile this card and return unique referenced asset UUIDs in encounter order."""
+        referenced = extract_flashcard_asset_uuids(front, back, extra, notes)
         try:
-            with self._ctx.transaction() as conn:
-                card_row = conn.execute(
-                    "SELECT id FROM flashcards WHERE uuid = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (card_uuid, *owner_params),
-                ).fetchone()
-                if not card_row:
-                    raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
-                card_id = int(card_row["id"])
-
-                existing_asset_rows = conn.execute(
-                    "SELECT id, uuid, card_id FROM flashcard_assets WHERE deleted = 0" + owner_filter, owner_params  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                ).fetchall()
-                assets_by_uuid = {str(row["uuid"]): row for row in existing_asset_rows}
-                for asset_uuid in referenced_asset_uuids:
-                    asset_row = assets_by_uuid.get(asset_uuid)
-                    if not asset_row:
-                        raise InputError(f"Flashcard asset not found: {asset_uuid}")  # noqa: TRY003
-                    attached_card_id = asset_row["card_id"]
-                    if attached_card_id is not None and int(attached_card_id) != card_id:
-                        raise ConflictError(
-                            "Flashcard asset is attached to a different card",
-                            entity="flashcard_assets",
-                            identifier=asset_uuid,
-                        )
-
-                now = self._ctx.utc_now_iso()
-                for asset_uuid in referenced_asset_uuids:
-                    conn.execute(
-                        f"""
-                        UPDATE flashcard_assets
-                           SET card_id = ?, last_modified = ?, version = version + 1, client_id = ?
-                         WHERE uuid = ? AND deleted = 0{owner_filter}
-                        """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                        (card_id, now, self._ctx.client_id, asset_uuid, *owner_params),
-                    )
-
-                existing_attached_rows = conn.execute(
-                    "SELECT uuid FROM flashcard_assets WHERE card_id = ? AND deleted = 0" + owner_filter,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                    (card_id, *owner_params),
-                ).fetchall()
-                referenced_set = set(referenced_asset_uuids)
-                for row in existing_attached_rows:
-                    existing_uuid = str(row["uuid"])
-                    if existing_uuid in referenced_set:
-                        continue
-                    conn.execute(
-                        f"""
-                        UPDATE flashcard_assets
-                           SET card_id = NULL, last_modified = ?, version = version + 1, client_id = ?
-                         WHERE uuid = ? AND deleted = 0{owner_filter}
-                        """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
-                        (now, self._ctx.client_id, existing_uuid, *owner_params),
-                    )
-            return referenced_asset_uuids
+            with self._flashcard_write_transaction() as conn:
+                self._reconcile_flashcard_assets_locked(conn, card_uuid, referenced)
         except (BackendDatabaseError, sqlite3.Error) as exc:
-            raise CharactersRAGDBError(f"Failed to reconcile flashcard asset refs: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to reconcile flashcard assets: {exc}") from exc
+        return referenced
 
     def cleanup_stale_flashcard_assets(self, *, older_than: timedelta | None = None) -> int:
         """Soft-delete unattached flashcard assets older than the provided age."""
@@ -3208,6 +3228,8 @@ class FlashcardStore:
         """
         owner_filter, owner_params = self._flashcard_owner_filter()
         allowed = {"deck_id", "front", "back", "notes", "extra", "is_cloze", "tags_json", "model_type", "reverse"}
+        text_fields = ("front", "back", "extra", "notes")
+        edits_text = any(field in updates for field in text_fields)
         set_parts = []
         params: list[Any] = []
         for k, v in updates.items():
@@ -3232,20 +3254,21 @@ class FlashcardStore:
             return True
 
         try:
-            with self._ctx.savepoint_transaction() as conn:
-                row = self._lock_flashcard(conn, card_uuid)
+            with self._flashcard_write_transaction() as conn:
+                # get id and (optionally) version, model_type, and text columns under one lock
+                columns = (
+                    "id, version, model_type, front, back, extra, notes"
+                    if edits_text
+                    else ("id, version, model_type, front" if "model_type" in updates else "id, version")
+                )
+                lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                row = conn.execute(
+                    f"SELECT {columns} FROM flashcards WHERE uuid = ? AND deleted = 0{owner_filter}{lock}",  # nosec B608 -- Fixed projection, owner and lock clauses.
+                    (card_uuid, *owner_params),
+                ).fetchone()
                 if not row:
                     raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
                 if "front" in updates or "model_type" in updates:
-                    # Lock the dependent field until the write commits, even for an unversioned patch.
-                    lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
-                    row = conn.execute(
-                        "SELECT id, version, model_type, front FROM flashcards WHERE uuid = ? AND deleted = 0"
-                        + owner_filter + lock,  # nosec B608 -- Fixed owner and lock clauses.
-                        (card_uuid, *owner_params),
-                    ).fetchone()
-                    if not row:
-                        raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
                     # A stale edit gets the version conflict below before its content is considered.
                     if expected_version is None or expected_version == int(row["version"]):
                         validate_cloze_front(
@@ -3265,10 +3288,13 @@ class FlashcardStore:
                 rc = conn.execute(query, tuple(params_final)).rowcount
                 if rc <= 0:
                     return False
+                if edits_text and any(field in updates and row[field] != updates[field] for field in text_fields):
+                    referenced = extract_flashcard_asset_uuids(*(updates.get(field, row[field]) for field in text_fields))
+                    self._reconcile_flashcard_assets_locked(conn, card_uuid, referenced)
                 if norm_tags is not None:
                     self._sync_flashcard_keyword_links(conn, card_id, norm_tags)
                 return True
-        except sqlite3.Error as e:
+        except (BackendDatabaseError, sqlite3.Error) as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
 
     def soft_delete_flashcard(self, card_uuid: str, expected_version: int) -> bool:

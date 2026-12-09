@@ -1,0 +1,241 @@
+// @vitest-environment jsdom
+import React from "react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  TranscriptSelectionPill,
+  formatQuotedMarkdown,
+  type TranscriptSelectionPayload
+} from "../TranscriptSelectionPill"
+import { PlaygroundSelectionSideChat } from "../PlaygroundSelectionSideChat"
+import { useStoreMessageOption } from "@/store/option"
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, defaultValueOrOptions?: unknown) =>
+      typeof defaultValueOrOptions === "string"
+        ? defaultValueOrOptions
+        : typeof defaultValueOrOptions === "object" &&
+            defaultValueOrOptions !== null &&
+            "defaultValue" in defaultValueOrOptions
+          ? String(
+              (defaultValueOrOptions as { defaultValue?: unknown })
+                .defaultValue || key
+            )
+          : key
+  })
+}))
+
+vi.mock("@/utils/resolve-api-provider", () => ({
+  parseProviderQualifiedModelSelection: (id: string) => ({ modelId: id }),
+  resolveApiProviderForModel: vi.fn(async () => "openai")
+}))
+
+vi.mock("@/services/chat-account-boundary", () => ({
+  watchChatAccountChanges: () => () => {}
+}))
+
+describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat", () => {
+  beforeEach(() => {
+    useStoreMessageOption.setState({
+      messages: [],
+      history: []
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.getSelection()?.removeAllRanges()
+  })
+
+  it("formats multiline excerpts into Markdown blockquotes cleanly", () => {
+    expect(formatQuotedMarkdown("Line one\nLine two")).toBe(
+      "> Line one\n> Line two"
+    )
+  })
+
+  it("shows floating 3-action pill for selections inside [data-message-body='true'] and dispatches Quote, Save to Note, and Ask side-chat", () => {
+    const onSaveToNote = vi.fn()
+    const onAskSideChat = vi.fn()
+    const dispatched: CustomEvent[] = []
+    const listener = (e: Event) => dispatched.push(e as CustomEvent)
+    window.addEventListener("tldw:set-composer-message", listener)
+
+    const Harness = () => {
+      const ref = React.useRef<HTMLDivElement | null>(null)
+      return (
+        <div ref={ref}>
+          <div data-testid="outside-prose">Not a message body</div>
+          <div
+            data-testid="transcript-container"
+            data-message-body="true"
+            data-message-id="msg-42"
+            data-server-message-id="srv-42"
+            data-message-role="assistant"
+          >
+            Architecture decisions should remain explicit and reversible.
+          </div>
+          <TranscriptSelectionPill
+            containerRef={ref}
+            onSaveToNote={onSaveToNote}
+            onAskSideChat={onAskSideChat}
+          />
+        </div>
+      )
+    }
+
+    render(<Harness />)
+
+    // Selecting outside [data-message-body="true"] must NOT open the pill
+    const outsideNode = screen.getByTestId("outside-prose").firstChild!
+    const outsideRange = document.createRange()
+    outsideRange.setStart(outsideNode, 0)
+    outsideRange.setEnd(outsideNode, 10)
+    outsideRange.getBoundingClientRect = () =>
+      ({ top: 50, left: 50, right: 120, bottom: 70, width: 70, height: 20, x: 50, y: 50, toJSON: () => ({}) }) as DOMRect
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(outsideRange)
+    act(() => {
+      fireEvent.mouseUp(screen.getByTestId("outside-prose"))
+    })
+    expect(screen.queryByTestId("transcript-selection-pill")).not.toBeInTheDocument()
+
+    const textNode = screen.getByTestId("transcript-container").firstChild!
+    const range = document.createRange()
+    range.setStart(textNode, 0)
+    range.setEnd(textNode, 22) // "Architecture decisions"
+    range.getBoundingClientRect = () =>
+      ({
+        top: 120,
+        left: 200,
+        right: 340,
+        bottom: 140,
+        width: 140,
+        height: 20,
+        x: 200,
+        y: 120,
+        toJSON: () => ({})
+      }) as DOMRect
+
+    sel.removeAllRanges()
+    sel.addRange(range)
+
+    act(() => {
+      fireEvent.mouseUp(screen.getByTestId("transcript-container"))
+    })
+
+    const pill = screen.getByTestId("transcript-selection-pill")
+    expect(pill).toBeInTheDocument()
+
+    // 1. Quote
+    fireEvent.click(screen.getByTestId("selection-action-quote"))
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0].detail).toMatchObject({
+      message: "> Architecture decisions",
+      append: true,
+      focus: true
+    })
+
+    // Re-select for Save to Note
+    sel.removeAllRanges()
+    sel.addRange(range)
+    act(() => {
+      fireEvent.mouseUp(screen.getByTestId("transcript-container"))
+    })
+    fireEvent.click(screen.getByTestId("selection-action-save-note"))
+    expect(onSaveToNote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        excerpt: "Architecture decisions",
+        messageId: "msg-42",
+        serverMessageId: "srv-42",
+        role: "assistant"
+      })
+    )
+
+    // Re-select for Ask side-chat
+    sel.removeAllRanges()
+    sel.addRange(range)
+    act(() => {
+      fireEvent.mouseUp(screen.getByTestId("transcript-container"))
+    })
+    fireEvent.click(screen.getByTestId("selection-action-side-chat"))
+    expect(onAskSideChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        excerpt: "Architecture decisions",
+        messageId: "msg-42",
+        role: "assistant"
+      })
+    )
+
+    window.removeEventListener("tldw:set-composer-message", listener)
+  })
+
+  it("streams isolated Q&A in PlaygroundSelectionSideChat without mutating main ADR-049 conversation history", async () => {
+    const seed: TranscriptSelectionPayload = {
+      excerpt: "Zero mutation of main conversation",
+      messageId: "msg-99",
+      serverMessageId: "srv-99",
+      role: "assistant",
+      surroundingText:
+        "Side-chat ensures Zero mutation of main conversation history."
+    }
+
+    const fakeStream = async function* () {
+      yield "Isolated "
+      yield "explanation."
+    }
+    const fakeService = {
+      streamMessage: vi.fn(() => fakeStream()),
+      cancelStream: vi.fn()
+    }
+    const onSaveNote = vi.fn()
+    const onDiscard = vi.fn()
+
+    render(
+      <PlaygroundSelectionSideChat
+        seed={seed}
+        selectedModel="gpt-4.1-mini"
+        chatService={fakeService as any}
+        onSaveTurnToNote={onSaveNote}
+        onDiscard={onDiscard}
+      />
+    )
+
+    expect(screen.getByTestId("playground-selection-sidechat")).toBeInTheDocument()
+    expect(screen.getByText(/Zero mutation of main conversation/)).toBeInTheDocument()
+
+    const input = screen.getByTestId("sidechat-input")
+    fireEvent.change(input, { target: { value: "Explain why this matters?" } })
+    fireEvent.click(screen.getByTestId("sidechat-send-button"))
+
+    await waitFor(() => {
+      expect(screen.getByText("Isolated explanation.")).toBeInTheDocument()
+    })
+
+    // Critical invariant: main conversation store was NEVER mutated
+    expect(useStoreMessageOption.getState().messages).toHaveLength(0)
+    expect(useStoreMessageOption.getState().history).toHaveLength(0)
+
+    // Save side-chat turn to Note preserves seed provenance
+    fireEvent.click(screen.getByTestId("sidechat-save-note-button"))
+    expect(onSaveNote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        excerpt: "Isolated explanation.",
+        messageId: "msg-99",
+        serverMessageId: "srv-99"
+      })
+    )
+
+    // Discard closes cleanly
+    fireEvent.click(screen.getByTestId("sidechat-discard-button"))
+    expect(onDiscard).toHaveBeenCalledTimes(1)
+  })
+})

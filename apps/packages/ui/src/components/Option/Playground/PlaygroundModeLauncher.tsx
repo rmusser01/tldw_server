@@ -131,6 +131,9 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
           ref={triggerRef}
           type="button"
           onKeyDown={open ? handleEscape : undefined}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={t("playground:composer.modes", "Modes") as string}
           title={t("playground:composer.modes", "Modes") as string}
           className={`${COMPOSER_TOOLBAR_TOKENS.textControl} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
           <Settings2 className="h-4 w-4" aria-hidden="true" />

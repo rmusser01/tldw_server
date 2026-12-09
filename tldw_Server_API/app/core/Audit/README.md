@@ -93,10 +93,13 @@ contextual fields automatically. Similar helpers can be added for domain-specifi
 events-mirror the pattern so tests can stub them easily.
 
 ### Export & Reporting
-The service exposes `query_events(...)`, `count_events(...)`, `export_events(...)`
-(CSV/JSONL), `get_security_summary(...)`, and other query helpers used by the API endpoints in
-`app/api/v1/endpoints/audit.py`. Keep export code async (it uses the same pooled
-connection and locks) to avoid blocking the event loop.
+The audit API uses `query_events(...)`, `count_events(...)`, `export_events(...)`,
+and `get_security_summary(...)`. Buffered JSON, JSONL and CSV exports return text.
+Passing `include_total=True` returns a `BufferedAuditExport` containing the text,
+the row limit and the exact filtered total from the same SQLite read transaction.
+The HTTP export uses this option for its default cap. It emits the truncation,
+row-limit and total-count headers only when additional matching rows exist.
+Streaming and file exports retain their incremental output.
 
 ### Configuration Surface
 | Setting | Description |

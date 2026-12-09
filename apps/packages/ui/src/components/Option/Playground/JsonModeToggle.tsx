@@ -93,7 +93,7 @@ export const JsonModeToggle: React.FC<Props> = ({
           className={`flex items-center justify-center rounded-lg border p-2 transition-colors ${
             jsonMode
               ? "border-primary bg-primary/10 text-primary"
-              : "border-border text-text-muted hover:border-primary/50 hover:bg-surface-hover"
+              : "border-border text-text-muted hover:border-primary/50 hover:bg-surface2"
           } ${className || ""}`}>
           <Braces className="h-4 w-4" />
         </button>

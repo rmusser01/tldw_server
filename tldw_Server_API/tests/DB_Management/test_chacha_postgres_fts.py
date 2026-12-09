@@ -73,12 +73,14 @@ def test_rebuild_full_text_indexes_postgres_calls_backend():
             source_table="character_cards",
             columns=["name"],
             connection=None,
+            rebuild=True,
         ),
         call(
             table_name="messages_fts",
             source_table="messages",
             columns=["content"],
             connection=None,
+            rebuild=True,
         ),
     ]
 
