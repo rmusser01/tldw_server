@@ -1,0 +1,89 @@
+import React from "react"
+import { useTranslation } from "react-i18next"
+import { ChevronDown, ChevronRight, Layers, X } from "lucide-react"
+
+export interface CompactionBoundaryRuleProps {
+  archivedCount: number
+  summaryText: string
+  auxiliaryModel?: string | null
+  createdAt?: string | null
+  onClear?: () => void
+}
+
+export const CompactionBoundaryRule: React.FC<CompactionBoundaryRuleProps> = ({
+  archivedCount,
+  summaryText,
+  auxiliaryModel,
+  createdAt,
+  onClear
+}) => {
+  const { t } = useTranslation(["playground", "common"])
+  const [expanded, setExpanded] = React.useState(false)
+
+  return (
+    <div
+      data-testid="compaction-boundary-rule"
+      role="region"
+      aria-label={t(
+        "playground:compaction.boundaryAria",
+        "Conversation compaction boundary"
+      )}
+      className="my-3 rounded-lg border border-border bg-surface2/60 px-3 py-2 text-xs text-text"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          data-testid="compaction-boundary-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="inline-flex min-h-8 items-center gap-1.5 rounded px-1 text-left font-medium text-text hover:text-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+          )}
+          <Layers className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+          <span>
+            {t("playground:compaction.boundaryLabel", {
+              count: archivedCount,
+              defaultValue: `${archivedCount} earlier turns compacted for model context`
+            })}
+          </span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          {auxiliaryModel ? (
+            <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[10px] text-text-muted">
+              {auxiliaryModel}
+            </span>
+          ) : null}
+          {onClear ? (
+            <button
+              type="button"
+              data-testid="compaction-boundary-clear"
+              onClick={onClear}
+              className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              {t("playground:compaction.clear", "Clear")}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {expanded ? (
+        <div className="mt-2 border-t border-border/70 pt-2">
+          <p className="whitespace-pre-wrap break-words text-xs text-text-muted">
+            {summaryText}
+          </p>
+          {createdAt ? (
+            <p className="mt-1 text-[10px] text-text-subtle">
+              {t("playground:compaction.createdAt", "Compacted at")}: {createdAt}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}

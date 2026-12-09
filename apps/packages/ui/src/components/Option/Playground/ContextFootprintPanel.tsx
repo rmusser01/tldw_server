@@ -75,14 +75,14 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onClearPromptContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
       >
         {toText(t("playground:tokens.clearPromptContext", "Clear prompts"))}
       </button>
       <button
         type="button"
         onClick={onClearPinnedSourceContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
       >
         {toText(
           t("playground:tokens.clearPinnedContext", "Clear pinned sources")
@@ -91,14 +91,14 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onClearHistoryContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
       >
         {toText(t("playground:tokens.clearHistoryContext", "Clear history"))}
       </button>
       <button
         type="button"
         onClick={onCreateSummaryCheckpoint}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
       >
         {toText(
           t(
@@ -110,7 +110,7 @@ export const ContextFootprintPanel: React.FC<Props> = ({
       <button
         type="button"
         onClick={onReviewCharacterContext}
-        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+        className="rounded border border-border bg-surface px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
       >
         {toText(
           t("playground:tokens.reviewCharacterContext", "Review character")

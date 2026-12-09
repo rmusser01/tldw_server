@@ -168,7 +168,11 @@ def test_each_registered_executor_persists_one_copy_and_reuses_its_report(tmp_pa
                 db.insert_abtest_result(test_id, arm["arm_id"], query["query_id"], ["1"], latency_ms=9)
 
     async def fake_retrieve(**kwargs):
-        return {"documents": [{"id": "1", "text": "retrieved"}]}
+        documents = [{"id": "1", "text": "retrieved"}]
+        return {
+            "documents": documents,
+            "metadata": {"pre_rerank_documents": documents, "reranked_documents": documents},
+        }
 
     metrics = {"consistency": 4.0, "relevance": 4.0, "coherence": 4.0, "fluency": 4.0}
     monkeypatch.setattr(worker, "run_abtest_full", fake_abtest)

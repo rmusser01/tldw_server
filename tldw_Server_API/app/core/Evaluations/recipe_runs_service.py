@@ -6,6 +6,8 @@ import hashlib
 import inspect
 import json
 import os
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -23,9 +25,11 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
 )
 from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
+    approved_dataset_samples,
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import check_persona_work
 from tldw_Server_API.app.core.Evaluations.recipes.registry import (
     RecipeRegistry,
     get_builtin_recipe_registry,
@@ -148,12 +152,32 @@ class RecipeRunsService:
         dataset: list[dict[str, Any]] | None = None,
         run_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Lightweight dataset validation that is real enough to gate launch."""
+        """Validate the owner-scoped dataset and return its public summary."""
+        validation, _ = self._validate_dataset_snapshot(
+            recipe_id, dataset_id=dataset_id, dataset=dataset, run_config=run_config
+        )
+        return validation
+
+    def _validate_dataset_snapshot(
+        self,
+        recipe_id: str,
+        *,
+        dataset_id: str | None = None,
+        dataset: list[dict[str, Any]] | None = None,
+        run_config: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Return the validation summary and the same ordered rows that produced it."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
         recipe = self.recipe_registry.get_recipe(recipe_id)
         errors: list[str] = []
-        resolved = self._resolve_dataset(dataset_id=dataset_id, dataset=dataset, errors=errors)
+        check_work = None
+        if recipe_id == "persona_dialogue_tree_robustness":
+            check_work = partial(check_persona_work, run_config or {})
+            check_work(None)
+        resolved = self._resolve_dataset(
+            dataset_id=dataset_id, dataset=dataset, errors=errors, check_work=check_work
+        )
         review_payload: dict[str, Any] = {}
         sample_count = len(resolved["samples"])
         normalized_run_config: dict[str, Any] | None = None
@@ -217,7 +241,7 @@ class RecipeRunsService:
             "dataset_content_hash": resolved["dataset_content_hash"],
         }
         result.update(review_payload)
-        return result
+        return result, resolved["samples"]
 
     def build_reuse_hash(
         self,
@@ -232,16 +256,16 @@ class RecipeRunsService:
         """Build the explicit reuse hash inputs required for recipe-run reuse."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
-        normalized_run_config = normalized_run_config or self._normalize_run_config(recipe_id, run_config)
         validation = validation or self.validate_dataset(
             recipe_id,
             dataset_id=dataset_id,
             dataset=dataset,
-            run_config=normalized_run_config,
+            run_config=run_config,
         )
         if not validation["valid"]:
             joined = "; ".join(validation["errors"])
             raise ValueError(f"Dataset validation failed: {joined}")
+        normalized_run_config = normalized_run_config or self._normalize_run_config(recipe_id, run_config)
         payload = {
             "recipe_id": manifest.recipe_id,
             "recipe_version": manifest.recipe_version,
@@ -272,17 +296,17 @@ class RecipeRunsService:
         """Create a pending parent run or reuse a completed run when eligible."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
-        normalized_run_config = self._normalize_run_config(recipe_id, run_config)
-        validation = self.validate_dataset(
+        validation, samples = self._validate_dataset_snapshot(
             recipe_id,
             dataset_id=dataset_id,
             dataset=dataset,
-            run_config=normalized_run_config,
+            run_config=run_config,
         )
         if not validation["valid"]:
             joined = "; ".join(validation["errors"])
             raise ValueError(f"Dataset validation failed: {joined}")
         recipe = self.recipe_registry.get_recipe(recipe_id)
+        normalized_run_config = self._normalize_run_config(recipe_id, run_config)
         launch_validator = getattr(recipe, "validate_run_config_for_launch", None)
         if callable(launch_validator):
             launch_errors = [
@@ -332,19 +356,17 @@ class RecipeRunsService:
                 if legacy_hash != reuse_hash:
                     reusable = self._get_reusable_completed_run(legacy_hash)
             if reusable is not None:
-                self._record_reuse_mapping(reusable.run_id, reuse_hash)
-                return self.get_run(reusable.run_id)
+                report = reusable.metadata.get("recipe_report")
+                if not isinstance(report, dict) or not report.get("unavailable_judgments"):
+                    self._record_reuse_mapping(reusable.run_id, reuse_hash)
+                    return self.get_run(reusable.run_id)
 
         run_metadata = {
             "run_config": self._sanitize_run_config_for_metadata(normalized_run_config),
             "reuse_hash": reuse_hash,
             "dataset_mode": validation["dataset_mode"],
             "dataset_id": dataset_id,
-            "inline_dataset": (
-                self._normalize_dataset_samples(dataset)
-                if dataset_id is None and dataset is not None
-                else None
-            ),
+            "inline_dataset": samples,
             "owner_user_id": self.user_id,
             "recipe_validation": validation_metadata,
             "review_sample": validation_metadata.get("review_sample"),
@@ -382,7 +404,16 @@ class RecipeRunsService:
         raise RecipeDefinitionNotLaunchableError(manifest.recipe_id)
 
     def get_run(self, run_id: str) -> RecipeRunRecord:
-        """Fetch one persisted recipe run."""
+        """Fetch a run, recomputing older reference recommendations from their evidence."""
+        record = self._get_owned_run(run_id)
+        if (
+            record.status is RunStatus.COMPLETED and record.recipe_version == "1"
+            and record.recipe_id in {"rag_answer_quality", "summarization_quality"}
+        ):
+            return self._build_report(record).run
+        return record
+
+    def _get_owned_run(self, run_id: str) -> RecipeRunRecord:
         record = self.db.get_recipe_run(run_id)
         if record is None:
             raise RecipeRunNotFoundError(run_id)
@@ -396,15 +427,20 @@ class RecipeRunsService:
 
     def get_report(self, run_id: str) -> RecipeRunReport:
         """Fetch a normalized report shell for a recipe run."""
-        record = self.get_run(run_id)
+        return self._build_report(self._get_owned_run(run_id))
+
+    def _build_report(self, record: RecipeRunRecord) -> RecipeRunReport:
         recipe = self.recipe_registry.get_recipe(record.recipe_id)
         report_builder = getattr(recipe, "build_report", None)
         report_inputs = self._extract_recipe_report_inputs(record)
         if callable(report_builder) and report_inputs is not None:
+            if record.recipe_id == "rag_answer_quality":
+                run_config = record.metadata.get("run_config")
+                if isinstance(run_config, dict):
+                    report_inputs.setdefault("supervision_mode", run_config.get("supervision_mode"))
             built_report = dict(report_builder(**report_inputs))
             report_metadata = dict(record.metadata)
             report_metadata["recipe_report"] = built_report
-            report_record = record.model_copy(update={"metadata": report_metadata})
             confidence_summary = None
             confidence_payload = built_report.get("confidence_summary")
             if confidence_payload is not None:
@@ -413,16 +449,14 @@ class RecipeRunsService:
                 except PydanticValidationError as exc:
                     logger.warning(
                         "Ignoring invalid recipe confidence_summary for run {}: {}",
-                        run_id,
+                        record.run_id,
                         exc,
                     )
-            return RecipeRunReport(
-                run=report_record,
-                confidence_summary=confidence_summary,
-                recommendation_slots=self._normalize_report_slots(
-                    built_report.get("recommendation_slots") or {}
-                ),
-            )
+            slots = self._normalize_report_slots(built_report.get("recommendation_slots") or {})
+            report_record = record.model_copy(update={
+                "metadata": report_metadata, "confidence_summary": confidence_summary, "recommendation_slots": slots,
+            })
+            return RecipeRunReport(run=report_record, confidence_summary=confidence_summary, recommendation_slots=slots)
         return RecipeRunReport(
             run=record,
             confidence_summary=record.confidence_summary,
@@ -484,6 +518,7 @@ class RecipeRunsService:
         dataset_id: str | None,
         dataset: list[dict[str, Any]] | None,
         errors: list[str],
+        check_work: Callable[[list[dict[str, Any]] | None], None] | None = None,
     ) -> dict[str, Any]:
         if dataset_id and dataset is not None:
             errors.append("Provide either dataset_id or dataset, not both.")
@@ -493,7 +528,7 @@ class RecipeRunsService:
                 "dataset_content_hash": None,
             }
         if dataset_id:
-            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id or None)
+            dataset_row = self.db.get_dataset(dataset_id, created_by=self.user_id) if self.user_id else None
             if not dataset_row:
                 errors.append(f"Dataset '{dataset_id}' was not found.")
                 return {
@@ -501,7 +536,10 @@ class RecipeRunsService:
                     "dataset_snapshot_ref": None,
                     "dataset_content_hash": None,
                 }
-            samples = self._normalize_dataset_samples(dataset_row.get("samples"))
+            raw_samples = dataset_row.get("samples")
+            if check_work is not None:
+                check_work(raw_samples)
+            samples = approved_dataset_samples(raw_samples)
             created_value = dataset_row.get("created") or dataset_row.get("created_at") or "unknown"
             return {
                 "samples": samples,
@@ -515,36 +553,14 @@ class RecipeRunsService:
                 "dataset_snapshot_ref": None,
                 "dataset_content_hash": None,
             }
-        samples = self._normalize_dataset_samples(dataset)
+        if check_work is not None:
+            check_work(dataset)
+        samples = approved_dataset_samples(dataset)
         return {
             "samples": samples,
             "dataset_snapshot_ref": None,
             "dataset_content_hash": build_dataset_content_hash(samples),
         }
-
-    def _normalize_dataset_samples(self, samples: Any) -> list[dict[str, Any]]:
-        if samples is None:
-            return []
-        normalized_samples = [dict(sample) for sample in list(samples)]
-        return [
-            sample for sample in normalized_samples
-            if self._synthetic_sample_is_active(sample)
-        ]
-
-    def _synthetic_sample_is_active(self, sample: dict[str, Any]) -> bool:
-        metadata = sample.get("metadata")
-        synthetic_eval = sample.get("synthetic_eval")
-        if synthetic_eval is None and isinstance(metadata, dict):
-            synthetic_eval = metadata.get("synthetic_eval")
-        if not isinstance(synthetic_eval, dict):
-            return True
-        review_state = str(synthetic_eval.get("review_state") or "").strip().lower()
-        promotion_state = str(synthetic_eval.get("promotion_state") or "").strip().lower()
-        if review_state != "approved":
-            return False
-        if promotion_state != "promoted":
-            return False
-        return True
 
     def _detect_dataset_mode(self, samples: list[dict[str, Any]], errors: list[str]) -> str | None:
         if not samples:
@@ -659,6 +675,8 @@ class RecipeRunsService:
 
     def _public_record(self, record: RecipeRunRecord) -> RecipeRunRecord:
         metadata = dict(record.metadata or {})
+        if record.dataset_snapshot_ref and "inline_dataset" in metadata:
+            metadata["inline_dataset"] = None
         metadata.pop("run_config_internal", None)
         metadata.pop(RUN_CONFIG_ENCRYPTED_METADATA_KEY, None)
         return record.model_copy(update={"metadata": metadata})

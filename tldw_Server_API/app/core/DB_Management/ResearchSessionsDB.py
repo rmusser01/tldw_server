@@ -872,29 +872,151 @@ class ResearchSessionsDB:
             ).fetchall()
         return [session for row in rows if (session := self._session_from_row(row)) is not None]
 
-    def delete_session_cascade(self, session_id: str) -> bool:
-        with self._transaction() as conn:
-            conn.execute(
-                "DELETE FROM research_chat_handoffs WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_run_events WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_artifacts WHERE session_id = ?",
-                (session_id,),
-            )
-            conn.execute(
-                "DELETE FROM research_checkpoints WHERE session_id = ?",
-                (session_id,),
-            )
-            cursor = conn.execute(
-                "DELETE FROM research_sessions WHERE id = ?",
-                (session_id,),
-            )
+    @staticmethod
+    def _delete_session_rows(conn: sqlite3.Connection, session_id: str) -> bool:
+        conn.execute(
+            "DELETE FROM research_chat_handoffs WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_run_events WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_artifacts WHERE session_id = ?",
+            (session_id,),
+        )
+        conn.execute(
+            "DELETE FROM research_checkpoints WHERE session_id = ?",
+            (session_id,),
+        )
+        cursor = conn.execute(
+            "DELETE FROM research_sessions WHERE id = ?",
+            (session_id,),
+        )
         return bool(cursor.rowcount)
+
+    def delete_session_cascade(self, session_id: str) -> bool:
+        """Remove database records only."""
+        with self._transaction() as conn:
+            return self._delete_session_rows(conn, session_id)
+
+    @staticmethod
+    def _has_cleanup_schema(conn: sqlite3.Connection) -> bool:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'research_run_cleanup'"
+        ).fetchone() is not None
+
+    @staticmethod
+    def _install_cleanup_schema(conn: sqlite3.Connection) -> None:
+        # The caller owns BEGIN IMMEDIATE. Individual statements keep setup and the
+        # first receipt in the same transaction, including on upgraded databases.
+        conn.execute("""CREATE TABLE research_run_cleanup (
+            session_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, outputs_dir TEXT NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE research_run_cleanup_files (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES research_run_cleanup(session_id) ON DELETE CASCADE,
+            artifact_name TEXT NOT NULL, storage_path TEXT NOT NULL
+        )""")
+        conn.execute("""CREATE TABLE research_shared_outputs (
+            storage_path TEXT PRIMARY KEY, outputs_dir TEXT NOT NULL, session_id TEXT NOT NULL
+        )""")
+        conn.execute("CREATE INDEX idx_research_cleanup_files_session ON research_run_cleanup_files(session_id, id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_research_artifacts_storage_path ON research_artifacts(storage_path)")
+
+    def pending_cleanup_root(self, session_id: str, owner: str) -> Path | None:
+        with closing(self._connect()) as conn:
+            if not self._has_cleanup_schema(conn):
+                return None
+            row = conn.execute(
+                "SELECT outputs_dir FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                (session_id, owner),
+            ).fetchone()
+        return Path(row["outputs_dir"]) if row else None
+
+    def begin_output_cleanup(self, session_id: str, owner: str, outputs_dir: Path) -> Path:
+        """Detach the run and transfer its manifest to a retryable owner-scoped cleanup."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._has_cleanup_schema(conn):
+                self._install_cleanup_schema(conn)
+            pending = conn.execute(
+                "SELECT outputs_dir FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                (session_id, owner),
+            ).fetchone()
+            if pending:
+                return Path(pending["outputs_dir"])
+            if not conn.execute(
+                "SELECT 1 FROM research_sessions WHERE id = ? AND owner_user_id = ?", (session_id, owner)
+            ).fetchone():
+                raise KeyError(session_id)
+            conn.execute(
+                "INSERT INTO research_run_cleanup(session_id, owner_user_id, outputs_dir) VALUES (?, ?, ?)",
+                (session_id, owner, str(outputs_dir)),
+            )
+            conn.execute(
+                """INSERT INTO research_run_cleanup_files(session_id, artifact_name, storage_path)
+                   SELECT DISTINCT session_id, artifact_name, storage_path FROM research_artifacts
+                   WHERE session_id = ?""",
+                (session_id,),
+            )
+            self._delete_session_rows(conn, session_id)
+            return outputs_dir
+
+    def cleanup_manifest_page(self, session_id: str, after: int, limit: int) -> list[sqlite3.Row]:
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                """SELECT id, artifact_name, storage_path FROM research_run_cleanup_files
+                   WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?""",
+                (session_id, after, limit),
+            ).fetchall()
+
+    @contextmanager
+    def retire_output_paths(
+        self, owned: dict[str, tuple[str, str]], aliases: dict[str, str]
+    ) -> Iterator[dict[str, tuple[str, str]]]:
+        """Hold verified ownership through the final live reference, including across restarts."""
+        if not aliases:
+            yield {}
+            return
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            # A path merely appearing in a manifest is insufficient to claim it. Only
+            # an original writer's private path or an earlier verified receipt qualifies.
+            candidates = owned.copy()
+            for row in conn.execute(
+                """SELECT storage_path, outputs_dir, session_id FROM research_shared_outputs
+                   WHERE storage_path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(set(aliases.values()))),),
+            ):
+                candidates[row["storage_path"]] = (row["outputs_dir"], row["session_id"])
+            shared = {aliases[row[0]] for row in conn.execute(
+                """SELECT DISTINCT storage_path FROM research_artifacts
+                   WHERE storage_path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(list(aliases)),),
+            )}
+            conn.executemany(
+                """INSERT OR IGNORE INTO research_shared_outputs(storage_path, outputs_dir, session_id)
+                   VALUES (?, ?, ?)""",
+                [(path, *origin) for path, origin in candidates.items() if path in shared],
+            )
+            available = {path: origin for path, origin in candidates.items() if path not in shared}
+            # Serialize new registrations with this bounded batch of unlinks. A failed
+            # unlink rolls back receipt retirement; files already absent are replay-safe.
+            yield available
+            conn.executemany("DELETE FROM research_shared_outputs WHERE storage_path = ?", [(p,) for p in available])
+
+    def finish_output_cleanup(self, session_id: str, owner: str) -> None:
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """DELETE FROM research_run_cleanup_files WHERE session_id = ? AND EXISTS
+                   (SELECT 1 FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?)""",
+                (session_id, session_id, owner),
+            )
+            conn.execute("DELETE FROM research_run_cleanup WHERE session_id = ? AND owner_user_id = ?",
+                         (session_id, owner))
 
     def compare_and_set_phase(
         self,

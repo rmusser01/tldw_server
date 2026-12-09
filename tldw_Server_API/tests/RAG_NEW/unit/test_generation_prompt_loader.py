@@ -372,7 +372,7 @@ async def test_streaming_claims_overlay_debug_log_omits_raw_exception(
 
     monkeypatch.setattr(generation_mod, "create_generator", lambda _config: _StubGenerator())
     monkeypatch.setattr(generation_mod, "ClaimsEngine", _ExplodingClaimsEngine)
-    monkeypatch.setattr(generation_mod, "logger", logger_stub)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.stream_claims.logger", logger_stub)
 
     ctx = SimpleNamespace(
         config={"generation": {"provider": "openai", "model": "gpt-4o-mini"}},
@@ -385,7 +385,7 @@ async def test_streaming_claims_overlay_debug_log_omits_raw_exception(
     chunks = [chunk async for chunk in result.stream_generator]
 
     assert "".join(chunks).startswith("Sentence one")
-    assert "claims_overlay" not in result.metadata
+    assert result.metadata["claims_overlay"]["verification_available"] is False  # nosec B101 - pytest assertion
     assert logger_stub.debugs == ["Claims overlay enrichment failed during streaming generation"]
     assert logger_stub.debug_kwargs == [{}]
     rendered = "\n".join(logger_stub.debugs) + repr(logger_stub.debug_kwargs)
@@ -455,6 +455,13 @@ async def test_streaming_claims_callback_accepts_native_analyze_contract(
     monkeypatch: pytest.MonkeyPatch,
     keyword_arguments: bool,
 ) -> None:
+    dispatches = []
+
+    def chat(**kwargs):
+        dispatches.append(kwargs)
+        return {"choices": [{"message": {"content": "analyzed answer"}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", chat)
     captured_callbacks: list[ClaimsAnalyzeCallable] = []
     lifecycle: list[str] = []
 
@@ -513,7 +520,9 @@ async def test_streaming_claims_callback_accepts_native_analyze_contract(
                 None,
                 None,
             )
-        assert response == '{"claims": []}'
+        assert response == "analyzed answer"  # nosec B101 - pytest assertion
+        assert dispatches[0]["messages_payload"] == [{"role": "user", "content": "answer"}]  # nosec B101 - pytest assertion
+        assert dispatches[0]["llm_surface"] == "rag.auxiliary"  # nosec B101 - pytest assertion
     finally:
         await stream.aclose()
     assert lifecycle == ["base_stream_close"]

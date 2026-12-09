@@ -411,6 +411,7 @@ class GoogleDriveConnector(BaseConnector):
                 "name": f.get("name"),
                 "mimeType": f.get("mimeType"),
                 "modifiedTime": f.get("modifiedTime"),
+                "remote_revision": str(f.get("version") or "") or None,
                 "md5Checksum": f.get("md5Checksum"),
                 "remote_revision": str(f.get("version") or "") or None,
                 "remote_parent_id": ((f.get("parents") or [None])[0]),
