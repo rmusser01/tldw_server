@@ -1,4 +1,5 @@
 import React from "react"
+import { Link } from "react-router-dom"
 import {
   PanelLeftClose,
   PanelLeftOpen,
@@ -6,6 +7,8 @@ import {
   Bot,
   FlaskConical,
   Trash2,
+  SlidersHorizontal,
+  ExternalLink
 } from "lucide-react"
 import { SmartCollections } from "./SmartCollections"
 import { FacetedFilters } from "./FacetedFilters"
@@ -21,6 +24,9 @@ type WorkspaceItem = {
   label: string
   icon: React.ReactNode
   badge?: number | null
+  badgeTone?: "danger" | "warn" | "neutral"
+  disabled?: boolean
+  disabledTitle?: string
 }
 
 type PromptSidebarProps = {
@@ -30,7 +36,10 @@ type PromptSidebarProps = {
   selectedSegment: SegmentType
   onSegmentChange: (s: SegmentType) => void
   trashCount?: number
-  // Smart collections (only for custom segment)
+  pendingSyncCount?: number
+  isOnline?: boolean
+  hasStudio?: boolean | null
+  // Smart views (only for custom segment)
   savedView: PromptSavedView
   onSavedViewChange: (v: PromptSavedView) => void
   smartCounts: Partial<Record<PromptSavedView, number>>
@@ -41,6 +50,8 @@ type PromptSidebarProps = {
   syncFilter: string
   onSyncFilterChange: (v: string) => void
   syncCounts: Record<string, number>
+  usageFilter?: "all" | "used" | "unused"
+  onUsageFilterChange?: (v: "all" | "used" | "unused") => void
   tagFilter: string[]
   onTagFilterChange: (v: string[]) => void
   tagMatchMode: TagMatchMode
@@ -59,6 +70,9 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
   selectedSegment,
   onSegmentChange,
   trashCount,
+  pendingSyncCount = 0,
+  isOnline = true,
+  hasStudio = true,
   savedView,
   onSavedViewChange,
   smartCounts,
@@ -68,6 +82,8 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
   syncFilter,
   onSyncFilterChange,
   syncCounts,
+  usageFilter,
+  onUsageFilterChange,
   tagFilter,
   onTagFilterChange,
   tagMatchMode,
@@ -78,15 +94,31 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
   onSavePreset,
   onDeletePreset,
 }) => {
+  const studioDisabled = !isOnline || hasStudio === false
   const workspaces: WorkspaceItem[] = [
-    { id: "custom", label: "Custom", icon: <NotebookPen className="size-4" /> },
+    {
+      id: "custom",
+      label: "Custom",
+      icon: <NotebookPen className="size-4" />,
+      badge: pendingSyncCount > 0 ? pendingSyncCount : null,
+      badgeTone: "warn"
+    },
     { id: "copilot", label: "Copilot", icon: <Bot className="size-4" /> },
-    { id: "studio", label: "Studio", icon: <FlaskConical className="size-4" /> },
+    {
+      id: "studio",
+      label: "Studio",
+      icon: <FlaskConical className="size-4" />,
+      disabled: studioDisabled,
+      disabledTitle: !isOnline
+        ? "Connect to your server to open Prompt Studio"
+        : "Prompt Studio is unavailable on this server"
+    },
     {
       id: "trash",
       label: "Trash",
       icon: <Trash2 className="size-4" />,
       badge: trashCount,
+      badgeTone: "danger"
     },
   ]
 
@@ -99,7 +131,7 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          className="rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text"
+          className="inline-flex min-h-8 min-w-8 items-center justify-center rounded p-1.5 text-text-muted hover:bg-surface2 hover:text-text"
           aria-label="Expand sidebar"
           aria-expanded={false}
           data-testid="prompt-sidebar-expand"
@@ -111,18 +143,25 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
           <button
             key={ws.id}
             type="button"
-            onClick={() => onSegmentChange(ws.id)}
-            className={`relative rounded p-1.5 transition-colors ${
+            disabled={ws.disabled}
+            onClick={() => !ws.disabled && onSegmentChange(ws.id)}
+            aria-label={ws.label}
+            aria-current={selectedSegment === ws.id ? "page" : undefined}
+            className={`relative inline-flex min-h-8 min-w-8 items-center justify-center rounded p-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
               selectedSegment === ws.id
-                ? "bg-primary/10 text-primary"
+                ? "bg-primary/10 text-primary-text"
                 : "text-text-muted hover:bg-surface2 hover:text-text"
             }`}
-            title={ws.label}
+            title={ws.disabled ? ws.disabledTitle : ws.label}
             data-testid={`sidebar-ws-icon-${ws.id}`}
           >
             {ws.icon}
             {ws.badge != null && ws.badge > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-danger text-[9px] text-white">
+              <span
+                className={`absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full text-[9px] text-white ${
+                  ws.badgeTone === "warn" ? "bg-warn" : "bg-danger"
+                }`}
+              >
                 {ws.badge > 9 ? "9+" : ws.badge}
               </span>
             )}
@@ -145,7 +184,7 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          className="rounded p-1 text-text-muted hover:bg-surface2 hover:text-text"
+          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-text-muted hover:bg-surface2 hover:text-text"
           aria-label="Collapse sidebar"
           aria-expanded={true}
           data-testid="prompt-sidebar-collapse"
@@ -165,18 +204,30 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
               <button
                 key={ws.id}
                 type="button"
+                disabled={ws.disabled}
+                title={ws.disabled ? ws.disabledTitle : undefined}
+                aria-current={selectedSegment === ws.id ? "page" : undefined}
                 data-testid={`sidebar-ws-${ws.id}`}
-                onClick={() => onSegmentChange(ws.id)}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors ${
+                onClick={() => !ws.disabled && onSegmentChange(ws.id)}
+                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                   selectedSegment === ws.id
-                    ? "bg-primary/10 text-primary font-medium"
+                    ? "bg-primary/10 text-primary-text font-medium"
                     : "text-text-muted hover:bg-surface2 hover:text-text"
                 }`}
               >
                 {ws.icon}
                 <span className="flex-1 text-left">{ws.label}</span>
                 {ws.badge != null && ws.badge > 0 && (
-                  <span className="text-xs text-text-muted tabular-nums">
+                  <span
+                    data-testid={
+                      ws.id === "custom" ? "prompts-pending-sync-count" : undefined
+                    }
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                      ws.badgeTone === "warn"
+                        ? "bg-warn/15 text-warn-text"
+                        : "text-text-muted"
+                    }`}
+                  >
                     {ws.badge}
                   </span>
                 )}
@@ -185,12 +236,12 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
           </div>
         </div>
 
-        {/* Smart collections and filters only for custom segment */}
+        {/* Smart views and filters only for custom segment */}
         {selectedSegment === "custom" && (
           <>
             <div>
               <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-muted">
-                Collections
+                Quick Views
               </h4>
               <SmartCollections
                 activeView={savedView}
@@ -206,6 +257,8 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
               syncFilter={syncFilter}
               onSyncFilterChange={onSyncFilterChange}
               syncCounts={syncCounts}
+              usageFilter={usageFilter}
+              onUsageFilterChange={onUsageFilterChange}
               tagFilter={tagFilter}
               onTagFilterChange={onTagFilterChange}
               tagMatchMode={tagMatchMode}
@@ -221,6 +274,35 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
             />
           </>
         )}
+
+        {/* Cross-App Prompt Ecosystem Signposts (ADR-147) */}
+        <div className="border-t border-border pt-3 space-y-1.5" data-testid="prompt-sidebar-ecosystem-links">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Prompt Ecosystem
+          </h4>
+          <Link
+            to="/settings/prompt"
+            className="flex items-center justify-between rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+            data-testid="sidebar-link-workflow-prompts"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <SlidersHorizontal className="size-3.5" />
+              Workflow Prompts (26)
+            </span>
+            <ExternalLink className="size-3 opacity-70" />
+          </Link>
+          <div className="flex flex-wrap gap-x-2.5 gap-y-1 px-2 text-[11px] text-text-muted">
+            <Link to="/characters" className="hover:text-text hover:underline">
+              Characters
+            </Link>
+            <Link to="/skills" className="hover:text-text hover:underline">
+              Skills
+            </Link>
+            <Link to="/evaluations" className="hover:text-text hover:underline">
+              Evaluations
+            </Link>
+          </div>
+        </div>
       </div>
     </div>
   )

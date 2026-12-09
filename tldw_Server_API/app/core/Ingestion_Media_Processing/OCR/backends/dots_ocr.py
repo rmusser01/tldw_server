@@ -14,6 +14,10 @@ from tldw_Server_API.app.core.Utils.coercion import env_bool
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import image_payload
 
 
+def _vllm_uses_data_url() -> bool:
+    return env_bool("DOTS_VLLM_USE_DATA_URL", default=True)
+
+
 class DotsOCRBackend(OCRBackend):
     """
     dots.ocr backend wrapper using the project-provided parser CLI.
@@ -50,7 +54,7 @@ class DotsOCRBackend(OCRBackend):
             "vllm_url": os.getenv("DOTS_VLLM_URL"),
             "vllm_model": os.getenv("DOTS_VLLM_MODEL", "model"),
             "vllm_timeout": int(os.getenv("DOTS_VLLM_TIMEOUT", "60")),
-            "vllm_use_data_url": os.getenv("DOTS_VLLM_USE_DATA_URL", "false"),
+            "vllm_use_data_url": str(_vllm_uses_data_url()).lower(),
         }
 
     def _build_command(self, img_path: str) -> list:
@@ -185,7 +189,6 @@ def _ocr_via_vllm(image_bytes: bytes, prompt: str) -> str:
     url = os.getenv("DOTS_VLLM_URL").rstrip("/")
     model = os.getenv("DOTS_VLLM_MODEL", "model")
     timeout = int(os.getenv("DOTS_VLLM_TIMEOUT", "60"))
-    use_data_url = env_bool("DOTS_VLLM_USE_DATA_URL", default=True)
 
     def _getf(env, cast, default):
         try:
@@ -193,7 +196,7 @@ def _ocr_via_vllm(image_bytes: bytes, prompt: str) -> str:
         except (TypeError, ValueError):
             return default
 
-    with image_payload(image_bytes, use_data_url=use_data_url) as content_image:
+    with image_payload(image_bytes, use_data_url=_vllm_uses_data_url()) as content_image:
         data = {
             "model": model,
             "messages": [

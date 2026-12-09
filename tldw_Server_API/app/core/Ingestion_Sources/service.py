@@ -8,6 +8,7 @@ from typing import Any
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     ensure_postgres_source_item_presence,
+    ingestion_source_belongs_to_user,
     ingestion_source_schema_statements,
     migrate_sqlite_ingestion_sources,
     postgres_source_schema_is_ready,
@@ -99,6 +100,9 @@ def _with_service_connection(function):
         return await function(_service_connection(db), *args, **kwargs)
 
     return wrapped
+
+
+source_belongs_to_user = _with_service_connection(ingestion_source_belongs_to_user)
 
 
 def _utc_now_text() -> str:
@@ -323,7 +327,10 @@ def _deserialize_source_artifact_row(row: Any) -> dict[str, Any]:
 
 
 @_with_service_connection
-async def get_source_by_id(db, *, source_id: int, user_id: int | None = None) -> dict[str, Any]:
+async def get_source_by_id(
+    db, *, source_id: int, user_id: int | None = None, for_update: bool = False,
+) -> dict[str, Any]:
+    """Read a source, optionally serializing admission or publication with owner updates."""
     query = """
         SELECT
             s.id,
@@ -353,6 +360,9 @@ async def get_source_by_id(db, *, source_id: int, user_id: int | None = None) ->
     if user_id is not None:
         query += " AND s.user_id = ?"
         params.append(int(user_id))
+    if for_update and db.backend == "postgres":
+        # SQLite's guarded transaction already holds a BEGIN IMMEDIATE reservation.
+        query += " FOR UPDATE OF s"
     cursor = await db.execute(query, tuple(params))
     row = await cursor.fetchone()
     return _deserialize_source_row(row)
@@ -523,9 +533,11 @@ async def list_sources_for_retention_cleanup(db) -> list[dict[str, Any]]:
 
 
 @_with_service_connection
-async def list_sources_by_user(db, *, user_id: int) -> list[dict[str, Any]]:
-    cursor = await db.execute(
-        """
+async def list_sources_by_user(
+    db, *, user_id: int, after_id: int = 0, limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """List an owner's sources in ID order, applying the bound before decoding JSON."""
+    query = """
         SELECT
             s.id,
             s.user_id,
@@ -548,11 +560,14 @@ async def list_sources_by_user(db, *, user_id: int) -> list[dict[str, Any]]:
         FROM ingestion_sources s
         JOIN ingestion_source_state st ON st.source_id = s.id
         LEFT JOIN ingestion_source_snapshots ss ON ss.id = st.last_successful_snapshot_id
-        WHERE s.user_id = ?
+        WHERE s.user_id = ? AND s.id > ?
         ORDER BY s.id ASC
-        """,
-        (int(user_id),),
-    )
+    """
+    params = [int(user_id), after_id]
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(limit)
+    cursor = await db.execute(query, tuple(params))
     rows = await cursor.fetchall()
     return [_deserialize_source_row(row) for row in rows]
 
@@ -703,13 +718,13 @@ async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, 
             "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?) FOR UPDATE",
             (source_id, source_id, user_id),
         )
-        return await get_source_by_id(db, source_id=source_id, user_id=user_id)
+        return await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
     await db.execute(
         "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
         "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
         (source_id, source_id, user_id),
     )
-    return await get_source_by_id(db, source_id=source_id, user_id=user_id)
+    return await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
 
 
 @_with_service_connection
@@ -998,7 +1013,13 @@ async def list_source_items(
     *,
     source_id: int,
     include_absent: bool = True,
+    user_id: int | None = None,
+    after_path: str | None = None,
+    present_in_source: bool | None = None,
+    sync_status: str | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
+    """List item history, leaving worker reads complete and bounding API pages in SQL."""
     query = """
         SELECT
             id,
@@ -1014,9 +1035,26 @@ async def list_source_items(
         WHERE source_id = ?
     """
     params: list[Any] = [int(source_id)]
+    if user_id is not None:
+        query += " AND source_id IN (SELECT id FROM ingestion_sources WHERE user_id = ?)"
+        params.append(user_id)
+    if after_path is not None:
+        query += " AND normalized_relative_path > ?"
+        params.append(after_path)
     if not include_absent:
-        query += " AND present_in_source = 1"
+        present_in_source = True
+    if present_in_source is not None:
+        query += " AND present_in_source = ?"
+        params.append(int(present_in_source))
+    if sync_status == "degraded":
+        query += " AND sync_status IN ('degraded_ingestion_error', 'degraded_sink_error')"
+    elif sync_status is not None:
+        query += " AND sync_status = ?"
+        params.append(sync_status)
     query += " ORDER BY normalized_relative_path ASC"
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(limit)
     cursor = await db.execute(query, tuple(params))
     rows = await cursor.fetchall()
     return [_deserialize_source_item_row(row) for row in rows]

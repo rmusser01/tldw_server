@@ -76,6 +76,11 @@ export function CompanionHomeShell({
             description: "Continue active work in the main chat workspace."
           },
           {
+            href: "/notes",
+            label: "Open Notes",
+            description: "Capture, organize, link, and study your personal notes."
+          },
+          {
             href: "/knowledge",
             label: "Open Knowledge",
             description: "Review sources, notes, and captured knowledge from the main workspace."

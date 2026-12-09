@@ -50,6 +50,8 @@ export type ServerPromptDetail = ServerPromptBrief & {
   system_prompt?: string | null
   user_prompt?: string | null
   prompt_format?: "legacy" | "structured"
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
   keywords?: string[]
   version?: number
   deleted?: boolean
@@ -207,6 +209,10 @@ export async function getServerPromptDetail(
       typeof response.user_prompt === "string" ? response.user_prompt : null,
     prompt_format:
       response.prompt_format === "structured" ? "structured" : "legacy",
+    prompt_schema_version: toFiniteNumber(response.prompt_schema_version),
+    prompt_definition: isRecord(response.prompt_definition)
+      ? response.prompt_definition
+      : null,
     keywords: Array.isArray(response.keywords)
       ? response.keywords.filter(
           (keyword): keyword is string => typeof keyword === "string"

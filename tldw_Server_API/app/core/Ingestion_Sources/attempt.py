@@ -16,7 +16,9 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from .jobs import DOMAIN
 from .service import (
     finish_source_sync_job,
+    get_source_by_id,
     lock_source_state,
+    record_source_result,
     set_source_attempt,
     source_attempt,
     start_source_sync_job,
@@ -102,7 +104,7 @@ class SourceAttempt:
         finally:
             await await_cancellation_safe_cleanup(asyncio.to_thread(final_guard.close))
 
-    async def claim(self, pool, *, reserve=True):
+    async def claim(self, pool, *, reserve=True, disabled_error: str | None = None):
         """Return the committed result, or acquire the source for this precise delivery."""
         async with self.transaction(pool, claim=True) as (db, state, row):
             if row.get("result_json"):
@@ -112,6 +114,23 @@ class SourceAttempt:
                 # the source lock at publication, allowing a newer upload to overtake.
                 await set_source_attempt(db, self.source_id, self.job_uuid, self.lease)
                 return True, None
+            if disabled_error is not None:
+                current = await get_source_by_id(db, source_id=self.source_id, for_update=True)
+                if not current:
+                    raise SourceUnavailable()
+                if not current["enabled"]:
+                    if state.get("active_job_id") == str(self.jid):
+                        await finish_source_sync_job(
+                            db,
+                            source_id=self.source_id,
+                            job_id=str(self.jid),
+                            outcome="failure",
+                            error=disabled_error,
+                        )
+                    receipt = {"status": "failed", "source_id": self.source_id, "error": disabled_error}
+                    await set_source_attempt(db, self.source_id, self.job_uuid, self.lease)
+                    await record_source_result(db, self.source_id, self.job_uuid, self.lease, receipt)
+                    return True, receipt
             previous = state.get("active_job_id")
             if previous and previous != str(self.jid):
                 if not await asyncio.to_thread(terminal_job, self.jm, previous):

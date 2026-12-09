@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import io
 import uuid
+from collections.abc import Callable
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from types import MappingProxyType
@@ -29,12 +31,24 @@ from tldw_Server_API.app.core.Persona.visual_asset_constraints import (
 from tldw_Server_API.app.core.Persona.visual_manifest_assets import (
     collect_visual_manifest_asset_ids,
     remap_visual_manifest_assets,
+    video_manifest_asset_ids,
+)
+from tldw_Server_API.app.core.Persona.visual_media import (
+    VisualMediaError,
+    VisualMediaInfo,
+    validate_persona_video_output,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.fingerprints import (
     build_persona_visual_pack_fingerprint,
 )
 from tldw_Server_API.app.core.Persona.visual_renderer_capabilities import (
     get_persona_visual_renderer_capability,
+)
+from tldw_Server_API.app.core.Persona.visual_video import (
+    MAX_VISUAL_VIDEO_BYTES,
+    MAX_VISUAL_VIDEO_PACK_BYTES,
+    MAX_VISUAL_VIDEO_PACK_CLIPS,
+    VISUAL_VIDEO_MIME,
 )
 from tldw_Server_API.app.core.Persona.visuals import (
     PersonaVisualManifestError,
@@ -86,6 +100,8 @@ class PersonaVisualService:
         asset_role: str = "frame",
         provenance: str = "uploaded",
     ) -> dict[str, Any]:
+        if asset_role == "video_clip":
+            raise PersonaVisualServiceError("invalid_asset_role", "Video clips require local video validation.")
         normalized_mime = self._normalize_mime_type(mime_type)
         content_bytes = bytes(content or b"")
         if len(content_bytes) > MAX_VISUAL_UPLOAD_BYTES:
@@ -146,6 +162,72 @@ class PersonaVisualService:
         asset["storage_path"] = str(storage_path)
         return asset
 
+    def create_video_asset_from_file(
+        self, *, persona_id: str, user_id: str, pack_id: str, source: Path,
+        provenance: str = "uploaded", cancelled: Callable[[], bool] | None = None,
+        verified_clip: tuple[str, VisualMediaInfo] | None = None,
+    ) -> dict[str, Any]:
+        """Copy and validate local staged media before making it a pack asset."""
+        pack = self._db.get_persona_visual_pack(pack_id=pack_id, persona_id=persona_id, user_id=user_id)
+        if pack is None or pack.get("renderer_type") != "video_clips":
+            raise PersonaVisualServiceError("pack_not_found", "Persona video pack not found for user.")
+        asset_id = uuid.uuid4().hex
+        key, path = self._build_storage_target(
+            user_id=user_id, persona_id=persona_id, pack_id=pack_id, asset_id=asset_id, extension=".webm",
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        checksum = hashlib.sha256()
+        size = 0
+        created = False
+        try:
+            with source.open("rb") as stream, path.open("xb") as output:
+                created = True
+                while chunk := stream.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_VISUAL_VIDEO_BYTES:
+                        raise PersonaVisualServiceError("upload_too_large", "Persona video clip exceeds 64 MiB.")
+                    if cancelled is not None and cancelled():
+                        raise PersonaVisualServiceError("conversion_cancelled", "Video conversion was cancelled.")
+                    checksum.update(chunk)
+                    output.write(chunk)
+            digest = checksum.hexdigest()
+            if verified_clip is None:
+                try:
+                    info = validate_persona_video_output(path, cancelled=cancelled or (lambda: False))
+                except VisualMediaError as exc:
+                    raise PersonaVisualServiceError(str(exc), "The clip must be a bounded silent VP9 alpha WebM.") from exc
+            else:
+                verified_digest, info = verified_clip
+                if digest != verified_digest:
+                    raise PersonaVisualServiceError("asset_checksum_mismatch", "Video bytes changed during publication.")
+            asset = self._db.create_persona_visual_asset(
+                asset_id=asset_id, persona_id=persona_id, user_id=user_id, pack_id=pack_id,
+                asset_role="video_clip", storage_key=key, original_filename="clip.webm",
+                mime_type=VISUAL_VIDEO_MIME, byte_size=size, checksum_sha256=digest,
+                width=info.width, height=info.height, duration_ms=info.duration_ms, provenance=provenance,
+            )
+        except BaseException:
+            if created:
+                path.unlink(missing_ok=True)
+            raise
+        return {**asset, "storage_path": str(path)}
+
+    def copy_pack_asset_from_file(
+        self, source_asset: dict[str, Any], source_path: Path, *,
+        persona_id: str, user_id: str, pack_id: str, provenance: str,
+    ) -> dict[str, Any]:
+        """Reuse the renderer's validation when copying a pack asset."""
+        if source_asset.get("mime_type") == VISUAL_VIDEO_MIME:
+            return self.create_video_asset_from_file(
+                persona_id=persona_id, user_id=user_id, pack_id=pack_id, source=source_path, provenance=provenance,
+            )
+        return self.create_asset_from_upload(
+            persona_id=persona_id, user_id=user_id, pack_id=pack_id,
+            content=source_path.read_bytes(), mime_type=str(source_asset.get("mime_type") or ""),
+            original_filename=source_asset.get("original_filename"),
+            asset_role=str(source_asset.get("asset_role") or "frame"), provenance=provenance,
+        )
+
     def create_generated_asset(
         self,
         *,
@@ -198,7 +280,15 @@ class PersonaVisualService:
             persona_id=persona_id,
             user_id=user_id,
         )
-        fingerprint = self._validate_and_fingerprint(pack=pack, assets=assets, user_id=user_id)
+        current_review = None
+        if pack["renderer_type"] == "video_clips":
+            current_review = self._db.get_persona_visual_pack_current_review(
+                pack_id=pack_id, persona_id=persona_id, user_id=user_id,
+            )
+        fingerprint = self._validate_and_fingerprint(
+            pack=pack, assets=assets, user_id=user_id,
+            verified_review_fingerprint=current_review["fingerprint"] if current_review else None,
+        )
         if fingerprint != str(reviewed_fingerprint or ""):
             raise PersonaVisualServiceError(
                 "stale_review",
@@ -220,6 +310,9 @@ class PersonaVisualService:
         user_id: str,
         reviewer_user_id: str,
         expected_version: int,
+        verified_video_checksums: set[str] | None = None,
+        cancelled: Callable[[], bool] | None = None,
+        ensure_live_attempt: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Validate an inactive pack and bind a review to its exact fingerprint."""
         pack = self._db.get_persona_visual_pack_for_user(pack_id=pack_id, user_id=user_id)
@@ -240,14 +333,24 @@ class PersonaVisualService:
             persona_id=str(pack["persona_id"]),
             user_id=user_id,
         )
-        fingerprint = self._validate_and_fingerprint(pack=pack, assets=assets, user_id=user_id)
-        return self._db.create_persona_visual_pack_review(
-            pack_id=pack_id,
-            user_id=user_id,
-            reviewer_user_id=reviewer_user_id,
-            fingerprint=fingerprint,
-            expected_pack_version=int(expected_version),
+        fingerprint = self._validate_and_fingerprint(
+            pack=pack, assets=assets, user_id=user_id,
+            verified_video_checksums=verified_video_checksums, cancelled=cancelled,
         )
+        review_transaction = self._db.transaction() if ensure_live_attempt is not None else nullcontext()
+        with review_transaction:
+            if ensure_live_attempt is not None:
+                ensure_live_attempt()
+            review = self._db.create_persona_visual_pack_review(
+                pack_id=pack_id,
+                user_id=user_id,
+                reviewer_user_id=reviewer_user_id,
+                fingerprint=fingerprint,
+                expected_pack_version=int(expected_version),
+            )
+            if ensure_live_attempt is not None:
+                ensure_live_attempt()
+        return review
 
     def fork_pack_revision(
         self,
@@ -303,14 +406,11 @@ class PersonaVisualService:
                     user_id=user_id,
                     storage_key=str(source_asset.get("storage_key") or ""),
                 )
-                copied = self.create_asset_from_upload(
+                copied = self.copy_pack_asset_from_file(
+                    source_asset, source_path,
                     persona_id=persona_id,
                     user_id=user_id,
                     pack_id=str(target["id"]),
-                    content=source_path.read_bytes(),
-                    mime_type=str(source_asset.get("mime_type") or ""),
-                    original_filename=source_asset.get("original_filename"),
-                    asset_role=str(source_asset.get("asset_role") or "frame"),
                     provenance=str(source_asset.get("provenance") or "uploaded"),
                 )
                 copied_paths.append(Path(str(copied["storage_path"])))
@@ -476,14 +576,11 @@ class PersonaVisualService:
             asset_id_map: dict[str, str] = {}
             copied_assets: list[dict[str, Any]] = []
             for source_asset, source_path in preflight_assets:
-                copied = self.create_asset_from_upload(
+                copied = self.copy_pack_asset_from_file(
+                    source_asset, source_path,
                     persona_id=target_persona_id,
                     user_id=user_id,
                     pack_id=str(target_pack["id"]),
-                    content=source_path.read_bytes(),
-                    mime_type=str(source_asset.get("mime_type") or "application/octet-stream"),
-                    original_filename=source_asset.get("original_filename"),
-                    asset_role=str(source_asset.get("asset_role") or "frame"),
                     provenance="mixed",
                 )
                 if copied.get("storage_path"):
@@ -845,6 +942,9 @@ class PersonaVisualService:
         pack: dict[str, Any],
         assets: list[dict[str, Any]],
         user_id: str,
+        verified_review_fingerprint: str | None = None,
+        verified_video_checksums: set[str] | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> str:
         manifest = pack.get("manifest")
         row_renderer = str(pack.get("renderer_type") or "")
@@ -912,9 +1012,32 @@ class PersonaVisualService:
                 details={"pack_id": str(pack["id"]), "asset_ids": missing},
             )
         reachable_assets = [assets_by_id[asset_id] for asset_id in sorted(reachable_ids)]
-        enriched = self._probe_reachable_assets(reachable_assets, user_id=user_id)
+        reviewed_manifest = manifest_validation.manifest
+        sprite_manifest = reviewed_manifest
+        video_ids: set[str] = set()
+        if row_renderer == "video_clips":
+            sprite_manifest = reviewed_manifest["fallback_manifest"]
+            video_ids, raster_ids = video_manifest_asset_ids(reviewed_manifest)
+            if video_ids & raster_ids or len(video_ids) > MAX_VISUAL_VIDEO_PACK_CLIPS or (
+                sum(int(asset["byte_size"]) for asset in reachable_assets) > MAX_VISUAL_VIDEO_PACK_BYTES
+            ):
+                raise PersonaVisualServiceError("invalid_video_assets", "Invalid video pack asset inventory.")
+        normalized_pack = {
+            **pack,
+            "manifest": reviewed_manifest,
+            "manifest_version": reviewed_manifest["manifest_version"],
+            "companion_behavior": behavior,
+        }
+        fingerprint = build_persona_visual_pack_fingerprint(normalized_pack, reachable_assets)
+        if fingerprint == verified_review_fingerprint:
+            # A matching durable review proves the clip format. Probe still checks the stored bytes.
+            verified_video_checksums = {str(assets_by_id[asset_id]["checksum_sha256"]) for asset_id in video_ids}
+        enriched = self._probe_reachable_assets(
+            reachable_assets, user_id=user_id, video_ids=video_ids,
+            verified_video_checksums=verified_video_checksums or set(), cancelled=cancelled or (lambda: False),
+        )
         static_validation = validate_sprite_static_coverage(
-            manifest_validation.manifest,
+            sprite_manifest,
             enriched,
         )
         if not static_validation.is_valid:
@@ -923,22 +1046,26 @@ class PersonaVisualService:
                 "Persona visual pack lacks one-frame PNG coverage for every built-in state.",
                 details={"pack_id": str(pack["id"]), "errors": list(static_validation.errors)},
             )
-        normalized_pack = {
-            **pack,
-            "manifest": manifest_validation.manifest,
-            "manifest_version": manifest_validation.manifest["manifest_version"],
-            "companion_behavior": behavior,
-        }
-        return build_persona_visual_pack_fingerprint(normalized_pack, reachable_assets)
+        return fingerprint
 
     def _probe_reachable_assets(
         self,
         assets: list[dict[str, Any]],
         *,
         user_id: str,
+        video_ids: set[str],
+        verified_video_checksums: set[str],
+        cancelled: Callable[[], bool],
     ) -> tuple[MappingProxyType[str, Any], ...]:
         enriched: list[MappingProxyType[str, Any]] = []
         for asset in assets:
+            if cancelled():
+                raise PersonaVisualServiceError("conversion_cancelled", "Video conversion was cancelled.")
+            is_video = str(asset["id"]) in video_ids
+            if is_video != (asset.get("asset_role") == "video_clip") or (
+                is_video != (asset.get("mime_type") == VISUAL_VIDEO_MIME)
+            ):
+                raise PersonaVisualServiceError("invalid_video_assets", "Clip and raster roles must match their references.")
             path = self._asset_storage_path(
                 user_id=user_id,
                 storage_key=str(asset.get("storage_key") or ""),
@@ -949,6 +1076,16 @@ class PersonaVisualService:
                     "Persona visual source asset file is missing.",
                     details={"asset_id": str(asset["id"])},
                 )
+            if is_video:
+                checksum = str(asset.get("checksum_sha256") or "")
+                if path.stat().st_size > MAX_VISUAL_VIDEO_BYTES or self._sha256_file(path) != checksum:
+                    raise PersonaVisualServiceError("asset_checksum_mismatch", "Video bytes do not match the pack inventory.")
+                if checksum not in verified_video_checksums:
+                    try:
+                        validate_persona_video_output(path, cancelled=cancelled)
+                    except VisualMediaError as exc:
+                        raise PersonaVisualServiceError("invalid_video_assets", "Video clip failed silent VP9 alpha validation.") from exc
+                continue
             if path.stat().st_size > MAX_VISUAL_UPLOAD_BYTES:
                 raise PersonaVisualServiceError(
                     "upload_too_large",

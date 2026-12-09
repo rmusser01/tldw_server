@@ -149,11 +149,14 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
             )}
           </p>
           <Select
+            showSearch
+            optionFilterProp="searchLabel"
             placeholder={t("settings:managePrompts.sync.selectProjectPlaceholder", "Select a project...")}
             value={selectedProjectId}
             onChange={setSelectedProjectId}
             style={{ width: "100%" }}
             options={projects.map(p => ({
+              searchLabel: `${p.name} ${p.description || ""}`.trim(),
               label: (
                 <span className="flex items-center gap-2">
                   <FolderOpen className="size-4 text-text-muted" />
@@ -166,6 +169,25 @@ export const ProjectSelector: React.FC<ProjectSelectorProps> = ({
               value: p.id
             }))}
           />
+          <div className="border-t border-border pt-3 space-y-2">
+            <p className="text-xs font-medium text-text-muted">
+              {t("settings:managePrompts.sync.orCreateProject", "Or create a new project")}
+            </p>
+            <div className="flex gap-2">
+              <Input
+                value={newProjectName}
+                onChange={(event) => setNewProjectName(event.target.value)}
+                placeholder={t("settings:managePrompts.sync.newProjectPlaceholder", "Enter project name")}
+              />
+              <Button
+                onClick={handleCreateProject}
+                loading={isCreatingProject}
+                disabled={!newProjectName.trim()}
+              >
+                {t("settings:managePrompts.sync.createProject", "Create project")}
+              </Button>
+            </div>
+          </div>
           <Space className="w-full justify-end">
             <Button onClick={handleCancel}>
               {t("common:cancel", "Cancel")}
