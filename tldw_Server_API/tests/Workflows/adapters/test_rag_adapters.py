@@ -965,6 +965,13 @@ class TestWebSearchAdapter:
         assert overlong["error"] == "validation_error"
         assert "128-character limit" in overlong["detail"]
 
+        templated_overlong = await run_web_search_adapter(
+            {"engine": "deepseek", "query": "{{ long_query }}"},
+            {**base_context, "long_query": "y" * 129},
+        )
+        assert templated_overlong["error"] == "validation_error"
+        assert "128-character limit" in templated_overlong["detail"]
+
         # When omitted, deepseek_need_content stays None (does not override server default)
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.search.is_test_mode",
@@ -988,6 +995,21 @@ class TestWebSearchAdapter:
         assert ok["count"] == 1
         assert captured["search_engine"] == "deepseek"
         assert captured["search_params"]["deepseek_need_content"] is None
+
+        # Explicit True and False forward faithfully without collapsing
+        captured.clear()
+        await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek", "deepseek_need_content": True},
+            base_context,
+        )
+        assert captured["search_params"]["deepseek_need_content"] is True
+
+        captured.clear()
+        await run_web_search_adapter(
+            {"engine": "deepseek", "query": "hello deepseek", "deepseek_need_content": False},
+            base_context,
+        )
+        assert captured["search_params"]["deepseek_need_content"] is False
 
 
 # ---------------------------------------------------------------------------

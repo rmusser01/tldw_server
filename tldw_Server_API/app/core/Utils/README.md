@@ -40,6 +40,9 @@ compatibility, CPU-bound execution, and optional system checks.
   `core/http_client.py` enforces it on every outbound request.
 - `metadata_utils.py` normalizes safe metadata dictionaries for media APIs.
 - `provider_identity.py` canonical provider names and aliases.
+- `search_registry.py` stdlib-only canonical backend web-search engine catalog,
+  aliases, and per-surface allowlists (re-exported via
+  `Web_Scraping/search/registry.py`).
 - `pydantic_compat.py` wraps model dump/validation compatibility.
 - `executor_registry.py` and `cpu_bound_handler.py` coordinate executor reuse.
 - `torch_import_guard.py` keeps optional ML imports explicit and diagnosable.

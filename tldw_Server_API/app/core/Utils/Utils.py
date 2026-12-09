@@ -51,6 +51,7 @@ from loguru import logger
 #
 # 3rd-Party Imports
 from tldw_Server_API.app.core.http_client import RetryPolicy, download, fetch
+from tldw_Server_API.app.core.Utils.search_registry import get_engines_for_surface
 
 #
 #######################################################################################################################
@@ -214,8 +215,6 @@ def ensure_directory_exists(path):
 # FIXME - remove api Key checks from config file and instead check .env file
 
 global_api_endpoints = ["anthropic", "cohere", "google", "groq", "openai", "huggingface", "openrouter", "deepseek", "mistral", "custom_openai_api", "custom_openai_api_2", "llama", "ollama", "ooba", "kobold", "tabby", "vllm", "aphrodite"]
-
-from tldw_Server_API.app.core.Web_Scraping.search.registry import get_engines_for_surface
 
 global_search_engines = list(get_engines_for_surface("global"))
 

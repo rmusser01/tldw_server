@@ -52,16 +52,20 @@ def test_all_backend_surfaces_derive_from_canonical_registry() -> None:
         _ALLOWED_ENGINES,
     )
     from tldw_Server_API.app.core.Research.providers.config import _VALID_WEB_ENGINES
+    from tldw_Server_API.app.core.Utils import search_registry as utils_registry
     from tldw_Server_API.app.core.Utils.Utils import global_search_engines
+    from tldw_Server_API.app.core.Web_Scraping.search import registry as web_registry
     from tldw_Server_API.app.core.Web_Scraping.search.registry import (
         SEARCH_ENGINE_ALIASES,
         get_engines_for_surface,
     )
     from tldw_Server_API.app.core.Workflows.adapters.rag._config import WebSearchConfig
 
-    assert SUPPORTED_WEBSEARCH_ENGINES == set(get_engines_for_surface("rest"))
-    assert WEBSEARCH_ENGINE_ALIASES == dict(SEARCH_ENGINE_ALIASES)
-    assert _ALLOWED_ENGINES == frozenset(get_engines_for_surface("mcp"))
+    assert web_registry.SEARCH_ENGINE_REGISTRY is utils_registry.SEARCH_ENGINE_REGISTRY
+    assert web_registry.get_engines_for_surface is utils_registry.get_engines_for_surface
+    assert set(get_engines_for_surface("rest")) == SUPPORTED_WEBSEARCH_ENGINES
+    assert dict(SEARCH_ENGINE_ALIASES) == WEBSEARCH_ENGINE_ALIASES
+    assert frozenset(get_engines_for_surface("mcp")) == _ALLOWED_ENGINES
     assert set(_VALID_WEB_ENGINES) == set(get_engines_for_surface("deep_research"))
     assert set(global_search_engines) == set(get_engines_for_surface("global"))
 

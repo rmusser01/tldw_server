@@ -647,7 +647,7 @@
       {
         "import_kind": "from",
         "imported_name": "WebSearch_APIs",
-        "line": 410,
+        "line": 555,
         "module": "tldw_Server_API.app.core.Web_Scraping",
         "path": "tldw_Server_API/app/core/Workflows/adapters/rag/search.py",
         "target_name": "WebSearch_APIs"
@@ -2491,7 +2491,7 @@
       {
         "import_kind": "from",
         "imported_name": "build_browser_headers",
-        "line": 25,
+        "line": 27,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/search_support.py",
         "target_name": "ua_profiles"
@@ -2499,7 +2499,7 @@
       {
         "import_kind": "from",
         "imported_name": "pick_ua_profile",
-        "line": 25,
+        "line": 27,
         "module": "tldw_Server_API.app.core.Web_Scraping.ua_profiles",
         "path": "tldw_Server_API/app/core/Web_Scraping/search_support.py",
         "target_name": "ua_profiles"
