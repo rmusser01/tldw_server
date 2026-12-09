@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 # Restore immediately: the overrides above exist only to influence the import-time
 # side effects of the imports in this block. Under pytest-xdist every worker
@@ -578,15 +579,15 @@ class TestErrorHandling:
 
         call_count = {"count": 0}
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (provider, model_id, config, metadata, dimensions)
             call_count["count"] += 1
             if call_count["count"] == 1:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="expired oauth access token")
             return [[0.1, 0.2, 0.3] for _ in texts]
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
@@ -626,12 +627,12 @@ class TestErrorHandling:
                 auth_source="oauth",
             )
 
-        async def _fake_batch_async(*, texts, provider, model_id, dimensions=None, api_key=None, metadata=None, **_kwargs):
-            _ = (texts, provider, model_id, dimensions, api_key, metadata)
+        async def _fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+            _ = (texts, provider, model_id, config, metadata, dimensions)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="oauth auth failure")
 
         monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve, raising=True)
-        monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _fake_batch_async, raising=True)
+        monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", _fake_provider, raising=True)
 
         response = setup.client.post(
             "/api/v1/embeddings",
@@ -695,7 +696,11 @@ class TestMockedFlow:
     @pytest.mark.unit
     def test_caching_behavior_mocked(self, setup):
         """Test caching behavior with mocked API calls"""
+        override_entries = 0
+
         def override_user():
+            nonlocal override_entries
+            override_entries += 1
             return setup.regular_user
 
         app.dependency_overrides[get_request_user] = override_user
@@ -731,6 +736,7 @@ class TestMockedFlow:
             )
 
             assert response1.status_code == 200
+            override_entries_after_first = override_entries
 
             # Second request with same input (should hit cache)
             response2 = setup.client.post(
@@ -742,7 +748,13 @@ class TestMockedFlow:
                 }
             )
 
-            assert response2.status_code == 200
+            assert response2.status_code == 200, (
+                "cache_request2_auth: "
+                f"override_entries_after_first={override_entries_after_first}; "
+                f"override_entries_after_second={override_entries}; "
+                f"request_user_override_same={app.dependency_overrides.get(get_request_user) is override_user}; "
+                f"client_app_same={setup.client.app is app}"
+            )
 
             # Verify embeddings are the same (from cache)
             emb1 = response1.json()["data"][0]["embedding"]
@@ -753,6 +765,58 @@ class TestMockedFlow:
             # Note: The exact call count depends on the cache implementation
             # The important thing is that the responses are identical
             assert call_count <= 2  # At most 2 calls (cache might not be perfect in test env)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("keep_override", "client_app_same"),
+        [(True, True), (False, True), (True, False)],
+    )
+    def test_caching_failure_diagnostics_are_private(
+        self, monkeypatch, keep_override, client_app_same
+    ):
+        """Expose only bounded auth facts when the original second status fails."""
+        from types import SimpleNamespace
+
+        from httpx import Request as HTTPRequest
+        from httpx import Response
+
+        private = "private-diagnostic-sentinel"
+        monkeypatch.setattr(app, "dependency_overrides", {})
+        responses = iter((
+            Response(200),
+            Response(
+                401,
+                headers={"X-Private": private},
+                text=private,
+                request=HTTPRequest("POST", f"https://private.invalid/{private}"),
+            ),
+        ))
+
+        def post(_path, **_kwargs):
+            response = next(responses)
+            if response.status_code == 401 and not keep_override:
+                app.dependency_overrides.pop(get_request_user)
+            else:
+                app.dependency_overrides[get_request_user]()
+            return response
+
+        fake_setup = SimpleNamespace(
+            client=SimpleNamespace(app=app if client_app_same else object(), post=post),
+            auth_headers={"Authorization": f"Bearer {private}", "X-CSRF-Token": private},
+            regular_user=object(),
+        )
+        with pytest.raises(AssertionError) as failure:
+            self.test_caching_behavior_mocked(fake_setup)
+
+        message = str(failure.value)
+        assert message.splitlines()[0] == (
+            "cache_request2_auth: override_entries_after_first=1; "
+            f"override_entries_after_second={2 if keep_override else 1}; "
+            f"request_user_override_same={keep_override}; "
+            f"client_app_same={client_app_same}"
+        )
+        assert "assert 401 == 200" in message
+        assert private not in message
 
 
 class TestLLMBudgetGuardrails:
@@ -1215,14 +1279,7 @@ async def test_disabled_embedding_native_adapter_falls_back_to_legacy(
         else:
             monkeypatch.setenv(flag, native_flag)
     native_client = MagicMock(side_effect=AssertionError("Unexpected native HTTP dispatch"))
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        native_client,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-        native_client,
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(native_client))
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: _Registry())
     credentials = emb_execution.ResolvedByokCredentials(
         provider=provider,

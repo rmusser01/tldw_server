@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Start med rapportmål",
         "description": "Definer først målet for orienteringen, og koble deretter til feeder og maler."
-      }
+      },
+      "custom": "Egendefinert overvåkingsliste",
+      "starterPack": "Start fra en startpakke"
     },
     "boundaries": {
       "alerts": "Varsler for innholdstreff kommer senere. Dette oppsettet definerer overvåkingslisten og det første innsamlingsomfanget."
@@ -1013,7 +1015,9 @@
       "openOverview": "Åpne Oversikt",
       "openAlerts": "Åpne Varsler",
       "exportRuns": "Eksporter aktivitet som CSV",
-      "exportSources": "Eksporter feeder som OPML"
+      "exportSources": "Eksporter feeder som OPML",
+      "discoverFeeds": "Oppdag feeder med AI",
+      "browseStarterLists": "Bla gjennom startlister for feeder"
     },
     "keyHint": "Trykk . på denne siden for å åpne kommandoer.",
     "categories": {
@@ -3094,5 +3098,122 @@
     "pageOf": "Side {{page}} av {{pages}}",
     "workspacePages": "Sider med overvåkingslister",
     "rulePages": "Sider med regler"
+  },
+  "discoveryChat": {
+    "title": "Oppdag feeder",
+    "findFeedsButton": "Finn feeder",
+    "discoverWithAi": "Oppdag med AI",
+    "targetWatchlistLabel": "Mål-overvåkingsliste",
+    "defaultWatchlistBadge": "Standard overvåkingsliste",
+    "watchlistFallbackName": "Overvåkingsliste #{{id}}",
+    "clearChat": "Tøm chat",
+    "openInChat": "Åpne i Chat",
+    "offlineTitle": "Serveren er frakoblet",
+    "offlineDescription": "Koble til tldw-serveren din i Innstillinger før du oppdager feeder.",
+    "noModelTitle": "Ingen AI-modell konfigurert",
+    "noModelDescription": "Konfigurer eller velg en AI-modell i Innstillinger -> Tilbydere for å begynne å oppdage feeder.",
+    "unreachableModelTitle": "Valgt modell er utilgjengelig",
+    "unreachableModelDescription": "Kontroller tilkoblingen til modelltilbyderen i Innstillinger -> Tilbydere eller velg en annen modell.",
+    "openProviderSettings": "Innstillinger -> Tilbydere",
+    "noToolsTitle": "Valgt modell støtter ikke direkte verktøykall",
+    "noToolsDescription": "Du kan fortsatt be om feedforslag og bruke Test URL-brikkene i teksten for å verifisere feeder direkte.",
+    "capabilityWebSearchOff": "Nettsøk av",
+    "capabilityWebSearchOffHint": "Nettsøk er av. Lim inn URL-er eller be om anbefalinger for å verifisere direkte.",
+    "capabilityPreviewOff": "Direkte forhåndsvisning av feeder er deaktivert",
+    "capabilityPreviewOffHint": "Direkte forhåndsvisning av feeder er deaktivert av serverpolicy.",
+    "emptyTitle": "Finn pålitelige feeder for overvåkingslisten din",
+    "emptyDescription": "Spør etter RSS-feeder, blogger, nyhetsbrev eller overvåkede nettsteder. Oppdagede feeder verifiseres direkte før du legger dem til.",
+    "starterAiTech": "Finn de beste RSS-feedene for AI- og teknologinyheter",
+    "starterReliableNews": "Foreslå pålitelige nyhetsfeeder for denne overvåkingslisten",
+    "starterCybersecurity": "Oppdag blogger og nyhetsbrev om cybersikkerhet",
+    "starterReleaseNotes": "Finn offisielle utgivelsesnotater og tekniske blogger",
+    "thinking": "Søker etter og verifiserer feeder...",
+    "toolActivity": {
+      "webSearch": "Nettsøk",
+      "verifyFeed": "Verifiser feed",
+      "addFeed": "Legg til feed",
+      "readWatchlists": "Sjekk overvåkingslister"
+    },
+    "untestedUrlsLabel": "Ikke-testede nevnte URL-er",
+    "testUrl": "Test URL",
+    "inputLabel": "Oppdagelsesprompt",
+    "inputPlaceholder": "Be om RSS-feeder, blogger, eller lim inn en nettsteds-URL...",
+    "send": "Send",
+    "stop": "Stopp",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Nettsted",
+      "forum": "Forum"
+    },
+    "added": "Lagt til",
+    "alreadyInWatchlist": "Allerede i overvåkingslisten",
+    "itemCount_one": "{{count}} nylig oppdatering",
+    "itemCount_other": "{{count}} nylige oppdateringer",
+    "feedNameLabel": "Feednavn",
+    "openFeedUrl": "Åpne feed-URL: {{url}}",
+    "headlinesHeading": "Eksempeloppdateringer",
+    "addToWatchlist": "Legg til i overvåkingsliste",
+    "addedToWatchlist": "Lagt til i overvåkingsliste",
+    "addAllVerified": "Legg til alle verifiserte ({{count}})",
+    "discoveredFeedsLabel": "Oppdagede feeder å teste",
+    "testAndAdd": "Test og legg til"
+  },
+  "starterLists": {
+    "toolbarButton": "Startlister",
+    "emptyStateButton": "Bla gjennom startlister",
+    "modalTitle": "Startlister for feeder",
+    "loading": "Laster startlister for feeder...",
+    "errorContext": "startlister for feeder",
+    "emptyCatalog": "Ingen startlister for feeder er tilgjengelige.",
+    "noMatchingPacks": "Ingen startlister passer til filteret ditt.",
+    "resetFilters": "Tilbakestill filtre",
+    "searchPlaceholder": "Søk i startlister eller feeder...",
+    "searchLabel": "Søk i startlister",
+    "domains": {
+      "filterLabel": "Filtrer etter domene",
+      "all": "Alle",
+      "news": "Nyheter",
+      "general": "Generelt",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeder",
+    "alreadyAddedCount": "{{count}} allerede lagt til",
+    "backToLists": "Tilbake til startlister",
+    "targetMode": {
+      "label": "Målplassering",
+      "createNew": "Opprett ny overvåkingsliste",
+      "addToCurrent": "Legg til i gjeldende overvåkingsliste ({{name}})"
+    },
+    "watchlistNameLabel": "Navn på overvåkingsliste",
+    "watchlistNamePlaceholder": "Skriv inn et navn på overvåkingslisten",
+    "scheduleStarterMonitor": "Planlegg startmonitor",
+    "schedulePresetLabel": "Monitorplan",
+    "schedule": {
+      "daily": "Daglig (08:00)",
+      "weekdays": "Hverdager (man-fre 08:00)",
+      "hourly": "Hver time",
+      "none": "Bare manuelt (ingen tidsplan)"
+    },
+    "timezoneLabel": "Tidssone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeder i denne pakken",
+    "selectAll": "Velg alle",
+    "deselectAll": "Velg bort alle",
+    "selectedCount": "{{selected}} av {{total}} valgt",
+    "inThisWatchlist": "I denne overvåkingslisten",
+    "inAnotherWatchlist": "I en annen overvåkingsliste",
+    "paywallFree": "Uten betalingsmur",
+    "allFeedsAlreadyAdded": "Alle feeder i denne pakken er allerede i denne overvåkingslisten",
+    "applyCreate": "Opprett overvåkingsliste og legg til feeder",
+    "applyAddToCurrent": "Legg til i gjeldende overvåkingsliste",
+    "applyOperation": "bruk startliste",
+    "appliedCreatedTitle": "Opprettet {{name}}",
+    "appliedUpdatedTitle": "Oppdaterte {{name}}",
+    "appliedSummary_one": "La til {{count}} feed i {{name}}.",
+    "appliedSummary_other": "La til {{count}} feeder i {{name}}.",
+    "appliedSummaryWithExisting_one": "La til {{count}} ny feed ({{existing}} allerede fulgt) i {{name}}.",
+    "appliedSummaryWithExisting_other": "La til {{count}} nye feeder ({{existing}} allerede fulgt) i {{name}}.",
+    "discoverMoreWithAi": "Oppdag mer med AI"
   }
 }

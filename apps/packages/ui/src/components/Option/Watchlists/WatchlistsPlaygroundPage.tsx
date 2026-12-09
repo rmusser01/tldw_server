@@ -24,6 +24,7 @@ import {
   Rss,
   Settings,
   ShieldAlert,
+  Sparkles,
   Upload,
   Wrench
 } from "lucide-react"
@@ -154,6 +155,16 @@ const SettingsTab = React.lazy(() =>
 )
 const AlertsTab = React.lazy(() =>
   import("./AlertsTab/AlertsTab").then((module) => ({ default: module.AlertsTab }))
+)
+const WatchlistsDiscoveryChatDrawer = React.lazy(() =>
+  import("./DiscoveryChat/WatchlistsDiscoveryChatDrawer").then((module) => ({
+    default: module.WatchlistsDiscoveryChatDrawer
+  }))
+)
+const StarterListsModal = React.lazy(() =>
+  import("./StarterLists/StarterListsModal").then((module) => ({
+    default: module.StarterListsModal
+  }))
 )
 
 /** Primary 5 cadence-aligned tabs in the progressive disclosure layout (ADR-141). */
@@ -357,6 +368,12 @@ const WatchlistsPage: React.FC = () => {
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
   const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const resetStore = useWatchlistsStore((s) => s.resetStore)
+  const discoveryChatOpen = useWatchlistsStore((s) => s.discoveryChatOpen)
+  const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
+  const closeDiscoveryChat = useWatchlistsStore((s) => s.closeDiscoveryChat)
+  const starterListsOpen = useWatchlistsStore((s) => s.starterListsOpen)
+  const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
+  const closeStarterLists = useWatchlistsStore((s) => s.closeStarterLists)
   const startTutorial = useTutorialStore((s) => s.startTutorial)
   const runStatusRef = useRef<Map<number, string>>(new Map())
   const notifiedRunStatesRef = useRef<Set<string>>(new Set())
@@ -375,6 +392,18 @@ const WatchlistsPage: React.FC = () => {
   const [showAllViews, setShowAllViews] = React.useState(readShowAllViews)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = React.useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false)
+  const [hasOpenedDiscoveryChat, setHasOpenedDiscoveryChat] = React.useState(false)
+  useEffect(() => {
+    if (discoveryChatOpen) {
+      setHasOpenedDiscoveryChat(true)
+    }
+  }, [discoveryChatOpen])
+  const [hasOpenedStarterLists, setHasOpenedStarterLists] = React.useState(false)
+  useEffect(() => {
+    if (starterListsOpen) {
+      setHasOpenedStarterLists(true)
+    }
+  }, [starterListsOpen])
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const [moreActionsOpen, setMoreActionsOpen] = React.useState(false)
   const [healthPopoverOpen, setHealthPopoverOpen] = React.useState(false)
@@ -637,11 +666,13 @@ const WatchlistsPage: React.FC = () => {
         window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
       }, 0)
     }
-    notification.success({
-      message: t("watchlists:containers.created", "Watchlist created"),
-      placement: "bottomRight",
-      duration: 5
-    })
+    if (!result.suppressCreatedNotification) {
+      notification.success({
+        message: t("watchlists:containers.created", "Watchlist created"),
+        placement: "bottomRight",
+        duration: 5
+      })
+    }
   }, [cacheWatchlist, invalidate, isCurrentAccount, notification, setActiveTab, t])
 
   const toggleShowAllViews = useCallback(() => {
@@ -984,7 +1015,9 @@ const WatchlistsPage: React.FC = () => {
     watchlists: switcherWatchlists,
     onSelectWatchlist: selectWatchlist,
     toggleShowAllViews,
-    openBriefingSetup: selectedWatchlist ? openBriefingSetupFromPalette : undefined
+    openBriefingSetup: selectedWatchlist ? openBriefingSetupFromPalette : undefined,
+    openDiscoveryChat,
+    openStarterLists
   }), [
     navigateToTab,
     openSourceForm,
@@ -998,7 +1031,9 @@ const WatchlistsPage: React.FC = () => {
     selectWatchlist,
     toggleShowAllViews,
     selectedWatchlist,
-    openBriefingSetupFromPalette
+    openBriefingSetupFromPalette,
+    openDiscoveryChat,
+    openStarterLists
   ])
   const commandPaletteCommands = useWatchlistsCommands(commandPaletteActions)
 
@@ -1795,6 +1830,10 @@ const WatchlistsPage: React.FC = () => {
       unreadUpdatesCount
     ]
   )
+  const activeStarterWatchlist =
+    !showingAll && selectedWatchlist
+      ? { id: selectedWatchlist.id, name: selectedWatchlist.name }
+      : null
   const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null) && !showingAll
   const renderWatchlistContainerShell = (): React.ReactNode => {
     if (catalog.first.isLoading || (selectionPending && !selectionError)) {
@@ -2192,14 +2231,24 @@ const WatchlistsPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-1">
           {selectedWatchlist && (
-            <Button
-              className="min-h-11"
-              icon={<Plus className="h-4 w-4" aria-hidden />}
-              data-testid="watchlists-create-container"
-              onClick={() => openCreateWatchlistForm()}
-            >
-              {t("watchlists:containers.create", "Create Watchlist")}
-            </Button>
+            <>
+              <Button
+                className="min-h-11"
+                icon={<Plus className="h-4 w-4" aria-hidden />}
+                data-testid="watchlists-create-container"
+                onClick={() => openCreateWatchlistForm()}
+              >
+                {t("watchlists:containers.create", "Create Watchlist")}
+              </Button>
+              <Button
+                className="min-h-11"
+                icon={<Sparkles className="h-4 w-4" aria-hidden />}
+                data-testid="watchlists-open-discovery-chat"
+                onClick={openDiscoveryChat}
+              >
+                {t("watchlists:discoveryChat.findFeedsButton", "Find Feeds")}
+              </Button>
+            </>
           )}
           <Popover
             trigger="click"
@@ -2491,6 +2540,36 @@ const WatchlistsPage: React.FC = () => {
         onClose={() => setCommandPaletteOpen(false)}
         commands={commandPaletteCommands}
       />
+
+      {(hasOpenedDiscoveryChat || discoveryChatOpen) && (
+        <Suspense fallback={null}>
+          <WatchlistsDiscoveryChatDrawer
+            open={discoveryChatOpen}
+            onClose={closeDiscoveryChat}
+            selectedWatchlistId={showingAll ? null : selectedWatchlistId}
+            watchlists={switcherWatchlists}
+          />
+        </Suspense>
+      )}
+
+      {(hasOpenedStarterLists || starterListsOpen) && (
+        <Suspense fallback={null}>
+          <StarterListsModal
+            open={starterListsOpen}
+            onClose={closeStarterLists}
+            activeWatchlist={activeStarterWatchlist}
+            onOpenDiscoveryChat={openDiscoveryChat}
+            onApplied={(response) => {
+              if (response.created_watchlist && response.watchlist?.id != null) {
+                cacheWatchlist(response.watchlist)
+                if (activeTab === "all") {
+                  setActiveTab("overview")
+                }
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Watchlists help: Docs links, contextual guidance, and keyboard shortcuts */}
       <Modal

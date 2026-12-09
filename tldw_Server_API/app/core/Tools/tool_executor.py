@@ -59,16 +59,26 @@ class ToolExecutor:
         meta = {"admin_override": bool(admin_override)}
         if allowed_tools is not None:
             meta["allowed_tools"] = allowed_tools
-        return RequestContext(
-            request_id=str(request_id or "tools"),
-            user_id=str(user_id) if user_id else None,
-            client_id=str(client_id or "api_client"),
-            metadata=meta,
-        )
+        normalized_user_id = str(user_id) if user_id else None
+        kwargs: dict[str, Any] = {
+            "request_id": str(request_id or "tools"),
+            "user_id": normalized_user_id,
+            "client_id": str(client_id or "api_client"),
+            "metadata": meta,
+        }
+        resolver = getattr(getattr(self.server, "protocol", None), "_resolve_user_db_paths", None)
+        if callable(resolver):
+            try:
+                resolved = resolver(normalized_user_id)
+                if isinstance(resolved, dict):
+                    kwargs["db_paths"] = resolved
+            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+                pass
+        return RequestContext(**kwargs)
 
     async def list_tools(self, *, user_id: str | None, client_id: str | None) -> dict[str, Any]:
         ctx = self._make_context(user_id=user_id, client_id=client_id)
-        req = MCPRequest(method="tools/list", params={})
+        req = MCPRequest(id=ctx.request_id, method="tools/list", params={})
         resp = await self.server.protocol.process_request(req, ctx)
         if getattr(resp, "error", None):
             raise ToolExecutionError(str(resp.error))
@@ -109,6 +119,7 @@ class ToolExecutor:
 
         ctx = self._make_context(user_id=user_id, client_id=client_id, allowed_tools=allowed_tools)
         req = MCPRequest(
+            id=ctx.request_id,
             method="tools/call",
             params={
                 "name": tool_name,

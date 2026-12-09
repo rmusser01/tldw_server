@@ -1,21 +1,16 @@
-"""
-File-based template storage for Watchlists outputs.
+"""Versioned file storage for Watchlist output templates.
 
-Templates are persisted under Config_Files/templates/watchlists (or the directory
-specified via WATCHLIST_TEMPLATE_DIR). Each template is stored as <name>.<format>
-where format is 'md' or 'html'.
-
-Metadata is stored in a sibling <name>.meta.json file and includes:
-- description
-- current_version
-- history (older template snapshots)
+A compact <name>.meta.json index publishes immutable revision bodies together.
+Raw Markdown/HTML and older sidecars remain readable until their next save.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,9 +24,11 @@ from tldw_Server_API.app.core.exceptions import (
     InvalidTemplateNameError,
     InvalidTemplatePathError,
 )
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _SUPPORTED_SUFFIXES = {".md", ".html"}
+_BODY_DIGEST = re.compile(r"[0-9a-f]{64}")
 _TEMPLATE_PATH_ERROR = "Template path must stay within the watchlist template directory"
 _INVALID_TEMPLATE_NAME_ERROR = "Template name must match ^[A-Za-z0-9_\\-]{1,64}$"
 _INVALID_TEMPLATE_FORMAT_ERROR = "Template format must be 'md' or 'html'"
@@ -155,16 +152,26 @@ def _meta_path(name: str) -> Path:
 
 
 def _load_metadata(meta_file: Path) -> dict[str, Any]:
-    if not meta_file.exists():
-        return {}
     try:
-        raw = json.loads(meta_file.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return raw
+        raw = json.loads(meta_file.read_bytes())
+    except FileNotFoundError:
         return {}
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        logger.debug(f"Failed to read template metadata from {meta_file}: {exc}")
-        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid Watchlist template metadata in {meta_file.name}")
+    if "current" in raw:
+        history = raw.get("history")
+        if not isinstance(history, list) or not all(
+            isinstance(entry, dict)
+            and type(entry.get("version")) is int
+            and entry["version"] > 0
+            and entry.get("format") in ("md", "html")
+            and isinstance(entry.get("updated_at"), str)
+            and isinstance(entry.get("body"), str)
+            and _BODY_DIGEST.fullmatch(entry["body"])
+            for entry in [raw["current"], *history]
+        ):
+            raise ValueError(f"Invalid Watchlist revision index in {meta_file.name}")
+    return raw
 
 
 def _safe_int(value: Any, default: int = 1) -> int:
@@ -179,6 +186,8 @@ def _load_history(meta: dict[str, Any]) -> list[dict[str, Any]]:
     raw = meta.get("history")
     if not isinstance(raw, list):
         return []
+    if "current" in meta:
+        return raw
     history: list[dict[str, Any]] = []
     for entry in raw:
         if not isinstance(entry, dict):
@@ -209,46 +218,51 @@ def _load_history(meta: dict[str, Any]) -> list[dict[str, Any]]:
     return history
 
 
-def _save_metadata(
-    meta_file: Path,
-    *,
-    description: str | None,
-    current_version: int,
-    history: list[dict[str, Any]],
-    composer_ast: dict[str, Any] | None = None,
-    composer_schema_version: str | None = None,
-    composer_sync_hash: str | None = None,
-    composer_sync_status: str | None = None,
-) -> None:
-    payload: dict[str, Any] = {}
-    if description is not None:
-        payload["description"] = description
-    if current_version > 1:
-        payload["current_version"] = current_version
-    if history:
-        payload["history"] = history
-    if composer_ast is not None:
-        payload["composer_ast"] = composer_ast
-    if composer_schema_version is not None:
-        payload["composer_schema_version"] = composer_schema_version
-    if composer_sync_hash is not None:
-        payload["composer_sync_hash"] = composer_sync_hash
-    if composer_sync_status is not None:
-        payload["composer_sync_status"] = composer_sync_status
-
-    if payload:
-        meta_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    elif meta_file.exists():
-        meta_file.unlink()
+def _atomic_write(path: Path, data: bytes) -> None:
+    """Flush the staged bytes and directory entry in publication order."""
+    fd, temporary_name = tempfile.mkstemp(dir=path.parent)
+    staging = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staging, path)
+        if os.name != "nt":
+            directory_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
-def _available_versions(current_version: int, history: list[dict[str, Any]]) -> list[int]:
-    versions = {current_version}
-    for entry in history:
-        version = _safe_int(entry.get("version"), default=0)
-        if version > 0:
-            versions.add(version)
-    return sorted(versions)
+def _save_metadata(path: Path, metadata: dict[str, Any]) -> None:
+    _atomic_write(path, json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
+
+
+def _revision_path(name: str, digest: str) -> Path:
+    base = _resolved_dir()
+    path = base / f".{name}.{digest}.rev"
+    _assert_within_base(path, base)
+    return path
+
+
+def _stage_body(name: str, data: bytes) -> str:
+    """Readers holding an obsolete index can never open different bytes."""
+    digest = hashlib.sha256(data).hexdigest()
+    path = _revision_path(name, digest)
+    if not path.is_file():
+        _atomic_write(path, data)
+    return digest
+
+
+def _template_lock(name: str, *, timeout: float = 60) -> FileLock:
+    base = _resolved_dir()
+    path = base / f".{name}.lock"
+    _assert_within_base(path, base)
+    return FileLock(path, timeout=timeout)
 
 
 def _sanitize_name(name: str) -> str:
@@ -521,105 +535,181 @@ def _seed_defaults() -> None:
     if _defaults_seeded:
         return
     _defaults_seeded = True
-    directory = _resolved_dir()
+    if not os.access(_resolved_dir(), os.W_OK):
+        return
     for name, (fmt, content, description) in _BUILTIN_TEMPLATES.items():
-        suffix = ".md" if fmt == "md" else ".html"
-        path = directory / f"{name}{suffix}"
-        if path.exists():
+        if _meta_path(name).is_file() or _legacy_variants(name):
             continue
         try:
-            path.write_text(content, encoding="utf-8")
-            meta_path = directory / f"{name}.meta.json"
-            _save_metadata(meta_path, description=description, current_version=1, history=[])
-        except (OSError, PermissionError) as exc:
+            save_template(name, fmt, content, description=description)
+        except TemplateExistsError:
+            continue
+        except OSError as exc:
             logger.warning(f"Failed to seed built-in template {name}: {exc}")
+
+
+def _legacy_variants(name: str) -> list[Path]:
+    variants = [_template_path(name, suffix[1:]) for suffix in sorted(_SUPPORTED_SUFFIXES)]
+    return [path for path in variants if path.is_file()]
+
+
+def _current_header(meta: dict[str, Any], legacy: Path | None) -> dict[str, Any]:
+    if "current" in meta:
+        return meta["current"]
+    if legacy is None:
+        raise ValueError("Missing legacy template body")
+    return {
+        "version": _safe_int(meta.get("current_version")),
+        "format": legacy.suffix[1:],
+        "updated_at": datetime.fromtimestamp(legacy.stat().st_mtime, timezone.utc).isoformat(),
+        "description": str(meta["description"]) if meta.get("description") is not None else None,
+    }
+
+
+def _archive_legacy(name: str, meta: dict[str, Any], legacy: Path) -> dict[str, Any]:
+    """Stage independent, byte-preserving bodies before exposing their headers."""
+    current = _current_header(meta, legacy)
+    history = _load_history(meta)
+    for entry in history:
+        data = entry.pop("content").encode("utf-8")
+        entry["body"] = _stage_body(name, data)
+    current["body"] = _stage_body(name, legacy.read_bytes())
+    return {**meta, "current": current, "history": history}
+
+
+def _read_state(name: str) -> tuple[dict[str, Any], list[Path]]:
+    index = _meta_path(name)
+    try:
+        meta = _load_metadata(index)
+    except (OSError, ValueError):
+        # Legacy readers could still open the raw template when a sidecar was damaged.
+        # The presence of revision bodies makes inferring the committed version unsafe.
+        variants = _legacy_variants(name)
+        if variants and not any(index.parent.glob(f".{name}.*.rev")):
+            return {}, variants
+        raise
+    variants = [] if "current" in meta else _legacy_variants(name)
+    if "current" not in meta and not variants:
+        raise TemplateNotFoundError(name)
+    if len(variants) == 1 and meta.get("history") and os.access(index.parent, os.W_OK):
+        # Inline history is expensive even for reads. Convert it once where possible.
+        # Freshly installed read-only templates and a legacy reader racing a writer
+        # can continue using the old snapshot.
+        try:
+            with _template_lock(name, timeout=0):
+                locked_meta = _load_metadata(index)
+                if "current" in locked_meta:
+                    return locked_meta, []
+                locked_variants = _legacy_variants(name)
+                if not locked_variants:
+                    raise TemplateNotFoundError(name)
+                if len(locked_variants) == 1 and locked_meta.get("history"):
+                    locked_meta = _archive_legacy(name, locked_meta, locked_variants[0])
+                    _save_metadata(index, locked_meta)
+                    return locked_meta, []
+                return locked_meta, locked_variants
+        except TemplateNotFoundError:
+            raise
+        except (OSError, LockAcquisitionError) as exc:
+            logger.debug("Serving legacy Watchlist template {} during upgrade: {}", name, exc)
+    return meta, variants
+
+
+def _record(
+    name: str, meta: dict[str, Any], header: dict[str, Any], versions: list[int], content: str
+) -> TemplateRecord:
+    ast, schema, sync_hash, status = _load_composer_metadata(meta)
+    return TemplateRecord(
+        name=name,
+        format=header["format"],
+        content=content,
+        description=header.get("description"),
+        updated_at=header["updated_at"],
+        version=header["version"],
+        history_count=len(versions) - 1,
+        available_versions=versions,
+        composer_ast=ast,
+        composer_schema_version=schema,
+        composer_sync_hash=sync_hash,
+        composer_sync_status=status,
+    )
 
 
 def list_templates() -> list[TemplateRecord]:
     _seed_defaults()
     directory = _resolved_dir()
-    records: list[TemplateRecord] = []
-    for path in sorted(directory.glob("*")):
-        if not path.is_file() or path.suffix.lower() not in _SUPPORTED_SUFFIXES:
+    names = sorted(
+        {
+            path.name.removesuffix(".meta.json") if path.name.endswith(".meta.json") else path.stem
+            for path in directory.iterdir()
+            if (path.name.endswith(".meta.json") or path.suffix.lower() in _SUPPORTED_SUFFIXES) and path.is_file()
+        }
+    )
+    records = []
+    for name in names:
+        try:
+            meta, variants = _read_state(name)
+            history = _load_history(meta)
+            entry_records = []
+            for path in variants or [None]:
+                current = _current_header(meta, path)
+                versions = sorted({current["version"], *(e["version"] for e in history)})
+                entry_records.append(_record(name, meta, current, versions, ""))
+        except FileNotFoundError:
             continue
-        name = path.stem
-        fmt = path.suffix.lower().lstrip(".")
-        meta = _load_metadata(_meta_path(name))
-        description = str(meta.get("description")) if meta.get("description") is not None else None
-        history = _load_history(meta)
-        version = _safe_int(meta.get("current_version"), default=1)
-        composer_ast, composer_schema_version, composer_sync_hash, composer_sync_status = _load_composer_metadata(meta)
-        available_versions = _available_versions(version, history)
-        updated_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
-        records.append(
-            TemplateRecord(
-                name=name,
-                format=fmt,
-                content="",
-                description=description,
-                updated_at=updated_at,
-                version=version,
-                history_count=len(history),
-                available_versions=available_versions,
-                composer_ast=composer_ast,
-                composer_schema_version=composer_schema_version,
-                composer_sync_hash=composer_sync_hash,
-                composer_sync_status=composer_sync_status,
-            )
-        )
+        except (OSError, ValueError) as exc:
+            logger.warning("Skipping unreadable Watchlist template {}: {}", name, exc)
+            continue
+        records.extend(entry_records)
     return records
 
 
 def load_template(name: str, *, version: int | None = None) -> TemplateRecord:
     _seed_defaults()
     name = _sanitize_name(name)
-    directory = _resolved_dir()
-    for suffix in sorted(_SUPPORTED_SUFFIXES):
-        candidate = directory / f"{name}{suffix}"
-        _assert_within_base(candidate, directory)
-        if candidate.exists():
-            fmt = suffix.lstrip(".")
-            meta = _load_metadata(_meta_path(name))
-            history = _load_history(meta)
-            current_version = _safe_int(meta.get("current_version"), default=1)
-            requested_version = _safe_int(version, default=current_version) if version is not None else current_version
-            description = str(meta.get("description")) if meta.get("description") is not None else None
-            composer_ast, composer_schema_version, composer_sync_hash, composer_sync_status = _load_composer_metadata(meta)
-            available_versions = _available_versions(current_version, history)
+    meta, variants = _read_state(name)
+    legacy = variants[0] if variants else None
+    try:
+        current = _current_header(meta, legacy)
+    except FileNotFoundError as exc:
+        raise TemplateNotFoundError(name) from exc
+    versions = {e["version"]: e for e in _load_history(meta)}
+    versions[current["version"]] = current
+    requested = _safe_int(version, default=current["version"])
+    if requested not in versions:
+        raise TemplateVersionNotFoundError(f"{name}:{requested}")
+    selected = versions[requested]
+    if legacy is not None and "content" in selected:
+        content = selected["content"]
+    else:
+        path = legacy if legacy is not None else _revision_path(name, selected["body"])
+        try:
+            content = path.read_bytes().decode("utf-8")
+        except FileNotFoundError as exc:
+            if legacy is not None or _load_metadata(_meta_path(name)) != meta:
+                raise TemplateNotFoundError(name) from exc
+            raise
+    return _record(name, meta, selected, sorted(versions), content)
 
-            if requested_version == current_version:
-                content = candidate.read_text(encoding="utf-8")
-                updated_at = datetime.fromtimestamp(candidate.stat().st_mtime, timezone.utc).isoformat()
-                selected_fmt = fmt
-                selected_description = description
-            else:
-                selected = next((entry for entry in history if entry.get("version") == requested_version), None)
-                if not selected:
-                    raise TemplateVersionNotFoundError(f"{name}:{requested_version}")
-                content = str(selected["content"])
-                updated_at = str(selected.get("updated_at") or datetime.now(timezone.utc).isoformat())
-                selected_fmt = str(selected.get("format") or fmt)
-                selected_description = (
-                    str(selected.get("description"))
-                    if selected.get("description") is not None
-                    else None
-                )
 
-            return TemplateRecord(
-                name=name,
-                format=selected_fmt,
-                content=content,
-                description=selected_description,
-                updated_at=updated_at,
-                version=requested_version,
-                history_count=len(history),
-                available_versions=available_versions,
-                composer_ast=composer_ast,
-                composer_schema_version=composer_schema_version,
-                composer_sync_hash=composer_sync_hash,
-                composer_sync_status=composer_sync_status,
-            )
-    raise TemplateNotFoundError(name)
+def _composer_update(
+    meta: dict[str, Any],
+    ast: dict[str, Any] | None,
+    schema: str | None,
+    sync_hash: str | None,
+    status: str | None,
+) -> dict[str, Any]:
+    """A code-only edit invalidates the previous visual composer representation."""
+    old = _load_composer_metadata(meta)
+    if all(value is None for value in (ast, schema, sync_hash, status)):
+        return {"composer_sync_status": "needs_repair"} if any(value is not None for value in old) else {}
+    old_ast, old_schema, old_hash, old_status = old
+    return {
+        "composer_ast": ast if ast is not None else old_ast,
+        "composer_schema_version": schema if schema is not None else old_schema,
+        "composer_sync_hash": sync_hash if sync_hash is not None else old_hash,
+        "composer_sync_status": status if status in _VALID_COMPOSER_SYNC_STATUSES else old_status,
+    }
 
 
 def save_template(
@@ -638,162 +728,78 @@ def save_template(
     fmt = fmt.lower()
     if fmt not in {"md", "html"}:
         raise InvalidTemplateFormatError(_INVALID_TEMPLATE_FORMAT_ERROR)
-    path = _template_path(name, fmt)
-    directory = path.parent
-    meta_path = _meta_path(name)
+    with _template_lock(name):
+        meta_path = _meta_path(name)
+        existing_meta = _load_metadata(meta_path)
+        indexed = "current" in existing_meta
+        variants = [] if indexed else _legacy_variants(name)
+        if (indexed or variants) and not overwrite:
+            raise TemplateExistsError(name)
 
-    # Determine if any variant exists
-    existing_variants = []
-    for suffix in sorted(_SUPPORTED_SUFFIXES):
-        candidate = directory / f"{name}{suffix}"
-        _assert_within_base(candidate, directory)
-        if candidate.exists():
-            existing_variants.append(candidate)
-    if existing_variants and not overwrite:
-        raise TemplateExistsError(name)
+        if variants:
+            # The legacy writer treated the most recently modified variant as current.
+            legacy = max(variants, key=lambda path: path.stat().st_mtime)
+            existing_meta = _archive_legacy(name, existing_meta, legacy)
+        history = {entry["version"]: entry for entry in _load_history(existing_meta)}
+        if indexed or variants:
+            current = existing_meta["current"]
+            history[current["version"]] = current
+            next_version = max(history) + 1
+        else:
+            history = {}
+            next_version = 1
 
-    existing_variants.sort(key=lambda candidate: candidate.stat().st_mtime, reverse=True)
-    existing_meta = _load_metadata(meta_path)
-    existing_history = _load_history(existing_meta)
-    current_version = _safe_int(existing_meta.get("current_version"), default=1)
-    (
-        existing_composer_ast,
-        existing_composer_schema_version,
-        existing_composer_sync_hash,
-        existing_composer_sync_status,
-    ) = _load_composer_metadata(existing_meta)
-
-    composer_metadata_omitted = (
-        composer_ast is None
-        and composer_schema_version is None
-        and composer_sync_hash is None
-        and composer_sync_status is None
-    )
-    if composer_metadata_omitted:
-        had_existing_composer_metadata = any(
-            value is not None
-            for value in (
-                existing_composer_ast,
-                existing_composer_schema_version,
-                existing_composer_sync_hash,
-                existing_composer_sync_status,
-            )
-        )
-        effective_composer_ast = None
-        effective_composer_schema_version = None
-        effective_composer_sync_hash = None
-        effective_composer_sync_status = "needs_repair" if had_existing_composer_metadata else None
-    else:
-        effective_composer_ast = composer_ast if composer_ast is not None else existing_composer_ast
-        effective_composer_schema_version = (
-            composer_schema_version
-            if composer_schema_version is not None
-            else existing_composer_schema_version
-        )
-        effective_composer_sync_hash = (
-            composer_sync_hash
-            if composer_sync_hash is not None
-            else existing_composer_sync_hash
-        )
-        effective_composer_sync_status = (
-            composer_sync_status
-            if composer_sync_status in _VALID_COMPOSER_SYNC_STATUSES
-            else existing_composer_sync_status
-        )
-
-    if existing_variants:
-        current_file = existing_variants[0]
-        previous_updated_at = datetime.fromtimestamp(current_file.stat().st_mtime, timezone.utc).isoformat()
-        existing_history.append(
-            {
-                "version": current_version,
-                "format": current_file.suffix.lower().lstrip("."),
-                "content": current_file.read_text(encoding="utf-8"),
-                "description": (
-                    str(existing_meta.get("description"))
-                    if existing_meta.get("description") is not None
-                    else None
-                ),
-                "updated_at": previous_updated_at,
-            }
-        )
-        # Keep one snapshot per version for deterministic lookup.
-        deduped: dict[int, dict[str, Any]] = {}
-        for entry in existing_history:
-            version_key = _safe_int(entry.get("version"), default=0)
-            if version_key > 0:
-                deduped[version_key] = entry
-        existing_history = [
-            entry for version_key, entry in sorted(deduped.items(), key=lambda item: item[0]) if version_key > 0
-        ]
-        next_version = current_version + 1
-    else:
-        next_version = 1
-
-    # Clean up other variants when overwriting
-    for other in existing_variants:
-        if other != path:
-            other.unlink()
-
-    path.write_text(content, encoding="utf-8")
-    _save_metadata(
-        meta_path,
-        description=description,
-        current_version=next_version,
-        history=existing_history,
-        composer_ast=effective_composer_ast,
-        composer_schema_version=effective_composer_schema_version,
-        composer_sync_hash=effective_composer_sync_hash,
-        composer_sync_status=effective_composer_sync_status,
-    )
-    return load_template(name)
+        header = {
+            "version": next_version,
+            "format": fmt,
+            "description": description,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        metadata = {
+            "current": header,
+            "history": [history[key] for key in sorted(history)],
+            **_composer_update(
+                existing_meta, composer_ast, composer_schema_version, composer_sync_hash, composer_sync_status
+            ),
+        }
+        header["body"] = _stage_body(name, content.encode("utf-8"))
+        _save_metadata(meta_path, metadata)
+        return _record(name, metadata, header, sorted({*history, next_version}), content)
 
 
 def list_template_versions(name: str) -> list[TemplateVersionRecord]:
-    record = load_template(name)
-    meta = _load_metadata(_meta_path(name))
-    history = _load_history(meta)
-    version_map: dict[int, TemplateVersionRecord] = {}
-
-    for entry in history:
-        entry_version = _safe_int(entry.get("version"), default=0)
-        if entry_version <= 0:
-            continue
-        version_map[entry_version] = TemplateVersionRecord(
-            version=entry_version,
-            format=str(entry.get("format") or record.format),
-            description=(
-                str(entry.get("description"))
-                if entry.get("description") is not None
-                else None
-            ),
-            updated_at=str(entry.get("updated_at") or record.updated_at),
-            is_current=False,
+    _seed_defaults()
+    name = _sanitize_name(name)
+    meta, variants = _read_state(name)
+    try:
+        current = _current_header(meta, variants[0] if variants else None)
+    except FileNotFoundError as exc:
+        raise TemplateNotFoundError(name) from exc
+    headers = {entry["version"]: entry for entry in _load_history(meta)}
+    headers[current["version"]] = current
+    return [
+        TemplateVersionRecord(
+            version=version,
+            format=entry["format"],
+            description=entry.get("description"),
+            updated_at=entry["updated_at"],
+            is_current=version == current["version"],
         )
-
-    version_map[record.version] = TemplateVersionRecord(
-        version=record.version,
-        format=record.format,
-        description=record.description,
-        updated_at=record.updated_at,
-        is_current=True,
-    )
-
-    return [version_map[key] for key in sorted(version_map.keys())]
+        for version, entry in sorted(headers.items())
+    ]
 
 
 def delete_template(name: str) -> None:
     name = _sanitize_name(name)
-    directory = _resolved_dir()
-    removed = False
-    for suffix in sorted(_SUPPORTED_SUFFIXES):
-        candidate = directory / f"{name}{suffix}"
-        _assert_within_base(candidate, directory)
-        if candidate.exists():
-            candidate.unlink()
-            removed = True
-    meta = _meta_path(name)
-    if meta.exists():
-        meta.unlink()
-    if not removed:
-        raise TemplateNotFoundError(name)
+    with _template_lock(name):
+        variants = _legacy_variants(name)
+        meta_path = _meta_path(name)
+        if not variants and "current" not in _load_metadata(meta_path):
+            raise TemplateNotFoundError(name)
+        for legacy in variants:
+            legacy.unlink()
+        meta_path.unlink(missing_ok=True)
+        base = _resolved_dir()
+        for path in base.glob(f".{name}.*.rev"):
+            _assert_within_base(path, base)
+            path.unlink()

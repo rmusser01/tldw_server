@@ -37,6 +37,10 @@ TLDW_FRONTEND_GLOBS = [
     "Helper_Scripts/ci/vitest_execution_order_reporter.mjs",
 ]
 
+TLDW_FRONTEND_NON_RUNTIME_PATHS = {
+    "apps/tldw-frontend/lib/api/openapi.fingerprint.json",
+}
+
 # Paths that run the required `chacha-owner-isolation` job (TASK-13950.23). The marked test files are
 # listed explicitly; test_license_first_workflow_contracts.py checks the list equals the marked set.
 CHACHA_OWNER_SCOPE_GLOBS = [
@@ -92,6 +96,7 @@ _RAG_NEW_UNIT = [
     "test_batch_round2_flags",
     "test_evidence_chain_provider_isolation",
     "test_generation_executor",
+    "test_guardrail_evidence",
     "test_hyde",
     "test_knowledge_source_retrieval_coverage",
     "test_learned_fusion_simple",
@@ -322,11 +327,6 @@ ADMIN_UI_GLOBS = [
     "Helper_Scripts/ci/vitest_execution_order_reporter.mjs",
 ]
 
-FRONTEND_GLOBS = [
-    *TLDW_FRONTEND_GLOBS,
-    *ADMIN_UI_GLOBS,
-]
-
 E2E_BACKEND_GLOBS = [
     "tldw_Server_API/app/api/v1/endpoints/**",
     "tldw_Server_API/app/api/v1/schemas/**",
@@ -360,12 +360,13 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
     normalized_paths = list(paths)
     backend_changed = any(_matches_any(path, BACKEND_GLOBS) for path in normalized_paths)
     coverage_required = any(_matches_any(path, COVERAGE_GLOBS) for path in normalized_paths)
-    tldw_frontend_changed = any(_matches_any(path, TLDW_FRONTEND_GLOBS) for path in normalized_paths)
-    family_guardrails_changed = any(
-        _matches_any(path, FAMILY_GUARDRAILS_GLOBS) for path in normalized_paths
+    tldw_frontend_changed = any(
+        path not in TLDW_FRONTEND_NON_RUNTIME_PATHS and _matches_any(path, TLDW_FRONTEND_GLOBS)
+        for path in normalized_paths
     )
+    family_guardrails_changed = any(_matches_any(path, FAMILY_GUARDRAILS_GLOBS) for path in normalized_paths)
     admin_ui_changed = any(_matches_any(path, ADMIN_UI_GLOBS) for path in normalized_paths)
-    frontend_changed = any(_matches_any(path, FRONTEND_GLOBS) for path in normalized_paths)
+    frontend_changed = tldw_frontend_changed or admin_ui_changed
     e2e_changed = tldw_frontend_changed or any(_matches_any(path, E2E_BACKEND_GLOBS) for path in normalized_paths)
     chacha_owner_scope_changed = any(
         _matches_any(path, CHACHA_OWNER_SCOPE_GLOBS) for path in normalized_paths

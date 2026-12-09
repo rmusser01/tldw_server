@@ -862,6 +862,7 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
         "matrix.shard.name == 'ai-embeddings-media-validation' || "
         "matrix.shard.name == 'rag-new-unit-media-ingest' || "
         "matrix.shard.name == 'product-claims-service' || "
+        "matrix.shard.name == 'auth-integration-single-user' || "
         "matrix.shard.name == 'auth-integration-s-z' || "
         "(matrix.shard.name == 'platform-services-core' || "
         "matrix.shard.name == 'platform-services-main-routing' || "
@@ -1075,6 +1076,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "auth-integration-b-o",
             "auth-integration-postgres-profiles",
             "auth-integration-prompts-providers",
+            "auth-integration-single-user",
             "auth-integration-s-z",
             "auth-postgres",
             "auth-sqlite",
@@ -1620,6 +1622,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         # a feature directory rather than a DB-specific one).
         auth_db_extra_files = {
             "tldw_Server_API/tests/Media_DB/test_media_clone_snapshot_repository.py",
+            "tldw_Server_API/tests/Workspaces/test_workspaces_api.py",
             "tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_creation.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py",
@@ -2181,10 +2184,16 @@ def test_writing_partitions_isolate_app_setup_and_preserve_every_module() -> Non
         )
 
 def test_auth_integration_separates_expensive_suites_and_preserves_every_file() -> None:
-    """Keep the four expensive auth families independent under existing job budgets."""
+    """Keep expensive auth families and VN independent under existing job budgets."""
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests/AuthNZ/integration")
     files = {path.as_posix() for path in root.glob("test_[b-z]*.py")}
+    single_user = {path.as_posix() for path in root.glob("test_si*.py")}
+    s_z = {path.as_posix() for path in root.glob("test_[s-z]*.py")} - single_user
+    partitions = {
+        "auth-integration-single-user": single_user,
+        "auth-integration-s-z": s_z,
+    }
     expensive = (
         "test_evaluations_cookie_session.py",
         "test_postgres_runtime_schema.py",
@@ -2230,6 +2239,8 @@ def test_auth_integration_separates_expensive_suites_and_preserves_every_file() 
             job,
             assignments,
         )  # nosec B101 -- Independent real-app/database workloads need separate job budgets.
+        for shard, expected in partitions.items():
+            assert {path for path, names in owners.items() if names == [shard]} == expected, (job, shard)
 
 
 def test_auth_core_unit_partitions_cover_each_file_once() -> None:
@@ -2833,3 +2844,27 @@ def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
                     owners[path].append(shard["name"])
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omitted or repeated module.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Four complete independent budgets.
+
+
+def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() -> None:
+    """The shared release steps need Compose before rendering, but never brew on Windows."""
+    jobs = _load(".github/workflows/ci.yml")["jobs"]
+    for job_name in (
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ):
+        steps = jobs[job_name]["steps"]
+        install = _get_step(steps, "Install Docker Compose CLI for monitoring render contract")
+        assert install["if"] == "runner.os == 'macOS' && matrix.shard.name == 'core-utils-tooling'"
+        assert install["shell"] == "bash"
+        assert not install.get("continue-on-error", False)
+        script = install["run"]
+        for command in (
+            "brew install docker docker-compose",
+            'mkdir -p "$HOME/.docker/cli-plugins"',
+            'ln -s "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" '
+            '"$HOME/.docker/cli-plugins/docker-compose"',
+            "docker compose version",
+        ):
+            assert command in script
+        assert steps.index(install) < steps.index(_get_step(steps, "Run release OS shard tests"))

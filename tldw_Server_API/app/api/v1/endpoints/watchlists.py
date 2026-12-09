@@ -66,7 +66,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, TemplateValidationError
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.Personalization.companion_activity import (
@@ -105,8 +105,34 @@ from tldw_Server_API.app.core.Watchlists.report_evidence import (
     build_legacy_live_only_readiness,
     build_report_evidence_snapshot,
 )
+from tldw_Server_API.app.core.Watchlists.source_preview import (
+    SourcePreviewError as _SourcePreviewError,
+    apply_fetch_diagnostic_events as _core_apply_fetch_diagnostic_events,
+    build_source_preview as _core_build_source_preview,
+    build_source_preview_diagnostics as _core_build_source_preview_diagnostics,
+    format_fetch_diagnostic_error as _core_format_fetch_diagnostic_error,
+    format_selector_diagnostic as _core_format_selector_diagnostic,
+    infer_source_dedupe_preview_key as _core_infer_source_dedupe_preview_key,
+)
+from tldw_Server_API.app.core.Watchlists.source_validation import (
+    SourceValidationError as _SourceValidationError,
+    create_or_attach_source_non_clobbering as _create_or_attach_source_non_clobbering,
+    ensure_forum_enabled as _core_ensure_forum_enabled,
+    ensure_youtube_feed_url as _core_ensure_youtube_feed_url,
+    forum_default_top_n as _core_forum_default_top_n,
+    forums_enabled as _core_forums_enabled,
+    is_youtube_feed_url as _core_is_youtube_feed_url,
+    is_youtube_url as _core_is_youtube_url,
+    normalize_youtube_feed_url as _core_normalize_youtube_feed_url,
+)
+from tldw_Server_API.app.core.Watchlists.starter_lists import (
+    StarterListsUnavailableError as _StarterListsUnavailableError,
+    filter_and_annotate_starter_packs as _filter_and_annotate_starter_packs,
+    get_starter_pack_by_id as _get_starter_pack_by_id,
+    load_starter_lists_catalog as _load_starter_lists_catalog,
+    normalize_starter_url as _normalize_starter_url,
+)
 from tldw_Server_API.app.core.Watchlists.stories import group_stories
-from tldw_Server_API.app.core.Web_Scraping.selectors import validate_selector_rules
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as _MediaDatabaseError
 from tldw_Server_API.app.services.outputs_service import (
@@ -211,8 +237,12 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     SourcesListResponse,
     SourceTestRequest,
     SourceUpdateRequest,
+    StarterListApplyRequest,
+    StarterListApplyResponse,
+    StarterListsResponse,
     Tag,
     TagsListResponse,
+    WatchlistDomain,
     WatchlistContentAlert,
     WatchlistContentAlertList,
     WatchlistContentAlertRule,
@@ -749,6 +779,101 @@ def _source_response_from_row(
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
+
+
+def _job_response_from_row(row: Any, *, wf_schedule_id: str | None = None) -> Job:
+    output_prefs = _normalize_output_prefs(getattr(row, "output_prefs_json", None))
+    ingest_prefs = output_prefs.get("ingest") if isinstance(output_prefs, dict) else None
+    return Job(
+        id=row.id,
+        name=row.name,
+        description=row.description,
+        watchlist_id=getattr(row, "watchlist_id", None),
+        scope=(json.loads(row.scope_json or "{}")),
+        schedule_expr=row.schedule_expr,
+        timezone=row.schedule_timezone,
+        active=bool(row.active),
+        max_concurrency=row.max_concurrency,
+        per_host_delay_ms=row.per_host_delay_ms,
+        retry_policy=(json.loads(row.retry_policy_json or "{}")),
+        output_prefs=output_prefs,
+        ingest_prefs=ingest_prefs,
+        job_filters=_normalize_filters_payload(getattr(row, "job_filters_json", None)),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        last_run_at=row.last_run_at,
+        next_run_at=row.next_run_at,
+        wf_schedule_id=wf_schedule_id,
+    )
+
+
+def _register_watchlist_job_schedule(
+    db: WatchlistsDatabase,
+    row: JobRow,
+    current_user: User,
+) -> JobRow:
+    """Compute next_run_at and register a WorkflowSchedule (with DB fallback) for a job."""
+    try:
+        next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
+        if next_run:
+            db.set_job_history(row.id, next_run_at=next_run)
+            row = db.get_job(row.id)
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        pass
+    if not row.schedule_expr:
+        return row
+    try:
+        from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
+
+        svc = get_workflows_scheduler()
+        sid = svc.create(
+            tenant_id=str(getattr(current_user, "tenant_id", "default")),
+            user_id=str(current_user.id),
+            workflow_id=None,
+            name=f"watchlist:{row.id}:{row.name}",
+            cron=row.schedule_expr,
+            timezone=_normalize_tz(row.schedule_timezone) or "UTC",
+            inputs={"watchlist_job_id": row.id},
+            run_mode="async",
+            validation_mode="block",
+            enabled=bool(row.active),
+            concurrency_mode="queue",
+            misfire_grace_sec=300,
+            coalesce=True,
+        )
+        db.set_job_schedule_id(row.id, sid)
+        row = db.get_job(row.id)
+    except Exception as e:
+        logger.debug(f"Watchlists: schedule registration via service failed, falling back: {e}")
+        # Fallback: create a persisted schedule row directly so admin can inspect linkage
+        try:
+            from uuid import uuid4
+
+            sid = uuid4().hex
+            from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+
+            wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
+            wfdb.create_schedule(
+                id=sid,
+                tenant_id=str(getattr(current_user, "tenant_id", "default")),
+                user_id=str(current_user.id),
+                workflow_id=None,
+                name=f"watchlist:{row.id}:{row.name}",
+                cron=row.schedule_expr,
+                timezone=_normalize_tz(row.schedule_timezone) or "UTC",
+                inputs={"watchlist_job_id": row.id},
+                run_mode="async",
+                validation_mode="block",
+                enabled=bool(row.active),
+                concurrency_mode="queue",
+                misfire_grace_sec=300,
+                coalesce=True,
+            )
+            db.set_job_schedule_id(row.id, sid)
+            row = db.get_job(row.id)
+        except Exception as _e:
+            logger.debug(f"Watchlists: schedule DB fallback failed: {_e}")
+    return row
 
 
 @router.get(
@@ -1816,20 +1941,8 @@ def _next_output_version_for_run(collections_db, run_id: int) -> int:
 # --------------------
 # Sources
 # --------------------
-_YT_HOST_RE = re.compile(r"(^|\.)youtube\.com$|(^|\.)youtu\.be$", re.IGNORECASE)
-
-
 def _is_youtube_url(url: str) -> bool:
-    try:
-        from urllib.parse import urlparse
-
-        host = (urlparse(url).hostname or "").lower()
-        # Strip leading 'www.'
-        if host.startswith("www."):
-            host = host[4:]
-        return bool(_YT_HOST_RE.search(host))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return False
+    return _core_is_youtube_url(url)
 
 
 def _is_youtube_feed_url(url: str) -> bool:
@@ -1840,19 +1953,7 @@ def _is_youtube_feed_url(url: str) -> bool:
       - https://www.youtube.com/feeds/videos.xml?playlist_id=...
       - https://www.youtube.com/feeds/videos.xml?user=...
     """
-    try:
-        from urllib.parse import parse_qs, urlparse
-
-        u = urlparse(url)
-        path_ok = u.path.lower().startswith("/feeds/videos.xml")
-        if not path_ok:
-            return False
-        raw_qs = parse_qs(u.query or "")
-        # Treat query keys case-insensitively (CHANNEL_ID, LIST, USER, etc.)
-        qs = {str(k).lower(): v for k, v in raw_qs.items()}
-        return any(k in qs for k in ("channel_id", "playlist_id", "user"))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return False
+    return _core_is_youtube_feed_url(url)
 
 
 def _normalize_youtube_feed_url(url: str) -> str | None:
@@ -1860,59 +1961,30 @@ def _normalize_youtube_feed_url(url: str) -> str | None:
 
     Supports channel, playlist, and user URL forms. Other forms are not normalized.
     """
-    try:
-        from urllib.parse import parse_qs, urlparse
-
-        u = urlparse(url)
-        raw_qs = parse_qs(u.query or "")
-        # Normalize query keys to lowercase for case-insensitive lookup
-        qs = {str(k).lower(): v for k, v in raw_qs.items()}
-        parts = [p for p in (u.path or "").split("/") if p]
-        # playlist
-        if "list" in qs and qs["list"]:
-            return f"https://www.youtube.com/feeds/videos.xml?playlist_id={qs['list'][0]}"
-        # channel
-        if len(parts) >= 2 and parts[0].lower() == "channel":
-            return f"https://www.youtube.com/feeds/videos.xml?channel_id={parts[1]}"
-        # user
-        if len(parts) >= 2 and parts[0].lower() == "user":
-            return f"https://www.youtube.com/feeds/videos.xml?user={parts[1]}"
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return None
-    return None
+    return _core_normalize_youtube_feed_url(url)
 
 
 def _validate_youtube_feed_or_raise(url: str, source_type: str) -> None:
-    if str(source_type).lower() != "rss":
-        return
-    if _is_youtube_url(url) and not _is_youtube_feed_url(url):
-        # Actionable error with canonical patterns
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "invalid_youtube_rss_url: use canonical feed URLs; "
-                "channel → https://www.youtube.com/feeds/videos.xml?channel_id=..., "
-                "playlist → https://www.youtube.com/feeds/videos.xml?playlist_id=..."
-            ),
-        )
+    try:
+        _core_ensure_youtube_feed_url(url, source_type)
+    except _SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _forums_enabled() -> bool:
-    return _is_truthy(os.getenv("WATCHLIST_FORUMS_ENABLED", ""))
+    return _core_forums_enabled()
 
 
 def _forum_default_top_n() -> int:
     """Default number of forum links to probe when no explicit top_n is set."""
-    parsed = _safe_int(os.getenv("WATCHLIST_FORUM_DEFAULT_TOP_N"), 20)
-    if parsed <= 0:
-        return 20
-    # Keep this aligned with preview/source test limits.
-    return min(parsed, 200)
+    return _core_forum_default_top_n()
 
 
 def _raise_if_forum_disabled(source_type: str) -> None:
-    if str(source_type).lower() == "forum" and not _forums_enabled():
-        raise HTTPException(status_code=400, detail="forum_sources_disabled")
+    try:
+        _core_ensure_forum_enabled(source_type)
+    except _SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _validate_group_ids(db: WatchlistsDatabase, group_ids: list[int] | None) -> list[int]:
@@ -2734,46 +2806,14 @@ async def clear_source_seen_state(
     )
 
 
-def _normalize_source_test_url(source_url: str, source_type: str) -> str:
-    target_url = str(source_url)
-    if source_type.lower() == "rss" and _is_youtube_url(target_url) and not _is_youtube_feed_url(target_url):
-        normalized = _normalize_youtube_feed_url(target_url)
-        if normalized:
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                logger.debug(f"watchlists.test_source: normalized YouTube URL {target_url} -> {normalized}")
-            return normalized
-        _validate_youtube_feed_or_raise(target_url, source_type)
-    return target_url
-
-
 def _format_selector_diagnostic(issue: Any) -> str:
     """Format selector validation output into one concise preview diagnostic."""
-    if not isinstance(issue, dict):
-        return str(issue)
-    key = str(issue.get("key") or "selector").strip() or "selector"
-    label = str(issue.get("error") or issue.get("warning") or issue.get("detail") or "issue")
-    detail = str(issue.get("detail") or "").strip()
-    if detail and detail != label:
-        label = f"{label}: {detail}"
-    selector = str(issue.get("selector") or "").strip()
-    count = issue.get("count")
-    summary = f"{key}: {label}"
-    if selector:
-        summary = f"{summary} ({selector})"
-    if isinstance(count, int):
-        summary = f"{summary}; count={count}"
-    return summary
+    return _core_format_selector_diagnostic(issue)
 
 
 def _format_fetch_diagnostic_error(error: Any) -> str | None:
     """Format a fetch failure for user-visible source-test diagnostics."""
-    if error is None:
-        return None
-    raw = str(error).strip() or error.__class__.__name__
-    normalized = re.sub(r"\s+", " ", raw).strip()
-    if not normalized:
-        return None
-    return normalized[:240]
+    return _core_format_fetch_diagnostic_error(error)
 
 
 def _apply_fetch_diagnostic_events(
@@ -2781,70 +2821,12 @@ def _apply_fetch_diagnostic_events(
     events: list[dict[str, Any]],
 ) -> None:
     """Copy the first meaningful fetch status/error observation onto diagnostics."""
-    selected_status: int | None = None
-    selected_error: str | None = None
-    for event in events:
-        status = event.get("status")
-        if isinstance(status, int):
-            if selected_status is None:
-                selected_status = status
-            status_is_failure = status // 100 != 2 and status != 304
-        else:
-            status_is_failure = False
-        formatted_error = _format_fetch_diagnostic_error(event.get("error"))
-        if selected_error is None and (formatted_error or status_is_failure):
-            if isinstance(status, int):
-                selected_status = status
-            selected_error = formatted_error or f"HTTP {status}"
-            break
-    diagnostics.fetch_status = selected_status
-    diagnostics.fetch_error = selected_error
-
-
-def _first_present_rule_key(rules: dict[str, Any], keys: tuple[str, ...]) -> str | None:
-    """Return the first configured scrape-rule key from a preferred key list."""
-    for key in keys:
-        value = rules.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return key
-    return None
-
-
-_SOURCE_DEDUPE_IDENTITY_KEYS = (
-    "guid_xpath",
-    "guid_selector",
-    "id_xpath",
-    "id_selector",
-    "link_xpath",
-    "link_selector",
-    "url_xpath",
-    "url_selector",
-)
+    _core_apply_fetch_diagnostic_events(diagnostics, events)
 
 
 def _infer_source_dedupe_preview_key(rules: dict[str, Any]) -> str:
     """Infer which scrape-rule field will likely provide item identity."""
-    identity_key = _first_present_rule_key(
-        rules,
-        _SOURCE_DEDUPE_IDENTITY_KEYS,
-    )
-    if identity_key:
-        return identity_key
-    alternates = rules.get("alternates")
-    if isinstance(alternates, list):
-        for alt in alternates:
-            if not isinstance(alt, dict):
-                continue
-            identity_key = _first_present_rule_key(
-                alt,
-                _SOURCE_DEDUPE_IDENTITY_KEYS,
-            )
-            if identity_key:
-                return f"alternates.{identity_key}"
-    return "url"
+    return _core_infer_source_dedupe_preview_key(rules)
 
 
 def _build_source_preview_diagnostics(
@@ -2855,27 +2837,12 @@ def _build_source_preview_diagnostics(
     fetch_error: Any = None,
 ) -> SourcePreviewDiagnostics:
     """Build optional source-test diagnostics without changing preview item behavior."""
-    diagnostics = SourcePreviewDiagnostics(fetch_mode=fetch_mode)
-    diagnostics.fetch_status = fetch_status
-    diagnostics.fetch_error = _format_fetch_diagnostic_error(fetch_error)
-    if not scrape_rules:
-        return diagnostics
-
-    validation = validate_selector_rules(scrape_rules)
-    diagnostics.selector_errors = [_format_selector_diagnostic(issue) for issue in (validation.get("errors") or [])]
-    for issue in validation.get("warnings") or []:
-        warning = issue.get("warning") if isinstance(issue, dict) else None
-        formatted = _format_selector_diagnostic(issue)
-        if warning == "no_matches":
-            diagnostics.no_match_warnings.append(formatted)
-        elif warning == "non_unique_selector":
-            diagnostics.non_unique_warnings.append(formatted)
-        elif warning == "fragile_selector":
-            diagnostics.fragile_selector_warnings.append(formatted)
-        else:
-            diagnostics.selector_warnings.append(formatted)
-    diagnostics.dedupe_preview_key = _infer_source_dedupe_preview_key(scrape_rules)
-    return diagnostics
+    return _core_build_source_preview_diagnostics(
+        fetch_mode=fetch_mode,
+        scrape_rules=scrape_rules,
+        fetch_status=fetch_status,
+        fetch_error=fetch_error,
+    )
 
 
 async def _build_source_preview_response(
@@ -2889,119 +2856,33 @@ async def _build_source_preview_response(
     etag: str | None = None,
     last_modified: str | None = None,
 ) -> PreviewResponse:
-    _raise_if_forum_disabled(source_type)
-    normalized_url = _normalize_source_test_url(source_url, source_type)
-    safe_settings = settings if isinstance(settings, dict) else {}
-
-    items: list[dict[str, Any]] = []
-    test_mode = _is_test_mode()
-    diagnostics: SourcePreviewDiagnostics | None = None
-
-    if source_type.lower() == "rss":
-        diagnostics = _build_source_preview_diagnostics(fetch_mode="rss")
-        try:
-            res = await fetch_rss_feed(
-                normalized_url,
-                etag=etag,
-                last_modified=last_modified,
-                tenant_id=tenant_id,
-            )
-            if isinstance(res, dict):
-                status = res.get("status")
-                if isinstance(status, int):
-                    diagnostics.fetch_status = status
-                    if status // 100 != 2 and status != 304:
-                        diagnostics.fetch_error = (
-                            _format_fetch_diagnostic_error(res.get("error")) or f"HTTP {status}"
-                        )
-                diagnostics.suggested_feed_urls = list(res.get("feed_links") or [])
-            items = res.get("items", []) if isinstance(res, dict) else []
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"watchlists.test_source: rss fetch failed: {exc}")
-            diagnostics.fetch_error = _format_fetch_diagnostic_error(exc)
-            items = []
-    elif source_type.lower() in {"site", "forum"}:
-        scrape_rules = (
-            safe_settings.get("scrape_rules") if isinstance(safe_settings.get("scrape_rules"), dict) else None
+    try:
+        result = await _core_build_source_preview(
+            source_id=source_id,
+            source_url=source_url,
+            source_type=source_type,
+            settings=settings,
+            limit=limit,
+            tenant_id=tenant_id,
+            etag=etag,
+            last_modified=last_modified,
         )
-        if scrape_rules:
-            diagnostics = _build_source_preview_diagnostics(
-                fetch_mode="scrape_rules",
-                scrape_rules=scrape_rules,
-            )
-            fetch_events: list[dict[str, Any]] = []
-            try:
-                items = await _fetchers.fetch_site_items_with_rules(
-                    base_url=str(scrape_rules.get("list_url") or normalized_url),
-                    rules=scrape_rules,
-                    tenant_id=tenant_id,
-                    fetch_diagnostics=fetch_events.append,
-                )
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"watchlists.test_source: scrape rules fetch failed: {exc}")
-                _apply_fetch_diagnostic_events(diagnostics, fetch_events)
-                diagnostics.fetch_error = diagnostics.fetch_error or _format_fetch_diagnostic_error(exc)
-                items = []
-            else:
-                _apply_fetch_diagnostic_events(diagnostics, fetch_events)
-        elif test_mode:
-            diagnostics = _build_source_preview_diagnostics(fetch_mode="test_mode")
-            items = [
-                {
-                    "title": "Test scraped item 1",
-                    "url": f"{normalized_url.rstrip('/')}/test-item-1",
-                    "summary": "Test summary from source preview.",
-                }
-            ]
-        else:
-            diagnostics = _build_source_preview_diagnostics(fetch_mode="discovery")
-            try:
-                from tldw_Server_API.app.core.Watchlists.fetchers import fetch_site_top_links
-
-                default_top_n = _forum_default_top_n() if source_type.lower() == "forum" else 1
-                top_n = int(safe_settings.get("top_n", default_top_n) or default_top_n)
-                discover_method = str(safe_settings.get("discover_method", "auto")).lower()
-                urls = await fetch_site_top_links(normalized_url, top_n=top_n, method=discover_method)
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                urls = [normalized_url]
-            items = [{"url": url} for url in (urls or [])]
-
-    if limit and limit > 0:
-        items = items[:limit]
-
-    preview_items: list[PreviewItem] = []
-    for entry in items:
-        preview_items.append(
-            PreviewItem(
-                source_id=int(source_id),
-                source_type=source_type,  # type: ignore[arg-type]
-                url=entry.get("url"),
-                title=entry.get("title"),
-                summary=entry.get("summary"),
-                published_at=entry.get("published") or entry.get("published_at"),
-                decision="ingest",
-                matched_action=None,
-                matched_filter_key=None,
-                matched_filter_id=None,
-                matched_filter_type=None,
-                flagged=False,
-            )
-        )
-
-    total = len(preview_items)
+    except (_SourceValidationError, _SourcePreviewError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return PreviewResponse(
-        items=preview_items,
-        total=total,
+        feed_title=result.feed_title,
+        items=[PreviewItem.model_validate(item.model_dump()) for item in result.items],
+        total=result.total,
         pagination=build_offset_pagination_meta(
             limit=limit,
             offset=0,
-            total=total,
-            count=total,
+            total=result.total,
+            count=result.total,
             has_more=False,
         ),
-        ingestable=total,
-        filtered=0,
-        diagnostics=diagnostics,
+        ingestable=result.ingestable,
+        filtered=result.filtered,
+        diagnostics=result.diagnostics,
     )
 
 
@@ -3488,6 +3369,211 @@ async def get_watchlist_settings(
     }
 
 
+_STARTER_SCHEDULE_CRON: dict[str, str | None] = {
+    "daily": "0 8 * * *",
+    "weekdays": "0 8 * * MON-FRI",
+    "hourly": "0 * * * *",
+    "none": None,
+}
+
+
+@router.get(
+    "/starter-lists",
+    response_model=StarterListsResponse,
+    summary="List curated Watchlists starter feed packs",
+    dependencies=[Depends(rbac_rate_limit("watchlists.read"))],
+)
+async def list_starter_lists(
+    domain: WatchlistDomain | None = Query(None),
+    q: str | None = Query(None),
+    watchlist_id: int | None = Query(None, ge=1),
+    current_user: User = Depends(get_request_user),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> StarterListsResponse:
+    _ = current_user
+    try:
+        catalog = _load_starter_lists_catalog()
+    except _StarterListsUnavailableError:
+        raise HTTPException(status_code=503, detail="starter_lists_unavailable") from None
+
+    watchlist_urls: list[str] | tuple[str, ...] = ()
+    if watchlist_id is not None:
+        _ensure_watchlist_exists(db, watchlist_id)
+        watchlist_urls = db.list_source_urls(watchlist_id=watchlist_id)
+
+    all_user_urls = db.list_source_urls()
+    packs = _filter_and_annotate_starter_packs(
+        catalog,
+        domain=domain,
+        q=q,
+        all_user_urls=all_user_urls,
+        watchlist_urls=watchlist_urls,
+    )
+    return StarterListsResponse(
+        schema_version=catalog.schema_version,
+        packs=packs,  # type: ignore[arg-type]
+        total=len(packs),
+    )
+
+
+@router.post(
+    "/starter-lists/{pack_id}/apply",
+    response_model=StarterListApplyResponse,
+    summary="Apply a curated starter pack to a new or existing Watchlist",
+    dependencies=[Depends(rbac_rate_limit("watchlists.create"))],
+)
+async def apply_starter_list(
+    pack_id: str = Path(..., min_length=1, max_length=128),
+    payload: StarterListApplyRequest = Body(default_factory=StarterListApplyRequest),
+    current_user: User = Depends(get_request_user),
+    db: WatchlistsDatabase = Depends(get_watchlists_db_for_user),
+) -> StarterListApplyResponse:
+    # 1. Strict pre-mutation validation (all checks before any DB write)
+    try:
+        catalog = _load_starter_lists_catalog()
+    except _StarterListsUnavailableError:
+        raise HTTPException(status_code=503, detail="starter_lists_unavailable") from None
+
+    pack = _get_starter_pack_by_id(catalog, pack_id)
+    if pack is None:
+        raise HTTPException(status_code=404, detail="starter_pack_not_found")
+
+    if (
+        payload.target_watchlist_id is not None
+        and payload.watchlist_name is not None
+        and payload.watchlist_name.strip()
+    ):
+        raise HTTPException(status_code=400, detail="ambiguous_target_watchlist")
+
+    if payload.target_watchlist_id is None and payload.watchlist_name is not None and not payload.watchlist_name.strip():
+        raise HTTPException(status_code=400, detail="invalid_watchlist_name")
+
+    target_watchlist_row: Any | None = None
+    if payload.target_watchlist_id is not None:
+        try:
+            target_watchlist_row = db.get_watchlist(int(payload.target_watchlist_id))
+        except KeyError:
+            raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+
+    pack_feeds_by_norm = {_normalize_starter_url(feed.url): feed for feed in pack.feeds}
+    if payload.selected_urls is None:
+        selected_feeds = list(pack.feeds)
+    else:
+        if not payload.selected_urls:
+            raise HTTPException(status_code=400, detail="no_feeds_selected")
+        selected_feeds = []
+        seen_norms: set[str] = set()
+        for raw_url in payload.selected_urls:
+            try:
+                norm_url = _normalize_starter_url(raw_url)
+            except _SourceValidationError:
+                raise HTTPException(status_code=400, detail="starter_feed_not_in_pack") from None
+            matched_feed = pack_feeds_by_norm.get(norm_url)
+            if matched_feed is None:
+                raise HTTPException(status_code=400, detail="starter_feed_not_in_pack")
+            if norm_url not in seen_norms:
+                seen_norms.add(norm_url)
+                selected_feeds.append(matched_feed)
+
+    cron_expr: str | None = None
+    tz = "UTC"
+    if payload.create_monitor:
+        effective_preset = payload.schedule_preset or pack.recommended_schedule
+        if effective_preset not in _STARTER_SCHEDULE_CRON:
+            raise HTTPException(status_code=400, detail="invalid_schedule_preset")
+        cron_expr = _STARTER_SCHEDULE_CRON[effective_preset]
+        tz = (payload.timezone or "UTC").strip()
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise HTTPException(status_code=400, detail="invalid_timezone") from None
+
+    # 2. Resolve or create target watchlist
+    if target_watchlist_row is not None:
+        watchlist_row = target_watchlist_row
+        created_watchlist = False
+    else:
+        desired_name = (payload.watchlist_name or pack.name).strip()
+        existing_wl = (
+            db.find_active_watchlist_by_name(desired_name)
+            if payload.reuse_existing_watchlist_by_name
+            else None
+        )
+        if existing_wl is not None:
+            watchlist_row = existing_wl
+            created_watchlist = False
+        else:
+            objective_text = (
+                payload.objective.strip()
+                if payload.objective is not None and payload.objective.strip()
+                else pack.default_objective
+            ) or None
+            watchlist_row = db.create_watchlist(
+                name=desired_name,
+                description=pack.description,
+                objective=objective_text,
+                domain=pack.domain,
+                status="active",
+                priority=payload.priority or "medium",
+                tags=list(pack.tags),
+            )
+            created_watchlist = True
+
+    # 3. Create or attach selected sources non-clobberingly
+    sources_created = 0
+    sources_existing = 0
+    applied_rows: list[Any] = []
+    for feed in selected_feeds:
+        row, was_created = _create_or_attach_source_non_clobbering(
+            db,
+            name=feed.name,
+            url=feed.url,
+            source_type=feed.source_type,
+            active=True,
+            settings_json=None,
+            tags=list(feed.tags),
+            group_ids=None,
+            watchlist_id=int(watchlist_row.id),
+        )
+        applied_rows.append(row)
+        if was_created:
+            sources_created += 1
+            try:
+                record_watchlist_source_created(user_id=current_user.id, source=row)
+            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("starter list source telemetry skipped: {}", type(exc).__name__)
+        else:
+            sources_existing += 1
+
+    # 4. Optionally create monitor job + register schedule
+    monitor_job: Job | None = None
+    if payload.create_monitor:
+        job_row = db.create_job(
+            name=f"{watchlist_row.name} monitor",
+            description=pack.description,
+            scope_json=json.dumps({"sources": [int(r.id) for r in applied_rows]}),
+            schedule_expr=cron_expr,
+            schedule_timezone=tz,
+            active=True,
+            max_concurrency=None,
+            per_host_delay_ms=None,
+            retry_policy_json="{}",
+            output_prefs_json="{}",
+            watchlist_id=int(watchlist_row.id),
+        )
+        job_row = _register_watchlist_job_schedule(db, job_row, current_user)
+        monitor_job = _job_response_from_row(job_row)
+
+    return StarterListApplyResponse(
+        watchlist=_watchlist_response_from_row(watchlist_row),
+        created_watchlist=created_watchlist,
+        sources_created=sources_created,
+        sources_existing=sources_existing,
+        sources=[_source_response_from_row(db, row) for row in applied_rows],
+        monitor_job=monitor_job,
+    )
+
+
 @router.post(
     "/telemetry/onboarding",
     response_model=WatchlistOnboardingTelemetryIngestResponse,
@@ -3734,91 +3820,8 @@ async def create_job(
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"create_job failed: {e}")
         raise HTTPException(status_code=400, detail="job_create_failed") from e
-    # Compute and persist next_run_at; register with workflows scheduler
-    try:
-        next_run = _compute_next_run(row.schedule_expr, row.schedule_timezone)
-        if next_run:
-            db.set_job_history(row.id, next_run_at=next_run)
-            row = db.get_job(row.id)
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        pass
-    # Register schedule with workflows scheduler for persistence/rehydration
-    try:
-        if row.schedule_expr:
-            from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler
-
-            svc = get_workflows_scheduler()
-            sid = svc.create(
-                tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                user_id=str(current_user.id),
-                workflow_id=None,
-                name=f"watchlist:{row.id}:{row.name}",
-                cron=row.schedule_expr,
-                timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                inputs={"watchlist_job_id": row.id},
-                run_mode="async",
-                validation_mode="block",
-                enabled=bool(row.active),
-                concurrency_mode="queue",
-                misfire_grace_sec=300,
-                coalesce=True,
-            )
-            db.set_job_schedule_id(row.id, sid)
-            row = db.get_job(row.id)
-    except Exception as e:
-        logger.debug(f"Watchlists: schedule registration via service failed, falling back: {e}")
-        # Fallback: create a persisted schedule row directly so admin can inspect linkage
-        try:
-            if row.schedule_expr:
-                from uuid import uuid4
-
-                sid = uuid4().hex
-                from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
-
-                wfdb = WorkflowsSchedulerDB(user_id=int(current_user.id))
-                wfdb.create_schedule(
-                    id=sid,
-                    tenant_id=str(getattr(current_user, "tenant_id", "default")),
-                    user_id=str(current_user.id),
-                    workflow_id=None,
-                    name=f"watchlist:{row.id}:{row.name}",
-                    cron=row.schedule_expr,
-                    timezone=_normalize_tz(row.schedule_timezone) or "UTC",
-                    inputs={"watchlist_job_id": row.id},
-                    run_mode="async",
-                    validation_mode="block",
-                    enabled=bool(row.active),
-                    concurrency_mode="queue",
-                    misfire_grace_sec=300,
-                    coalesce=True,
-                )
-                db.set_job_schedule_id(row.id, sid)
-                row = db.get_job(row.id)
-        except Exception as _e:
-            logger.debug(f"Watchlists: schedule DB fallback failed: {_e}")
-
-    output_prefs = _normalize_output_prefs(getattr(row, "output_prefs_json", None))
-    ingest_prefs = output_prefs.get("ingest") if isinstance(output_prefs, dict) else None
-    return Job(
-        id=row.id,
-        name=row.name,
-        description=row.description,
-        watchlist_id=getattr(row, "watchlist_id", None),
-        scope=(json.loads(row.scope_json or "{}")),
-        schedule_expr=row.schedule_expr,
-        timezone=row.schedule_timezone,
-        active=bool(row.active),
-        max_concurrency=row.max_concurrency,
-        per_host_delay_ms=row.per_host_delay_ms,
-        retry_policy=(json.loads(row.retry_policy_json or "{}")),
-        output_prefs=output_prefs,
-        ingest_prefs=ingest_prefs,
-        job_filters=_normalize_filters_payload(getattr(row, "job_filters_json", None)),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        last_run_at=row.last_run_at,
-        next_run_at=row.next_run_at,
-    )
+    row = _register_watchlist_job_schedule(db, row, current_user)
+    return _job_response_from_row(row)
 
 
 @router.post(
@@ -4018,6 +4021,7 @@ async def preview_job(
 async def list_jobs(
     q: str | None = Query(None),
     watchlist_id: int | None = Query(None, ge=1),
+    active: bool | None = Query(None, description="Filter jobs by active status"),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -4036,7 +4040,13 @@ async def list_jobs(
     limit = size
     offset = (page - 1) * limit
     _ensure_watchlist_exists(target_db, watchlist_id)
-    rows, total = target_db.list_jobs(q=q, limit=limit, offset=offset, watchlist_id=watchlist_id)
+    rows, total = target_db.list_jobs(
+        q=q,
+        limit=limit,
+        offset=offset,
+        watchlist_id=watchlist_id,
+        active=active,
+    )
     items: list[Job] = []
     for r in rows:
         output_prefs = _normalize_output_prefs(getattr(r, "output_prefs_json", None))
@@ -7896,6 +7906,10 @@ async def list_outputs(
     run_id: int | None = Query(None),
     job_id: int | None = Query(None),
     watchlist_id: int | None = Query(None, ge=1),
+    delivery_status: str | None = Query(
+        None,
+        description="Filter outputs by delivery status (e.g. 'issues', 'failed', 'partial', 'pending', 'sent', 'stored')",
+    ),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     current_user: User = Depends(get_request_user),
@@ -7916,6 +7930,7 @@ async def list_outputs(
         limit=limit,
         offset=offset,
         metadata_origin="watchlists",
+        delivery_status=delivery_status,
     )
     user_id = resolve_user_id_for_request(
         current_user,
@@ -8678,6 +8693,7 @@ async def list_content_alerts(
     severity: str | None = Query(None),
     rule_id: int | None = Query(None, ge=1),
     source_id: int | None = Query(None, ge=1),
+    item_id: int | None = Query(None, ge=1, description="Filter alerts by scraped item ID"),
     q: str | None = Query(
         None,
         min_length=1,
@@ -8699,6 +8715,7 @@ async def list_content_alerts(
             severity=severity,
             rule_id=rule_id,
             source_id=source_id,
+            item_id=item_id,
             q=q,
             limit=limit,
             offset=offset,
