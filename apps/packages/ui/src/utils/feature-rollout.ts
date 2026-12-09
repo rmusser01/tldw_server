@@ -10,6 +10,11 @@ export const FEATURE_ROLLOUT_PERCENTAGE_STORAGE_KEYS = {
     "tldw:feature-rollout:watchlists_ia_reduced_nav_v1:percentage"
 } as const
 
+export const VOICE_SPECULATIVE_TURN_ROLLOUT_STORAGE_KEY =
+  "tldw:feature-rollout:voice_speculative_turn_v1:percentage" as const
+
+export const DEFAULT_SPECULATIVE_VOICE_ROLLOUT_PERCENT = 0
+
 const ROLLOUT_PERCENT_MIN = 0
 const ROLLOUT_PERCENT_MAX = 100
 const DEFAULT_ROLLOUT_PERCENTAGE = 100

@@ -769,3 +769,61 @@ export type ChatSemanticTraceRow = {
   responseSummary?: Record<string, unknown> | null
   createdAt: number
 }
+
+// Horizon 4 Sync v2 H4 client tables (Dexie v20 / ADR-138)
+export type SyncConsentStateRow = {
+  scopeKey: string
+  consentRevision: number
+  syncEnabled: boolean
+  detachedEpochs: Record<string, number>
+  lastCursorByDataset: Record<string, number>
+  updatedAt: number
+}
+
+export type SyncOutboxRow = {
+  clientEnvelopeId: string
+  scopeKey: string
+  datasetId: string
+  consentRevision: number
+  domain: "chat.conversation" | "chat.message"
+  objectId: string
+  operation: "upsert" | "append" | "edit" | "tombstone" | "restore"
+  baseRevision?: number | null
+  baseContentHash?: string | null
+  manifestId?: string | null
+  payload: Record<string, unknown>
+  status: "pending" | "acked" | "conflict" | "discarded_detached"
+  createdAt: number
+}
+
+export type SyncConflictRow = {
+  conflictId: string
+  scopeKey: string
+  datasetId: string
+  domain: "chat.conversation" | "chat.message"
+  objectId: string
+  clientEnvelopeId: string
+  serverRevision: number
+  localPayload: Record<string, unknown>
+  remotePayload: Record<string, unknown>
+  status: "unresolved" | "resolved"
+  resolutionAction?: "overwrite" | "duplicate_rename" | "skip"
+  createdAt: number
+}
+
+export type SyncAttachmentManifestRow = {
+  manifestId: string
+  scopeKey: string
+  datasetId: string
+  conversationId: string
+  state: "staging" | "ready"
+  requiredBlobs: Array<{
+    blob_hash: string
+    size_bytes: number
+    mime_type: string
+    role: string
+  }>
+  stagedBlobs: string[]
+  tombstones: Array<Record<string, unknown>>
+  updatedAt: number
+}
