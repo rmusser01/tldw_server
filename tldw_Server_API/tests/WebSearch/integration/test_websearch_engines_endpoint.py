@@ -441,3 +441,70 @@ def test_websearch_4chan_engine_surfaces_partial_failure_warnings(monkeypatch):
             for warning in payload["warnings"]
             if isinstance(warning, dict)
         )
+
+
+def test_websearch_deepseek_engine_and_validation_error(monkeypatch):
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
+
+    captured: dict = {}
+
+    def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
+        captured["engine"] = search_engine
+        captured["search_params"] = kwargs.get("search_params")
+        return {
+            "results": [
+                {
+                    "title": "DeepSeek Result",
+                    "url": "https://api-docs.deepseek.com/",
+                    "content": "Summary text",
+                    "metadata": {"snippet": "Short snippet", "relevance_score": 2.5},
+                }
+            ],
+            "total_results_found": 1,
+            "search_time": 0.02,
+        }
+
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    app = _mini_app_with_user()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/research/websearch",
+            json={
+                "query": "deepseek api",
+                "engine": "deepseek",
+                "result_count": 3,
+                "deepseek_need_content": True,
+                "aggregate": False,
+            },
+        )
+        assert resp.status_code == 200
+        assert captured["engine"] == "deepseek"
+        assert captured["search_params"]["deepseek_need_content"] is True
+
+        bad = client.post(
+            "/api/v1/research/websearch",
+            json={"query": "x" * 129, "engine": "deepseek", "aggregate": False},
+        )
+        assert bad.status_code == 422
+
+
+def test_websearch_phase1_validation_error_returns_422(monkeypatch):
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
+
+    def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
+        return {
+            "results": [],
+            "total_results_found": 0,
+            "processing_error": "DeepSeek search query exceeds the 128-character limit",
+            "error_type": "validation_error",
+        }
+
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    app = _mini_app_with_user()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/research/websearch",
+            json={"query": "deepseek api", "engine": "deepseek", "aggregate": False},
+        )
+        assert resp.status_code == 422
+        assert "128-character limit" in resp.json()["detail"]

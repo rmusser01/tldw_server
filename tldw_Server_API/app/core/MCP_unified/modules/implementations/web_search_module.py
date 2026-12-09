@@ -240,6 +240,23 @@ class WebSearchModule(WebToolBase):
         site_whitelist = self._validate_domain_list(args, "site_whitelist")
         site_blacklist = self._validate_domain_list(args, "site_blacklist")
 
+        if engine == "deepseek":
+            from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+                build_deepseek_query,
+            )
+            from tldw_Server_API.app.core.Web_Scraping.search_support import (
+                WebSearchValidationError,
+            )
+
+            try:
+                build_deepseek_query(
+                    search_query=query,
+                    site_whitelist=site_whitelist,
+                    site_blacklist=site_blacklist,
+                )
+            except WebSearchValidationError as exc:
+                raise WebToolError("invalid_arguments", str(exc)) from exc
+
         return {
             "engine": engine,
             "query": query,
@@ -263,6 +280,8 @@ class WebSearchModule(WebToolBase):
 
         error_text = payload.get("processing_error") or payload.get("error")
         if error_text:
+            if payload.get("error_type") == "validation_error":
+                raise WebToolError("invalid_arguments", str(error_text))
             if "outbound policy" in str(error_text).lower():
                 raise WebToolError("outbound_policy_denied", "Outbound policy denied the search provider.")
             raise WebToolError("search_failed", "Web search failed.")
