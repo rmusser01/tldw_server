@@ -14,7 +14,7 @@ const actionButtonClass =
   "inline-flex min-h-[28px] items-center justify-center rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
 
 const primaryButtonClass =
-  "inline-flex min-h-[28px] items-center justify-center rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
+  "inline-flex min-h-[28px] items-center justify-center rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
 
 export const ContextStagingCard = ({
   sources,

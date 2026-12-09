@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "無法載入監視器預覽。"
+  },
+  "setupWizard_startModes_custom": {
+    "message": "自訂監視清單"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "從入門套件開始"
   }
 }

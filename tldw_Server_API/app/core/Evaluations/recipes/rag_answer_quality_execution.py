@@ -27,17 +27,18 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
+from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
-_DEFAULT_WEIGHTS = {
-    "grounding": 0.4,
-    "answer_relevance": 0.3,
-    "format_style": 0.2,
-    "abstention_behavior": 0.1,
-}
+from .rag_answer_scoring import (
+    normalize_grounding_threshold,
+    normalize_weights,
+    weighted_quality_score,
+)
+
 _FAILURE_LABEL_ORDER = (
     "hallucinated",
     "missed_answer",
@@ -179,7 +180,7 @@ def _execute_rag_answer_quality_recipe_run(
 ) -> dict[str, Any]:
     from .rag_answer_candidates import normalize_rag_answer_candidates
 
-    dataset = _resolve_inline_or_persisted_dataset(record, db=db, user_id=user_id)
+    dataset = resolve_run_dataset(record, db, user_id)
     candidates = normalize_rag_answer_candidates(run_config.get("candidates"), stored=True)
 
     supervision_mode = str(run_config.get("supervision_mode") or "rubric").strip().lower()
@@ -188,8 +189,8 @@ def _execute_rag_answer_quality_recipe_run(
             "run_config.supervision_mode must be one of: rubric, reference_answer, pairwise, mixed."
         )
 
-    grounding_threshold = _normalize_grounding_threshold(run_config.get("grounding_threshold"))
-    normalized_weights = _normalize_weights(run_config.get("weights"))
+    grounding_threshold = normalize_grounding_threshold(run_config.get("grounding_threshold"))
+    normalized_weights = normalize_weights(run_config.get("weights"))
     candidate_results: list[dict[str, Any]] = []
     live_retrieval_request = None
     retrieval_preset_hash = None
@@ -684,12 +685,7 @@ def _score_sample(
         "format_style": rubric["format_style"],
         "abstention_behavior": rubric["abstention_behavior"],
     }
-    metrics["quality_score"] = (
-        (float(weights["grounding"]) * metrics["grounding"])
-        + (float(weights["answer_relevance"]) * metrics["answer_relevance"])
-        + (float(weights["format_style"]) * metrics["format_style"])
-        + (float(weights["abstention_behavior"]) * metrics["abstention_behavior"])
-    )
+    metrics["quality_score"] = weighted_quality_score(weights, metrics)
     metrics["grounding_gate_passed"] = metrics["grounding"] >= grounding_threshold
     failure_labels = _derive_failure_labels(
         metrics=metrics,
@@ -816,46 +812,15 @@ def _aggregate_candidate_metrics(
     abstention_behavior = statistics.mean(
         float(sample["metrics"]["abstention_behavior"]) for sample in sample_results
     )
-    quality_score = (
-        (weights["grounding"] * grounding)
-        + (weights["answer_relevance"] * answer_relevance)
-        + (weights["format_style"] * format_style)
-        + (weights["abstention_behavior"] * abstention_behavior)
-    )
-    return {
+    metrics = {
         "grounding": grounding,
         "answer_relevance": answer_relevance,
         "format_style": format_style,
         "abstention_behavior": abstention_behavior,
-        "quality_score": quality_score,
-        "grounding_gate_passed": grounding >= grounding_threshold,
     }
-
-
-def _resolve_inline_or_persisted_dataset(
-    record: Any,
-    *,
-    db: Any,
-    user_id: str | None,
-) -> list[dict[str, Any]]:
-    inline_dataset = record.metadata.get("inline_dataset")
-    if isinstance(inline_dataset, list):
-        return [dict(sample) for sample in inline_dataset]
-
-    dataset = record.metadata.get("dataset")
-    if isinstance(dataset, list):
-        return [dict(sample) for sample in dataset]
-
-    dataset_id = record.metadata.get("dataset_id")
-    if isinstance(dataset_id, str) and dataset_id.strip():
-        dataset_row = db.get_dataset(dataset_id.strip(), created_by=user_id or None)
-        if not dataset_row:
-            raise ValueError(
-                f"rag_answer_quality fixed-context dataset '{dataset_id}' was not found."
-            )
-        samples = dataset_row.get("samples") or []
-        return [dict(sample) for sample in samples]
-    raise ValueError("rag_answer_quality fixed-context runs require inline or persisted datasets.")
+    metrics["quality_score"] = weighted_quality_score(weights, metrics)
+    metrics["grounding_gate_passed"] = grounding >= grounding_threshold
+    return metrics
 
 
 def _extract_query(sample: Mapping[str, Any]) -> str:
@@ -981,30 +946,6 @@ def _normalize_text(value: Any, *, default: str | None = None) -> str | None:
         return default
     normalized = str(value).strip()
     return normalized or default
-
-
-def _normalize_grounding_threshold(value: Any) -> float:
-    if value is None:
-        return 0.65
-    threshold = float(value)
-    if threshold < 0.0 or threshold > 1.0:
-        raise ValueError("run_config.grounding_threshold must be between 0 and 1.")
-    return threshold
-
-
-def _normalize_weights(value: Any) -> dict[str, float]:
-    if value is None:
-        normalized = dict(_DEFAULT_WEIGHTS)
-    elif not isinstance(value, Mapping):
-        raise ValueError("run_config.weights must be an object when provided.")
-    else:
-        normalized = {}
-        for key, default_value in _DEFAULT_WEIGHTS.items():
-            normalized[key] = float(value.get(key, default_value))
-    total = sum(normalized.values())
-    if total <= 0:
-        raise ValueError("run_config.weights must sum to a positive value.")
-    return {key: score / total for key, score in normalized.items()}
 
 
 def _build_pairwise_artifact(

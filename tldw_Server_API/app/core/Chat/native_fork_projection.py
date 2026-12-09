@@ -170,9 +170,28 @@ def _unsupported(reason: str) -> None:
     raise HistorySelectionError("unsupported_native_fork_" + reason)
 
 
-_SUMMARY_POLICY = {"enabled", "thresholdMessages", "messageThreshold", "windowMessages", "recentWindowMessages"}
-_SUMMARY_CACHE = {"content", "sourceRange", "updatedAt", "compressedCount"}
-_EXCLUDED_SETTINGS = {"updatedAt", "characterMemoryExtraction", "roleplayPendingGreetingV1"}
+_SUMMARY_POLICY = {
+    "enabled",
+    "thresholdMessages",
+    "messageThreshold",
+    "windowMessages",
+    "recentWindowMessages",
+    "auxiliaryModel",
+}
+_SUMMARY_CACHE = {
+    "content",
+    "sourceRange",
+    "updatedAt",
+    "compressedCount",
+    "boundaryMessageId",
+    "archivedCount",
+}
+_EXCLUDED_SETTINGS = {
+    "updatedAt",
+    "characterMemoryExtraction",
+    "roleplayPendingGreetingV1",
+    "compactionBoundary",
+}
 _UNSUPPORTED_SETTINGS = {
     "assistantOverlay",
     "deepResearchAttachment",

@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
+    InactiveMediaParentError,
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    update_version_safe_metadata_in_transaction,
     version_write_savepoint,
     write_version_identifiers,
 )
@@ -29,6 +34,24 @@ class DocumentVersionsRepository:
     def from_legacy_db(cls, db: MediaDbLike) -> DocumentVersionsRepository:
         return cls(session=db)
 
+    def _lock_active_parent(self, conn: Any, media_id: int) -> dict[str, Any] | None:
+        """Serialize version creation and metadata selection, including a first version."""
+        query = "SELECT uuid FROM Media WHERE id=? AND deleted=0 AND is_trash=0 AND system_operation_id IS NULL"
+        if self.session.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return self.session._fetchone_with_connection(conn, query, (media_id,))
+
+    @contextmanager
+    def active_version_for_update(
+        self, media_id: int, version_number: int | None = None, *, include_content: bool = False
+    ) -> Iterator[tuple[Any, dict[str, Any] | None]]:
+        """Hold the active parent and the selected version until its dependent writes finish."""
+        with self.session.transaction() as conn:
+            current = None
+            if self._lock_active_parent(conn, media_id):
+                current = self.get(media_id, version_number, include_content=include_content, for_update=True)
+            yield conn, current
+
     def create(
         self,
         media_id: int,
@@ -36,6 +59,7 @@ class DocumentVersionsRepository:
         prompt: str | None = None,
         analysis_content: str | None = None,
         safe_metadata: str | None = None,
+        version_uuid: str | None = None,
     ) -> dict[str, Any]:
         if content is None:
             raise InputError("Content is required for a document version.")  # noqa: TRY003
@@ -43,7 +67,7 @@ class DocumentVersionsRepository:
         db = self.session
         current_time = db._get_current_utc_timestamp_str()
         client_id = db.client_id
-        new_uuid = db._generate_uuid()
+        new_uuid = version_uuid or db._generate_uuid()
         new_version = 1
 
         try:
@@ -54,13 +78,9 @@ class DocumentVersionsRepository:
                 def _fetchone(query: str, params: tuple | list | dict | None = None):
                     return db._fetchone_with_connection(conn, query, params)
 
-                media_info = _fetchone(
-                    "SELECT uuid FROM Media WHERE id = ? AND deleted = 0 "
-                    "AND system_operation_id IS NULL",
-                    (media_id,),
-                )
+                media_info = self._lock_active_parent(conn, media_id)
                 if not media_info:
-                    raise InputError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
+                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
                 media_uuid = media_info["uuid"]
 
                 next_version_row = _fetchone(
@@ -183,6 +203,8 @@ class DocumentVersionsRepository:
         media_id: int,
         version_number: int | None = None,
         include_content: bool = True,
+        *,
+        for_update: bool = False,
     ) -> dict[str, Any] | None:
         db = self.session
         if not isinstance(media_id, int):
@@ -223,6 +245,8 @@ class DocumentVersionsRepository:
                 query_base += " AND dv.version_number = ?"
                 params.append(version_number)
             final_query = f"SELECT {select_clause} {query_base} {order_limit}"
+            if for_update and db.backend_type == BackendType.POSTGRESQL:
+                final_query += " FOR UPDATE OF dv"
             cursor = db.execute_query(final_query, tuple(params))
             result = cursor.fetchone()
             if not result:
@@ -245,6 +269,55 @@ class DocumentVersionsRepository:
                 exc_info=True,
             )
             raise DatabaseError(f"Unexpected error retrieving version: {exc}") from exc  # noqa: TRY003
+
+    def update_metadata(
+        self,
+        media_id: int,
+        metadata: dict[str, Any] | None,
+        *,
+        version_number: int | None = None,
+        merge: bool = True,
+        new_version: bool = False,
+        content: str | None = None,
+        prompt: str | None = None,
+        analysis_content: str | None = None,
+        null_if_empty: bool = False,
+    ) -> bool:
+        """Update an exact or latest active version, or create a version from the locked source."""
+        db = self.session
+        with self.active_version_for_update(media_id, version_number, include_content=new_version) as (conn, current):
+            if not current:
+                return False
+            if not new_version and any(value is not None for value in (content, prompt, analysis_content)):
+                raise InputError("When new_version=false, only safe_metadata updates are allowed")
+
+            existing = current.get("safe_metadata")
+            if isinstance(existing, str):
+                try:
+                    existing = json.loads(existing)
+                except ValueError:
+                    existing = None
+            merged = dict(existing) if isinstance(existing, dict) and (merge or metadata is None) else {}
+            if metadata is not None:
+                merged.update(metadata)
+            try:
+                encoded = None if null_if_empty and not merged else json.dumps(merged, ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                raise InputError("safe_metadata is not JSON-serializable") from exc
+
+            if new_version:
+                self.create(
+                    media_id,
+                    content if content is not None else (current["content"] or ""),
+                    prompt if prompt is not None else current["prompt"],
+                    analysis_content if analysis_content is not None else current["analysis_content"],
+                    safe_metadata=encoded,
+                )
+            else:
+                update_version_safe_metadata_in_transaction(
+                    db, current["id"], encoded, merged, conn, expected_version=current["version"]
+                )
+        return True
 
     def list(
         self,

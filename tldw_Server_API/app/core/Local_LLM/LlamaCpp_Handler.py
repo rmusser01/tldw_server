@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     sse_done,
 )
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
+from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
 from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import clean_server_args, server_arg_formatters
 
 # Local imports
@@ -105,16 +106,7 @@ class LlamaCppHandler(BaseLLMHandler):
         self._setup_signal_handlers()  # For cleaning up on exit
         self._cleanup_done = False  # Guard against duplicate cleanup
         # Lightweight metrics
-        self.metrics = {
-            "starts": 0,
-            "stops": 0,
-            "start_errors": 0,
-            "readiness_time_sum": 0.0,
-            "readiness_count": 0,
-            "inference_count": 0,
-            "inference_error_count": 0,
-            "inference_time_sum": 0.0,
-        }
+        self.metrics = new_llamacpp_metrics()
 
     def get_metrics(self) -> dict[str, Any]:
         return dict(self.metrics)

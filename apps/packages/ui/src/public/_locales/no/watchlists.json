@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "Kunne ikke laste inn forhåndsvisningen av monitoren."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "Egendefinert overvåkingsliste"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "Start fra en startpakke"
   }
 }

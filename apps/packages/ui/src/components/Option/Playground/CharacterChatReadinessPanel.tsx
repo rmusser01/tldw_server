@@ -22,9 +22,9 @@ type CharacterChatReadinessPanelProps = {
 };
 
 const panelClass =
-  "mx-auto mt-2 flex w-full max-w-[64rem] flex-wrap items-start justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning";
+  "mx-auto mt-2 flex w-full max-w-[64rem] flex-wrap items-start justify-between gap-3 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 text-xs text-warn";
 const actionClass =
-  "inline-flex min-h-[28px] items-center gap-1 rounded-md border border-warning/40 bg-surface px-2 text-xs font-medium text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+  "inline-flex min-h-[28px] items-center gap-1 rounded-md border border-warn/40 bg-surface px-2 text-xs font-medium text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
 export const CharacterChatReadinessPanel = ({
   readiness,

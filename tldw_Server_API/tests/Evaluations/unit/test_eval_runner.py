@@ -199,8 +199,11 @@ async def test_rag_pipeline_extracts_metric_scores(monkeypatch, tmp_path):
     }
     samples = [{"input": {"question": "q"}, "expected": {"answer": "a"}}]
 
+    evaluation = runner.db.create_evaluation("rag metrics", "model_graded", eval_spec)
+    run_id = runner.db.create_run(evaluation)
+    runner.db.update_run_status(run_id, "running")
     results, usage = await runner._execute_rag_pipeline_run(
-        run_id="run_000001",
+        run_id=run_id,
         samples=samples,
         eval_spec=eval_spec,
         eval_config={},

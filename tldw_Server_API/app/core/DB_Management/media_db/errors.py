@@ -9,12 +9,20 @@ class DatabaseError(Exception):
     """Base exception for database related errors."""
 
 
+class MediaDatabaseFileNotFound(FileNotFoundError):
+    """An existing-only SQLite open verified that its database path is absent."""
+
+
 class SchemaError(DatabaseError):
     """Exception for schema version mismatches or migration failures."""
 
 
 class InputError(ValueError):
     """Custom exception for input validation errors."""
+
+
+class InactiveMediaParentError(InputError):
+    """The requested media parent is unavailable for a public content write."""
 
 
 class ConflictError(DatabaseError):
