@@ -1,6 +1,6 @@
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 try:
     from pydantic import field_validator
@@ -12,6 +12,9 @@ from tldw_Server_API.app.core.Web_Scraping.search.registry import (
     SEARCH_ENGINE_ALIASES,
     get_engines_for_surface,
     normalize_search_engine_name,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    build_deepseek_query,
 )
 
 # Expose engines that are implemented or explicitly stubbed server-side.
@@ -47,6 +50,10 @@ class WebSearchRequest(BaseModel):
     searx_url: Optional[str] = None
     searx_json_mode: bool = False
     google_domain: Optional[str] = None
+    deepseek_need_content: Optional[bool] = Field(
+        default=None,
+        description="When engine=deepseek, request full webpage content in results (default: server config, false).",
+    )
     boards: Optional[list[str]] = Field(
         default=None,
         description="Optional board filters for 4chan engine (e.g., ['g','tv','pol']).",
@@ -84,6 +91,17 @@ class WebSearchRequest(BaseModel):
             allowed = ", ".join(sorted(SUPPORTED_WEBSEARCH_ENGINES))
             raise ValueError(f"Unsupported engine '{value}'. Supported engines: {allowed}")
         return engine
+
+    @model_validator(mode="after")
+    def validate_provider_constraints(self) -> "WebSearchRequest":
+        if self.engine == "deepseek":
+            build_deepseek_query(
+                search_query=self.query,
+                site_blacklist=self.site_blacklist,
+                exact_terms=self.exactTerms,
+                exclude_terms=self.excludeTerms,
+            )
+        return self
 
 
 class WebSearchFinalAnswer(BaseModel):
