@@ -21,6 +21,10 @@ class InputError(ValueError):
     """Custom exception for input validation errors."""
 
 
+class InactiveMediaParentError(InputError):
+    """The requested media parent is unavailable for a public content write."""
+
+
 class ConflictError(DatabaseError):
     """Indicates a conflict due to concurrent modification (version mismatch)."""
 
