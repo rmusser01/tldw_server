@@ -309,7 +309,7 @@ const SelectionActions = ({
       message.error(
         error instanceof Error
           ? error.message
-          : t("option:documentWorkspace.studyPackHandoffFailed", "Could not open Study Pack.")
+          : t("option:documentWorkspace.studyPackHandoffFailed", "Could not open Study Pack builder.")
       )
     }
   }, [documentId, epubCfi, isCurrentDocument, navigate, onClose, pdfPage, t, text])
@@ -338,14 +338,14 @@ const SelectionActions = ({
     },
     { type: "divider" },
     {
-      key: "create-flashcard",
-      label: t("option:documentWorkspace.createFlashcard", "Generate flashcards"),
-      onClick: () => void handleCreateFlashcard()
+      key: "generate-flashcards",
+      label: t("option:documentWorkspace.generateFlashcards", "Generate flashcards"),
+      onClick: () => { void handleCreateFlashcard() }
     },
     {
       key: "create-study-pack",
       label: t("option:documentWorkspace.createStudyPack", "Create Study Pack"),
-      onClick: () => void handleCreateStudyPack()
+      onClick: () => { void handleCreateStudyPack() }
     },
     {
       key: "save-to-notes",
@@ -355,7 +355,7 @@ const SelectionActions = ({
           {t("option:documentWorkspace.saveToNotes", "Save excerpt to Notes")}
         </span>
       ),
-      onClick: () => void handleSaveToNotes()
+      onClick: () => { void handleSaveToNotes() }
     }
   ]
 
@@ -476,9 +476,11 @@ const SelectionActions = ({
       })}
       {menuAction("ask-ai", t("option:documentWorkspace.askAI", "Ask AI"),
         <MessageSquare className="h-4 w-4" />, askAIMenuItems)}
-      {action(t("option:documentWorkspace.createFlashcard", "Flashcard"), <Layers className="h-4 w-4" />, {
-        onClick: () => void handleCreateFlashcard()
-      })}
+      {action(
+        t("option:documentWorkspace.flashcard", "Flashcard"),
+        <Layers className="h-4 w-4" />,
+        { onClick: () => { void handleCreateFlashcard() } }
+      )}
       {action(
         listening ? t("option:documentWorkspace.stopListening", "Stop listening") : t("option:documentWorkspace.listen", "Listen"),
         listening ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />,

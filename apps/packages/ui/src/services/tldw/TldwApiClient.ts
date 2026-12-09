@@ -2189,6 +2189,7 @@ export class TldwApiClientBase {
       timeoutMs?: number
       signal?: AbortSignal
       responseType?: "json" | "text" | "arrayBuffer"
+      maxResponseBytes?: number
       suppressBackendUnavailableEvent?: boolean
     }
   ): Promise<{
@@ -2213,6 +2214,7 @@ export class TldwApiClientBase {
       timeoutMs: init?.timeoutMs,
       abortSignal: init?.signal,
       responseType: init?.responseType,
+      maxResponseBytes: init?.maxResponseBytes,
       suppressBackendUnavailableEvent: init?.suppressBackendUnavailableEvent,
       returnResponse: true
     })

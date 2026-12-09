@@ -4493,6 +4493,14 @@ def _ensure_flashcard_scheduler_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
         ctx.backend.execute(
+            "ALTER TABLE flashcard_reviews ADD COLUMN IF NOT EXISTS pre_review_state_json TEXT",
+            connection=conn,
+        )
+        ctx.backend.execute(
+            "ALTER TABLE flashcard_reviews ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE",
+            connection=conn,
+        )
+        ctx.backend.execute(
             """
                 CREATE TABLE IF NOT EXISTS flashcard_review_sessions(
                   id BIGSERIAL PRIMARY KEY,

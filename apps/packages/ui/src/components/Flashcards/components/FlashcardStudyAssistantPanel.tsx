@@ -241,7 +241,13 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
     defaultValue: "Study assistant unavailable"
   })
 
-  const { speak, isSpeaking } = useTTS()
+  const { speak, cancel: cancelSpeech, isSpeaking } = useTTS()
+  const [speakingMessageId, setSpeakingMessageId] = React.useState<number | null>(null)
+  React.useEffect(() => {
+    if (!isSpeaking) {
+      setSpeakingMessageId(null)
+    }
+  }, [isSpeaking])
   const {
     supported,
     isListening,
@@ -447,16 +453,14 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
     async (action: StudyAssistantAction) => {
       if (action === "fact_check") {
         setFactCheckOpen(true)
-        setFactCheckTranscript(transcript)
-        if (supported && !isListening) {
-          resetTranscript()
-          start()
+        if (transcript) {
+          setFactCheckTranscript(transcript)
         }
         return
       }
       await submitRequest({ action })
     },
-    [isListening, resetTranscript, start, submitRequest, supported, transcript]
+    [submitRequest, transcript]
   )
 
   const handleSubmitFollowUp = React.useCallback(async () => {
@@ -481,22 +485,31 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
     const outcome = await submitRequest({
       action: "fact_check",
       message: trimmed,
-      input_modality: "voice_transcript"
+      input_modality: transcript.trim() ? "voice_transcript" : "text"
     })
     if (outcome !== "success") return
     closeFactCheckFlow()
-  }, [closeFactCheckFlow, factCheckTranscript, submitRequest])
+  }, [closeFactCheckFlow, factCheckTranscript, submitRequest, transcript])
 
   const handleCancelFactCheck = React.useCallback(() => {
     closeFactCheckFlow()
   }, [closeFactCheckFlow])
 
   const handlePlayReply = React.useCallback(
-    (content: string) => {
+    (messageId: number, content: string) => {
       if (!content.trim()) return
+      if (isSpeaking && speakingMessageId === messageId) {
+        cancelSpeech()
+        setSpeakingMessageId(null)
+        return
+      }
+      if (isSpeaking) {
+        cancelSpeech()
+      }
+      setSpeakingMessageId(messageId)
       void speak({ utterance: content })
     },
-    [speak]
+    [cancelSpeech, isSpeaking, speak, speakingMessageId]
   )
 
   const handleReloadLatest = React.useCallback(async () => {
@@ -585,7 +598,7 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
             </Alert>
           )}
           {conflictRequest && (
-            <div className="rounded border border-amber-300 bg-amber-50 p-3">
+            <div className="rounded border border-warn/40 bg-warn/10 p-3 text-text">
               <div className="font-medium">
                 {t("option:flashcards.studyAssistantConflictTitle", {
                   defaultValue: "Conversation changed elsewhere."
@@ -639,7 +652,7 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
                 })}
               </Button>
             )}
-            {supported && resolvedActions.includes("fact_check") && (
+            {resolvedActions.includes("fact_check") && (
               <Button
                 onClick={() => void handleQuickAction("fact_check")}
                 loading={isResponding || isConflictRecovering}
@@ -777,12 +790,15 @@ export const FlashcardStudyAssistantPanel: React.FC<FlashcardStudyAssistantPanel
                         <Button
                           size="small"
                           icon={<Volume2 className="size-4" />}
-                          loading={isSpeaking}
-                          onClick={() => handlePlayReply(message.content)}
+                          onClick={() => handlePlayReply(message.id, message.content)}
                         >
-                          {t("option:flashcards.studyAssistantPlayReply", {
-                            defaultValue: "Play reply"
-                          })}
+                          {isSpeaking && speakingMessageId === message.id
+                            ? t("option:flashcards.studyAssistantStopReply", {
+                                defaultValue: "Stop"
+                              })
+                            : t("option:flashcards.studyAssistantPlayReply", {
+                                defaultValue: "Play reply"
+                              })}
                         </Button>
                       )}
                     </div>

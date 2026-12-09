@@ -1,6 +1,7 @@
 import IconButton from "@/components/Common/IconButton"
 import type { NotesGraphEdgeType } from "@/services/note-graph-suggestions"
 import {
+  ArrowLeft,
   Focus,
   ListTree,
   Maximize2,
@@ -68,6 +69,7 @@ type NotesGraphToolbarProps = {
   onZoomIn: () => void
   onZoomOut: () => void
   onFit: () => void
+  onBackToEditor?: () => void
 }
 
 const EDGE_OPTIONS: Array<{
@@ -147,17 +149,76 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   onRefresh,
   onZoomIn,
   onZoomOut,
-  onFit
+  onFit,
+  onBackToEditor
 }) => {
   const { t } = useTranslation(["option", "common"])
   const [edgeMenuOpen, setEdgeMenuOpen] = React.useState(false)
+  const [searchMenuDismissed, setSearchMenuDismissed] = React.useState(false)
+  const edgeMenuRef = React.useRef<HTMLDivElement | null>(null)
+  const searchContainerRef = React.useRef<HTMLDivElement | null>(null)
   const iconSize = 16
+
+  React.useEffect(() => {
+    setSearchMenuDismissed(false)
+  }, [search])
+
+  React.useEffect(() => {
+    if (!edgeMenuOpen) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        edgeMenuRef.current &&
+        event.target instanceof Node &&
+        !edgeMenuRef.current.contains(event.target)
+      ) {
+        setEdgeMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setEdgeMenuOpen(false)
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [edgeMenuOpen])
+
+  const searchMenuVisible = Boolean(search.trim()) && !searchMenuDismissed
+
+  React.useEffect(() => {
+    if (!searchMenuVisible) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        searchContainerRef.current &&
+        event.target instanceof Node &&
+        !searchContainerRef.current.contains(event.target)
+      ) {
+        setSearchMenuDismissed(true)
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
+    return () => document.removeEventListener("pointerdown", handlePointerDown)
+  }, [searchMenuVisible])
 
   return (
     <div
       className="border-b border-border bg-surface px-3 py-2"
       data-testid="notes-graph-toolbar">
       <div className="flex flex-wrap items-end gap-2">
+        {onBackToEditor ? (
+          <button
+            type="button"
+            className="inline-flex h-11 flex-none items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            onClick={onBackToEditor}
+            data-testid="notes-graph-back-to-editor">
+            <ArrowLeft size={16} aria-hidden="true" />
+            {t("option:notesSearch.graphBackToEditor", {
+              defaultValue: "Back to notes"
+            })}
+          </button>
+        ) : null}
         <div
           className="inline-flex h-11 flex-none border border-border"
           role="group"
@@ -183,7 +244,9 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             })}
           </button>
         </div>
-        <div className="relative w-[180px] flex-none sm:w-[200px] 2xl:w-[280px]">
+        <div
+          ref={searchContainerRef}
+          className="relative w-[180px] flex-none sm:w-[200px] 2xl:w-[280px]">
           <label className="sr-only" htmlFor="notes-graph-search">
             {t("option:notesSearch.graphSearchLoaded", {
               defaultValue: "Search loaded nodes"
@@ -193,7 +256,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             id="notes-graph-search"
             type="search"
             role="searchbox"
-            className="h-9 w-full border border-border bg-bg px-3 text-sm text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus"
+            className="h-9 w-full rounded-md border border-border bg-bg px-3 text-sm text-text outline-none placeholder:text-text-muted focus:ring-2 focus:ring-focus"
             aria-label={t("option:notesSearch.graphSearchLoaded", {
               defaultValue: "Search loaded nodes"
             })}
@@ -201,19 +264,41 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
               defaultValue: "Search loaded nodes"
             })}
             value={search}
-            onChange={(event) => onSearchChange(event.target.value)}
+            onFocus={() => setSearchMenuDismissed(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setSearchMenuDismissed(true)
+              }
+            }}
+            onChange={(event) => {
+              setSearchMenuDismissed(false)
+              onSearchChange(event.target.value)
+            }}
           />
-          {search.trim() && searchResults.length > 0 ? (
-            <div className="absolute left-0 top-10 z-20 max-h-48 w-full overflow-auto border border-border bg-elevated shadow-lg">
-              {searchResults.map((node) => (
-                <button
-                  type="button"
-                  key={node.id}
-                  className="block w-full px-3 py-2 text-left text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
-                  onClick={() => onSelectSearchResult(node.id)}>
-                  {node.label}
-                </button>
-              ))}
+          {searchMenuVisible ? (
+            <div className="absolute left-0 top-10 z-20 max-h-48 w-full overflow-auto rounded-md border border-border bg-elevated shadow-lg">
+              {searchResults.length > 0 ? (
+                searchResults.map((node) => (
+                  <button
+                    type="button"
+                    key={node.id}
+                    className="block w-full px-3 py-2 text-left text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+                    onClick={() => {
+                      setSearchMenuDismissed(true)
+                      onSelectSearchResult(node.id)
+                    }}>
+                    {node.label}
+                  </button>
+                ))
+              ) : (
+                <p
+                  className="px-3 py-2 text-xs text-text-muted"
+                  data-testid="notes-graph-search-empty">
+                  {t("option:notesSearch.graphSearchNoMatches", {
+                    defaultValue: "No matching nodes in this graph."
+                  })}
+                </p>
+              )}
             </div>
           ) : null}
         </div>
@@ -230,14 +315,14 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         />
 
         <div
-          className="inline-flex h-9 border border-border"
+          className="inline-flex h-9 rounded-md border border-border"
           role="group"
           aria-label={t("option:notesSearch.graphScope", {
             defaultValue: "Graph scope"
           })}>
           <button
             type="button"
-            className={`px-3 text-sm ${scope === "focused" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+            className={`px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${scope === "focused" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
             aria-pressed={scope === "focused"}
             onClick={onShowFocused}>
             {t("option:notesSearch.graphScopeFocused", {
@@ -246,7 +331,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           </button>
           <button
             type="button"
-            className={`border-l border-border px-3 text-sm ${scope === "all" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
+            className={`border-l border-border px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50 ${scope === "all" ? "bg-primary text-primary-foreground" : "bg-surface text-text"}`}
             aria-pressed={scope === "all"}
             disabled={!allNotes.eligible}
             onClick={onShowAllNotes}>
@@ -396,7 +481,7 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           <Maximize2 size={iconSize} aria-hidden="true" />
         </IconButton>
 
-        <div className="relative">
+        <div ref={edgeMenuRef} className="relative">
           <IconButton
             ariaLabel={t("option:notesSearch.graphEdgeVisibility", {
               defaultValue: "Edge visibility"

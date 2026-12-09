@@ -1087,10 +1087,13 @@ describe("ImportExportTab import result details", () => {
       "data-ds-component",
       "Alert"
     )
-    const exportPreviewQuery = useQueryMock.mock.calls
-      .map(([options]) => options as any)
-      .findLast((options) => options.queryKey?.[0] === "flashcards:export-preview-count")
-    expect(exportPreviewQuery.queryKey[2]).toBe("chapter-1")
+    let exportPreviewQuery: any
+    await waitFor(() => {
+      exportPreviewQuery = useQueryMock.mock.calls
+        .map(([options]) => options as any)
+        .findLast((options) => options.queryKey?.[0] === "flashcards:export-preview-count")
+      expect(exportPreviewQuery?.queryKey?.[2]).toBe("chapter-1")
+    })
     await exportPreviewQuery.queryFn()
     expect(listFlashcards).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1103,16 +1106,19 @@ describe("ImportExportTab import result details", () => {
     await waitFor(() => {
       expect(exportFlashcards).toHaveBeenCalledTimes(1)
     })
-    expect(exportFlashcards).toHaveBeenCalledWith({
-      deck_id: 7,
-      tag: "chapter-1",
-      q: "mitosis",
-      format: "csv",
-      include_reverse: true,
-      delimiter: ",",
-      include_header: true,
-      extended_header: true
-    })
+    expect(exportFlashcards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deck_id: 7,
+        tag: "chapter-1",
+        q: "mitosis",
+        format: "csv",
+        include_reverse: true,
+        delimiter: ",",
+        include_header: true,
+        extended_header: true,
+        include_workspace_items: true
+      })
+    )
   })
 
   it("serializes object payloads before creating JSON export blobs", async () => {
@@ -1158,7 +1164,7 @@ describe("ImportExportTab import result details", () => {
     expect(screen.getByText("Import/export summary")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-transfer-summary")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-transfer-summary-formats")).toHaveTextContent(
-      "Import: CSV, TSV, JSON, JSONL, Structured Q&A, APKG · Author: Generate, Image Occlusion · Export: TSV, CSV, JSON, APKG"
+      "Import: CSV, TSV, JSON, JSONL, Structured Q&A, APKG · Export: TSV, CSV, JSON, APKG"
     )
     const limits = screen.getByTestId("flashcards-transfer-summary-limits")
     expect(limits).toHaveTextContent(`${(500).toLocaleString()} lines`)

@@ -237,6 +237,8 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
     useStudySuggestions(anchorType, anchorId)
   const [topics, setTopics] = React.useState<TopicBuilderTopic[]>([])
   const [lastAction, setLastAction] = React.useState<StudySuggestionActionResponse | null>(null)
+  const [pendingActionKey, setPendingActionKey] = React.useState<string | null>(null)
+  const [actionError, setActionError] = React.useState<string | null>(null)
   const suppressSourceAwareAdjacency =
     snapshot?.snapshot.activity_type === "flashcard_review_session" &&
     !hasSourceAwareEvidence(snapshot)
@@ -350,21 +352,33 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
   }
 
   const handleFollowUp = async (config: (typeof followUpConfigs)[number]) => {
-    if (snapshot == null) return
-    const request: StudySuggestionActionRequest = {
-      targetService: config.targetService,
-      targetType: config.targetType,
-      actionKind: config.actionKind,
-      selectedTopicIds,
-      selectedTopicEdits,
-      manualTopicLabels,
-      hasExplicitSelection: true,
-      generatorVersion: "v1",
-      forceRegenerate: false
+    if (snapshot == null || pendingActionKey != null) return
+    setPendingActionKey(config.key)
+    setActionError(null)
+    try {
+      const request: StudySuggestionActionRequest = {
+        targetService: config.targetService,
+        targetType: config.targetType,
+        actionKind: config.actionKind,
+        selectedTopicIds,
+        selectedTopicEdits,
+        manualTopicLabels,
+        hasExplicitSelection: true,
+        generatorVersion: "v1",
+        forceRegenerate: false
+      }
+      const response = await performAction(request)
+      setLastAction(response)
+      await onActionResult?.(response, request)
+    } catch (error: unknown) {
+      setActionError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not launch follow-up action. Please try again."
+      )
+    } finally {
+      setPendingActionKey(null)
     }
-    const response = await performAction(request)
-    setLastAction(response)
-    await onActionResult?.(response, request)
   }
 
   if (!snapshot && (isLoading || status === "pending")) {
@@ -434,10 +448,10 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
     >
       <Space orientation="vertical" size={16} className="w-full">
         <div className="space-y-1">
-          <Text strong>{sessionCopy}</Text>
+          <Text strong className="block break-words">{sessionCopy}</Text>
           <div className="flex flex-wrap gap-2">
             <Badge variant="secondary" size="sm">
-              {snapshot.snapshot.activity_type}
+              {titleizeSummaryKey(snapshot.snapshot.activity_type)}
             </Badge>
             {snapshot.snapshot.refreshed_from_snapshot_id != null ? (
               <Badge variant="info" size="sm">
@@ -446,6 +460,10 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
             ) : null}
           </div>
         </div>
+
+        {actionError ? (
+          <Alert variant="error" title={actionError} />
+        ) : null}
 
         {lastAction ? (
           <Alert
@@ -458,6 +476,7 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
           <Button
             icon={<ReloadOutlined />}
             loading={isRefreshing}
+            disabled={pendingActionKey != null}
             onClick={() => {
               void handleRefresh()
             }}
@@ -468,6 +487,8 @@ export const StudySuggestionsPanel: React.FC<StudySuggestionsPanelProps> = ({
             <Button
               key={config.key}
               type={config.buttonType}
+              aria-busy={pendingActionKey === config.key}
+              disabled={pendingActionKey != null}
               onClick={() => {
                 void handleFollowUp(config)
               }}

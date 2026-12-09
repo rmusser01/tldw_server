@@ -348,10 +348,12 @@ class StudyPackGenerationService:
         media_db: MediaDatabase | Any,
         provider: str | None,
         model: str | None,
+        provider_credentials: Any = None,
     ) -> None:
         self.note_db = note_db
         self.media_db = media_db
         self.provider, self.model, self.app_config = _resolve_generation_provider_and_model(provider, model)
+        self.provider_credentials = provider_credentials
         self.source_resolver = StudySourceResolver(db=note_db, media_db=media_db, expand_whole_media=True)
         self.provenance_store = FlashcardProvenanceStore(note_db)
 
@@ -593,6 +595,10 @@ class StudyPackGenerationService:
         return deck_name in self._existing_deck_names()
 
     async def _call_generation_model(self, *, system_prompt: str, user_prompt: str) -> str:
+        from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+            PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+        )
+
         provider_default = PROVIDER_CAPABILITIES.get(self.provider, {}).get("max_output_tokens_default")
         max_tokens = min(4_000, provider_default or 4_000)
         response = await perform_chat_api_call_async(
@@ -604,6 +610,11 @@ class StudyPackGenerationService:
             max_tokens=max_tokens,
             temperature=0.2,
             llm_surface="study.packs",
+            **(
+                {PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: self.provider_credentials}
+                if self.provider_credentials is not None
+                else {}
+            ),
         )
         raise_if_content_filtered(response)  # moderation replaced the answer: never parsed, repaired or retried
         choices = response.get("choices") if isinstance(response, Mapping) else None

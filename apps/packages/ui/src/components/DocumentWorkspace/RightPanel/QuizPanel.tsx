@@ -482,35 +482,37 @@ export const QuizPanel: React.FC = () => {
               {t("option:documentWorkspace.generateQuizAction", "Generate Quiz")}
             </Button>
 
-            {/* Study ecosystem handoffs (ADR-146 Decision 3B) */}
-            <div className="border-t border-border pt-3">
-              <div className="mb-2 text-xs font-medium text-text-muted">
-                {t("option:documentWorkspace.studyToolsHandoff", "Study Tools")}
+            {/* Study ecosystem handoffs (ADR-144 & ADR-146 Decision 3B) */}
+            {activeDocumentId != null && (
+              <div className="border-t border-border pt-3">
+                <div className="mb-2 text-xs font-medium text-text-muted">
+                  {t("option:documentWorkspace.studyToolsHandoff", "Study Tools")}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to={`/quiz?media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.openQuizStudio", "Quiz Studio")}
+                  </Link>
+                  <Link
+                    to={`/flashcards?tab=create&media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.createFlashcards", "Flashcards")}
+                  </Link>
+                  <Link
+                    to="/flashcards?tab=study-packs"
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.studyPacks", "Study Packs")}
+                  </Link>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Link
-                  to={`/quiz?media_id=${encodeURIComponent(String(activeDocumentId))}`}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
-                >
-                  <ExternalLink className="h-3.5 w-3.5 text-primary" />
-                  {t("option:documentWorkspace.openQuizStudio", "Quiz Studio")}
-                </Link>
-                <Link
-                  to={`/flashcards?tab=generate&media_id=${encodeURIComponent(String(activeDocumentId))}`}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
-                >
-                  <Layers className="h-3.5 w-3.5 text-primary" />
-                  {t("option:documentWorkspace.createFlashcards", "Flashcards")}
-                </Link>
-                <Link
-                  to="/flashcards?tab=study-packs"
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
-                >
-                  <BookOpen className="h-3.5 w-3.5 text-primary" />
-                  {t("option:documentWorkspace.studyPacks", "Study Packs")}
-                </Link>
-              </div>
-            </div>
+            )}
 
             {/* Quiz History */}
             {quizHistory.length > 0 && (
@@ -592,7 +594,7 @@ export const QuizPanel: React.FC = () => {
                 <span>{t("option:documentWorkspace.openInQuizShort", "Quiz")}</span>
               </Link>
               <Link
-                to={`/flashcards?tab=generate&media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                to={`/flashcards?tab=create&media_id=${encodeURIComponent(String(activeDocumentId))}`}
                 className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-primary hover:bg-primary/5"
                 title={t("option:documentWorkspace.openInFlashcards", "Create Flashcards")}
               >

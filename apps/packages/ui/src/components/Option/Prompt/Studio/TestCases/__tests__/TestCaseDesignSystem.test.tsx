@@ -202,6 +202,9 @@ vi.mock("antd", () => {
         </section>
       ) : null,
     Form,
+    Input: Object.assign((props: any) => <input {...props} />, {
+      TextArea: (props: any) => <textarea {...props} />
+    }),
     InputNumber: (props: any) => <input type="number" {...props} />,
     Modal: ({ open, title, children, footer }: any) =>
       open ? (

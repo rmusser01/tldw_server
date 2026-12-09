@@ -675,7 +675,7 @@ class EmbeddingsABTestStore:
         for payload in queries:
             qid = f"q_{uuid.uuid4().hex[:10]}"
             ids.append(qid)
-            ground_truth = payload.get("expected_ids") or payload.get("ground_truth_ids")
+            ground_truth = payload.get("expected_chunk_ids") or payload.get("expected_ids") or payload.get("ground_truth_ids")
             metadata = payload.get("metadata")
             text = payload.get("text") or ""
             self._repo.add_query(

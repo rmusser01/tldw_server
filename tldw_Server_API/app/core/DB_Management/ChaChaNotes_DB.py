@@ -254,6 +254,11 @@ def _build_scheduler_next_interval_previews(
     return build_next_interval_previews(card, scheduler_settings_envelope["sm2_plus"], now=now)
 
 
+def _quiz_question_points(question: dict[str, Any]) -> int:
+    """Treat negative point values in older question data as zero."""
+    return max(0, int(question.get("points") or 0))
+
+
 # --- Order-by validation helpers (defense in depth) ---
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CHAT_GRAMMAR_VALIDATION_STATUSES = frozenset({"unchecked", "valid", "invalid"})
@@ -1293,8 +1298,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 86  # Document Workspace conversation links
-    _POSTGRES_SCHEMA_VERSION = 92
+    _CURRENT_SCHEMA_VERSION = 89  # Persona transparent-video conversion staging
+    _POSTGRES_SCHEMA_VERSION = 95
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1452,6 +1457,7 @@ class CharactersRAGDB:
         "sprite_sheet",
         "static_image",
         "live2d",
+        "video_clips",
     )
     _ALLOWED_PERSONA_VISUAL_PROVENANCE_TYPES: tuple[str, ...] = (
         "uploaded",
@@ -1465,6 +1471,7 @@ class CharactersRAGDB:
         "sprite_sheet",
         "preview",
         "generated_candidate",
+        "video_clip",
     )
     _ALLOWED_PERSONA_VISUAL_CANDIDATE_STATUSES: tuple[str, ...] = (
         "review",
@@ -3231,6 +3238,7 @@ class CharactersRAGDB:
                 with TransactionContextManager(self):
                     ensure_sqlite_review_session_scope(conn)
             return
+        linear_target = 87 if current_db_version < 88 <= target_version else target_version
         with TransactionContextManager(self):
             current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
             # Earlier H1/H2 and ambient companion branches used Persona's version numbers.
@@ -3261,18 +3269,40 @@ class CharactersRAGDB:
                     "UPDATE db_schema_version SET version = ? WHERE schema_name = ?",
                     (current_db_version, self._SCHEMA_NAME),
                 )
-            while current_db_version < target_version:
+            while current_db_version < linear_target:
                 current_db_version = self._run_sqlite_linear_migration_step(
                     conn,
                     from_version=current_db_version,
-                    target_version=target_version,
+                    target_version=linear_target,
                     initial_version=legacy_target,
                 )
-            if current_db_version != target_version:
-                raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
-            if target_version >= 86:
-                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+        if linear_target < target_version:
+            # SQLite's table-copy procedure must disable FK actions before BEGIN.
+            # Otherwise dropping the old packs table cascades into reviews and assets.
+            conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                with TransactionContextManager(self):
+                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                    if current_db_version == 87:
+                        current_db_version = self._run_sqlite_linear_migration_step(
+                            conn, from_version=87, target_version=88, initial_version=87,
+                        )
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
+            if current_db_version < target_version:
+                with TransactionContextManager(self):
+                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                    while current_db_version < target_version:
+                        current_db_version = self._run_sqlite_linear_migration_step(
+                            conn, from_version=current_db_version, target_version=target_version,
+                            initial_version=88,
+                        )
+        if current_db_version != target_version:
+            raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
+        if target_version >= 86:
+            from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
 
+            with TransactionContextManager(self):
                 ensure_sqlite_review_session_scope(conn)
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
@@ -6773,10 +6803,10 @@ class CharactersRAGDB:
                     "new",
                     (
                         f"SELECT uuid FROM flashcards f{visibility_join} "  # nosec B608
-                        f"WHERE f.deleted = ? AND f.queue_state = 'new'{visibility_suffix} "
+                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND (f.due_at IS NULL OR f.due_at <= ?){visibility_suffix} "
                         "ORDER BY f.created_at ASC, f.id ASC LIMIT 1"
                     ),
-                    (deleted_value, *visibility_params),
+                    (deleted_value, now_iso, *visibility_params),
                 ),
             )
         else:
@@ -6805,10 +6835,10 @@ class CharactersRAGDB:
                     "new",
                     (
                         "SELECT uuid FROM flashcards f "
-                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND f.deck_id = ?{owner_filter} "
+                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND (f.due_at IS NULL OR f.due_at <= ?) AND f.deck_id = ?{owner_filter} "
                         "ORDER BY f.created_at ASC, f.id ASC LIMIT 1"  # nosec B608 -- Fixed owner clause; all data values are bound.
                     ),
-                    (deleted_value, deck_id, *owner_params),
+                    (deleted_value, now_iso, deck_id, *owner_params),
                 ),
             )
         try:
@@ -8979,7 +9009,7 @@ class CharactersRAGDB:
                     raise self._quiz_not_found(quiz_id)
                 questions_payload = self.list_questions(quiz_id, include_answers=True, limit=None, offset=0)
                 questions = questions_payload.get("items", [])
-                total_possible = sum(int(q.get("points") or 0) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 questions_snapshot = json.dumps(questions)
                 insert_sql = (
                     "INSERT INTO quiz_attempts(quiz_id, started_at, total_possible, questions_snapshot, answers, client_id) "
@@ -9053,48 +9083,43 @@ class CharactersRAGDB:
                     questions = json.loads(questions_snapshot)
                 except json.JSONDecodeError:
                     questions = []
-                questions_by_id = {int(q.get("id")): q for q in questions if q.get("id") is not None}
+                remaining_questions = {int(q["id"]): q for q in questions if q.get("id") is not None}
 
                 graded_answers = []
-                total_possible = sum(int(q.get("points") or 0) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 score = 0
                 total_time_ms = 0
                 for ans in answers:
-                    qid = ans.get("question_id")
-                    question = questions_by_id.get(int(qid)) if qid is not None else None
+                    question_id = ans.get("question_id")
+                    try:
+                        if isinstance(question_id, str):
+                            question_id = int(question_id)
+                        question = remaining_questions.pop(question_id)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise InputError("Each answer must refer to a distinct question in this attempt.") from exc
                     user_answer = ans.get("user_answer")
-                    is_correct = False
+                    is_correct = self._check_answer(question, user_answer)
                     points_awarded = 0
-                    correct_answer = None
-                    explanation = None
                     hint_used = bool(ans.get("hint_used"))
                     hint_penalty_points = 0
-                    source_citations = None
-                    if question:
-                        is_correct = self._check_answer(question, user_answer)
-                        points_val = int(question.get("points") or 0)
+                    if is_correct:
+                        points_val = _quiz_question_points(question)
                         configured_hint_penalty = max(0, int(question.get("hint_penalty_points") or 0))
-                        if is_correct:
-                            hint_penalty_points = min(points_val, configured_hint_penalty) if hint_used else 0
-                            points_awarded = max(0, points_val - hint_penalty_points)
-                        else:
-                            points_awarded = 0
+                        hint_penalty_points = min(points_val, configured_hint_penalty) if hint_used else 0
+                        points_awarded = points_val - hint_penalty_points
                         score += points_awarded
-                        correct_answer = question.get("correct_answer")
-                        explanation = question.get("explanation")
-                        source_citations = question.get("source_citations")
                     time_spent_ms = ans.get("time_spent_ms")
                     if isinstance(time_spent_ms, (int, float)):
                         total_time_ms += int(time_spent_ms)
                     graded_answers.append({
-                        "question_id": qid,
+                        "question_id": int(question["id"]),
                         "user_answer": user_answer,
                         "is_correct": is_correct,
-                        "correct_answer": correct_answer,
-                        "explanation": explanation,
+                        "correct_answer": question.get("correct_answer"),
+                        "explanation": question.get("explanation"),
                         "hint_used": hint_used,
                         "hint_penalty_points": hint_penalty_points,
-                        "source_citations": source_citations,
+                        "source_citations": question.get("source_citations"),
                         "points_awarded": points_awarded,
                         "time_spent_ms": time_spent_ms,
                     })
@@ -9186,7 +9211,7 @@ class CharactersRAGDB:
             item["completed_at"] = self._osce_timestamp(item.get("completed_at"))
             questions = item.pop("questions_snapshot", None)
             if include_questions and isinstance(questions, list):
-                if include_answers:
+                if include_answers and item["completed_at"] is not None:
                     item["questions"] = questions
                 else:
                     item["questions"] = [self._public_quiz_question(q) for q in questions]

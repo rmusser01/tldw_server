@@ -395,6 +395,17 @@ async def get_project_simple(
     resp = model_dump_compat(await get_project(project_id, _, db))
     return resp["data"]
 
+
+@router.put("/{project_id}", response_model=StandardResponse)
+async def update_project_simple(
+    project_id: int = Path(..., description="Project ID"),
+    updates: ProjectUpdate = ...,
+    _: bool = Depends(require_project_write_access),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    return await update_project(project_id, updates, _, db, user_context)
+
 @router.put("/update/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {
         "200": {"description": "Project updated", "content": {"application/json": {"examples": {"updated": {"summary": "Updated project", "value": {"success": True, "data": {"id": 1, "name": "Demo Project", "status": "active", "updated_at": "2024-09-21T12:00:00"}}}}}}},
