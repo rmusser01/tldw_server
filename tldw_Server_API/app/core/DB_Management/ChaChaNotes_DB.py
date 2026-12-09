@@ -254,6 +254,11 @@ def _build_scheduler_next_interval_previews(
     return build_next_interval_previews(card, scheduler_settings_envelope["sm2_plus"], now=now)
 
 
+def _quiz_question_points(question: dict[str, Any]) -> int:
+    """Treat negative point values in older question data as zero."""
+    return max(0, int(question.get("points") or 0))
+
+
 # --- Order-by validation helpers (defense in depth) ---
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CHAT_GRAMMAR_VALIDATION_STATUSES = frozenset({"unchecked", "valid", "invalid"})
@@ -1293,8 +1298,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 86  # Document Workspace conversation links
-    _POSTGRES_SCHEMA_VERSION = 92
+    _CURRENT_SCHEMA_VERSION = 87  # Research Study publication receipts
+    _POSTGRES_SCHEMA_VERSION = 93
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -8979,7 +8984,7 @@ class CharactersRAGDB:
                     raise self._quiz_not_found(quiz_id)
                 questions_payload = self.list_questions(quiz_id, include_answers=True, limit=None, offset=0)
                 questions = questions_payload.get("items", [])
-                total_possible = sum(int(q.get("points") or 0) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 questions_snapshot = json.dumps(questions)
                 insert_sql = (
                     "INSERT INTO quiz_attempts(quiz_id, started_at, total_possible, questions_snapshot, answers, client_id) "
@@ -9053,48 +9058,43 @@ class CharactersRAGDB:
                     questions = json.loads(questions_snapshot)
                 except json.JSONDecodeError:
                     questions = []
-                questions_by_id = {int(q.get("id")): q for q in questions if q.get("id") is not None}
+                remaining_questions = {int(q["id"]): q for q in questions if q.get("id") is not None}
 
                 graded_answers = []
-                total_possible = sum(int(q.get("points") or 0) for q in questions)
+                total_possible = sum(_quiz_question_points(q) for q in questions)
                 score = 0
                 total_time_ms = 0
                 for ans in answers:
-                    qid = ans.get("question_id")
-                    question = questions_by_id.get(int(qid)) if qid is not None else None
+                    question_id = ans.get("question_id")
+                    try:
+                        if isinstance(question_id, str):
+                            question_id = int(question_id)
+                        question = remaining_questions.pop(question_id)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise InputError("Each answer must refer to a distinct question in this attempt.") from exc
                     user_answer = ans.get("user_answer")
-                    is_correct = False
+                    is_correct = self._check_answer(question, user_answer)
                     points_awarded = 0
-                    correct_answer = None
-                    explanation = None
                     hint_used = bool(ans.get("hint_used"))
                     hint_penalty_points = 0
-                    source_citations = None
-                    if question:
-                        is_correct = self._check_answer(question, user_answer)
-                        points_val = int(question.get("points") or 0)
+                    if is_correct:
+                        points_val = _quiz_question_points(question)
                         configured_hint_penalty = max(0, int(question.get("hint_penalty_points") or 0))
-                        if is_correct:
-                            hint_penalty_points = min(points_val, configured_hint_penalty) if hint_used else 0
-                            points_awarded = max(0, points_val - hint_penalty_points)
-                        else:
-                            points_awarded = 0
+                        hint_penalty_points = min(points_val, configured_hint_penalty) if hint_used else 0
+                        points_awarded = points_val - hint_penalty_points
                         score += points_awarded
-                        correct_answer = question.get("correct_answer")
-                        explanation = question.get("explanation")
-                        source_citations = question.get("source_citations")
                     time_spent_ms = ans.get("time_spent_ms")
                     if isinstance(time_spent_ms, (int, float)):
                         total_time_ms += int(time_spent_ms)
                     graded_answers.append({
-                        "question_id": qid,
+                        "question_id": int(question["id"]),
                         "user_answer": user_answer,
                         "is_correct": is_correct,
-                        "correct_answer": correct_answer,
-                        "explanation": explanation,
+                        "correct_answer": question.get("correct_answer"),
+                        "explanation": question.get("explanation"),
                         "hint_used": hint_used,
                         "hint_penalty_points": hint_penalty_points,
-                        "source_citations": source_citations,
+                        "source_citations": question.get("source_citations"),
                         "points_awarded": points_awarded,
                         "time_spent_ms": time_spent_ms,
                     })
@@ -9186,7 +9186,7 @@ class CharactersRAGDB:
             item["completed_at"] = self._osce_timestamp(item.get("completed_at"))
             questions = item.pop("questions_snapshot", None)
             if include_questions and isinstance(questions, list):
-                if include_answers:
+                if include_answers and item["completed_at"] is not None:
                     item["questions"] = questions
                 else:
                     item["questions"] = [self._public_quiz_question(q) for q in questions]

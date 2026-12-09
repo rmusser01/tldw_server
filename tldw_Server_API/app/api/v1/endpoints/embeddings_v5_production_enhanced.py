@@ -1717,6 +1717,10 @@ async def schedule_reembed(
         rid = ensure_request_id(request) if request is not None else None
         tp = ensure_traceparent(request) if request is not None else ""
         priority = max(1, min(10, int((req.priority or 50) / 10)))
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config, admitted_media_payload
+
+        payload["media_generation"] = reserve_media_generation(str(uid), _user_embedding_config())
         root_row = jm.create_job(
             domain="embeddings",
             queue=root_queue,
@@ -1729,7 +1733,7 @@ async def schedule_reembed(
         )
         from tldw_Server_API.app.core.Embeddings import redis_pipeline
 
-        stage_payload = dict(payload)
+        stage_payload = admitted_media_payload(root_row, payload)
         stage_payload["root_job_uuid"] = root_row.get("uuid")
         stage_payload["parent_job_uuid"] = root_row.get("uuid")
         stage_payload["user_id"] = uid

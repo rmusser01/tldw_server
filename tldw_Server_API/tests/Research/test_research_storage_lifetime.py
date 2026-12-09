@@ -171,3 +171,82 @@ def test_failed_initial_migration_rolls_back_and_retries(tmp_path, monkeypatch):
         conn.close()
     reject = False
     assert _session(ResearchSessionsDB(path)).owner_user_id == "1"  # nosec B101
+
+
+def test_v1_research_sessions_db_upgrades_to_v2_and_closes_workspace_handles(observed_sqlite):
+    import hashlib
+
+    path, handles, sql = observed_sqlite
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            """
+            CREATE TABLE research_sessions (
+                id TEXT PRIMARY KEY,
+                owner_user_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                query TEXT NOT NULL,
+                source_policy TEXT NOT NULL,
+                autonomy_mode TEXT NOT NULL,
+                limits_json TEXT NOT NULL DEFAULT '{}',
+                provider_overrides_json TEXT NOT NULL DEFAULT '{}',
+                phase_dispatch_json TEXT NOT NULL DEFAULT '{}',
+                follow_up_json TEXT NOT NULL DEFAULT '{}',
+                control_state TEXT NOT NULL DEFAULT 'running',
+                progress_percent REAL,
+                progress_message TEXT,
+                active_job_id TEXT,
+                latest_checkpoint_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO research_sessions (id, owner_user_id, status, phase, query, source_policy, autonomy_mode, "
+            "created_at, updated_at) VALUES ('rs_v1_existing', '1', 'queued', 'drafting_plan', 'v1 query', "
+            "'balanced', 'checkpointed', '2026-01-01', '2026-01-01')"
+        )
+        conn.execute("CREATE TABLE research_schema_version (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+        conn.execute("INSERT INTO research_schema_version (id, version) VALUES (1, 1)")
+
+    db = ResearchSessionsDB(path)
+    existing = db.get_session("rs_v1_existing")
+    assert existing is not None and existing.query == "v1 query"  # nosec B101
+
+    with closing(sqlite3.connect(path)) as conn:
+        version_row = conn.execute("SELECT version FROM research_schema_version WHERE id = 1").fetchone()
+        table_row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_workspace_launches'"
+        ).fetchone()
+    assert version_row is not None and version_row[0] == 2  # nosec B101
+    assert table_row is not None and table_row[0] == "research_workspace_launches"  # nosec B101
+
+    digest = hashlib.sha256(b"workspace-v2-upgrade").hexdigest()
+    sql.clear()
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        created = db.create_workspace_session(
+            owner_user_id="1",
+            launch_id="launch-v2-upgrade",
+            query="upgraded workspace launch",
+            request_digest=digest,
+            workspace_context_json='{"workspace_id":"ws-1"}',
+            phase_dispatch={"phase": "drafting_plan"},
+        )
+        found = db.find_workspace_launch("1", "launch-v2-upgrade", digest)
+        context = db.get_workspace_launch("1", created.id)
+        assert found is not None and found.id == created.id  # nosec B101
+        assert context == {"workspace_id": "ws-1"}  # nosec B101
+        assert all(conn.closed for conn in handles)  # nosec B101 -- all workspace methods close connections cleanly.
+        assert not _schema_work(sql)  # nosec B101 -- warm v2 operations run zero schema DDL.
+    finally:
+        if collecting:
+            gc.enable()
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE research_schema_version SET version = 3 WHERE id = 1")
+    with pytest.raises(RuntimeError, match="Unsupported research schema version 3"):
+        ResearchSessionsDB(path)

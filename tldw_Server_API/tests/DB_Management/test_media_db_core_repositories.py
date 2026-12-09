@@ -528,6 +528,7 @@ def test_media_source_projection_is_explicit_bounded_and_uses_current_precedence
 
         assert row == {
             "id": media_id,
+            "version": 2,
             "source_text": "short transcript",
             "source_invalid": False,
         }
@@ -598,6 +599,7 @@ def test_sqlite_media_source_projection_matches_legacy_transcript_normalization(
         assert get_latest_transcription(db, media_id) == legacy_text
         assert lookup_repo.source_projection_by_id(media_id, max_chars=100) == {
             "id": media_id,
+            "version": 2,
             "source_text": projected_text,
             "source_invalid": False,
         }
@@ -745,6 +747,7 @@ def test_sqlite_media_source_projection_marks_missing_text_valid() -> None:
 
         assert lookup_repo.source_projection_by_id(media_id, max_chars=20) == {
             "id": media_id,
+            "version": 2,
             "source_text": None,
             "source_invalid": False,
         }

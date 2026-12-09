@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, Field, RootModel
 
 
 class OCRBackendDiscoveryEntry(BaseModel):
@@ -32,6 +32,11 @@ class OCRBackendDiscoveryEntry(BaseModel):
     text_format: Optional[str] = None
     table_format: Optional[str] = None
     remote_mode: Optional[str] = None
+    use_data_url: bool | None = Field(
+        default=None,
+        description="For an HTTP image_url, true embeds PNG bytes and false sends a filesystem path. "
+        "Null means the backend does not report this setting in its current mode.",
+    )
     sglang_reachable: Optional[bool] = None
     vllm_reachable: Optional[bool] = None
     pdf_only: Optional[bool] = None
