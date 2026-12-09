@@ -1857,6 +1857,50 @@ async def test_start_recipe_run_jobs_worker_forwards_caller_owned_stop_event(mon
     await asyncio.wait_for(task, timeout=1)
 
 
+@pytest.mark.parametrize("persistence", ["repo", "legacy"])
+def test_redelivery_after_definition_creation_reuses_one_arm_and_query_set(tmp_path, monkeypatch, persistence):
+    from contextlib import nullcontext
+
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", persistence)
+    db, service, owner = _service(tmp_path)
+    seen = []
+
+    async def interrupt_once(db, config, test_id, user_id, media, **execution):
+        seen.append(test_id)
+        if len(seen) == 1:
+            raise TimeoutError("interrupted before publishing recipe artifacts")
+
+    monkeypatch.setattr(worker, "run_abtest_full", interrupt_once)
+    monkeypatch.setattr(worker, "managed_media_database", lambda **kwargs: nullcontext(None))
+    monkeypatch.setattr(worker, "get_content_backend_instance", lambda: None)
+    for first_recipe in (True, False):
+        record = service.create_run(
+            "embeddings_model_selection", dataset=_embeddings_dataset(), run_config=_embeddings_run_config(),
+            force_rerun=not first_recipe,
+        )
+        job = {"id": record.run_id, "payload": build_recipe_run_job_payload(
+            run_id=record.run_id, recipe_id=record.recipe_id, owner_user_id=owner,
+        )}
+        if first_recipe:
+            with pytest.raises(worker.RecipeRunJobError, match="interrupted"):
+                worker.handle_recipe_run_job(job, db=db, user_id=owner)
+            assert "abtest" not in db.get_recipe_run(record.run_id).metadata  # nosec B101
+            # A late redelivery may follow generic API idempotency-key expiry.
+            with db.get_connection() as conn:
+                conn.execute("UPDATE idempotency_keys SET created_at = '2000-01-01'")
+                conn.commit()
+            db.cleanup_idempotency_keys()
+        outcome = worker.handle_recipe_run_job(job, db=db, user_id=owner)
+        assert outcome["status"] == "completed"  # nosec B101
+        saved = db.get_recipe_run(record.run_id)
+        assert saved.metadata["abtest"]["test_id"] == seen[-1]  # nosec B101
+        assert len(saved.child_run_ids) == len(db.get_abtest_arms(seen[-1])) == 2  # nosec B101
+        assert len(db.get_abtest_queries(seen[-1])) == 2  # nosec B101
+    assert seen[0] == seen[1] != seen[2]  # nosec B101
+
+
 def test_retrieval_tuning_scores_the_validated_judgments_at_each_stage(tmp_path, monkeypatch):
     """Real run admission, Jobs execution, durable readback, and report aggregation."""
     from math import log2
