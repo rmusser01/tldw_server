@@ -63,7 +63,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_alert_email_delivery,
     record_claims_review_metrics,
 )
-from tldw_Server_API.app.core.Claims_Extraction.output_parser import coerce_llm_response_text
+from tldw_Server_API.app.core.Claims_Extraction.provider_adapter import claims_chat_call
 from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_alignment_config,
     resolve_claims_context_window_chars,
@@ -595,12 +595,6 @@ def _fva_claims_analyze_call(
 ) -> str:
     """ClaimsEngine-compatible sync analyze fn used by FVA service paths."""
     del recursive_summarization, chunked_summarization, chunk_options
-    try:
-        from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"FVA analyze call unavailable: {exc}")
-        return ""
-
     provider = str(api_endpoint or "").strip()
     model = str(model_override or "").strip() or None
     if not provider:
@@ -615,28 +609,16 @@ def _fva_claims_analyze_call(
     if not user_prompt.strip():
         return ""
 
-    call_kwargs: dict[str, Any] = {
-        "api_endpoint": provider,
-        "api_key": api_key,
-        "messages_payload": [{"role": "user", "content": user_prompt}],
-        "system_message": system_message,
-        "model": model,
-        "temp": temperature,
-        "streaming": bool(streaming),
-        "max_tokens": int(kwargs.get("max_tokens", 2000) or 2000),
-    }
-    if response_format is not None:
-        call_kwargs["response_format"] = response_format
-
+    topp = None
     with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
-        topp = kwargs.get("topp")
-        if topp is not None:
-            call_kwargs["topp"] = float(topp)
-
+        if kwargs.get("topp") is not None:
+            topp = float(kwargs["topp"])
     try:
-        response = perform_chat_api_call(**call_kwargs, llm_surface="claims.extraction")
-        raise_if_content_filtered(response)  # a refused answer is never parsed as claims or re-asked
-        return coerce_llm_response_text(response)
+        return claims_chat_call(
+            provider=provider, model=model, content=user_prompt, system_message=system_message,
+            api_key=api_key, temp=temperature, streaming=bool(streaming), response_format=response_format,
+            max_tokens=kwargs.get("max_tokens", 2000), topp=topp, surface="claims.extraction",
+        )
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise  # the user's limit or a moderation refusal: not an empty reply for the verifier to score without the LLM
     except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
