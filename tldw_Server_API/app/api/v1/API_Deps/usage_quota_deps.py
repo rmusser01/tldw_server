@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import asyncio
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 
@@ -22,6 +24,21 @@ from tldw_Server_API.app.core.Usage.quota_checks import (
     rag_queries_decision,
     seconds_until_utc_midnight,
 )
+
+
+class MediaAnalysisQuotaDeniedBeforeSave(HTTPException):
+    """Only the analysis admission check ran; provider execution and media storage have not started."""
+
+
+@contextmanager
+def media_analysis_quota_before_save() -> Iterator[None]:
+    """Preserve the existing HTTP refusal while identifying a retryable, unpublished attempt."""
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_402_PAYMENT_REQUIRED:
+            raise
+        raise MediaAnalysisQuotaDeniedBeforeSave(exc.status_code, exc.detail, headers=exc.headers) from exc
 
 
 async def enforce_rag_query_quota(user_id: Any, units: int) -> None:
@@ -81,7 +98,7 @@ async def users_own_key_serves(user_id: Any, provider: str) -> bool:
         if await repo.fetch_secret_for_active_user(uid, name) is None:
             return False
         # Last, as the dearest test: the endpoint the server's config gives this provider.
-        snapshot = load_server_config_snapshot()
+        snapshot = await asyncio.to_thread(load_server_config_snapshot)
         return billed_credential_source(name, USER_KEY_SOURCE, snapshot) == USER_KEY_SOURCE
     except Exception as error:  # noqa: BLE001 - a failed lookup refuses as before
         logger.bind(exception_type=type(error).__name__).warning("Own-key lookup for the LLM quota failed")
@@ -192,8 +209,21 @@ async def enforce_llm_quota_if_the_router_was_refused(user_id: Any, routing_debu
     """The 402 when auto-routing found candidates but no route because its router call was refused at the call.
 
     The quota refused the router call, so the request gets the 402, not ``503 auto_routing_failed``
-    (TASK-13956). A router call that failed for any other reason keeps the 503, for every user.
+    (TASK-13956). Preserves the router call's original refusal payload so the 402 cannot degrade
+    into a 503 if a subsequent quota check would admit or fail. A router call that failed for any
+    other reason keeps the 503, for every user.
     """
     router = routing_debug.get("llm_router") if isinstance(routing_debug, dict) else None
     if isinstance(router, dict) and router.get("error") == LLMQuotaExceededError.__name__:
+        preserved = router.get("quota_refusal")
+        if isinstance(preserved, dict):
+            required = ("category", "current", "limit", "message", "retry_after")
+            if all(key in preserved for key in required):
+                raise LLMQuotaExceededError(
+                    category=str(preserved["category"]),
+                    current=preserved["current"],
+                    limit=preserved["limit"],
+                    message=str(preserved["message"]),
+                    retry_after=int(preserved["retry_after"]),
+                )
         await enforce_llm_quota(user_id)

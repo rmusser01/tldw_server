@@ -7,6 +7,7 @@ Stub endpoints to anchor the unified Content Collections PRD.
 Endpoints mirror PRD shape:
 - POST /reading/items/{item_id}/highlight
 - GET  /reading/items/{item_id}/highlights
+- GET  /reading/highlights
 - PATCH/DELETE by highlight id
 
 DB access must be implemented via app.core.DB_Management (no raw SQL here).
@@ -15,21 +16,24 @@ DB access must be implemented via app.core.DB_Management (no raw SQL here).
 import json
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.schemas.reading_highlights_schemas import (
     Highlight,
     HighlightCreateRequest,
     HighlightUpdateRequest,
+    ReadingHighlightsPage,
+    ReadingListHighlight,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_highlight_created,
     record_reading_highlight_deleted,
@@ -134,6 +138,29 @@ async def create_highlight(
     )
 
 
+@router.get(
+    "/reading/highlights",
+    response_model=ReadingHighlightsPage,
+    summary="List highlights across the user's reading items",
+    dependencies=[Depends(rbac_rate_limit("reading.list"))],
+)
+def list_reading_highlights(
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+    q: str | None = Query(None, description="Literal substring of the quote and note, ignoring case"),
+    color: str | None = Query(None, max_length=32),
+    db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> ReadingHighlightsPage:
+    """Return a filtered, article-ordered highlight page for the authenticated owner."""
+    rows, total = db.list_reading_highlights(page=page, size=size, q=q, color=color)
+    return ReadingHighlightsPage(
+        items=[ReadingListHighlight.model_validate(row, from_attributes=True) for row in rows],
+        total=total,
+        page=page,
+        size=size,
+    )
+
+
 @router.get("/reading/items/{item_id}/highlights", response_model=list[Highlight], summary="List highlights for an item")
 async def list_highlights_for_item(
     item_id: int = Path(..., ge=1),
@@ -168,18 +195,22 @@ async def update_highlight(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> Highlight:
-    patch = payload.dict(exclude_unset=True)
+    patch = {
+        key: value
+        for key, value in payload.model_dump(exclude_unset=True).items()
+        if key != "state" or value is not None
+    }
     try:
-        row = db.update_highlight(highlight_id=highlight_id, patch=patch)
+        row, changed = db.update_highlight_with_change(highlight_id=highlight_id, patch=patch)
     except KeyError:
         raise HTTPException(status_code=404, detail="highlight_not_found") from None
-    item_title = _item_title_or_none(db, row.item_id)
-    record_reading_highlight_updated(
-        user_id=current_user.id,
-        highlight=row,
-        item_title=item_title,
-        patch=patch,
-    )
+    if changed:
+        record_reading_highlight_updated(
+            user_id=current_user.id,
+            highlight=row,
+            item_title=_item_title_or_none(db, row.item_id),
+            patch=patch,
+        )
     return Highlight(
         id=row.id,
         item_id=row.item_id,

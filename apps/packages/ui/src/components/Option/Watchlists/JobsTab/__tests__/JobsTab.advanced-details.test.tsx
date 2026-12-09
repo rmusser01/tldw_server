@@ -20,15 +20,10 @@ const mocks = vi.hoisted(() => ({
   storeStateRef: { current: {} as Record<string, any> }
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, onClick, loading, danger: _danger, ...rest }: any) => (
@@ -48,8 +43,8 @@ vi.mock("antd", () => {
     </div>
   )
 
-  const Table = ({ dataSource = [], columns = [] }: any) => (
-    <table data-testid="jobs-table">
+  const Table = ({ dataSource = [], columns = [], pagination }: any) => (
+    <table data-testid="jobs-table" data-pagination-total={pagination?.total ?? ""}>
       <tbody>
         {dataSource.map((record: any, rowIndex: number) => (
           <tr key={record.id ?? rowIndex}>
@@ -287,4 +282,65 @@ describe("JobsTab advanced details disclosure", () => {
       expect(localStorage.getItem(ADVANCED_COLUMNS_STORAGE_KEY)).toBe("1")
     }
   )
+
+  it("sends active status and search filters to the server and preserves server total for pagination", async () => {
+    const setJobsPage = vi.fn()
+    const activeJob = { ...buildJob(101), name: "Active Page Job", active: true }
+    const inactiveJob = { ...buildJob(102), name: "Inactive Page Job", active: false }
+    mocks.storeStateRef.current = baseState({ setJobsPage })
+    mocks.fetchWatchlistJobsMock.mockImplementation(async (params: Record<string, unknown> = {}) => {
+      if (params.active === true) {
+        return { items: [activeJob], total: 42, page: 1, size: 20, has_more: true }
+      }
+      if (params.active === false) {
+        return { items: [inactiveJob], total: 15, page: 1, size: 20, has_more: false }
+      }
+      return { items: [activeJob, inactiveJob], total: 57, page: 1, size: 20, has_more: true }
+    })
+
+    render(<JobsTab />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("jobs-table")).toHaveAttribute("data-pagination-total", "57")
+    })
+
+    fireEvent.change(screen.getByTestId("watchlists-jobs-status-filter"), {
+      target: { value: "active" }
+    })
+
+    expect(setJobsPage).toHaveBeenCalledWith(1)
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ active: true, page: 1, size: 20 }),
+        expect.any(AbortSignal)
+      )
+      expect(screen.getByTestId("jobs-table")).toHaveAttribute("data-pagination-total", "42")
+    })
+
+    fireEvent.change(screen.getByTestId("watchlists-jobs-status-filter"), {
+      target: { value: "inactive" }
+    })
+
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ active: false, page: 1, size: 20 }),
+        expect.any(AbortSignal)
+      )
+      expect(screen.getByTestId("jobs-table")).toHaveAttribute("data-pagination-total", "15")
+      expect(screen.getByText("Inactive Page Job")).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByTestId("watchlists-jobs-search"), {
+      target: { value: "server-match" }
+    })
+
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ q: "server-match", active: false, page: 1, size: 20 }),
+        expect.any(AbortSignal)
+      )
+      // Server-returned row is rendered without redundant client-side string dropping.
+      expect(screen.getByText("Inactive Page Job")).toBeInTheDocument()
+    })
+  })
 })

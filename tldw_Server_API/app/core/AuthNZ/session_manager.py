@@ -40,6 +40,10 @@ from redis import asyncio as redis_async
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisError
 
+from tldw_Server_API.app.core.AuthNZ.account_lock_errors import (
+    ACCOUNT_LOCK_REVOKE_REASON,
+    AccountSecurityLockedError,
+)
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import (
     derive_hmac_key,
     derive_hmac_key_candidates,
@@ -63,6 +67,10 @@ from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTok
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.sign_in_alert import (
+    SIGN_IN_ALERT_NONCRITICAL_EXCEPTIONS,
+    schedule_new_sign_in_alert,
+)
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
@@ -1090,6 +1098,8 @@ class SessionManager:
         device_id: Optional[str] = None,
         expires_at_override: Optional[datetime] = None,
         refresh_expires_at_override: Optional[datetime] = None,
+        alert_new_sign_in: bool = False,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Create a new session for a user
@@ -1103,6 +1113,9 @@ class SessionManager:
             device_id: Optional device identifier
             expires_at_override: Optional override for access token expiry
             refresh_expires_at_override: Optional override for refresh token expiry
+            alert_new_sign_in: Write a new-sign-in inbox alert (best-effort, off the request path)
+            credential_checked_at: Whole second at which the sign-in read the account; the insert raises
+                ``StaleCredentialError`` when it is before ``credentials_valid_after`` (None: no time check)
 
         Returns:
             Session information dictionary
@@ -1155,6 +1168,7 @@ class SessionManager:
                 access_jti=access_jti,
                 refresh_jti=refresh_jti,
                 max_live_sessions=self.settings.MAX_SESSIONS_PER_USER,
+                credential_checked_at=credential_checked_at,
             )
             if evicted:
                 # Evicted session:<hash> cache keys lapse on their TTL; validation re-reads is_active.
@@ -1182,6 +1196,35 @@ class SessionManager:
                     logger.info(f"Session cap evicted {len(evicted)} session(s) [redacted]")
                 else:
                     logger.info(f"Session cap evicted {len(evicted)} session(s) for user {user_id}")
+                # Own try, like the alert below: the row exists, so nothing here may fail the sign-in.
+                try:
+                    from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
+                    from tldw_Server_API.app.core.AuthNZ.account_lock import write_account_audit
+
+                    await write_account_audit(
+                        AuditEventType.AUTH_SESSION_EVICTED,
+                        user_id=user_id,
+                        session_id=session_id,
+                        metadata={"evicted_session_ids": [int(e["id"]) for e in evicted]},
+                    )
+                except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.bind(error_type=type(exc).__name__).warning("Session eviction audit not written")
+
+            if alert_new_sign_in:
+                # Own try: the outer except would turn an error here into SessionError after the row exists.
+                try:
+                    schedule_new_sign_in_alert(
+                        user_id=user_id,
+                        session_id=session_id,
+                        ip_address=ip_address,
+                        user_agent=user_agent,
+                        device_id=device_id,
+                        db_pool=db_pool,
+                        evicted_device_ids=tuple(e.get("device_id") for e in evicted),
+                    )
+                except SIGN_IN_ALERT_NONCRITICAL_EXCEPTIONS as exc:
+                    log_counter("auth_sign_in_alert_failed")
+                    logger.bind(error_type=type(exc).__name__).warning("New sign-in alert not scheduled")
 
             # Cache in Redis if available
             if self.redis_client:
@@ -1483,7 +1526,8 @@ class SessionManager:
                 except_session_id=except_session_id,
             )
         except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as bl_error:
-            logger.bind(exception_type=type(bl_error).__name__).warning(
+            # The session rows above are the authority: a refused session stays refused without its blacklist entry.
+            logger.bind(exception_type=type(bl_error).__name__).error(
                 "Failed to blacklist tokens for authenticated user"
             )
 
@@ -1774,10 +1818,30 @@ class SessionManager:
             logger.warning("Revoke reason lookup failed ({})", type(exc).__name__)
             return None
 
+    async def revoked_by_current_lock(self, token: str, reason: Optional[str]) -> bool:
+        """Whether ``reason`` is the account-lock revocation and the token's user is locked right now.
+
+        After an unlock the same token keeps that reason but gets the ordinary 401. Call only for a
+        token whose signature was already verified; False on any lookup error.
+        """
+        if reason != ACCOUNT_LOCK_REVOKE_REASON:
+            return False
+        from tldw_Server_API.app.core.AuthNZ.account_lock import is_user_security_locked
+
+        try:
+            return await is_user_security_locked(int((self._get_unverified_claims(token) or {}).get("sub")))
+        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Lock lookup for a revoked token failed ({})", type(exc).__name__)
+            return False
+
     async def revoked_token_exception(self, token: str, default: HTTPException) -> HTTPException:
-        """Return the session_replaced 401 for a cap-evicted token, else ``default``."""
-        if await self.get_revoke_reason(token) == SESSION_CAP_REVOKE_REASON:
+        """The session_replaced 401 for a cap-evicted token, the 423 while a lock-revoked token's user is
+        locked, else ``default``."""
+        reason = await self.get_revoke_reason(token)
+        if reason == SESSION_CAP_REVOKE_REASON:
             return session_replaced_http_exception()
+        if await self.revoked_by_current_lock(token, reason):
+            return AccountSecurityLockedError()
         return default
 
     async def get_user_sessions(

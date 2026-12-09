@@ -21,9 +21,6 @@ export interface OverflowSummary {
   text: string
 }
 
-const pluralize = (count: number, singular: string): string =>
-  `${count} ${singular}${count === 1 ? "" : "s"}`
-
 const asStringArray = (value: unknown): string[] => {
   if (!Array.isArray(value)) return []
   return value
@@ -107,26 +104,17 @@ export const summarizeScopeCounts = (scope: JobScope, t: Translator): string => 
   const parts: string[] = []
   if (scope.sources?.length) {
     parts.push(
-      pluralize(
-        scope.sources.length,
-        toText(t("watchlists:jobs.scope.summary.feed", "feed"))
-      )
+      toText(t("watchlists:jobs.scope.summary.feedCount", "{{count}} feeds", { count: scope.sources.length }))
     )
   }
   if (scope.groups?.length) {
     parts.push(
-      pluralize(
-        scope.groups.length,
-        toText(t("watchlists:jobs.scope.summary.group", "group"))
-      )
+      toText(t("watchlists:jobs.scope.summary.groupCount", "{{count}} groups", { count: scope.groups.length }))
     )
   }
   if (scope.tags?.length) {
     parts.push(
-      pluralize(
-        scope.tags.length,
-        toText(t("watchlists:jobs.scope.summary.tag", "tag"))
-      )
+      toText(t("watchlists:jobs.scope.summary.tagCount", "{{count}} tags", { count: scope.tags.length }))
     )
   }
   return parts.length > 0
@@ -266,9 +254,7 @@ export const summarizeOutputLinkage = (
         t("watchlists:jobs.outputLinkage.templateDefault", "Template: default")
       )
 
-  const deliveryParts: string[] = [
-    toText(t("watchlists:jobs.outputLinkage.reportsTabOnly", "Reports (required)"))
-  ]
+  const deliveryParts: string[] = []
   if (contract.delivery.email.enabled) {
     deliveryParts.push(
       toText(t("watchlists:jobs.outputLinkage.email", "Deliver by email"))

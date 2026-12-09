@@ -553,7 +553,7 @@ def test_external_delivery_plan_only_keeps_enabled_external_adapters():
 
 
 def test_output_row_metadata_uses_parser_for_object_rows():
-    from tldw_Server_API.app.api.v1.endpoints.watchlists import _output_row_metadata
+    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import _output_metadata
 
     class OutputRow:
         metadata_json = json.dumps({"origin": "json_only"})
@@ -562,7 +562,7 @@ def test_output_row_metadata_uses_parser_for_object_rows():
         def metadata():
             return {"origin": "watchlists", "delivery_status": "sent"}
 
-    assert _output_row_metadata(OutputRow()) == {
+    assert _output_metadata(OutputRow()) == {
         "origin": "watchlists",
         "delivery_status": "sent",
     }
@@ -663,8 +663,26 @@ class TestGetRunAudioEndpoint:
         }
 
     @pytest.mark.asyncio
-    async def test_missing_workflows_db_returns_queued_scheduler_task(self):
-        """Missing Workflows DB should still report queued scheduler task status."""
+    @pytest.mark.parametrize(
+        ("stats", "task_status", "expected"),
+        [
+            ({"audio_briefing_task_id": "task_queued"}, "queued", {"status": "queued", "queue_name": "workflows"}),
+            # What a skipped audio briefing of a locked owner leaves on the run (TASK-15852): the Scheduler task
+            # completed as skipped, no Workflow run exists, and the endpoint answers from the run's own stats.
+            (
+                {
+                    "audio_briefing_task_id": "task_skipped",
+                    "audio_request_id": "wla_skip",
+                    "audio": {"status": "failed", "fallback_reason": "owner_blocked", "audio_request_id": "wla_skip"},
+                },
+                "completed",
+                {"status": "failed", "fallback_reason": "owner_blocked"},
+            ),
+        ],
+        ids=["queued-task", "skipped-owner-blocked"],
+    )
+    async def test_missing_workflows_db_returns_queued_scheduler_task(self, stats, task_status, expected):
+        """Missing Workflows DB should still report the scheduler task's status, or the run's mirrored audio."""
         from tldw_Server_API.app.api.v1.endpoints.watchlists import get_run_audio
 
         run = SimpleNamespace(
@@ -673,7 +691,7 @@ class TestGetRunAudioEndpoint:
             status="completed",
             started_at=None,
             finished_at=None,
-            stats_json=json.dumps({"audio_briefing_task_id": "task_queued"}),
+            stats_json=json.dumps(stats),
             error_msg=None,
         )
         db = MagicMock()
@@ -683,8 +701,8 @@ class TestGetRunAudioEndpoint:
         user.role = "admin"
 
         scheduler_task = SimpleNamespace(
-            id="task_queued",
-            status="queued",
+            id=stats["audio_briefing_task_id"],
+            status=task_status,
             queue_name="workflows",
             error=None,
         )
@@ -709,9 +727,8 @@ class TestGetRunAudioEndpoint:
             result = await get_run_audio(run_id=1, target_user_id=None, current_user=user, db=db)
 
         assert result["run_id"] == 1
-        assert result["task_id"] == "task_queued"
-        assert result["status"] == "queued"
-        assert result["queue_name"] == "workflows"
+        assert result["task_id"] == stats["audio_briefing_task_id"]
+        assert {key: result[key] for key in expected} == expected
         assert result["audio_uri"] is None
         assert result["download_url"] is None
 
@@ -784,7 +801,7 @@ class TestGetRunAudioEndpoint:
             ),
             error_msg=None,
         )
-        db = MagicMock()
+        db = MagicMock(user_id=1)
         db.get_run.return_value = run
         db.update_run.return_value = run
 
@@ -797,8 +814,9 @@ class TestGetRunAudioEndpoint:
             title="Daily digest",
             metadata_json=json.dumps({"template_name": "daily_digest", "delivery_status": "sent"}),
         )
-        collections_db = MagicMock()
+        collections_db = MagicMock(user_id=1)
         collections_db.list_output_artifacts.return_value = ([output], 1)
+        collections_db.get_output_artifact.return_value = output
         collections_db.update_output_artifact_metadata.return_value = output
 
         user = MagicMock()
@@ -1274,14 +1292,16 @@ class TestGetRunAudioEndpoint:
             ),
             error_msg=None,
         )
-        db = MagicMock()
+        db = MagicMock(user_id=1)
         db.get_run.return_value = run
 
-        collections_db = MagicMock()
+        collections_db = MagicMock(user_id=1)
         collections_db.list_output_artifacts.return_value = (
-            [SimpleNamespace(id=99, metadata_json=json.dumps({"template_name": "daily_digest"}))],
+            [SimpleNamespace(id=99, run_id=1, type="briefing_markdown", metadata_json=json.dumps({"template_name": "daily_digest"}))],
             1,
         )
+
+        collections_db.get_output_artifact.return_value = collections_db.list_output_artifacts.return_value[0][0]
 
         user = MagicMock()
         user.id = 1

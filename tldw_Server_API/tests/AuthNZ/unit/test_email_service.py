@@ -8,6 +8,7 @@ Tests cover:
 - Header injection prevention
 """
 import asyncio
+import inspect
 import json
 import pytest
 import os
@@ -73,6 +74,49 @@ class TestEmailTemplates:
     def test_email_changed_template_exists(self):
         """Email-changed notice template should be defined (TASK-15640)."""
         assert "email_changed" in EMAIL_TEMPLATES
+
+    def test_account_locked_template_names_the_settings_token_field(self):
+        """The lock mail names the Settings field the token goes in (TASK-15698)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": False}
+        text = Template(EMAIL_TEMPLATES["account_locked"]["text"]).render(**data)
+        html = Template(EMAIL_TEMPLATES["account_locked"]["html"]).render(**data)
+        assert 'Or copy this token into the "Magic link token" field in Settings (WebUI or extension):' in text
+        assert 'into the "Magic link token" field in Settings (WebUI or extension):</p>' in html
+        assert "where the page asks for it" not in text + html
+
+    @pytest.mark.parametrize(
+        ("restores_address", "expected", "absent"),
+        [
+            (
+                False,
+                "If the account uses two-factor authentication, open the link instead: the token field cannot ask "
+                "for the code.",
+                "turns off two-factor authentication",
+            ),
+            (
+                True,
+                "Using this link makes this address the account's email again, removes the current password and "
+                "turns off two-factor authentication.",
+                "open the link instead",
+            ),
+        ],
+        ids=["unlock-link", "take-back-link"],
+    )
+    def test_account_locked_template_says_what_the_link_does_with_two_factor(
+        self, restores_address, expected, absent
+    ):
+        """An unlock link needs the code, which only the link page asks for; a take-back link turns MFA off
+        (TASK-15680)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": restores_address}
+        for part in ("text", "html"):
+            rendered = Template(EMAIL_TEMPLATES["account_locked"][part]).render(**data)
+            assert expected in rendered and absent not in rendered, part
 
 
 class TestEmailServiceInitialization:
@@ -329,6 +373,26 @@ class TestTemplateEmailSending:
         for body in (sent["html"], sent["text"]):
             assert "n***@example.org" in body and "203.0.113.9" in body
             assert "new.owner@example.org" not in body
+
+    @pytest.mark.asyncio
+    async def test_mfa_enabled_mail_carries_no_backup_codes(self, email_service, monkeypatch):
+        """The enrolment mail is a notice (TASK-15901): the codes are shown once, on the page, and are not mailed."""
+        sent: dict[str, object] = {}
+
+        async def _capture(to_email, subject, html_body, text_body=None, **kwargs):
+            sent.update(to=to_email, html=html_body, text=text_body, template=kwargs.get("_template"))
+            return True
+
+        monkeypatch.setattr(email_service, "send_email", _capture)
+        assert "backup_codes" not in inspect.signature(EmailService.send_mfa_enabled_email).parameters
+        assert await email_service.send_mfa_enabled_email(
+            to_email="owner@example.org", username="owner", ip_address="203.0.113.9"
+        ) is True
+        assert (sent["to"], sent["template"]) == ("owner@example.org", "mfa_enabled")
+        for body in (sent["html"], sent["text"]):
+            assert "They are not in this email." in body and "203.0.113.9" in body
+        for part in ("html", "text"):
+            assert "backup_codes" not in EMAIL_TEMPLATES["mfa_enabled"][part]
 
     @pytest.mark.asyncio
     async def test_mock_admin_reauth_email_redacts_token_in_saved_mock_output(self, email_service, tmp_path):

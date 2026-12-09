@@ -10,6 +10,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.Embeddings import ChromaDB_Library, media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ReprocessMediaRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import ReprocessMediaResponse
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
@@ -52,8 +53,8 @@ def _normalize_chunks(raw_chunks: list[Any]) -> list[dict[str, Any]]:
         elif isinstance(chunk, dict):
             text = chunk.get("text") or chunk.get("chunk_text")
             meta = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else None
-            start_char = chunk.get("start_char") or chunk.get("start")
-            end_char = chunk.get("end_char") or chunk.get("end")
+            start_char = chunk.get("start_char") if chunk.get("start_char") is not None else chunk.get("start")
+            end_char = chunk.get("end_char") if chunk.get("end_char") is not None else chunk.get("end")
             chunk_type = chunk.get("chunk_type") or (meta or {}).get("chunk_type")
             raw_index = chunk.get("chunk_index")
             if raw_index is None:
@@ -140,6 +141,18 @@ def _delete_embeddings_for_media(media_id: int, user_id: str) -> None:
         logger.warning("Failed to verify embeddings delete")
 
 
+def _embedding_model_and_provider(request: ReprocessMediaRequest) -> tuple[Any, Any]:
+    embedding_model = request.embedding_model or settings.get(
+        "embedding_model",
+        _media_embeddings.DEFAULT_EMBEDDING_MODEL,
+    )
+    embedding_provider = request.embedding_provider or settings.get(
+        "embedding_provider",
+        _media_embeddings.DEFAULT_EMBEDDING_PROVIDER,
+    )
+    return embedding_model, embedding_provider
+
+
 async def _generate_embeddings(
     *,
     media_id: int,
@@ -150,14 +163,7 @@ async def _generate_embeddings(
     cache_namespaces: list[str] | None = None,
 ) -> None:
     try:
-        embedding_model = request.embedding_model or settings.get(
-            "embedding_model",
-            _media_embeddings.DEFAULT_EMBEDDING_MODEL,
-        )
-        embedding_provider = request.embedding_provider or settings.get(
-            "embedding_provider",
-            _media_embeddings.DEFAULT_EMBEDDING_PROVIDER,
-        )
+        embedding_model, embedding_provider = _embedding_model_and_provider(request)
         result = await _media_embeddings.generate_embeddings_for_media(
             media_id=media_id,
             media_content=media_payload,
@@ -226,8 +232,17 @@ async def reprocess_media_item(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nothing to reprocess (chunking and embeddings both disabled).",
         )
+    if payload.generate_embeddings:
+        model_name, provider_name = _embedding_model_and_provider(payload)
+        unimplemented = unimplemented_provider_message(provider_name, model_name)
+        if unimplemented:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=unimplemented)
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+        _refuse_admin_denied_provider(provider_name, model_name)
 
     chunks_created: int | None = None
+    normalized_chunks = None
     if payload.perform_chunking:
         chunk_request = SimpleNamespace(**payload.model_dump())
         chunk_request.media_type = media_item.get("type")
@@ -278,34 +293,21 @@ async def reprocess_media_item(
             ) from exc
 
         normalized_chunks = _normalize_chunks(raw_chunks)
-        try:
-            db.clear_unvectorized_chunks(media_id)
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media chunks") from exc
-        if normalized_chunks:
-            try:
-                db.process_unvectorized_chunks(media_id, normalized_chunks)
-            except (InputError, ConflictError, DatabaseError) as exc:
-                raise map_db_error_to_http(exc, default_detail="Failed to update media chunks") from exc
         chunks_created = len(normalized_chunks)
 
-        try:
-            db.update_media_reprocess_state(
-                media_id,
-                chunking_status="completed",
-                reset_vector_processing=bool(payload.generate_embeddings),
-            )
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media reprocess state") from exc
-    elif payload.generate_embeddings:
-        try:
-            db.update_media_reprocess_state(
-                media_id,
-                chunking_status=None,
-                reset_vector_processing=True,
-            )
-        except (InputError, ConflictError, DatabaseError) as exc:
-            raise map_db_error_to_http(exc, default_detail="Failed to update media reprocess state") from exc
+    try:
+        db.update_media_reprocess_state(
+            media_id,
+            chunking_status="completed" if payload.perform_chunking else None,
+            reset_vector_processing=payload.generate_embeddings,
+            source_revision=(media_item["uuid"], media_item["version"]),
+            replacement_chunks=normalized_chunks,
+        )
+    except (InputError, ConflictError, DatabaseError) as exc:
+        detail = (
+            "Failed to update media chunks" if payload.perform_chunking else "Failed to update media reprocess state"
+        )
+        raise map_db_error_to_http(exc, default_detail=detail) from exc
 
     cache_namespaces: list[str] = []
     try:
@@ -329,7 +331,7 @@ async def reprocess_media_item(
         user_id = str(raw_user_id)
         if payload.force_regenerate_embeddings:
             try:
-                _delete_embeddings_for_media(media_id, user_id)
+                await asyncio.to_thread(_delete_embeddings_for_media, media_id, user_id)
             except Exception:
                 logger.warning("Failed to delete embeddings before regeneration")
 

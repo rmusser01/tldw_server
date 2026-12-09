@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
     prune_archive_source_retention,
 )
+from tldw_Server_API.app.core.Ingestion_Sources.jobs import reconcile_archive_upload_page
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     list_sources_for_retention_cleanup,
 )
@@ -35,8 +36,16 @@ def _cleanup_interval_seconds() -> int:
 
 async def run_ingestion_sources_cleanup_once() -> dict[str, int]:
     pool = await get_db_pool()
-    async with pool.transaction() as db:
+    async with pool.acquire() as db:
         rows = await list_sources_for_retention_cleanup(db)
+
+    if rows:
+        try:
+            cursor = await reconcile_archive_upload_page(pool)
+            while cursor is not None:
+                cursor = await reconcile_archive_upload_page(pool, cursor)
+        except Exception as exc:  # noqa: BLE001 - previously committed receipts can still be pruned
+            logger.warning("Archive Jobs reconciliation unavailable ({})", type(exc).__name__)
 
     results = {
         "scanned": len(rows),

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 
@@ -44,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.scheduled_tasks_control_plane_schemas im
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL, TASKS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.reminder_schedule import InvalidReminderSchedule
 from tldw_Server_API.app.services.scheduled_task_automation_service import (
     ScheduledTaskAutomationError,
     ScheduledTaskAutomationService,
@@ -640,6 +641,7 @@ def list_scheduled_task_recurring_question_results(
     run_id: str | None = Query(default=None),
     review_state: ScheduledTaskReviewState | None = Query(default=None),
     kind: str | None = Query(default=None),
+    destination: Literal["home", "results"] | None = Query(default=None),
     current_user: User = Depends(get_request_user),
     _principal=Depends(RequirePermission(TASKS_READ)),  # noqa: B008
     service: ScheduledTaskRecurringQuestionService = Depends(get_scheduled_task_recurring_question_service),
@@ -651,6 +653,7 @@ def list_scheduled_task_recurring_question_results(
             run_id=run_id,
             review_state=review_state,
             kind=kind,
+            destination=destination,
             limit=limit,
             offset=offset,
         )
@@ -1024,6 +1027,8 @@ async def update_scheduled_task_reminder(
 ) -> ScheduledTask:
     try:
         return await service.update_reminder(user_id=int(current_user.id), task_id=task_id, payload=payload)
+    except InvalidReminderSchedule as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_not_found") from exc
 

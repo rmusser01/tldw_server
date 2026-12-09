@@ -10,6 +10,7 @@ import type { ScrapedItem, WatchlistContainer, WatchlistRun } from "@/types/watc
 const serviceMocks = vi.hoisted(() => ({
   createWatchlistOutput: vi.fn(),
   fetchScrapedItems: vi.fn(),
+  fetchWatchlistJobs: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
   fetchWatchlistTemplates: vi.fn()
 }))
@@ -19,20 +20,10 @@ const uiMocks = vi.hoisted(() => ({
   messageSuccess: vi.fn()
 }))
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
-      if (typeof defaultValue === "object" && defaultValue) {
-        const optionValue = defaultValue as Record<string, unknown>
-        const template = typeof optionValue.defaultValue === "string" ? optionValue.defaultValue : _key
-        return template.replace(/\{\{(\w+)\}\}/g, (_, token) => String(optionValue[token] ?? ""))
-      }
-      if (typeof defaultValue !== "string") return _key
-      if (!options) return defaultValue
-      return defaultValue.replace(/\{\{(\w+)\}\}/g, (_, token) => String(options[token] ?? ""))
-    }
-  })
-}))
+vi.mock("react-i18next", async () => {
+  const { watchlistsT } = await import("@/components/Option/Watchlists/shared/__tests__/watchlists-test-t")
+  return { useTranslation: () => ({ t: watchlistsT }) }
+})
 
 vi.mock("@/design-system/states", () => ({
   READY_STATE_LABEL: "Registry Ready"
@@ -98,7 +89,7 @@ vi.mock("antd", () => {
           {children}
         </div>
       ) : null,
-    Empty: ({ description }: any) => <div>{description}</div>,
+    Empty: ({ description, children }: any) => <div>{description}{children}</div>,
     Input: ({ value, onChange, ...rest }: any) => (
       <input value={value || ""} onChange={(event) => onChange?.(event)} {...rest} />
     ),
@@ -115,6 +106,7 @@ vi.mock("antd", () => {
 vi.mock("@/services/watchlists", () => ({
   createWatchlistOutput: (...args: unknown[]) => serviceMocks.createWatchlistOutput(...args),
   fetchScrapedItems: (...args: unknown[]) => serviceMocks.fetchScrapedItems(...args),
+  fetchWatchlistJobs: (...args: unknown[]) => serviceMocks.fetchWatchlistJobs(...args),
   fetchWatchlistRuns: (...args: unknown[]) => serviceMocks.fetchWatchlistRuns(...args),
   fetchWatchlistTemplates: (...args: unknown[]) => serviceMocks.fetchWatchlistTemplates(...args)
 }))
@@ -176,6 +168,7 @@ const excludedItem: ScrapedItem = {
 const setupQueueMocks = (queuedItems: ScrapedItem[] = [queuedItem], allItems: ScrapedItem[] = [queuedItem, excludedItem]) => {
   serviceMocks.fetchWatchlistRuns.mockResolvedValue({ items: [run], total: 1, has_more: false })
   serviceMocks.fetchWatchlistTemplates.mockResolvedValue({ items: [], total: 0, has_more: false })
+  serviceMocks.fetchWatchlistJobs.mockResolvedValue({ items: [{ id: 9, name: "Advisory monitor" }], total: 1 })
   serviceMocks.fetchScrapedItems.mockImplementation(async (params: any) => {
     if (params?.queued_for_briefing === true) {
       return { items: queuedItems, total: queuedItems.length, has_more: false }
@@ -236,6 +229,30 @@ describe("ReportBuilderDrawer", () => {
     expect(await screen.findByTestId("report-builder-preset")).toHaveAttribute("data-value", "news_briefing")
   })
 
+  it("describes runs by monitor and time, not by number alone", async () => {
+    render(<ReportBuilderDrawer open selectedWatchlist={ctiWatchlist} onClose={vi.fn()} onCreated={vi.fn()} />)
+
+    const run = await screen.findByTestId("report-builder-run")
+    await waitFor(() => expect(run).toHaveTextContent(/Advisory monitor, .+ \(run #\d+\)/))
+  })
+
+  it("leads to Updates when nothing is queued", async () => {
+    setupQueueMocks([], [excludedItem])
+    const onOpenUpdates = vi.fn()
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={ctiWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        onOpenUpdates={onOpenUpdates}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole("button", { name: "Choose updates to include" }))
+    expect(onOpenUpdates).toHaveBeenCalledTimes(1)
+  })
+
   it("requires a run before generation", async () => {
     serviceMocks.fetchWatchlistRuns.mockResolvedValue({ items: [], total: 0, has_more: false })
 
@@ -250,7 +267,7 @@ describe("ReportBuilderDrawer", () => {
 
     const runRequiredTitle = await screen.findByText("Select a run to generate a report.")
     expect(runRequiredTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Generate defensible report" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled()
 
     expect(uiMocks.messageError).not.toHaveBeenCalled()
     expect(serviceMocks.createWatchlistOutput).not.toHaveBeenCalled()
@@ -357,5 +374,62 @@ describe("ReportBuilderDrawer", () => {
     )
 
     expect(await screen.findByTestId("report-builder-layout")).toHaveAttribute("data-layout", "stacked")
+  })
+
+  it("shows explicit error alert with retry when queued items fetch fails", async () => {
+    serviceMocks.fetchScrapedItems.mockRejectedValueOnce(new Error("queue fetch failed"))
+    serviceMocks.fetchScrapedItems.mockRejectedValueOnce(new Error("all items fetch failed"))
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={ctiWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByTestId("report-builder-queue-error")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled()
+
+    setupQueueMocks()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("1 queued update")).toBeInTheDocument()
+  })
+
+  it("renders more than 8 queued items and allows toggling items and readiness checkboxes", async () => {
+    const manyItems: ScrapedItem[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...queuedItem,
+      id: 200 + idx,
+      source_id: 11 + idx,
+      reviewed: true,
+      title: `Queued update #${idx + 1}`
+    }))
+    setupQueueMocks(manyItems, manyItems)
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={newsWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText("Queued update #10")).toBeInTheDocument()
+
+    // Toggle require_reviewed_items and allow_weak_evidence checkboxes
+    fireEvent.click(screen.getByTestId("report-builder-require-reviewed"))
+    fireEvent.click(screen.getByTestId("report-builder-allow-weak-evidence"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate report" }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledTimes(1))
+    expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        item_ids: manyItems.map((i) => i.id),
+        require_reviewed_items: true,
+        allow_weak_evidence: false
+      })
+    )
   })
 })

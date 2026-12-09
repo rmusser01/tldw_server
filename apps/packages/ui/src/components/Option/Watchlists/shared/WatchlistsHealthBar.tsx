@@ -8,13 +8,13 @@ import {
   Newspaper,
   RefreshCw,
   Rss,
-  Settings,
   Workflow
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { fetchWatchlistsOverviewData } from "@/services/watchlists-overview"
+import { describeNextRun } from "./next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
 
@@ -40,17 +40,23 @@ const writeHealthBarExpanded = (expanded: boolean): void => {
 }
 
 interface HealthBarProps {
-  onOpenSettings?: () => void
   onNavigate?: (tab: string) => void
 }
 
-export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, onNavigate }) => {
+export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const [expanded, setExpanded] = useState(readHealthBarExpanded)
-  const { data, isLoading: loading, isRefetching: refreshing } =
-    useWatchlistsQuery("overview", {}, ({ signal }) => fetchWatchlistsOverviewData({}, signal), {
-      refetchInterval: HEALTH_BAR_REFRESH_MS
-    })
+  const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
+  const { data, isLoading: loading, isRefetching: refreshing } = useWatchlistsQuery(
+    "overview",
+    { watchlist_id: selectedWatchlistId },
+    ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal),
+    {
+      enabled: selectedWatchlistId != null,
+      refetchInterval: HEALTH_BAR_REFRESH_MS,
+      refetchIntervalInBackground: false
+    }
+  )
   const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const overviewHealth = data?.health
   const goToTab = onNavigate ?? storeSetActiveTab
@@ -77,9 +83,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   const outputsTotal = data?.outputs.total ?? 0
   const lastCheckedAt = runningRuns > 0
     ? t("watchlists:healthBar.runningNow", "running now")
-    : data?.jobs.nextRunAt
-      ? formatRelativeTime(data.jobs.nextRunAt, t)
-      : data?.fetchedAt
+    : data?.fetchedAt
         ? formatRelativeTime(data.fetchedAt, t)
         : null
   const unreadUpdates = data?.items.unread ?? 0
@@ -121,7 +125,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
   if (lastCheckedAt && hasOperationalData) {
     summaryParts.push(
       data?.jobs.nextRunAt
-        ? t("watchlists:healthBar.nextRun", "Next run {{time}}", { time: lastCheckedAt })
+        ? describeNextRun(data.jobs.nextRunAt, t)
         : t("watchlists:healthBar.lastChecked", "Checked {{time}}", { time: lastCheckedAt })
     )
   }
@@ -163,7 +167,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
         >
           {hasAttention && (
             <Tooltip title={t("watchlists:healthBar.attentionTooltip", "{{count}} items need attention", { count: attentionTotal })}>
-              <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden />
+              <AlertTriangle className="h-4 w-4 text-warn" aria-hidden />
             </Tooltip>
           )}
           <span id="watchlists-health-bar-summary" className="flex-1 text-sm text-text-muted" data-testid="watchlists-health-bar-summary">
@@ -206,22 +210,6 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               data-testid="watchlists-health-bar-refresh"
             />
           </Tooltip>
-          {onOpenSettings && (
-            <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
-              <Button
-                type="text"
-                size="small"
-                icon={<Settings className="h-3.5 w-3.5" aria-hidden />}
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:accessibilityHardening.health.settings", "Open Watchlists settings")}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onOpenSettings()
-                }}
-                data-testid="watchlists-health-bar-settings"
-              />
-            </Tooltip>
-          )}
         </div>
       </div>
 
@@ -276,7 +264,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
                         count: data.runs.failed
                       })
                     : sourceErrorRuns > 0
-                      ? t("watchlists:healthBar.runsSourceErrors", "{{count}} source errors", {
+                      ? t("watchlists:healthBar.runsSourceErrors", "{{count}} feed errors", {
                           count: sourceErrorRuns
                         })
                     : t("watchlists:healthBar.runsOk", "OK")
@@ -290,7 +278,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
                   : zeroItemSourceErrorRuns > 0
                     ? t(
                         "watchlists:healthBar.runsZeroItemSourceErrors",
-                        "{{count}} zero-item source-error runs",
+                        "{{count}} runs had feed errors with no updates",
                         { count: zeroItemSourceErrorRuns }
                       )
                   : undefined
@@ -323,13 +311,17 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onOpenSettings, 
               {(overviewHealth?.attention?.runs ?? 0) > 0 && (
                 <Button
                   size="small"
-                  danger
+                  danger={failedRuns > 0}
                   onClick={() => goToTab("runs")}
                   data-testid="watchlists-health-open-activity"
                 >
-                  {t("watchlists:healthBar.openActivityFailures", "Open Activity ({{count}} failed)", {
-                    count: overviewHealth?.attention?.runs ?? 0
-                  })}
+                  {failedRuns > 0
+                    ? t("watchlists:healthBar.openActivityFailures", "Open Activity ({{count}} failed)", {
+                        count: failedRuns
+                      })
+                    : t("watchlists:overview.attention.runs", "Activity needs review ({{count}})", {
+                        count: overviewHealth?.attention?.runs ?? 0
+                      })}
                 </Button>
               )}
               {(overviewHealth?.attention?.outputs ?? 0) > 0 && (
@@ -394,9 +386,9 @@ interface HealthCardProps {
 const statusColor = (status?: string): string => {
   switch (status) {
     case "healthy":
-      return "text-green-600"
+      return "text-success"
     case "attention":
-      return "text-amber-500"
+      return "text-warn"
     case "inactive":
       return "text-text-muted"
     default:

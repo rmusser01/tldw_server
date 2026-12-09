@@ -7,6 +7,7 @@ from typing import Any
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
+from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
     _EXPECTED_MEDIA_COLUMNS,
@@ -17,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
     POSTGRES_CLAIMS_PUBLICATION_TABLES,
+    PostgresPolicy,
     postgres_policy_sets,
 )
 
@@ -37,6 +39,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "document_reading_progress",
     "document_annotations",
     "document_parsed_references_cache",
+    "claim_vector_work",
     "claims_review_log",
     "claims_review_extractor_metrics_daily",
     "claims_review_rules",
@@ -62,6 +65,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "email_backfill_state",
 }
 _ADDITIVE_COLUMNS = {
+    "claim_vector_work": {"owner_user_id", "claim_uuid", "media_id", "chunk_index", "revision", "vector_id"},
     "media": _EXPECTED_MEDIA_COLUMNS,
     "document_reading_progress": {"cfi", "percentage"},
     "document_annotations": {"chapter_title", "percentage", "client_id"},
@@ -116,7 +120,14 @@ _FTS = (
 )
 
 
-_OWNER_ENSURED_INDEXES = {
+_DATA_TABLE_LIVE_INDEXES = {
+    "ux_data_table_columns_table_column_live",
+    "ux_data_table_columns_table_position_live",
+    "ux_data_table_rows_table_index_live",
+    "ux_data_table_rows_table_row_live",
+}
+
+_OWNER_ENSURED_INDEXES = _DATA_TABLE_LIVE_INDEXES | {
     "idx_annotations_media_user",
     "idx_audio_presets_user_kind_default",
     "idx_audio_presets_user_kind_favorite",
@@ -159,8 +170,10 @@ _OWNER_ENSURED_INDEXES = {
     "idx_content_items_run",
     "idx_content_items_user_domain",
     "idx_content_items_user_updated",
+    "idx_data_table_columns_table_column",
     "idx_data_table_columns_table_position",
     "idx_data_table_rows_table_index",
+    "idx_data_table_rows_table_row",
     "idx_data_table_sources_table",
     "idx_data_tables_deleted",
     "idx_data_tables_status",
@@ -199,15 +212,13 @@ _OWNER_ENSURED_INDEXES = {
     "ux_audio_presets_user_kind_name_active",
     "ux_content_items_user_canonical",
     "ux_content_items_user_hash",
-    "ux_data_table_columns_table_column",
-    "ux_data_table_columns_table_position_live",
-    "ux_data_table_rows_table_index_live",
-    "ux_data_table_rows_table_row",
     "ux_output_templates_user_name",
 }
-_OWNER_OBSOLETE_INDEXES = {
+_OBSOLETE_DATA_TABLE_INDEXES = {
+    "ux_data_table_columns_table_column",
     "ux_data_table_columns_table_position_active",
     "ux_data_table_rows_table_index_active",
+    "ux_data_table_rows_table_row",
 }
 
 
@@ -316,6 +327,7 @@ def validate_postgres_runtime_schema(db: Any, conn: Any) -> None:
     if writable_version:
         raise SchemaError("PostgreSQL runtime migration-version authority is unsafe")
     validate_postgres_schema_catalog(db, conn)
+    _require_reconciled_indexes(db.backend, conn, _DATA_TABLE_LIVE_INDEXES)
 
 
 def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
@@ -342,41 +354,7 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
     validate_postgres_annotation_replay_index(db, conn)
 
     for alias, table, columns in _FTS:
-        field = alias + "_tsv"
-        row = backend.execute(
-            "SELECT a.atttypid='tsvector'::regtype AS vector_type, "
-            "i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indnkeyatts=1 "
-            "AND i.indkey[0]=a.attnum AND am.amname='gin' AS valid_index, "
-            "t.tgtype=23 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal "
-            "AND t.tgqual IS NULL AND t.tgattr::text='' AND t.tgnargs=0 AND octet_length(t.tgargs)=0 "
-            "AND p.pronargs=0 AND p.prorettype='trigger'::regtype AND NOT p.prosecdef "
-            "AND NOT p.proretset AND p.proconfig IS NULL AND p.provolatile='v' "
-            "AND (SELECT lanname FROM pg_language WHERE oid=p.prolang)='plpgsql' "
-            "AS valid_trigger, p.prosrc "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname=%s AND NOT a.attisdropped "
-            "JOIN pg_index i ON i.indrelid=c.oid "
-            "JOIN pg_class ix ON ix.oid=i.indexrelid AND ix.relname=%s "
-            "JOIN pg_am am ON am.oid=ix.relam "
-            "JOIN pg_trigger t ON t.tgrelid=c.oid AND t.tgname=%s "
-            "JOIN pg_proc p ON p.oid=t.tgfoid AND p.proname=%s AND p.pronamespace=n.oid "
-            "WHERE n.nspname=current_schema() AND c.relname=%s",
-            (field, f"idx_{table}_{field}", f"update_{field}_trigger", f"update_{field}_function", table),
-            connection=conn,
-        ).first
-        joined = " || ' ' || ".join(f"coalesce(NEW.{backend.escape_identifier(column)}, '')" for column in columns)
-        body = f"""
-                BEGIN
-                    NEW.{backend.escape_identifier(field)} :=
-                        to_tsvector('english', {joined});
-                    RETURN NEW;
-                END;
-        """
-        if (
-            not row
-            or not all(row[key] for key in ("vector_type", "valid_index", "valid_trigger"))
-            or row["prosrc"].strip() != body.strip()
-        ):
+        if not postgres_fts_catalog_is_current(backend, conn, alias, table, columns):
             raise SchemaError(f"PostgreSQL runtime FTS catalog drifted for {table}")
         backend.register_fts_table(alias, table)
 
@@ -398,25 +376,29 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
         (list(policies),),
         connection=conn,
     ).rows
-    expected = {(table, name): predicate for table, definitions in policies.items() for name, predicate in definitions}
+    expected = {(table, policy.name): policy for table, definitions in policies.items() for policy in definitions}
     actual = {(row["tablename"], row["policyname"]) for row in rows}
     # Conversation storage shares sync_log and installs this additional owner-only policy.
     conversation_policy = ("sync_log", "sync_log_tenant_isolation")
     if conversation_policy in actual:
-        expected[conversation_policy] = "client_id = current_setting('app.current_user_id', true)"
+        expected[conversation_policy] = PostgresPolicy(
+            conversation_policy[1], "client_id = current_setting('app.current_user_id', true)"
+        )
     if actual != set(expected):
         raise SchemaError("PostgreSQL runtime RLS policy catalog drifted")
     for row in rows:
         table = row["tablename"]
-        predicate = canonical_policy_expression(expected[table, row["policyname"]], table)
+        policy = expected[table, row["policyname"]]
+        using = canonical_policy_expression(policy.using, table)
+        check = using if policy.with_check is None else canonical_policy_expression(policy.with_check, table)
         if (
             row["permissive"] != "PERMISSIVE"
             or row["roles"] != "{public}"
-            or row["cmd"] != "ALL"
+            or row["cmd"] != policy.command
             or not row["qual"]
             or not row["with_check"]
-            or canonical_policy_expression(row["qual"], table) != predicate
-            or canonical_policy_expression(row["with_check"], table) != predicate
+            or canonical_policy_expression(row["qual"], table) != using
+            or canonical_policy_expression(row["with_check"], table) != check
         ):
             raise SchemaError(f"PostgreSQL runtime RLS policy authority drifted for {table}/{row['policyname']}")
     from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.postgres_helpers import (
@@ -465,17 +447,22 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
             raise SchemaError(f"PostgreSQL runtime content helper catalog drifted for {signature}")
 
 
-def validate_postgres_owner_reopen(db: Any, conn: Any) -> None:
-    """Keep mandatory owner repairs observable before skipping reconciliation."""
-    backend = db.backend
+def _require_reconciled_indexes(backend: Any, conn: Any, required: set[str]) -> None:
+    """Require the current index names and reject retired Data Tables constraints."""
     rows = backend.execute(
         "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname=current_schema() AND c.relkind IN ('i','I') AND c.relname=ANY(%s)",
-        (sorted(_OWNER_ENSURED_INDEXES | _OWNER_OBSOLETE_INDEXES),),
+        (sorted(required | _OBSOLETE_DATA_TABLE_INDEXES),),
         connection=conn,
     ).rows
-    if {row["relname"] for row in rows} != _OWNER_ENSURED_INDEXES:
+    if {row["relname"] for row in rows} != required:
         raise SchemaError("PostgreSQL indexes require schema-owner reconciliation")
+
+
+def validate_postgres_owner_reopen(db: Any, conn: Any) -> None:
+    """Keep mandatory owner repairs observable before skipping reconciliation."""
+    backend = db.backend
+    _require_reconciled_indexes(backend, conn, _OWNER_ENSURED_INDEXES)
     pending = backend.execute(
         "SELECT EXISTS(SELECT 1 FROM claims WHERE review_status IS NULL OR review_version IS NULL) "
         "OR EXISTS(SELECT 1 FROM data_tables WHERE client_id IS NULL OR client_id='' OR last_modified IS NULL)",

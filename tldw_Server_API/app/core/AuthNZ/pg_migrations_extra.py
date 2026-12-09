@@ -21,6 +21,9 @@ from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
     apply_postgres_sharing_schema,
     postgres_sharing_schema_issues,
 )
+from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import (
+    postgres_calendar_rbac_tables_exist,
+)
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
     raise_detached_error,
@@ -1130,6 +1133,22 @@ _CREATE_AUTHNZ_CORE_TABLES = [
         "ON password_history(user_id, created_at DESC, id DESC)",
         (),
     ),
+    # password_reset_tokens (TASK-15678)
+    (
+        """
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT UNIQUE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at TIMESTAMPTZ,
+            ip_address TEXT,
+            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+        )
+        """,
+        (),
+    ),
+    ("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)", ()),
     # registration_codes
     (
         """
@@ -1494,6 +1513,7 @@ _CREATE_API_KEYS_TABLES = [
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoked_by INTEGER", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS revoke_reason TEXT", ()),
+    ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ", ()),
     # Virtual key fields
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS is_virtual BOOLEAN DEFAULT FALSE", ()),
     ("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS parent_key_id INTEGER REFERENCES api_keys(id)", ()),
@@ -3572,6 +3592,25 @@ async def ensure_mcp_prompt_read_permission_pg(pool: DatabasePool | None = None)
         return False
 
 
+async def ensure_calendar_permissions_pg(pool: DatabasePool | None = None) -> bool:
+    """Backfill Calendar grants in one PostgreSQL transaction.
+
+    Return False for non-PostgreSQL pools or incomplete RBAC schemas, and True
+    after the baseline seed succeeds. Lookup and seed failures propagate.
+    """
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
+        return False
+
+    async with db_pool.transaction() as conn:
+        if not await postgres_calendar_rbac_tables_exist(conn):
+            return False
+        from tldw_Server_API.app.core.AuthNZ.rbac_seed import ensure_baseline_rbac_seed
+
+        await ensure_baseline_rbac_seed(conn, include_mcp_permissions=True, is_postgres=True)
+    return True
+
+
 async def ensure_notification_permissions_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure notification grants and matching legacy role memberships on PostgreSQL."""
     try:
@@ -3689,6 +3728,37 @@ async def _ensure_users_email_change_columns(conn: Any) -> None:
             await conn.execute(alter_statement)
 
 
+_ACCOUNT_LOCK_COLUMNS = (
+    ("users", "security_locked_at"),
+    ("users", "credentials_valid_after"),
+)
+
+
+async def _ensure_account_lock_columns(conn: Any) -> None:
+    """Add the users lock columns only when missing, so a normal start never locks ``users`` (TASK-15679)."""
+    for table, column in _ACCOUNT_LOCK_COLUMNS:
+        present = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2)",
+            table,
+            column,
+        )
+        if present is not True:
+            await conn.execute(f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {column} TIMESTAMPTZ")
+
+
+async def _ensure_users_previous_email_index(conn: Any) -> None:
+    """Index ``LOWER(users.previous_email)`` for the previous-address lookups.
+
+    Only when missing, so a normal start never locks users; called under the profile-version advisory lock, so
+    concurrent owner starts build it once (TASK-15685).
+    """
+    if await conn.fetchval("SELECT to_regclass('public.idx_users_previous_email_lower')") is None:
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON public.users (LOWER(previous_email))"
+        )
+
+
 async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure core AuthNZ tables exist for PostgreSQL backends.
 
@@ -3711,6 +3781,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                 await conn.execute(statement)
             await ensure_postgres_session_last_activity(conn)
             await _ensure_users_email_change_columns(conn)
+            await _ensure_account_lock_columns(conn)
             has_legacy_uses = await conn.fetchval(
                 "SELECT EXISTS ("
                 "SELECT 1 FROM information_schema.columns "
@@ -3726,6 +3797,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                     "WHERE times_used IS NULL OR times_used = 0"
                 )
             await ensure_postgres_profile_version_on_connection(conn)
+            await _ensure_users_previous_email_index(conn)
             await repair_postgres_profile_candidate_timestamps(conn)
             await validate_postgres_profile_candidate_schema(conn)
     except TransactionError as exc:

@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
     provider_result_contains_error,
 )
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -30,6 +30,12 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     resolve_provider_api_key_from_config,
     resolve_provider_model,
     split_system_message,
+)
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budget import (
+    check_provider_budget,
+    reported_tokens,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     StructuredPromptAssemblyError,
@@ -189,8 +195,8 @@ class PromptExecutor:
                 }
             }
 
-        except LLMQuotaExceededError:
-            raise  # the user's limit, not a failed execution reported as a provider error
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
+            raise  # the user's limit or a moderation refusal, not a failed execution reported as a provider error
         except Exception as e:
             logger.error(
                 "Prompt execution failed; error_type={}",
@@ -494,6 +500,7 @@ class PromptExecutor:
                 return
             await on_provider_success()
 
+        budget = check_provider_budget()
         provider_dispatched = False
         try:
             request = self._build_adapter_request(
@@ -530,6 +537,7 @@ class PromptExecutor:
                         streaming=False,
                         app_config=request["app_config"],
                         credentials_resolved=request["credentials_resolved"],
+                        llm_surface="prompt_studio",
                     ),
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
@@ -539,13 +547,14 @@ class PromptExecutor:
                         else None
                     ),
                 )
+                if budget is not None:
+                    budget.record_response(api_endpoint, response)
+                raise_if_content_filtered(response)  # the legacy path gets the same refusal rule
             else:
                 provider_dispatched = True
                 response = await await_bounded_sync_call(
-                    lambda adapter=adapter, request=request: (
-                        adapter.chat(request, timeout=timeout_seconds)
-                        if timeout_seconds is not None
-                        else adapter.chat(request)
+                    lambda request=request: call_prompt_studio_llm(
+                        normalize_provider(api_endpoint), request, timeout=timeout_seconds, budget=budget
                     ),
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
@@ -556,11 +565,13 @@ class PromptExecutor:
                     ),
                 )
             content, tokens = self._coerce_llm_response(response)
+            if budget is not None:
+                budget.estimate_unreported(reported_tokens(api_endpoint, response), content)
             if on_provider_success is not None:
                 await await_owned_worker(on_provider_success())
             return {"content": content, "tokens": tokens}
-        except LLMQuotaExceededError:
-            raise  # the user's limit, not "Provider returned an error response"
+        except (LLMQuotaExceededError, LLMPolicyRefusal):
+            raise  # the user's limit or a moderation refusal, not "Provider returned an error response"
         except Exception as e:
             logger.error(
                 "LLM call failed for {}/{}; error_type={}",

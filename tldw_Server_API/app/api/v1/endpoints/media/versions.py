@@ -31,11 +31,11 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     VersionDetailResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
+from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    check_media_exists,
     get_active_document_version_uuid,
     get_document_version,
-    get_full_media_details_rich,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
@@ -113,7 +113,7 @@ async def list_versions(
     offset = (page - 1) * limit
 
     try:
-        media_exists = check_media_exists(db, media_id=media_id)
+        media_exists = _api.check_media_exists(db, media_id=media_id)
         if not media_exists:
             logger.warning(
                 "Cannot list versions: Media ID {} not found or deleted.",
@@ -321,8 +321,7 @@ async def create_version(
     try:
         import json as _json
 
-        media_exists = check_media_exists(db, media_id=media_id)
-        if not media_exists:
+        if request_body.content is not None and not _api.check_media_exists(db, media_id=media_id):
             logger.warning(
                 "Cannot create version: Media ID {} not found or deleted.",
                 media_id,
@@ -351,9 +350,17 @@ async def create_version(
                         detail="safe_metadata is not JSON-serializable",
                     ) from exc
 
+            content = request_body.content
+            if content is None:
+                content = _media_analysis.read_saved_media_text(db, media_id, owner_user_id=current_user.id, for_update=True)
+                if media_source_sha256(content) != request_body.source_sha256:
+                    raise HTTPException(409, detail={
+                        "code": "media_analysis_source_changed",
+                        "message": "This item changed during analysis. Run the analysis again.",
+                    })
             result_dict = db.create_document_version(
                 media_id=media_id,
-                content=request_body.content,
+                content=content,
                 prompt=request_body.prompt,
                 analysis_content=request_body.analysis_content,
                 safe_metadata=safe_metadata_json,
@@ -366,10 +373,10 @@ async def create_version(
             media_id,
         )
 
-        details = get_full_media_details_rich(
+        details = _api.get_full_media_details_rich(
             db=db,
             media_id=media_id,
-            include_content=True,
+            include_content=request_body.content is not None,
             include_versions=True,
             include_version_content=False,
         )
@@ -574,7 +581,7 @@ async def rollback_version(
             target_version_number,
             rollback_result.get("new_document_version_number"),
         )
-        details = get_full_media_details_rich(
+        details = _api.get_full_media_details_rich(
             db=db,
             media_id=media_id,
             include_content=True,
@@ -728,7 +735,7 @@ async def patch_metadata(
                     connection=conn,
                 )
 
-        details = get_full_media_details_rich(
+        details = _api.get_full_media_details_rich(
             db=db,
             media_id=media_id,
             include_content=True,
@@ -829,7 +836,7 @@ async def put_version_metadata(
                 connection=conn,
             )
 
-        details = get_full_media_details_rich(
+        details = _api.get_full_media_details_rich(
             db=db,
             media_id=media_id,
             include_content=True,
@@ -961,7 +968,7 @@ async def create_or_update_version_advanced(
                     connection=conn,
                 )
 
-        details = get_full_media_details_rich(
+        details = _api.get_full_media_details_rich(
             db=db,
             media_id=media_id,
             include_content=True,

@@ -18,6 +18,8 @@ export type HistoryInfo = {
   is_pinned?: boolean;
   createdAt: number;
   doc_id?: string;
+  document_media_uuid?: string;
+  document_chat_import?: import("./document-chat-import").DocumentChatImportReservation;
   last_used_prompt?: LastUsedModelType;
   model_id?: string;
   server_chat_id?: string;
@@ -333,8 +335,10 @@ export type HistoryTurnRecovery = {
   interruption_reason?: string;
   /** Friendly failure guidance only; raw provider diagnostics are excluded. */
   failure_reason?: string;
-  /** The recovery the failure points to, e.g. choosing another model (CC-02). */
-  failure_action?: "open-model-selector";
+  /** Provider identifier only (never an endpoint URL); resolved live for display. */
+  failure_provider?: string;
+  /** The recovery the failure points to, e.g. choosing another model or opening settings (CC-02). */
+  failure_action?: "open-model-selector" | "open-model-settings";
   /** The user stopped the turn before any text arrived; its question is kept (CM-02). */
   stopped_before_reply?: true;
   /** The reply was already written to the owner; only the view must follow it. */

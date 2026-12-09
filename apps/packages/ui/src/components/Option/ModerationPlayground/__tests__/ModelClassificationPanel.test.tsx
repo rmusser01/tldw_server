@@ -10,6 +10,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { MemoryRouter } from "react-router-dom";
@@ -118,6 +119,7 @@ beforeEach(() => {
   ];
   state.catalog.isFetching = false;
   state.catalog.isError = false;
+  state.catalog.refetch.mockClear();
 });
 
 describe("explicit model classification", () => {
@@ -178,7 +180,9 @@ describe("explicit model classification", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Classify and save for review" }),
     );
-    expect(await screen.findByText(/Model unavailable/)).toBeVisible();
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Model unavailable");
+    expect(notice).toHaveAttribute("data-ds-component", "Alert");
     const original = call.mock.calls[0][0];
     expect(screen.getByLabelText("Sample for classification")).toHaveValue(
       original.text,
@@ -242,6 +246,9 @@ describe("explicit model classification", () => {
     );
     act(() => state.listeners.forEach((listener) => listener(true)));
     expect(call.mock.calls[0][1]?.abortSignal.aborted).toBe(true);
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent(/The account changed/);
+    expect(notice).toHaveAttribute("data-ds-component", "Alert");
     await act(async () => pending.resolve(item()));
     expect(
       screen.queryByText("The sample discloses an access code."),
@@ -266,28 +273,50 @@ describe("explicit model classification", () => {
     await act(async () => pending.resolve(item()));
   });
 
-  it("keeps classification disabled without a verified configured model", () => {
-    state.catalog.data = [];
+  it.each([
+    { catalog: "an empty catalog", models: [] },
+    {
+      catalog: "a cached catalog with only remote models",
+      models: [{ model: "remote-model", provider: "openai" }],
+    },
+  ])("announces missing models with $catalog", ({ models }) => {
+    state.catalog.data = models;
     mount();
-    expect(
-      screen.getByText(/No configured llama.cpp model is available/),
-    ).toBeVisible();
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent("No configured llama.cpp model is available");
+    const reload = screen.getByRole("button", { name: "Reload models" });
+    expect(reload.closest('[data-ds-component="Alert"]')).toContainElement(notice);
+    expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Classify and save for review" }),
     ).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Reload models" }));
-    expect(state.catalog.refetch).toHaveBeenCalled();
+    fireEvent.click(reload);
+    expect(state.catalog.refetch).toHaveBeenCalledTimes(1);
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it("shows no catalog notice while checking models", () => {
+    state.catalog.data = [];
+    state.catalog.isFetching = true;
+    mount();
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reload models" })).not.toBeInTheDocument();
   });
 
   it("distinguishes a failed model catalog from an unconfigured provider", () => {
     state.catalog.data = [];
     state.catalog.isError = true;
     mount();
-    expect(screen.getByText(/Could not load configured models/)).toBeVisible();
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent("Could not load configured models");
+    expect(notice.closest('[data-ds-component="Alert"]')).toBeVisible();
+    expect(within(notice).queryByRole("button")).not.toBeInTheDocument();
     expect(
       screen.queryByText(/No configured llama.cpp model is available/),
     ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reload models" }));
+    expect(state.catalog.refetch).toHaveBeenCalledTimes(1);
     expect(call).not.toHaveBeenCalled();
   });
 

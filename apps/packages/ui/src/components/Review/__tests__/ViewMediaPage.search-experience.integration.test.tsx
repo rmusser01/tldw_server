@@ -1,7 +1,7 @@
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => 'verified-fixture', quickIngestAuthority: { capture: () => ({ authorityKey: 'verified-fixture', requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: 'fixture' }, isCurrent: () => true }) } }))
 import React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ViewMediaPage from '../ViewMediaPage'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -138,7 +138,11 @@ vi.mock('@/hooks/useMediaNavigation', () => ({
 
 vi.mock('@/services/tldw/TldwApiClient', () => ({
   tldwClient: {
-    getConfig: vi.fn().mockResolvedValue({})
+    getConfig: vi.fn().mockResolvedValue({}),
+    getDomainCacheRevision: async () => 1,
+    getDomainCacheConfigSnapshot: () => ({ serverUrl: 'http://localhost:8000', authMode: 'multi-user' }),
+    assertDomainCacheRevision: () => {},
+    listMediaCollections: vi.fn()
   }
 }))
 
@@ -171,6 +175,7 @@ vi.mock('@/components/Media/SearchBar', () => ({
 
 vi.mock('@/components/Media/FilterPanel', () => ({
   FilterPanel: ({
+    mediaTypes,
     onSearchModeChange,
     onMetadataFiltersChange,
     onMediaTypesChange,
@@ -181,6 +186,7 @@ vi.mock('@/components/Media/FilterPanel', () => ({
     onDateRangeChange,
   }: any) => (
     <div data-testid="filter-panel">
+      <output data-testid="available-types">{mediaTypes?.join(', ')}</output>
       <input
         data-testid="keyword-search"
         aria-label="Search keywords"
@@ -192,6 +198,13 @@ vi.mock('@/components/Media/FilterPanel', () => ({
         onClick={() => onSearchModeChange?.('metadata')}
       >
         metadata-mode
+      </button>
+      <button
+        type="button"
+        data-testid="set-semantic-mode"
+        onClick={() => onSearchModeChange?.('semantic')}
+      >
+        semantic-mode
       </button>
       <button
         type="button"
@@ -263,14 +276,23 @@ vi.mock('@/components/Media/FilterChips', () => ({
 vi.mock('@/components/Media/Pagination', () => ({
   Pagination: ({
     currentPage,
-    totalItems
+    totalItems,
+    onPageChange
   }: {
     currentPage: number
     totalItems: number
+    onPageChange?: (nextPage: number) => void
   }) => (
     <div data-testid="pagination">
       <div data-testid="pagination-current-page">{currentPage}</div>
       <div data-testid="pagination-total-items">{totalItems}</div>
+      <button
+        type="button"
+        data-testid="pagination-next-page"
+        onClick={() => onPageChange?.(currentPage + 1)}
+      >
+        next
+      </button>
     </div>
   )
 }))
@@ -343,9 +365,9 @@ vi.mock('@/components/Media/MediaLibraryStatsPanel', () => ({
   MediaLibraryStatsPanel: () => <div data-testid="media-library-stats-panel" />
 }))
 
-const renderMediaPage = (initialEntry: string) => {
+const renderMediaPage = (initialEntry: string, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) => {
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/" element={<div data-testid="root-route" />} />
@@ -430,6 +452,24 @@ describe('ViewMediaPage metadata search integration', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the signed-in library filters accessible while a returning listing is unavailable', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let unavailable = false
+    mocks.bgRequest.mockImplementation(async ({ path }) => {
+      if (!String(path).startsWith('/api/v1/media/?page=')) return {}
+      if (unavailable) throw new TypeError('Failed to fetch')
+      return { items: [{ id: 1, title: 'PDF', type: 'pdf' }], media_types: ['audio', 'pdf'], pagination: { total_items: 2 } }
+    })
+    const initial = renderMediaPage('/media', client)
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+    initial.unmount()
+
+    unavailable = true
+    renderMediaPage('/media', client)
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith('Failed to search media'))
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+  })
+
   it('dispatches the latest keyword input once after the shared 300ms delay', async () => {
     renderMediaPage('/media')
     fireEvent.change(screen.getByTestId('search-bar'), {
@@ -440,7 +480,7 @@ describe('ViewMediaPage metadata search integration', () => {
       // is the settle signal.
       expect(mocks.bgRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true'
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
         })
       )
     })
@@ -479,7 +519,7 @@ describe('ViewMediaPage metadata search integration', () => {
       // is the settle signal.
       expect(mocks.bgRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true'
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
         })
       )
     })
@@ -641,5 +681,166 @@ describe('ViewMediaPage metadata search integration', () => {
       'tldw:open-quick-ingest',
       quickIngestListener as EventListener
     )
+  })
+
+  it('scopes semantic and metadata searches by collection_id and paginates semantic search across pages', async () => {
+    const semanticBodies: Array<Record<string, unknown>> = []
+    const metadataPaths: string[] = []
+    const allSemanticHits = Array.from({ length: 25 }, (_, index) => ({
+      id: `chunk-${index + 1}`,
+      document: `Semantic snippet ${index + 1}`,
+      distance: 0.1 + index * 0.01,
+      metadata: {
+        media_id: String(index + 1),
+        title: `Semantic Hit ${index + 1}`,
+        type: 'pdf'
+      }
+    }))
+
+    mocks.bgRequest.mockImplementation(async (init: { path: string; method?: string; body?: any }) => {
+      const path = String(init.path || '')
+      if (path.startsWith('/api/v1/media/collections')) {
+        return {
+          items: [{ id: 7, name: 'Core Set', items: [{ id: 1, media_id: 1 }] }],
+          total: 1
+        }
+      }
+      if (path === '/api/v1/media/embeddings/search') {
+        semanticBodies.push(init.body)
+        const limit = Number(init.body?.top_k || 20)
+        return {
+          results: allSemanticHits.slice(0, limit),
+          count: Math.min(allSemanticHits.length, limit)
+        }
+      }
+      if (path.startsWith('/api/v1/media/metadata-search')) {
+        metadataPaths.push(path)
+        return {
+          results: [
+            { media_id: 1, title: 'Scoped Metadata Paper', type: 'pdf', safe_metadata: { doi: '10.1000/xyz' } }
+          ],
+          pagination: { page: 1, per_page: 20, total: 1, total_pages: 1 }
+        }
+      }
+      if (path.startsWith('/api/v1/media/keywords')) {
+        return { keywords: [] }
+      }
+      if (path.startsWith('/api/v1/media/?')) {
+        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+      }
+      if (path.startsWith('/api/v1/media/')) {
+        return { id: 1, title: 'Semantic Hit 1', type: 'pdf', content: { text: 'Body' } }
+      }
+      if (path.startsWith('/api/v1/notes')) {
+        return { items: [], pagination: { total_items: 0 } }
+      }
+      return {}
+    })
+
+    renderMediaPage('/media?mode=semantic&q=transformers&collection=7')
+
+    await waitFor(() => {
+      expect(semanticBodies.length).toBeGreaterThan(0)
+    })
+
+    // Page 1 must pass collection_id=7 and display page 1 hits (1..20)
+    expect(semanticBodies[semanticBodies.length - 1]).toMatchObject({
+      query: 'transformers',
+      collection_id: 7
+    })
+    expect(await screen.findByText('Semantic Hit 1')).toBeInTheDocument()
+    expect(screen.queryByText('Semantic Hit 21')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pagination-total-items')).toHaveTextContent('25')
+
+    // Advancing to page 2 must scale top_k and render items 21..25 (NOT repeat page 1)
+    fireEvent.click(screen.getByTestId('pagination-next-page'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Semantic Hit 21')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Semantic Hit 1')).not.toBeInTheDocument()
+    expect(Number(semanticBodies[semanticBodies.length - 1].top_k)).toBeGreaterThanOrEqual(80)
+
+    // Switching to metadata mode with active collection=7 must pass collection_id=7 in metadata-search URL
+    fireEvent.click(screen.getByTestId('set-metadata-mode'))
+    fireEvent.click(screen.getByTestId('set-metadata-filter'))
+
+    await waitFor(() => {
+      expect(metadataPaths.length).toBeGreaterThan(0)
+    })
+    expect(metadataPaths[metadataPaths.length - 1]).toContain('collection_id=7')
+  })
+
+  it('restores filter state on browser Back/Forward URL changes instead of overwriting the URL', async () => {
+    mocks.bgRequest.mockImplementation(async (init: { path: string }) => {
+      const path = String(init.path || '')
+      if (path.startsWith('/api/v1/media/collections')) {
+        return { items: [], total: 0 }
+      }
+      if (path.startsWith('/api/v1/media/search')) {
+        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+      }
+      if (path.startsWith('/api/v1/media/keywords')) {
+        return { keywords: [] }
+      }
+      if (path.startsWith('/api/v1/media/?')) {
+        return { items: [], pagination: { total_pages: 1, total_items: 0 } }
+      }
+      if (path.startsWith('/api/v1/notes')) {
+        return { items: [], pagination: { total_items: 0 } }
+      }
+      return {}
+    })
+
+    let routerNavigate!: ReturnType<typeof useNavigate>
+    let latestLocationSearch = ''
+    function RouterSpy() {
+      const nav = useNavigate()
+      const loc = useLocation()
+      React.useEffect(() => {
+        routerNavigate = nav
+        latestLocationSearch = loc.search
+      }, [nav, loc.search])
+      return null
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } }
+    })
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/media?q=first', '/media?q=second']} initialIndex={1}>
+          <RouterSpy />
+          <Routes>
+            <Route path="/media" element={<ViewMediaPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('search-bar')).toHaveValue('second')
+    })
+
+    // Simulate browser Back button (popstate to /media?q=first)
+    await act(async () => {
+      routerNavigate(-1)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('search-bar')).toHaveValue('first')
+      expect(latestLocationSearch).toBe('?q=first')
+    })
+
+    // Simulate browser Forward button (popstate back to /media?q=second)
+    await act(async () => {
+      routerNavigate(1)
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('search-bar')).toHaveValue('second')
+      expect(latestLocationSearch).toBe('?q=second')
+    })
   })
 })

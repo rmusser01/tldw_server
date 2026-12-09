@@ -12,15 +12,19 @@ from typing import Any
 from loguru import logger
 from pydantic import EmailStr, TypeAdapter, ValidationError
 
+from tldw_Server_API.app.core.AuthNZ import identity_write_limits
+from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateUserError
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     ActorMembershipWriteContext,
     AnchorOwnership,
     MembershipAuthority,
     MembershipMutation,
     MembershipMutationKind,
+    MembershipMutationResult,
     MembershipScopeType,
     MembershipWriter,
     MembershipWriteResult,
+    ProfileMembershipPreview,
 )
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     list_memberships_for_user,
@@ -32,6 +36,8 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 )
 from tldw_Server_API.app.core.AuthNZ.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.Usage.quota_resolver import invalidate_user
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
@@ -39,6 +45,34 @@ from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import (
     UserProfileCatalogEntry,
     load_user_profile_catalog,
 )
+
+
+@dataclass(frozen=True)
+class AppliedProfileEntry:
+    """A validated change in submission order, including its resolved membership target."""
+
+    key: str
+    value: Any = field(repr=False)
+    membership_before: Any = field(default=None, repr=False)
+
+
+@dataclass
+class BulkEmailPreview:
+    """Email ownership changes made by earlier successful targets in this one bulk preview."""
+
+    owners: dict[str, int | None] = field(default_factory=dict, repr=False)
+
+    async def check(self, repo: AuthnzUsersRepo, email: str, user_id: int) -> None:
+        owner = self.owners[email] if email in self.owners else await repo.profile_email_owner(email)
+        if owner is not None and owner != user_id:
+            raise DuplicateUserError("email")
+
+    def accept(self, user_id: int, previous: str | None, entries: list[AppliedProfileEntry]) -> None:
+        final = next((entry.value for entry in reversed(entries) if entry.key == "identity.email"), None)
+        if final is not None:
+            if previous:
+                self.owners[previous] = None
+            self.owners[final] = user_id
 
 
 @dataclass
@@ -49,6 +83,12 @@ class UpdateResult:
     # limits.* override write or null-delete); invalidate_user runs once,
     # after anchor.finalize(), instead of inline mid-transaction (spec 2 review A8).
     needs_quota_invalidation: bool = False
+    entries: list[AppliedProfileEntry] = field(default_factory=list, repr=False)
+
+    def accept(self, key: str, value: Any, *, capture_entry: bool = True, membership_before: Any = None) -> None:
+        self.applied.append(key)
+        if capture_entry:
+            self.entries.append(AppliedProfileEntry(key, value, membership_before))
 
 
 @dataclass
@@ -135,10 +175,15 @@ class UserProfileUpdateService:
         db_conn: Any,
         updated_by: int | None,
         scope: ProfileUpdateScope | None = None,
+        own_email_authorized: bool = False,
+        bulk_receipt: bool = False,
+        email_preview: BulkEmailPreview | None = None,
     ) -> UpdateResult:
         catalog = load_user_profile_catalog()
         catalog_map = {entry.key: entry for entry in catalog.entries}
         result = UpdateResult()
+        if bulk_receipt and dry_run and email_preview is None:
+            email_preview = BulkEmailPreview()
         repo_holder: dict[str, UserProfileOverridesRepo | None] = {"repo": None}
         normalized_roles = {str(role).strip().lower() for role in roles if role}
         if "admin" in normalized_roles:
@@ -159,7 +204,7 @@ class UserProfileUpdateService:
                 user_id=user_id,
                 scope=scope,
                 is_platform_admin=is_platform_admin,
-                db_conn=None if dry_run else db_conn,
+                db_conn=db_conn if bulk_receipt or not dry_run else None,
                 requested_team_ids=tuple(sorted(requested_team_ids)),
             )
         is_postgres_backend = _is_postgres_backend_for_pool(self._db_pool)
@@ -210,10 +255,17 @@ class UserProfileUpdateService:
                         mutation=mutation,
                     )
         # Invalid role payloads abort; ordinary scalar skips retain bulk partial success.
-        if membership_validation_skips and not dry_run:
+        if membership_validation_skips and (bulk_receipt or not dry_run):
             result.skipped.extend(membership_validation_skips)
             return result
         membership_results: dict[int, Any] = {}
+        preview = None
+        if prepared_memberships and dry_run and bulk_receipt:
+            preview = await MembershipWriter(self._db_pool).read_profile_membership_preview(
+                conn=db_conn,
+                context=_membership_write_context(scope, is_platform_admin),
+                mutations=tuple(item.mutation for item in prepared_memberships.values()),
+            )
         if prepared_memberships and not dry_run:
             membership_results, write_result = await self._apply_membership_batch(
                 db_conn=db_conn,
@@ -247,7 +299,7 @@ class UserProfileUpdateService:
                         await repo.delete_override(user_id=user_id, key=key, db_conn=db_conn)
                         anchor.mark_changed()
                         result.needs_quota_invalidation = True
-                    result.applied.append(key)
+                    result.accept(key, None, capture_entry=bulk_receipt)
                     continue
                 result.skipped.append({"key": key, "message": "null_not_allowed"})
                 continue
@@ -266,18 +318,19 @@ class UserProfileUpdateService:
                 if prepared is None:
                     result.skipped.append({"key": key, "message": "unsupported_key"})
                     continue
-                if dry_run:
+                outcome = None if dry_run else membership_results[update_index]
+                if outcome is not None:
+                    error = self._membership_result_error(outcome)
+                    if error is not None:
+                        result.skipped.append({"key": key, "message": error})
+                        continue
+                    if not outcome.changed:
+                        await anchor.capture()
+                        anchor.mark_changed()
+                if bulk_receipt:
+                    _record_membership_entry(result, key, prepared.mutation, membership_context, outcome, preview)
+                else:
                     result.applied.append(key)
-                    continue
-                mutation_result = membership_results[update_index]
-                result_error = self._membership_result_error(mutation_result)
-                if result_error is not None:
-                    result.skipped.append({"key": key, "message": result_error})
-                    continue
-                if not mutation_result.changed:
-                    await anchor.capture()
-                    anchor.mark_changed()
-                result.applied.append(key)
                 continue
 
             try:
@@ -292,13 +345,16 @@ class UserProfileUpdateService:
                     is_postgres_backend=is_postgres_backend,
                     anchor=anchor,
                     result=result,
+                    own_email_authorized=own_email_authorized,
+                    validated_email=normalized if key == "identity.email" else None,
+                    email_preview=email_preview,
                 )
             except ValueError as exc:
                 result.skipped.append({"key": key, "message": str(exc)})
                 continue
 
             if handled:
-                result.applied.append(key)
+                result.accept(key, normalized, capture_entry=bulk_receipt)
             else:
                 result.skipped.append({"key": key, "message": "unsupported_key"})
 
@@ -321,13 +377,23 @@ class UserProfileUpdateService:
         is_postgres_backend: bool,
         anchor: _CallerOwnedAnchor,
         result: UpdateResult,
+        own_email_authorized: bool = False,
+        validated_email: str | None = None,
+        email_preview: BulkEmailPreview | None = None,
     ) -> bool:
         if key == "identity.email":
             try:
-                email = normalize_profile_email(value)
+                email = validated_email if validated_email is not None else normalize_profile_email(value)
             except ValidationError as exc:
                 logger.debug("Invalid email update for user {}", user_id)
                 raise ValueError("invalid_email") from exc
+            # Changing one's own email needs the caller's proof of identity (password or step-up);
+            # only a caller that has checked it passes own_email_authorized=True.
+            if updated_by == user_id and not own_email_authorized:
+                raise ValueError("current_password_required")
+            if dry_run and email_preview is not None:
+                db = TransactionBoundPool(db_conn, postgres=is_postgres_backend)
+                await email_preview.check(AuthnzUsersRepo(db), email, user_id)
             if not dry_run:
                 if updated_by == user_id:
                     await _update_own_email(db_conn, user_id, email, anchor=anchor)
@@ -555,20 +621,9 @@ class UserProfileUpdateService:
         is_platform_admin: bool,
         operation_time: datetime,
     ) -> tuple[dict[int, Any], MembershipWriteResult]:
-        actor_user_id = scope.actor_user_id if scope else None
-        if type(actor_user_id) is not int or actor_user_id <= 0:
-            raise ValueError("membership_context_unavailable")
-        context = ActorMembershipWriteContext(
-            actor_user_id=actor_user_id,
-            required_authority=(
-                MembershipAuthority.PLATFORM_ADMIN
-                if is_platform_admin
-                else MembershipAuthority.SCOPED_MEMBERSHIP
-            ),
-        )
         write_result = await MembershipWriter(self._db_pool).apply_membership_mutations(
             conn=db_conn,
-            context=context,
+            context=_membership_write_context(scope, is_platform_admin),
             mutations=tuple(item.mutation for item in prepared),
             anchor_ownership=AnchorOwnership.CALLER_OWNS_ANCHOR,
             operation_time=operation_time,
@@ -770,6 +825,60 @@ class UserProfileUpdateService:
         return role in {"owner", "admin"}
 
 
+def _membership_write_context(scope: ProfileUpdateScope | None, is_platform_admin: bool) -> ActorMembershipWriteContext:
+    actor_user_id = scope.actor_user_id if scope else None
+    if type(actor_user_id) is not int or actor_user_id <= 0:
+        raise ValueError("membership_context_unavailable")
+    return ActorMembershipWriteContext(
+        actor_user_id=actor_user_id,
+        required_authority=(
+            MembershipAuthority.PLATFORM_ADMIN
+            if is_platform_admin
+            else MembershipAuthority.SCOPED_MEMBERSHIP
+        ),
+    )
+
+
+def _record_membership_entry(
+    result: UpdateResult,
+    key: str,
+    mutation: MembershipMutation,
+    context: _MembershipContext,
+    outcome: MembershipMutationResult | None,
+    preview: ProfileMembershipPreview | None,
+) -> None:
+    """Advance the role for this particular org/team as accepted entries are reported in order."""
+    is_org = mutation.scope_type is MembershipScopeType.ORGANIZATION
+    roles = context.target_org_roles if is_org else context.target_team_roles
+    previous = roles.get(mutation.scope_id)
+    if preview is not None:
+        rejection = preview.rejection(mutation, previous)
+        if rejection is not None:
+            result.skipped.append({"key": key, "message": rejection})
+            return
+    role = outcome.role if outcome is not None else mutation.role
+    if outcome is None and mutation.kind is not MembershipMutationKind.ADD and previous is None:
+        result.skipped.append({"key": key, "message": "membership_not_found"})
+        return
+    if mutation.kind is MembershipMutationKind.REMOVE:
+        roles.pop(mutation.scope_id, None)
+    else:
+        if outcome is None and mutation.kind is MembershipMutationKind.ADD and previous is not None:
+            role = previous
+        roles[mutation.scope_id] = role
+
+    scope_key = "org_id" if is_org else "team_id"
+    if key == "memberships.teams.member":
+        before = {"member": previous is not None, "role": previous}
+        after = {scope_key: mutation.scope_id, "action": mutation.kind.value}
+        if mutation.kind is MembershipMutationKind.ADD:
+            after["role"] = role
+    else:
+        before = previous
+        after = {scope_key: mutation.scope_id, "role": role}
+    result.accept(key, after, membership_before=before)
+
+
 def _can_edit(entry: UserProfileCatalogEntry, roles: set[str]) -> bool:
     entry_roles = {str(role).strip() for role in (entry.editable_by or []) if role}
     return bool(entry_roles & roles)
@@ -795,6 +904,11 @@ def _validate_value(entry: UserProfileCatalogEntry, value: Any) -> tuple[bool, A
     if entry.type == "string":
         if not isinstance(value, str):
             return False, None, "type_mismatch"
+        if entry.key == "identity.email":
+            try:
+                return True, normalize_profile_email(value), None
+            except ValidationError:
+                return False, None, "invalid_email"
         return True, value, None
     if entry.type == "integer":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -881,6 +995,8 @@ async def _update_own_email(
     )
     if write_result.affected_user_ids:
         anchor.mark_changed()
+        # Counted with the write, on its connection: two self-service changes in 24 hours (TASK-15641).
+        await identity_write_limits.count(db_conn, user_id, identity_write_limits.EMAIL_CHANGE)
 
 
 async def _touch_user_updated_at(db_conn: Any, user_id: int) -> None:

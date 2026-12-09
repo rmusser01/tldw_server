@@ -93,11 +93,14 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
             except cs._CHAT_NONCRITICAL_EXCEPTIONS:
                 req_user_id = None
 
+            requested_max_tool_calls = (
+                cst.cleaned_args.get("_chat_max_tool_calls") if isinstance(cst.cleaned_args, dict) else None
+            )
             autoexec_result = await cs.execute_assistant_tool_calls(
                 tool_calls=cst.tool_calls_to_save,
                 user_id=str(req_user_id) if req_user_id is not None else None,
                 client_id=cst.client_id,
-                max_tool_calls=cs.get_chat_max_tool_calls(),
+                max_tool_calls=cs.resolve_chat_max_tool_calls(requested_max_tool_calls),
                 timeout_ms=cs.get_chat_tool_timeout_ms(),
                 allow_catalog=cs._resolve_chat_autoexec_allow_catalog(cst.cleaned_args),
                 attach_idempotency=cs.should_attach_tool_idempotency(),
@@ -148,7 +151,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                     continuation_start_time = cs.time.time()
                     try:
                         continuation_response = await cs.await_owned_worker(
-                            cs.perform_chat_api_call_async(**continuation_args),
+                            cs.perform_chat_api_call_async(**continuation_args, llm_surface="chat.completions"),
                             on_cancel_result=functools.partial(_completion_pipeline._record_provider_use_after_cancel, cst),
                         )
                         cs._require_usable_nonstream_provider_result(

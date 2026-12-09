@@ -6,10 +6,10 @@ import { Alert } from "@/components/ui/primitives"
 import {
   getWatchlistRunBriefing,
   previewWatchlistSchedule,
-  testWatchlistSourceDraft,
   triggerWatchlistRun
 } from "@/services/watchlists"
 import type {
+  StarterListApplyResponse,
   WatchlistContainer,
   WatchlistCreate,
   WatchlistJob,
@@ -18,6 +18,7 @@ import type {
   WatchlistSourceCreate,
   WatchlistSourceUpdate
 } from "@/types/watchlists"
+import { StarterListsBrowser } from "../StarterLists/StarterListsBrowser"
 import {
   PipelineWizard,
   type PipelineWizardTestOptions
@@ -26,12 +27,11 @@ import {
   buildPipelineWizardSchedule,
   toBriefingPipelineDraft,
   getPipelineWizardBriefingOutcome,
-  getPipelineWizardSourceSignature,
-  toPipelineWizardSourcePayload,
   waitForPipelineWizardBriefing,
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft
 } from "../OverviewTab/pipeline-wizard-state"
+import { syncPipelineWizardSources, testPipelineWizardSources } from "../OverviewTab/pipeline-wizard-sources"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -49,12 +49,17 @@ export interface WatchlistSetupCompleteResult {
   watchlist: WatchlistContainer
   sourceIds: number[]
   job?: WatchlistJob
+  openOpmlImport?: boolean
+  suppressCreatedNotification?: boolean
 }
 
 export interface WatchlistSetupWizardProps {
   open: boolean
   submitting?: boolean
   sources?: WatchlistSource[]
+  initialPreset?: WatchlistSetupPreset
+  initialIncludeAudio?: boolean
+  initialImportOpml?: boolean
   onCancel: () => void
   onCreateWatchlist: (payload: WatchlistCreate) => Promise<WatchlistContainer>
   onCreateSources: (watchlistId: number, sources: WatchlistSourceCreate[]) => Promise<number[]>
@@ -64,8 +69,11 @@ export interface WatchlistSetupWizardProps {
   onComplete: (result: WatchlistSetupCompleteResult) => void
 }
 
-const initialValues = (): WatchlistSetupValues => ({
-  preset: "general",
+const initialValues = (
+  preset: WatchlistSetupPreset = "general",
+  includeAudioBriefing = false
+): WatchlistSetupValues => ({
+  preset,
   startMode: "sources",
   name: "",
   objective: "",
@@ -75,7 +83,7 @@ const initialValues = (): WatchlistSetupValues => ({
   sourceType: "rss",
   monitorName: "",
   reportGoal: "",
-  includeAudioBriefing: true,
+  includeAudioBriefing,
   schedulePreset: "daily"
 })
 
@@ -83,6 +91,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   open,
   submitting = false,
   sources = [],
+  initialPreset = "general",
+  initialIncludeAudio = false,
+  initialImportOpml = false,
   onCancel,
   onCreateWatchlist,
   onCreateSources,
@@ -93,24 +104,39 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
 }) => {
   const { t } = useTranslation("watchlists")
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
-  const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues())
-  const [watchlist, setWatchlist] = useState<WatchlistContainer | null>(null)
+  const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues(initialPreset, initialIncludeAudio))
+  const [wizardStartView, setWizardStartView] = useState<"custom" | "starter_pack">("custom")
   const [pipelineDraft, setPipelineDraft] = useState<Partial<PipelineWizardDraft>>()
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const watchlistRef = useRef<WatchlistContainer | null>(null)
   const sourceBindingRef = useRef<PipelineWizardSourceBinding | null>(null)
   const jobRef = useRef<WatchlistJob | null>(null)
 
   useEffect(() => {
     if (!open) return
-    setValues(initialValues())
-    setWatchlist(null)
+    setValues(initialValues(initialPreset, initialIncludeAudio))
+    setWizardStartView("custom")
+    watchlistRef.current = null
     setPipelineDraft(undefined)
-    setBusy(false)
     setError(null)
+    setBusy(false)
     sourceBindingRef.current = null
     jobRef.current = null
-  }, [open])
+  }, [initialIncludeAudio, initialPreset, open])
+
+  const handleStarterPackApplied = useCallback(
+    (response: StarterListApplyResponse) => {
+      onComplete({
+        destination: response.monitor_job ? "jobs" : "sources",
+        watchlist: response.watchlist,
+        sourceIds: response.sources.map((s) => s.id),
+        ...(response.monitor_job ? { job: response.monitor_job } : {}),
+        suppressCreatedNotification: true
+      })
+    },
+    [onComplete]
+  )
 
   const updateValue = <Key extends keyof WatchlistSetupValues>(
     key: Key,
@@ -120,24 +146,25 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     setError(null)
   }
 
-  const continueToSources = async () => {
-    if (!values.name.trim()) {
-      setError(t("watchlists:setupWizard.validation.nameRequired", "Add a Watchlist name."))
-      return
-    }
+  const hasName = (): boolean => {
+    if (values.name.trim()) return true
+    setError(t("watchlists:setupWizard.validation.nameRequired", "Add a Watchlist name."))
+    return false
+  }
+
+  const createWithoutBriefing = async () => {
+    if (!hasName()) return
     setBusy(true)
     setError(null)
     try {
       assertCurrentAccount()
-      const created = await onCreateWatchlist(buildWatchlistSetupPlan(values).watchlist)
+      const watchlist = await ensureWatchlist()
       assertCurrentAccount()
-      setWatchlist(created)
-      setPipelineDraft({
-        sourceMode: "new",
-        monitorName: `${created.name} monitor`,
-        templateName: "briefing_markdown",
-        audioEnabled: Boolean(values.includeAudioBriefing),
-        createScheduledOutput: true
+      onComplete({
+        destination: "sources",
+        watchlist,
+        sourceIds: [],
+        ...(initialImportOpml ? { openOpmlImport: true } : {})
       })
     } catch (cause) {
       setError(
@@ -150,52 +177,43 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     }
   }
 
+  const continueToSources = () => {
+    if (!hasName()) return
+    setPipelineDraft({
+      sourceMode: "new",
+      monitorName: `${values.name.trim()} monitor`,
+      templateName: "briefing_markdown",
+      audioEnabled: Boolean(values.includeAudioBriefing)
+    })
+  }
+
+  // Nothing is saved until the first test or activation, so cancelling leaves nothing behind.
+  const ensureWatchlist = async (): Promise<WatchlistContainer> => {
+    if (!watchlistRef.current) {
+      watchlistRef.current = await onCreateWatchlist(buildWatchlistSetupPlan(values).watchlist)
+    }
+    return watchlistRef.current
+  }
+
   const persistInactive = async (
     draft: PipelineWizardDraft,
     requestedJobId?: number,
     testOptions?: PipelineWizardTestOptions
   ) => {
     assertCurrentAccount(testOptions?.signal)
-    if (!watchlist) throw new Error("Watchlist container is missing.")
-    const signature = getPipelineWizardSourceSignature(draft)
-    const sessionKey = watchlist.id
-    let sourceIds = draft.sourceIds
-    if (draft.sourceMode === "new") {
-      const source = toPipelineWizardSourcePayload(draft, watchlist.id)
-      if (!source) throw new Error("Source details are incomplete.")
-      const binding = sourceBindingRef.current
-      const ownsBoundSource = binding?.mode === "new" &&
-        binding.createdByWizard &&
-        binding.sessionKey === sessionKey &&
-        binding.ids.length === 1
-      if (ownsBoundSource && binding.signature !== signature) {
-        const updatePayload = { ...source }
-        delete updatePayload.watchlist_id
-        await onUpdateSource(binding.ids[0], updatePayload)
-        sourceIds = binding.ids
-      } else if (ownsBoundSource && binding.signature === signature) {
-        sourceIds = binding.ids
-      } else {
-        sourceIds = await onCreateSources(watchlist.id, [source])
-      }
-      sourceBindingRef.current = {
-        mode: "new",
-        signature,
-        ids: sourceIds,
-        createdByWizard: true,
-        sessionKey
-      }
-    } else {
-      sourceBindingRef.current = {
-        mode: "existing",
-        signature,
-        ids: sourceIds,
-        createdByWizard: false,
-        sessionKey
-      }
-    }
+    const watchlist = await ensureWatchlist()
     assertCurrentAccount(testOptions?.signal)
-    const pipeline = toBriefingPipelineDraft(draft, sourceIds)
+    const binding = await syncPipelineWizardSources({
+      draft,
+      watchlistId: watchlist.id,
+      sessionKey: watchlist.id,
+      binding: sourceBindingRef.current,
+      create: (payloads) => onCreateSources(watchlist.id, payloads),
+      update: onUpdateSource
+    })
+    sourceBindingRef.current = binding
+    assertCurrentAccount(testOptions?.signal)
+    const pipeline = toBriefingPipelineDraft(draft, binding.ids)
     const jobPayload = testOptions
       ? toPipelineTestJobCreatePayload(pipeline, testOptions)
       : toPipelineJobCreatePayload({ ...pipeline, active: false })
@@ -205,14 +223,10 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       watchlist_id: watchlist.id
     }
     const existingJobId = requestedJobId || jobRef.current?.id
-    if (existingJobId) {
-      const updated = await onUpdateJob(existingJobId, payload)
-      jobRef.current = updated
-      return { job: updated, pipeline }
-    }
-    const created = await onCreateJob(watchlist.id, payload)
-    jobRef.current = created
-    return { job: created, pipeline }
+    jobRef.current = existingJobId
+      ? await onUpdateJob(existingJobId, payload)
+      : await onCreateJob(watchlist.id, payload)
+    return { job: jobRef.current, pipeline, watchlist }
   }
 
   const testPipeline = async (
@@ -255,10 +269,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   }, [])
 
   const activatePipeline = async (draft: PipelineWizardDraft, options: { jobId?: number }) => {
-    if (!watchlist) throw new Error("Watchlist container is missing.")
-    const persisted = await persistInactive(draft, options.jobId)
+    const { job, watchlist } = await persistInactive(draft, options.jobId)
     assertCurrentAccount()
-    const activeJob = await onUpdateJob(persisted.job.id, { active: true })
+    const activeJob = await onUpdateJob(job.id, { active: true })
     assertCurrentAccount()
     jobRef.current = activeJob
     onComplete({
@@ -270,54 +283,29 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     return { jobId: activeJob.id, status: "active" as const }
   }
 
-  const testSource = async (draft: PipelineWizardDraft) => {
-    if (draft.sourceMode === "new") {
-      const result = await testWatchlistSourceDraft({
-        url: draft.sourceUrl,
-        source_type: draft.sourceType
-      }, { limit: 6 })
-      return { status: "ready" as const, sourceTest: result }
-    } else {
-      const selectedSources = sources.filter((source) => draft.sourceIds.includes(source.id))
-      const results = await Promise.all(
-        selectedSources.map((source) =>
-          testWatchlistSourceDraft(
-            { url: source.url, source_type: source.source_type },
-            { limit: 6 }
-          )
-        )
-      )
-      return {
-        status: "ready" as const,
-        sourceTest: {
-          total: results.reduce((total, result) => total + result.total, 0),
-          ingestable: results.reduce((total, result) => total + result.ingestable, 0),
-          filtered: results.reduce((total, result) => total + result.filtered, 0),
-          items: results.flatMap((result) => result.items).slice(0, 6)
-        }
-      }
-    }
-  }
-
-  if (watchlist) {
+  if (pipelineDraft) {
     return (
       <PipelineWizard
         open={open}
-        sessionKey={watchlist.id}
+        sessionKey="new-watchlist"
         initialStep="sources"
         initialDraft={pipelineDraft}
         sources={sources}
         sourcesLoading={false}
-        submitting={submitting || busy}
-        submitError={error}
+        submitting={submitting}
+        submitError={null}
         onCancel={() => {
-          onComplete({ destination: "sources", watchlist, sourceIds: sourceBindingRef.current?.ids || [] })
+          const saved = watchlistRef.current
+          if (saved) {
+            onComplete({ destination: "sources", watchlist: saved, sourceIds: sourceBindingRef.current?.ids || [] })
+          }
           onCancel()
         }}
+        onBackFromFirstStep={() => setPipelineDraft(undefined)}
         onSaveDraft={setPipelineDraft}
         onTest={testPipeline}
         onActivate={activatePipeline}
-        onTestSource={testSource}
+        onTestSource={(draft) => testPipelineWizardSources(draft, sources)}
         onPreviewSchedule={previewPipelineSchedule}
       />
     )
@@ -328,59 +316,111 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     <Modal
       open={open}
       title={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
-      onCancel={busy ? undefined : onCancel}
+      onCancel={onCancel}
       destroyOnHidden
-      width={640}
-      footer={[
-        <Button key="cancel" className="min-h-11" onClick={onCancel} disabled={busy}>
-          {t("common:cancel", "Cancel")}
-        </Button>,
-        <Button key="continue" type="primary" className="min-h-11" onClick={() => void continueToSources()} loading={busy}>
-          {t("watchlists:setupWizard.actions.continue", "Continue to Sources")}
-        </Button>
-      ]}
+      width={wizardStartView === "starter_pack" ? 760 : 640}
+      footer={
+        wizardStartView === "starter_pack"
+          ? null
+          : [
+              <Button key="cancel" className="min-h-11" onClick={onCancel}>
+                {t("common:cancel", "Cancel")}
+              </Button>,
+              <Button
+                key="create-only"
+                type={initialImportOpml ? "primary" : "default"}
+                className="min-h-11"
+                onClick={() => void createWithoutBriefing()}
+                loading={busy}
+              >
+                {initialImportOpml
+                  ? t("watchlists:overview.firstRun.importFeeds", "Import feeds")
+                  : t("watchlists:setupWizard.actions.createOnly", "Create without a briefing")}
+              </Button>,
+              !initialImportOpml ? (
+                <Button key="continue" type="primary" className="min-h-11" onClick={continueToSources}>
+                  {t("watchlists:setupWizard.actions.continue", "Continue to feeds")}
+                </Button>
+              ) : null
+            ]
+      }
     >
       <div className="space-y-4">
-        {error && <Alert title={error} variant="error" />}
-        <p className="text-sm text-text-muted">
-          {t("watchlists:setupWizard.containerHelp", "Create the project container first. Sources, cadence, briefing, delivery, and Test follow in one setup flow.")}
-        </p>
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
-          {t("watchlists:setupWizard.fields.name", "Watchlist name")}
-        </label>
-        <Input
-          id="watchlist-setup-name"
-          aria-label={t("watchlists:setupWizard.fields.name", "Watchlist name")}
-          value={values.name}
-          onChange={(event) => updateValue("name", event.target.value)}
-        />
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-preset">
-          {t("watchlists:setupWizard.sections.preset", "Domain preset")}
-        </label>
-        <Select
-          id="watchlist-setup-preset"
-          aria-label={t("watchlists:setupWizard.sections.preset", "Domain preset")}
-          className="w-full"
-          value={values.preset}
-          options={[
-            { value: "general", label: t("watchlists:setupWizard.presets.general.label", "General") },
-            { value: "news", label: t("watchlists:setupWizard.presets.news.label", "News") },
-            { value: "cti_osint", label: t("watchlists:setupWizard.presets.cti_osint.label", "CTI / OSINT") },
-            { value: "blank", label: t("watchlists:setupWizard.presets.blank.label", "Blank") }
-          ]}
-          onChange={(value) => updateValue("preset", value as WatchlistSetupPreset)}
-        />
-        <label className="block text-sm font-medium" htmlFor="watchlist-setup-objective">
-          {t("watchlists:setupWizard.fields.objective", "Objective")}
-        </label>
-        <Input.TextArea
-          id="watchlist-setup-objective"
-          aria-label={t("watchlists:setupWizard.fields.objective", "Objective")}
-          value={values.objective}
-          placeholder={preset.objectivePlaceholder}
-          rows={3}
-          onChange={(event) => updateValue("objective", event.target.value)}
-        />
+        <div
+          className="flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
+          data-testid="setup-wizard-start-mode"
+        >
+          <Button
+            type={wizardStartView === "custom" ? "primary" : "default"}
+            aria-pressed={wizardStartView === "custom"}
+            onClick={() => setWizardStartView("custom")}
+            data-testid="setup-wizard-mode-custom"
+          >
+            {t("watchlists:setupWizard.startModes.custom", "Custom Watchlist")}
+          </Button>
+          <Button
+            type={wizardStartView === "starter_pack" ? "primary" : "default"}
+            aria-pressed={wizardStartView === "starter_pack"}
+            onClick={() => setWizardStartView("starter_pack")}
+            data-testid="setup-wizard-mode-starter-pack"
+          >
+            {t("watchlists:setupWizard.startModes.starterPack", "Start from a Starter Pack")}
+          </Button>
+        </div>
+        {wizardStartView === "starter_pack" ? (
+          <StarterListsBrowser
+            activeWatchlist={null}
+            defaultTargetMode="create"
+            allowCurrentWatchlistTarget={false}
+            onCancel={onCancel}
+            onApplied={handleStarterPackApplied}
+          />
+        ) : (
+          <>
+            {error && <Alert title={error} variant="error" />}
+            <p className="text-sm text-text-muted">
+              {t("watchlists:setupWizard.containerHelp", "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate.")}
+            </p>
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
+              {t("watchlists:setupWizard.fields.name", "Watchlist name")}
+            </label>
+            <Input
+              id="watchlist-setup-name"
+              aria-label={t("watchlists:setupWizard.fields.name", "Watchlist name")}
+              value={values.name}
+              onChange={(event) => updateValue("name", event.target.value)}
+            />
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-preset">
+              {t("watchlists:setupWizard.sections.preset", "Domain preset")}
+            </label>
+            <Select
+              id="watchlist-setup-preset"
+              aria-label={t("watchlists:setupWizard.sections.preset", "Domain preset")}
+              className="w-full"
+              value={values.preset}
+              options={[
+                { value: "general", label: t("watchlists:setupWizard.presets.general.label", "General") },
+                { value: "news", label: t("watchlists:setupWizard.presets.news.label", "News") },
+                { value: "cti_osint", label: t("watchlists:setupWizard.presets.cti_osint.label", "CTI / OSINT") },
+                { value: "blank", label: t("watchlists:setupWizard.presets.blank.label", "Blank") }
+              ]}
+              onChange={(value) => updateValue("preset", value as WatchlistSetupPreset)}
+            />
+            <label className="block text-sm font-medium" htmlFor="watchlist-setup-objective">
+              {t("watchlists:setupWizard.fields.objective", "Objective")}
+            </label>
+            <Input.TextArea
+              id="watchlist-setup-objective"
+              aria-label={t("watchlists:setupWizard.fields.objective", "Objective")}
+              value={values.objective}
+              placeholder={preset.objectivePlaceholder}
+              rows={3}
+              onChange={(event) => updateValue("objective", event.target.value)}
+            />
+          </>
+        )}
       </div>
     </Modal>
   )

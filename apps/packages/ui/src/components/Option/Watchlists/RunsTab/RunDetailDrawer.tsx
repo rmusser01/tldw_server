@@ -14,12 +14,20 @@ import {
   message
 } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { Download } from "lucide-react"
+import { Copy, Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { LOADING_STATE_LABEL } from "@/design-system"
 import { Alert } from "@/components/ui"
 import { RecoveryCallout, type RecoveryState } from "@/components/ui/state"
-import { useInvalidateWatchlists, useSetWatchlistsQueryData, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import {
+  useCancelWatchlistsQuery,
+  useInvalidateWatchlists,
+  useIsCurrentWatchlistsAccount,
+  useRefreshWatchlistsQuery,
+  useSetWatchlistsQueryData,
+  useWatchlistsAccountGeneration,
+  useWatchlistsQuery
+} from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   cancelWatchlistRun,
@@ -27,26 +35,44 @@ import {
   fetchWatchlistOutputs,
   fetchWatchlistSources,
   fetchScrapedItems,
+  getWatchlistRunBriefing,
   getWatchlistRunDiagnostics,
   getWatchlistRunAudio,
   getRunDetails,
-  retryWatchlistRunAudio,
-  retryWatchlistRunDelivery,
+  retryWatchlistBriefingStage,
   triggerWatchlistRun,
-  updateScrapedItem
+  updateScrapedItem,
+  updateWatchlistSource
 } from "@/services/watchlists"
+import {
+  createWatchlistArtifactObjectUrl,
+  fetchWatchlistArtifactBlob,
+  revokeWatchlistArtifactObjectUrl
+} from "@/services/watchlists-artifacts"
 import {
   buildWatchlistsRunWebSocketUrl,
   parseWatchlistsRunStreamPayload
 } from "@/services/watchlists-stream"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { PaginatedResponse, RunDetailResponse, RunStatus, ScrapedItem, WatchlistRunAudioStatus } from "@/types/watchlists"
+import type {
+  PaginatedResponse,
+  RunDetailResponse,
+  RunStatsValue,
+  RunStatus,
+  ScrapedItem,
+  WatchlistBriefingProjection,
+  WatchlistBriefingRetryStage,
+  WatchlistRunAudioStatus
+} from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { StatusTag } from "../shared"
-import { isWatchlistRunTerminal } from "../shared/runStatus"
+import { isWatchlistRunActive, isWatchlistRunTerminal } from "../shared/runStatus"
+import { stripHtmlToText } from "../ItemsTab/items-utils"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { classifyRunFailure, getRunFailureHint } from "./run-notifications"
+import { RunSourceResults } from "./RunSourceResults"
 import { usePatchRunLists } from "./usePatchRunLists"
 import {
   type AudioArtifactSummary,
@@ -61,6 +87,8 @@ import {
 
 interface RunDetailDrawerProps {
   runId: number | null
+  /** Resolves a monitor id to its name for the drawer heading. */
+  getMonitorName?: (jobId: number) => string
   open: boolean
   onClose: () => void
 }
@@ -73,6 +101,18 @@ type StreamConnectionState =
   | "error"
 
 const SOURCE_LOOKUP_LIMIT = 200
+const RUN_DETAILS_POLL_INTERVAL_MS = 5_000
+const CANCELLATION_REFRESH_WINDOW_MS = 120_000
+
+const awaitingCancelledRunStats = (run?: RunDetailResponse): boolean =>
+  run?.status === "cancelled" && run.error_msg === "cancelled_by_user" &&
+  !Array.isArray(run.stats?.source_statuses)
+
+const shouldPollRunDetails = (run?: RunDetailResponse): boolean =>
+  isWatchlistRunActive(run?.status) ||
+  // The API marks cancellation immediately. The worker adds source_statuses when it saves its results.
+  (awaitingCancelledRunStats(run) &&
+    Math.abs(Date.now() - Date.parse(run?.finished_at ?? "")) < CANCELLATION_REFRESH_WINDOW_MS)
 
 /** Maps failure kind → [i18n key, fallback] pairs for the "Common causes" section */
 const COMMON_CAUSES_BY_KIND: Record<string, [string, string][]> = {
@@ -121,11 +161,13 @@ const formatRunStatCount = (value: RunDetailResponse["stats"] extends infer Stat
 
 export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   runId,
+  getMonitorName,
   open,
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const { isConstrained } = useWatchlistsViewport()
+  const hostedMode = isHostedTldwDeployment()
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
   const [itemsPagination, setItemsPagination] = useState({ runId, page: 1, size: 20 })
   const itemsPage = itemsPagination.runId === runId ? itemsPagination.page : 1
@@ -140,6 +182,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const [retryingRun, setRetryingRun] = useState(false)
   const [retryingDelivery, setRetryingDelivery] = useState(false)
   const [retryingAudio, setRetryingAudio] = useState(false)
+  const [pendingUnknownDeliveryStage, setPendingUnknownDeliveryStage] =
+    useState<WatchlistBriefingRetryStage | null>(null)
+  const [downloadingArtifactUrl, setDownloadingArtifactUrl] = useState<string | null>(null)
+  const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
+  const [logSearchQuery, setLogSearchQuery] = useState("")
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const translationRef = useRef(t)
@@ -147,28 +194,48 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const reconnectAttemptRef = useRef(0)
   const manuallyClosedRef = useRef(false)
   const currentStatusRef = useRef<string | null>(null)
+  const runViewRef = useRef<symbol | null>(null)
+  const lastHostedRunRef = useRef<{
+    id: number
+    status: string
+    generation: number
+    awaitingCancellationStats: boolean
+  } | null>(null)
   const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setOutputsJobFilter = useWatchlistsStore((s) => s.setOutputsJobFilter)
   const setOutputsRunFilter = useWatchlistsStore((s) => s.setOutputsRunFilter)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
+  const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
 
   const invalidateWatchlists = useInvalidateWatchlists()
+  const cancelWatchlistsQuery = useCancelWatchlistsQuery()
+  const refreshWatchlistsQuery = useRefreshWatchlistsQuery()
+  const isCurrentWatchlistsAccount = useIsCurrentWatchlistsAccount()
+  const accountGeneration = useWatchlistsAccountGeneration()
   const setQueryData = useSetWatchlistsQueryData()
   const patchRunLists = usePatchRunLists()
   const runOpen = open && runId != null
+  const hostedLiveUpdates =
+    hostedMode && runOpen && streamingEnabled && cancelState !== "cancelling"
   const detailsQuery = useWatchlistsQuery("run-detail", runId, ({ signal }) => getRunDetails(runId!, signal), {
-    enabled: runOpen
+    enabled: runOpen,
+    refetchInterval: (query) =>
+      hostedLiveUpdates && shouldPollRunDetails(query.state.data)
+        ? RUN_DETAILS_POLL_INTERVAL_MS
+        : false
   })
   const data = runOpen ? detailsQuery.data : undefined
   const loading = runOpen && detailsQuery.isLoading
-  const error = detailsQuery.error ? mapWatchlistsError(detailsQuery.error, {
+  const refreshingDetails = detailsQuery.isFetching
+  const detailsError = detailsQuery.error ? mapWatchlistsError(detailsQuery.error, {
     t,
     context: t("watchlists:runs.detail.context", "run details"),
     fallbackMessage: t("watchlists:runs.detail.loadError", "Failed to load details"),
     operationLabel: t("watchlists:errors.operation.load", "load")
   }) : null
+  const error = hostedMode && data ? null : detailsError
 
   const sourceParams = { page: 1, size: SOURCE_LOOKUP_LIMIT }
   const { data: sources } = useWatchlistsQuery("sources", sourceParams, ({ signal }) => fetchWatchlistSources(sourceParams, signal), {
@@ -200,6 +267,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     setQueryData<RunDetailResponse>("run-detail", runId, update)
   }, [runId, setQueryData])
 
+  const refreshHostedRunSnapshot = async (id: number) => {
+    await refreshWatchlistsQuery("run-detail", id)
+    await refreshWatchlistsQuery("items", { run_id: id }, { exact: false })
+  }
+
   const audioTaskId = useMemo(() => {
     const stats = data?.stats as Record<string, unknown> | null | undefined
     const value = stats?.audio_briefing_task_id ?? stats?.audio_task_id
@@ -212,7 +284,21 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const audioQuery = useWatchlistsQuery("run-audio", audioParams, ({ signal }) => getWatchlistRunAudio(runId!, signal), {
     enabled: runOpen && Boolean(audioTaskId)
   })
-  const audioStatus = audioQuery.data
+  const briefingQuery = useWatchlistsQuery<WatchlistBriefingProjection | null>(
+    "run-briefing",
+    { runId },
+    async ({ signal }) => {
+      if (runId == null || typeof getWatchlistRunBriefing !== "function") return null
+      try {
+        return await getWatchlistRunBriefing(runId, signal)
+      } catch {
+        return null
+      }
+    },
+    { enabled: runOpen }
+  )
+  const briefing = briefingQuery.data ?? null
+  const audioStatus = audioQuery.data ?? briefing?.audio ?? undefined
   const audioStatusLoading = audioQuery.isLoading
   const audioStatusError = audioQuery.error
     ? audioQuery.error.message || t("watchlists:runs.detail.audioStatusError", "Failed to load audio status")
@@ -283,7 +369,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     })
   }
 
-  const applyRunSnapshot = (
+  const applyRunSnapshot = useCallback((
     run: {
       id: number
       job_id: number
@@ -291,9 +377,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       started_at?: string | null
       finished_at?: string | null
     },
-    stats: Record<string, number>,
+    stats: Record<string, RunStatsValue>,
     errorMsg?: string | null
   ) => {
+    let mergedStatsForList: Record<string, RunStatsValue> = { ...stats }
     setData((prev) => {
       if (!prev) {
         return {
@@ -311,6 +398,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           filtered_sample: null
         }
       }
+      const mergedStats: Record<string, RunStatsValue> = { ...(prev.stats || {}) }
+      Object.entries(stats).forEach(([key, value]) => {
+        if (value !== undefined) {
+          mergedStats[key] = value
+        }
+      })
+      mergedStatsForList = mergedStats
       return {
         ...prev,
         id: run.id,
@@ -318,7 +412,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         status: run.status,
         started_at: run.started_at ?? prev.started_at,
         finished_at: run.finished_at ?? prev.finished_at,
-        stats,
+        stats: mergedStats,
         error_msg: errorMsg ?? prev.error_msg
       }
     })
@@ -327,10 +421,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       status: run.status as RunStatus,
       started_at: run.started_at ?? null,
       finished_at: run.finished_at ?? null,
-      stats,
+      stats: mergedStatsForList,
       error_msg: errorMsg ?? null
     })
-  }
+  }, [patchRunLists, setData])
 
   useEffect(() => {
     currentStatusRef.current = data?.status || null
@@ -356,14 +450,54 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   }, [open])
 
   useEffect(() => {
+    runViewRef.current = open && runId != null ? Symbol() : null
     setCancelState("idle")
     setStreamError(null)
     setLastStreamEventAt(null)
+    setPendingUnknownDeliveryStage(null)
+    setLogSearchQuery("")
     if (!open) {
       setItemsPagination({ runId, page: 1, size: 20 })
       setStreamState("disconnected")
     }
+    return () => {
+      runViewRef.current = null
+    }
   }, [open, runId])
+
+  const pollingRunDetails = hostedLiveUpdates && shouldPollRunDetails(data)
+  useEffect(() => {
+    if (!pollingRunDetails || runId == null) return
+    return () => {
+      void cancelWatchlistsQuery("run-detail", runId)
+    }
+  }, [pollingRunDetails, runId, cancelWatchlistsQuery])
+
+  useEffect(() => {
+    if (!hostedLiveUpdates || !data || data.id !== runId) {
+      lastHostedRunRef.current = null
+      return
+    }
+    const previousRun = lastHostedRunRef.current
+    const sameRun = previousRun?.id === runId && previousRun.generation === accountGeneration
+    const awaitingCancellationStats = awaitingCancelledRunStats(data)
+    lastHostedRunRef.current = {
+      id: runId, status: data.status, generation: accountGeneration, awaitingCancellationStats
+    }
+    const statusChanged = sameRun && previousRun.status !== data.status
+    patchRunLists(data.id, {
+      status: data.status as RunStatus,
+      started_at: data.started_at,
+      finished_at: data.finished_at,
+      stats: data.stats,
+      error_msg: data.error_msg,
+      log_path: data.log_path
+    }, { statusChanged })
+    if (sameRun && !awaitingCancellationStats && isWatchlistRunTerminal(data.status) &&
+      (isWatchlistRunActive(previousRun.status) || previousRun.awaitingCancellationStats)) {
+      void refreshWatchlistsQuery("items", { run_id: runId, page: itemsPage, size: itemsPageSize })
+    }
+  }, [accountGeneration, data, hostedLiveUpdates, itemsPage, itemsPageSize, patchRunLists, refreshWatchlistsQuery, runId])
 
   const itemsError = itemsQuery.error
   useEffect(() => {
@@ -374,7 +508,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   }, [itemsError, runOpen])
 
   useEffect(() => {
-    if (!open || !runId || !streamingEnabled) {
+    if (!open || !runId || !streamingEnabled || hostedMode) {
       manuallyClosedRef.current = true
       closeStream()
       return
@@ -464,6 +598,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             setStreamState("disconnected")
             manuallyClosedRef.current = true
             closeStream()
+            void refreshWatchlistsQuery("run-detail", runId)
+            void refreshWatchlistsQuery("items", { run_id: runId }, { exact: false })
           }
         }
 
@@ -516,7 +652,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       closeStream()
       setStreamState("disconnected")
     }
-  }, [open, runId, streamingEnabled, t, patchRunLists, setData])
+  }, [open, runId, streamingEnabled, hostedMode, t, patchRunLists, setData, applyRunSnapshot, refreshWatchlistsQuery])
 
   // Calculate duration
   const calculateDuration = (): string => {
@@ -587,32 +723,40 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   }
 
   const handleCancelRun = async () => {
-    if (!runId || cancelState === "cancelling") return
+    const runView = runViewRef.current
+    if (!runView || !runId || data?.id !== runId || cancelState === "cancelling") return
+    const isCurrentRun = () => runViewRef.current === runView && isCurrentWatchlistsAccount()
     setCancelState("cancelling")
     try {
       const result = await cancelWatchlistRun(runId)
       if (!result?.cancelled) {
+        if (!isCurrentRun()) return
         setCancelState("failed-to-cancel")
         message.error(t("watchlists:runs.cancelRunError", "Failed to cancel run"))
         return
       }
       const finishedAt = new Date().toISOString()
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: "cancelled",
-              finished_at: prev.finished_at || finishedAt,
-              error_msg: prev.error_msg || "cancelled_by_user"
-            }
-          : prev
-      )
+      if (hostedMode) await cancelWatchlistsQuery("run-detail", runId)
+      if (!hostedMode || isCurrentRun()) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: "cancelled",
+                finished_at: prev.finished_at || finishedAt,
+                error_msg: prev.error_msg || "cancelled_by_user"
+              }
+            : prev
+        )
+      }
       patchRunLists(runId, {
         status: "cancelled",
         finished_at: finishedAt,
         error_msg: "cancelled_by_user"
       })
       void invalidateWatchlists("runs", "jobs", "overview")
+      if (hostedMode) void refreshHostedRunSnapshot(runId)
+      if (!isCurrentRun()) return
       setCancelState("idle")
       message.success(t("watchlists:runs.cancelRunSuccess", "Run cancelled"))
       manuallyClosedRef.current = true
@@ -620,9 +764,24 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       setStreamState("disconnected")
     } catch (err) {
       console.error("Failed to cancel run:", err)
+      if (!isCurrentRun()) return
       setCancelState("failed-to-cancel")
       message.error(t("watchlists:runs.cancelRunError", "Failed to cancel run"))
     }
+  }
+
+  const renderItemStatus = (item: ScrapedItem) => {
+    const normalized = String(item.status || "").toLowerCase()
+    if (normalized === "ingested") {
+      return <Tag color="green">{t("watchlists:runs.detail.itemsStatusCollected", "Collected")}</Tag>
+    }
+    if (normalized === "filtered") {
+      return <Tag>{t("watchlists:runs.detail.itemsStatusFiltered", "Excluded by filters")}</Tag>
+    }
+    if (normalized === "error") {
+      return <Tag color="gold">{t("watchlists:runs.detail.itemsStatusSummaryOnly", "Summary only")}</Tag>
+    }
+    return <Tag>{item.status}</Tag>
   }
 
   const itemColumns: ColumnsType<ScrapedItem> = [
@@ -630,7 +789,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.title", "Title"),
       dataIndex: "title",
       key: "title",
-      ellipsis: true,
+      width: 220,
       render: (title: string | null, record) => {
         const safeUrl = safeExternalUrl(record.url)
         return (
@@ -650,7 +809,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             )}
           </div>
           {record.summary && (
-            <div className="text-xs text-text-muted line-clamp-2">{record.summary}</div>
+            <div className="text-xs text-text-muted line-clamp-2">{stripHtmlToText(record.summary)}</div>
           )}
         </div>
         )
@@ -660,27 +819,14 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.status", "Status"),
       dataIndex: "status",
       key: "status",
-      width: 110,
-      render: (status: string) => {
-        const normalized = String(status || "").toLowerCase()
-        const label =
-          normalized === "ingested"
-            ? t("watchlists:runs.detail.itemsStatusInBriefing", "Included in briefing")
-            : normalized === "filtered"
-              ? t("watchlists:runs.detail.itemsStatusFilteredOut", "Excluded from briefing")
-              : status
-        return (
-          <Tag color={normalized === "ingested" ? "green" : "default"}>
-            {label}
-          </Tag>
-        )
-      }
+      width: 100,
+      render: (_status: string, record) => renderItemStatus(record)
     },
     {
       title: t("watchlists:runs.detail.itemsColumns.reviewed", "Reviewed"),
       dataIndex: "reviewed",
       key: "reviewed",
-      width: 110,
+      width: 85,
       render: (_: boolean, record) => (
         <Switch
           checked={record.reviewed}
@@ -694,7 +840,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.source", "Source"),
       dataIndex: "source_id",
       key: "source_id",
-      width: 180,
+      width: 130,
       render: (sourceId: number) => {
         const sourceReference = t(
           "watchlists:runs.detail.itemsSourceReference",
@@ -715,7 +861,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.published", "Published"),
       dataIndex: "published_at",
       key: "published_at",
-      width: 150,
+      width: 110,
       render: (date: string | null) =>
         date ? (
           <span className="text-sm text-text-muted">
@@ -729,7 +875,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       title: t("watchlists:runs.detail.itemsColumns.created", "Ingested"),
       dataIndex: "created_at",
       key: "created_at",
-      width: 150,
+      width: 110,
       render: (date: string) => (
         <span className="text-sm text-text-muted">
           {formatRelativeTime(date, t)}
@@ -752,21 +898,6 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     return sourceName
   }
 
-  const renderItemStatus = (item: ScrapedItem) => {
-    const normalized = String(item.status || "").toLowerCase()
-    const label =
-      normalized === "ingested"
-        ? t("watchlists:runs.detail.itemsStatusInBriefing", "Included in briefing")
-        : normalized === "filtered"
-          ? t("watchlists:runs.detail.itemsStatusFilteredOut", "Excluded from briefing")
-          : item.status
-    return (
-      <Tag color={normalized === "ingested" ? "green" : "default"}>
-        {label}
-      </Tag>
-    )
-  }
-
   const renderConstrainedItems = () => (
     <div className="space-y-3" data-testid="watchlists-run-items-constrained-list">
       {items.map((item) => {
@@ -781,7 +912,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             <div className="space-y-1">
               <div className="font-medium text-text">{title}</div>
               {item.summary && (
-                <div className="text-xs text-text-muted line-clamp-2">{item.summary}</div>
+                <div className="text-xs text-text-muted line-clamp-2">{stripHtmlToText(item.summary)}</div>
               )}
             </div>
 
@@ -843,7 +974,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total: itemsTotal })}
+        {t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total: itemsTotal, count: itemsTotal })}
       </div>
       {itemsTotal > itemsPageSize && (
         <Pagination
@@ -851,7 +982,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           pageSize={itemsPageSize}
           total={itemsTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total })}
+          showTotal={(total) => t("watchlists:runs.detail.itemsTotal", "{{total}} items", { total, count: total })}
           onChange={(page, size) => setItemsPagination({ runId, page, size })}
         />
       )}
@@ -911,24 +1042,81 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     }
   }
 
-  const handleRetryDelivery = async () => {
+  const resolveDeliveryRetryStage = (): WatchlistBriefingRetryStage => {
+    const emailStage = briefing?.stages?.["deliver:email"]
+    const chatbookStage = briefing?.stages?.["deliver:chatbook"]
+    if (
+      emailStage &&
+      (emailStage.status === "failed" ||
+        emailStage.outcome === "failed" ||
+        emailStage.outcome === "unknown" ||
+        emailStage.retryable)
+    ) {
+      return "deliver:email"
+    }
+    if (
+      chatbookStage &&
+      (chatbookStage.status === "failed" ||
+        chatbookStage.outcome === "failed" ||
+        chatbookStage.outcome === "unknown" ||
+        chatbookStage.retryable)
+    ) {
+      return "deliver:chatbook"
+    }
+    if (briefing?.delivery?.chatbook && !briefing?.delivery?.email) {
+      return "deliver:chatbook"
+    }
+    return "deliver:email"
+  }
+
+  const isUnknownDeliveryOutcome = (stage: WatchlistBriefingRetryStage): boolean => {
+    const stageInfo = briefing?.stages?.[stage]
+    return stageInfo?.outcome === "unknown" || briefing?.delivery_status === "unknown"
+  }
+
+  const handleRetryDelivery = async (
+    options?: { stage?: WatchlistBriefingRetryStage; confirmUnknown?: boolean }
+  ) => {
     if (!runId || retryingDelivery) return
+    const targetStage = options?.stage ?? resolveDeliveryRetryStage()
+    if (!options?.confirmUnknown && isUnknownDeliveryOutcome(targetStage)) {
+      setPendingUnknownDeliveryStage(targetStage)
+      return
+    }
     setRetryingDelivery(true)
     try {
-      const result = await retryWatchlistRunDelivery(runId)
-      if (!result.retried) {
+      const projection = await retryWatchlistBriefingStage(runId, targetStage, {
+        ...(options?.confirmUnknown ? { confirm_unknown_delivery_retry: true } : {})
+      })
+      setPendingUnknownDeliveryStage(null)
+      if (projection) {
+        setQueryData<WatchlistBriefingProjection | null>("run-briefing", { runId }, () => projection)
+      }
+      const stageOutcome = projection?.stages?.[targetStage]?.status
+      if (stageOutcome === "skipped") {
         message.warning(
-          result.message || t("watchlists:runs.detail.deliveryRetrySkipped", "Delivery retry was not started.")
+          t("watchlists:runs.detail.deliveryRetrySkipped", "Delivery retry was not started.")
         )
         return
       }
       message.success(
         t("watchlists:runs.detail.deliveryRetrySuccess", "Delivery retry completed for output #{{id}}.", {
-          id: result.output_id ?? "-"
+          id:
+            (projection?.output && typeof projection.output.id === "number"
+              ? projection.output.id
+              : null) ?? "-"
         })
       )
-      void invalidateWatchlists("run-detail", "outputs", "overview")
+      void invalidateWatchlists("run-detail", "run-briefing", "outputs", "overview")
     } catch (err) {
+      const detail = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
+      if (
+        !options?.confirmUnknown &&
+        (detail.includes("confirm_unknown_delivery_retry") || detail.includes("unknown"))
+      ) {
+        setPendingUnknownDeliveryStage(targetStage)
+        return
+      }
       console.error("Failed to retry delivery:", err)
       message.error(t("watchlists:runs.detail.deliveryRetryError", "Failed to retry delivery"))
     } finally {
@@ -940,37 +1128,106 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     if (!runId || retryingAudio) return
     setRetryingAudio(true)
     try {
-      const result = await retryWatchlistRunAudio(runId)
-      if (!result.retried) {
+      const projection = await retryWatchlistBriefingStage(runId, "generate_audio")
+      if (projection) {
+        setQueryData<WatchlistBriefingProjection | null>("run-briefing", { runId }, () => projection)
+      }
+      const audioStage = projection?.stages?.generate_audio
+      if (audioStage?.status === "skipped") {
         message.warning(
-          result.message || t("watchlists:runs.detail.audioRetrySkipped", "Audio retry was not started.")
+          t("watchlists:runs.detail.audioRetrySkipped", "Audio retry was not started.")
         )
         return
       }
-      if (result.task_id) {
-        const taskId = result.task_id
+      const nextAudio = projection?.audio
+      const nextTaskId = nextAudio?.task_id ?? audioStage?.task_id ?? audioStage?.scheduler_task_id
+      if (nextAudio) {
+        setQueryData<WatchlistRunAudioStatus>("run-audio", audioParams, () => nextAudio)
+        if (nextTaskId) {
+          setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId: nextTaskId }, () => nextAudio)
+        }
+      } else if (nextTaskId) {
         const pending: WatchlistRunAudioStatus = {
           run_id: runId,
-          task_id: taskId,
+          task_id: nextTaskId,
           status: "pending",
           audio_uri: null,
           download_url: null,
           error: null
         }
         setQueryData<WatchlistRunAudioStatus>("run-audio", audioParams, () => pending)
-        setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId }, () => pending)
+        setQueryData<WatchlistRunAudioStatus>("run-audio", { runId, taskId: nextTaskId }, () => pending)
       } else {
         void invalidateWatchlists("run-audio")
       }
       message.success(
         t("watchlists:runs.detail.audioRetrySuccess", "Audio retry queued.")
       )
-      void invalidateWatchlists("run-detail", "outputs", "overview")
+      void invalidateWatchlists("run-detail", "run-briefing", "outputs", "overview")
     } catch (err) {
       console.error("Failed to retry audio:", err)
       message.error(t("watchlists:runs.detail.audioRetryError", "Failed to retry audio"))
     } finally {
       setRetryingAudio(false)
+    }
+  }
+
+  const handleDownloadAudioArtifact = async (
+    downloadUrl: string,
+    filename: string,
+    mimeType?: string | null
+  ) => {
+    if (downloadingArtifactUrl) return
+    setDownloadingArtifactUrl(downloadUrl)
+    try {
+      const blob = await fetchWatchlistArtifactBlob(downloadUrl, {
+        mimeType: mimeType || undefined
+      })
+      const objectUrl = createWatchlistArtifactObjectUrl(blob)
+      try {
+        const anchor = document.createElement("a")
+        anchor.href = objectUrl
+        anchor.download = filename
+        document.body.appendChild(anchor)
+        anchor.click()
+        document.body.removeChild(anchor)
+      } finally {
+        revokeWatchlistArtifactObjectUrl(objectUrl)
+      }
+    } catch (err) {
+      console.error("Failed to download audio artifact:", err)
+      message.error(
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to download audio artifact"
+      )
+    } finally {
+      setDownloadingArtifactUrl(null)
+    }
+  }
+
+  const handleResumeSource = async (sourceId: number) => {
+    if (resumingSourceIds.includes(sourceId) || typeof updateWatchlistSource !== "function") return
+    setResumingSourceIds((prev) => [...prev, sourceId])
+    try {
+      await updateWatchlistSource(sourceId, { active: true })
+      message.success(t("watchlists:sources.enabled", "Source enabled"))
+      void invalidateWatchlists("sources", "run-detail", "overview")
+    } catch (err) {
+      console.error("Failed to resume source:", err)
+      message.error(t("watchlists:sources.toggleError", "Failed to update source"))
+    } finally {
+      setResumingSourceIds((prev) => prev.filter((id) => id !== sourceId))
+    }
+  }
+
+  const handleCopyLogs = async () => {
+    if (!data?.log_text) return
+    try {
+      await navigator.clipboard.writeText(data.log_text)
+      message.success("Logs copied to clipboard")
+    } catch {
+      message.error("Could not copy logs to clipboard")
     }
   }
 
@@ -1001,6 +1258,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     onClose()
   }
 
+  const handleEditSource = (sourceId: number) => {
+    setActiveTab("sources")
+    openSourceForm(sourceId)
+    onClose()
+  }
+
   const handleOpenOutputs = () => {
     if (!data) return
     setOutputsJobFilter(data.job_id)
@@ -1024,25 +1287,30 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       : audioStatusError
         ? t("watchlists:runs.detail.audioStatusUnavailable", "Unknown")
         : audioSummary.statusLabel
-    const renderArtifact = (artifact: AudioArtifactSummary, key: string) => (
-      <div key={key}>
-        <div className="font-medium text-text">{artifact.label}</div>
-        {artifact.displayName ? <div>{artifact.displayName}</div> : null}
-        {artifact.downloadUrl ? (
-          <a
-            href={artifact.downloadUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-primary hover:underline"
-            aria-label={t("watchlists:runs.detail.openAudioArtifactAria", "Open {{label}}", {
-              label: artifact.label
-            })}
-          >
-            {t("watchlists:runs.detail.openAudioArtifact", "Open")}
-          </a>
-        ) : null}
-      </div>
-    )
+    const renderArtifact = (artifact: AudioArtifactSummary, key: string) => {
+      const artifactUrl = artifact.downloadUrl
+      const filename = artifact.displayName || `${artifact.label.toLowerCase().replace(/\s+/g, "_")}`
+      return (
+        <div key={key}>
+          <div className="font-medium text-text">{artifact.label}</div>
+          {artifact.displayName ? <div>{artifact.displayName}</div> : null}
+          {artifactUrl ? (
+            <Button
+              type="link"
+              size="small"
+              className="px-0 h-auto"
+              loading={downloadingArtifactUrl === artifactUrl}
+              aria-label={t("watchlists:runs.detail.openAudioArtifactAria", "Open {{label}}", {
+                label: artifact.label
+              })}
+              onClick={() => void handleDownloadAudioArtifact(artifactUrl, filename, artifact.mimeType)}
+            >
+              {t("watchlists:runs.detail.openAudioArtifact", "Open")}
+            </Button>
+          ) : null}
+        </div>
+      )
+    }
 
     return (
       <div
@@ -1104,14 +1372,21 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               {t("watchlists:runs.detail.audioFinalAvailable", "Final audio available")}
             </span>
             {audioSummary.downloadUrl && (
-              <a
-                href={audioSummary.downloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-primary hover:underline"
+              <Button
+                type="link"
+                size="small"
+                className="px-0 h-auto"
+                loading={downloadingArtifactUrl === audioSummary.downloadUrl}
+                onClick={() =>
+                  void handleDownloadAudioArtifact(
+                    audioSummary.downloadUrl!,
+                    `watchlists_run_${runId}_audio.mp3`,
+                    audioStatus?.mime_type ?? "audio/mpeg"
+                  )
+                }
               >
                 {t("watchlists:runs.detail.audioDownloadFinal", "Download final audio")}
-              </a>
+              </Button>
             )}
           </div>
         )}
@@ -1153,66 +1428,28 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     )
   }
 
+  const hasSourceResults = Array.isArray(data?.stats?.source_statuses) && data.stats.source_statuses.length > 0
+  const monitorName = data ? getMonitorName?.(data.job_id) : undefined
+  const runFinished = Boolean(data && isWatchlistRunTerminal(data.status))
+
   const tabItems = [
     {
       key: "stats",
       label: t("watchlists:runs.detail.stats", "Statistics"),
       children: (
         <div className="space-y-4">
-          {data && (
-            <Alert
-              variant="info"
-              title={t("watchlists:runs.detail.linkageTitle", "Run linkage")}
-            >
-              <div className="space-y-2">
-                <p>
-                  {t(
-                    "watchlists:runs.detail.linkageDescription",
-                    "Monitor #{{jobId}} produced {{count}} report{{plural}} for this run.",
-                    {
-                      jobId: data.job_id,
-                      count: linkedOutputCount ?? 0,
-                      plural: linkedOutputCount === 1 ? "" : "s"
-                    }
-                  )}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="small" onClick={handleEditMonitor}>
-                    {t("watchlists:runs.detail.openMonitor", "Open monitor")}
-                  </Button>
-                  <Button
-                    size="small"
-                    type="primary"
-                    loading={linkedOutputsLoading}
-                    onClick={handleOpenOutputs}
-                  >
-                    {t("watchlists:runs.detail.openRunOutputs", "Open reports for this run")}
-                  </Button>
-                  <Button
-                    size="small"
-                    loading={retryingDelivery}
-                    disabled={(linkedOutputCount ?? 0) <= 0}
-                    onClick={handleRetryDelivery}
-                  >
-                    {t("watchlists:runs.detail.retryDelivery", "Retry delivery")}
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<Download className="h-3.5 w-3.5" />}
-                    loading={exportingDiagnostics}
-                    onClick={handleDownloadDiagnostics}
-                  >
-                    {t("watchlists:runs.detail.downloadDiagnostics", "Download diagnostics")}
-                  </Button>
-                </div>
-              </div>
-            </Alert>
-          )}
-
           {renderAudioStatusPanel()}
 
           {data && (
-            <Descriptions column={2} size="small" bordered>
+            <Descriptions
+              column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }}
+              size="small"
+              bordered
+              styles={{
+                label: { color: "rgb(var(--color-text-muted))", whiteSpace: "nowrap" },
+                content: { color: "rgb(var(--color-text))" }
+              }}
+            >
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.status", "Status")}>
                 <StatusTag status={data.status} />
               </Descriptions.Item>
@@ -1234,26 +1471,43 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.itemsFiltered", "Items Filtered")}>
                 {formatRunStatCount(data.stats?.items_filtered)}
               </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.errors", "Errors")}>
-                {formatRunStatCount(data.stats?.items_errored)}
+              <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.sourceErrors", "Feeds with problems")}>
+                {formatRunStatCount(data.stats?.source_errors ?? data.stats?.items_errored)}
               </Descriptions.Item>
               <Descriptions.Item label={t("watchlists:runs.detail.statsLabels.monitor", "Monitor")}>
-                <Button size="small" type="link" className="px-0" onClick={handleEditMonitor}>
-                  {t("watchlists:runs.detail.openMonitor", "Open monitor settings")}
+                <Button
+                  size="small"
+                  type="text"
+                  className="px-0 !text-primaryStrong hover:!underline dark:!text-primary"
+                  onClick={handleEditMonitor}
+                >
+                  {monitorName || t("watchlists:runs.detail.openMonitor", "Open monitor settings")}
                 </Button>
               </Descriptions.Item>
             </Descriptions>
           )}
+
+          <RunSourceResults
+            statuses={data?.stats?.source_statuses}
+            onEditSource={handleEditSource}
+            onResumeSource={(sourceId) => void handleResumeSource(sourceId)}
+            resumingSourceIds={resumingSourceIds}
+          />
 
           {data?.error_msg && (
             <div className="mt-4 space-y-3">
               <RecoveryCallout
                 state="degraded"
                 title={t("watchlists:runs.detail.remediationTitle", "Suggested recovery steps")}
-                message={remediationHint || t(
-                  "watchlists:runs.detail.remediationFallback",
-                  "Open logs and adjust source or monitor settings, then retry."
-                )}
+                message={hasSourceResults
+                  ? t(
+                      "watchlists:runs.detail.remediationSources",
+                      "Edit or remove the feeds marked above, then retry. Updates already collected are kept."
+                    )
+                  : remediationHint || t(
+                      "watchlists:runs.detail.remediationFallback",
+                      "Open logs and adjust source or monitor settings, then retry."
+                    )}
                 primaryAction={{
                   label: t("watchlists:runs.detail.retryRun", "Retry run"),
                   onClick: handleRetryRun,
@@ -1274,9 +1528,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                     : [])
                 ]}
               />
-              <div className="p-3 bg-danger/10 border border-danger/30 rounded text-sm text-danger font-mono">
-                {data.error_msg}
-              </div>
+              {!hasSourceResults && (
+                <div className="p-3 bg-danger/10 border border-danger/30 rounded text-sm text-danger font-mono">
+                  {data.error_msg}
+                </div>
+              )}
               {/* Common causes by failure kind */}
               {failureKind && failureKind !== "unknown" && (
                 <Alert
@@ -1293,19 +1549,84 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </div>
           )}
 
+          {data && (
+            <Alert
+              variant="info"
+              title={t("watchlists:runs.detail.reportsTitle", "Reports and settings")}
+            >
+              <div className="space-y-2">
+                <p>
+                  {t("watchlists:runs.detail.reportsProduced", "Reports produced by this run: {{count}}", {
+                    count: linkedOutputCount ?? 0
+                  })}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="small" onClick={handleEditMonitor}>
+                    {t("watchlists:runs.detail.openMonitor", "Open monitor")}
+                  </Button>
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={linkedOutputsLoading}
+                    onClick={handleOpenOutputs}
+                  >
+                    {t("watchlists:runs.detail.openRunOutputs", "Open reports for this run")}
+                  </Button>
+                  <Button
+                    size="small"
+                    loading={retryingDelivery}
+                    disabled={(linkedOutputCount ?? 0) <= 0}
+                    onClick={() => void handleRetryDelivery()}
+                  >
+                    {t("watchlists:runs.detail.retryDelivery", "Retry delivery")}
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<Download className="h-3.5 w-3.5" />}
+                    loading={exportingDiagnostics}
+                    onClick={handleDownloadDiagnostics}
+                  >
+                    {t("watchlists:runs.detail.downloadDiagnostics", "Download diagnostics")}
+                  </Button>
+                </div>
+                {pendingUnknownDeliveryStage && (
+                  <Alert
+                    variant="warning"
+                    title="Previous delivery outcome is unknown"
+                    data-testid="unknown-delivery-confirm-alert"
+                    action={{
+                      label: "Retry anyway",
+                      loading: retryingDelivery,
+                      onClick: () =>
+                        void handleRetryDelivery({
+                          stage: pendingUnknownDeliveryStage,
+                          confirmUnknown: true
+                        })
+                    }}
+                    secondaryAction={{
+                      label: t("common:cancel", "Cancel"),
+                      onClick: () => setPendingUnknownDeliveryStage(null)
+                    }}
+                  >
+                    The previous delivery attempt may have succeeded without confirming. Retrying could send a duplicate message.
+                  </Alert>
+                )}
+              </div>
+            </Alert>
+          )}
+
           {Array.isArray(data?.filtered_sample) && data.filtered_sample.length > 0 && (
             <div className="mt-4 space-y-2">
-              <div className="text-sm font-medium">
+              <div className="text-sm font-medium text-text">
                 {t("watchlists:runs.detail.filteredSampleTitle", "Filtered item sample")}
               </div>
               <Alert
                 variant="info"
                 title={t(
                   "watchlists:runs.detail.filteredSampleSummary",
-                  "Showing {{count}} recently filtered item{{plural}} for quick diagnosis.",
+                  "Showing {{count}} recently filtered items for quick diagnosis.",
                   {
-                    count: data.filtered_sample.length,
-                    plural: data.filtered_sample.length === 1 ? "" : "s"
+                    count: data.filtered_sample.length
                   }
                 )}
               >
@@ -1332,9 +1653,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                   return (
                     <div
                       key={String(record.id ?? `${index}`)}
-                      className="rounded border border-border px-3 py-2 text-sm"
+                      className="rounded border border-border px-3 py-2 text-sm text-text"
                     >
-                      <div className="font-medium">{title}</div>
+                      <div className="font-medium text-text">{title}</div>
                       <div className="text-xs text-text-muted">
                         {t("watchlists:runs.detail.filteredSampleStatus", "Status: {{status}}", {
                           status: statusText
@@ -1379,11 +1700,17 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       label: t("watchlists:runs.detail.logs", "Logs"),
       children: (
         <div>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          {!runFinished && <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Tag color={streamStateColorMap[streamState]}>
-                {t("watchlists:runs.detail.stream", "Live stream")}: {streamStateLabelMap[streamState]}
-              </Tag>
+              {hostedMode ? (
+                pollingRunDetails && !detailsError && (
+                  <Tag color="green">{t("watchlists:runs.autoRefreshing", "Auto-refreshing")}</Tag>
+                )
+              ) : (
+                <Tag color={streamStateColorMap[streamState]}>
+                  {t("watchlists:runs.detail.stream", "Live stream")}: {streamStateLabelMap[streamState]}
+                </Tag>
+              )}
               {lastStreamEventAt && (
                 <span className="text-xs text-text-muted">
                   {t("watchlists:runs.detail.lastStreamEvent", "Last event {{time}}", {
@@ -1399,7 +1726,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               checkedChildren={t("watchlists:runs.detail.liveOn", "Live")}
               unCheckedChildren={t("watchlists:runs.detail.liveOff", "Off")}
             />
-          </div>
+          </div>}
           {streamError && (
             <Alert
               variant="error"
@@ -1419,16 +1746,55 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             </Alert>
           )}
           {data?.log_text ? (
-            <pre className="bg-bg text-text p-4 rounded-lg font-mono text-xs max-h-96 overflow-auto whitespace-pre-wrap border border-border">
-              {data.log_text}
-            </pre>
+            (() => {
+              const allLines = data.log_text.split("\n")
+              const normalizedQuery = logSearchQuery.trim().toLowerCase()
+              const filteredLines = normalizedQuery
+                ? allLines.filter((line) => line.toLowerCase().includes(normalizedQuery))
+                : allLines
+              return (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                      <input
+                        type="search"
+                        value={logSearchQuery}
+                        onChange={(e) => setLogSearchQuery(e.target.value)}
+                        placeholder="Filter logs..."
+                        aria-label="Filter logs"
+                        data-testid="run-logs-search-input"
+                        className="h-7 w-full max-w-xs rounded-md border border-border bg-surface px-2 text-xs text-text placeholder:text-text-subtle focus:border-primary focus:outline-none"
+                      />
+                      {normalizedQuery && (
+                        <span className="text-xs text-text-muted tabular-nums" data-testid="run-logs-match-count">
+                          {filteredLines.length} / {allLines.length} lines
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      size="small"
+                      icon={<Copy className="h-3.5 w-3.5" />}
+                      onClick={() => void handleCopyLogs()}
+                      data-testid="run-logs-copy-button"
+                    >
+                      Copy logs
+                    </Button>
+                  </div>
+                  <pre className="bg-bg text-text p-4 rounded-lg font-mono text-xs max-h-96 overflow-auto whitespace-pre-wrap border border-border">
+                    {filteredLines.length > 0 ? filteredLines.join("\n") : "No matching log lines."}
+                  </pre>
+                </div>
+              )
+            })()
           ) : data?.log_path ? (
             <div className="text-sm text-text-muted">
               {t("watchlists:runs.detail.logsPath", "Logs stored at {{path}}", { path: data.log_path })}
             </div>
           ) : (
             <Empty
-              description={t("watchlists:runs.detail.noLogs", "No logs available")}
+              description={runFinished
+                ? t("watchlists:runs.detail.noLogsKept", "This run did not keep a log. See Statistics for what each feed did.")
+                : t("watchlists:runs.detail.noLogs", "No logs available")}
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             />
           )}
@@ -1449,21 +1815,24 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
             isConstrained ? (
               renderConstrainedItems()
             ) : (
-              <Table
-                dataSource={items}
-                columns={itemColumns}
-                rowKey="id"
-                aria-label={t("watchlists:runs.detail.itemsTableAria", "Run items table")}
-                loading={itemsLoading}
-                pagination={{
-                  current: itemsPage,
-                  pageSize: itemsPageSize,
-                  total: itemsTotal,
-                  showSizeChanger: true,
-                  onChange: (page, size) => setItemsPagination({ runId, page, size })
-                }}
-                size="small"
-              />
+              <div className="overflow-x-auto">
+                <Table
+                  dataSource={items}
+                  columns={itemColumns}
+                  rowKey="id"
+                  scroll={{ x: "max-content" }}
+                  aria-label={t("watchlists:runs.detail.itemsTableAria", "Run items table")}
+                  loading={itemsLoading}
+                  pagination={{
+                    current: itemsPage,
+                    pageSize: itemsPageSize,
+                    total: itemsTotal,
+                    showSizeChanger: true,
+                    onChange: (page, size) => setItemsPagination({ runId, page, size })
+                  }}
+                  size="small"
+                />
+              </div>
             )
           )}
         </div>
@@ -1475,7 +1844,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
   return (
     <Drawer
-      title={t("watchlists:runs.detail.title", "Run Details")}
+      title={data
+        ? monitorName
+          ? t("watchlists:runs.detail.titleForMonitor", "{{monitor}}, run #{{id}}", { monitor: monitorName, id: data.id })
+          : t("watchlists:runs.detail.titleForRun", "Run #{{id}}", { id: data.id })
+        : t("watchlists:runs.detail.title", "Run Details")}
       extra={
         data && ["running", "pending", "queued"].includes(runStatus) ? (
           <Button
@@ -1497,7 +1870,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                 ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
                 : t("watchlists:runs.cancelRun", "Cancel run")}
           </Button>
-        ) : data && runStatus === "failed" && !data.error_msg ? (
+        ) : data && (runStatus === "failed" || runStatus === "partial") ? (
           <Button
             size="small"
             type="primary"
@@ -1512,7 +1885,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       placement="right"
       onClose={onClose}
       open={open}
-      styles={{ wrapper: { width: isConstrained ? "100vw" : 600 } }}
+      styles={{ wrapper: { width: isConstrained ? "100vw" : "min(760px, 100vw)" } }}
     >
       {loading ? (
         <div className="flex items-center justify-center py-12">
@@ -1529,7 +1902,23 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           }}
         />
       ) : data ? (
-        <Tabs items={tabItems} />
+        <>
+          {hostedMode && detailsError && (
+            <Alert variant="warning" className="mb-3" title={detailsError.title}>
+              {detailsError.description}
+              <Button size="small" loading={refreshingDetails} onClick={() => void refreshHostedRunSnapshot(data.id)}>
+                {t("watchlists:errors.retry", "Retry")}
+              </Button>
+            </Alert>
+          )}
+          {hostedMode && !detailsError && !pollingRunDetails && awaitingCancelledRunStats(data) && (
+            <Button size="small" className="mb-3" loading={refreshingDetails}
+              onClick={() => void refreshHostedRunSnapshot(data.id)}>
+              {t("common:refresh", "Refresh")}
+            </Button>
+          )}
+          <Tabs items={tabItems} />
+        </>
       ) : null}
     </Drawer>
   )

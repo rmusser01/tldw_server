@@ -1,5 +1,7 @@
 import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { Link } from "react-router-dom"
 import { browser } from "wxt/browser"
 
@@ -25,12 +27,14 @@ export function CompanionHomeShell({
   surface,
   onPersonalizationEnabled
 }: CompanionHomeShellProps) {
+  const { t } = useTranslation(["common", "settings"])
   const { demoEnabled, setDemoEnabled } = useSafeDemoMode()
   const demoExitPath = surface === "sidepanel" ? "/settings" : "/setup"
 
   const isConnected = useIsConnected()
-  const { data: models = EMPTY_CHAT_MODELS, isSuccess } = useChatModelCatalog(isConnected && !demoEnabled)
-  const needsProvider = isConnected && !demoEnabled && isSuccess && models.length === 0
+  const discoverModels = isConnected && !demoEnabled
+  const { data: models = EMPTY_CHAT_MODELS, isSuccess, isError, refetch } = useChatModelCatalog(discoverModels)
+  const needsProvider = discoverModels && isSuccess && models.length === 0
 
   const actions: QuickAction[] =
     surface === "sidepanel"
@@ -73,6 +77,11 @@ export function CompanionHomeShell({
             href: "/media-multi",
             label: "Open Analysis",
             description: "Review and compare media from the main workspace."
+          },
+          {
+            href: "/watchlists",
+            label: "Open Watchlists",
+            description: "Review automated briefings, alerts, and monitored feeds."
           }
         ]
 
@@ -114,6 +123,14 @@ export function CompanionHomeShell({
         </div>
       )}
 
+      {discoverModels && isError && (
+        <Alert
+          variant="error"
+          title={t("settings:models.loadErrorTitle", "Unable to load models from server")}
+          action={{ label: t("common:retry", "Retry"), onClick: () => void refetch() }}
+        />
+      )}
+
       {needsProvider && (
         <div className="rounded-2xl border border-primary/30 bg-primary/5 px-5 py-4">
           <div className="flex items-center justify-between gap-3">
@@ -142,14 +159,14 @@ export function CompanionHomeShell({
         surface={surface}
       />
 
-      <div className="rounded-3xl border border-border/80 bg-surface/90 p-5 shadow-sm backdrop-blur-sm">
+      <div className="rounded-3xl border border-border/80 bg-surface p-5 shadow-sm">
         <div>
           <h2 className="text-lg font-semibold text-text">Quick actions</h2>
           <p className="mt-1 text-sm text-text-muted">
             Jump to the main features.
           </p>
         </div>
-        <div className="grid gap-3 pt-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="companion-home-quick-actions">
+        <div className="grid gap-3 pt-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="companion-home-quick-actions">
           {actions.map((action) => {
             const testId = `companion-home-action-${action.href.replace(/\//g, "-").replace(/^-/, "")}`
             const cardClass =

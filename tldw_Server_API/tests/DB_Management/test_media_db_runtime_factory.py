@@ -191,6 +191,7 @@ def test_validate_postgres_content_backend_uses_factory_validator(monkeypatch):
     assert StubMediaDatabase.instances
     assert StubMediaDatabase.instances[-1].checked_policies == [
         ("media", "media_visibility_access"),
+        ("media", "media_tombstone_update"),
         ("sync_log", "sync_scope_admin"),
         ("sync_log", "sync_scope_personal"),
         ("sync_log", "sync_scope_org"),

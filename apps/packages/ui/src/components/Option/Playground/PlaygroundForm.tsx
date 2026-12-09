@@ -1,3 +1,4 @@
+import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -143,9 +144,9 @@ import {
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
 import {
-  buildWatchlistChatHint,
-  normalizeWatchlistChatHandoffPayload,
-} from "@/services/tldw/watchlist-chat-handoff";
+  WatchlistChatHandoffBanner,
+  useWatchlistChatHandoff,
+} from "./WatchlistChatHandoffBanner";
 import { saveActorSettingsForChat } from "@/services/actor-settings";
 import {
   shouldEnableOptionalResource,
@@ -327,6 +328,7 @@ export type ApplyCharacterRoute = (characterId: string, isCurrent: () => boolean
 
 type Props = {
   droppedFiles: File[];
+  onDroppedFilesProcessed?: (result: ChatDropResult | null) => void;
   onCharacterRouteApplyReady?: (apply: ApplyCharacterRoute | null) => void;
   attachedResearchContext?: AttachedResearchContext | null;
   attachedResearchContextBaseline?: AttachedResearchContext | null;
@@ -530,6 +532,7 @@ const useIsomorphicLayoutEffect =
 
 export const PlaygroundForm = ({
   droppedFiles,
+  onDroppedFilesProcessed,
   onCharacterRouteApplyReady,
   attachedResearchContext = null,
   attachedResearchContextBaseline = null,
@@ -3709,27 +3712,18 @@ export const PlaygroundForm = ({
     cleanMediaHandoffRoute();
   };
 
-  const applyDiscussWatchlistPayload = React.useCallback(
-    (rawPayload: unknown, options?: { clearAfterUse?: boolean }) => {
-      const payload = normalizeWatchlistChatHandoffPayload(rawPayload);
-      if (!payload) {
-        if (options?.clearAfterUse) {
-          void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-        }
-        return;
-      }
-      if (options?.clearAfterUse) {
-        void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-      }
-      setChatMode("normal");
-      setRagMediaIds(null);
-      const hint = buildWatchlistChatHint(payload);
-      if (!hint) return;
-      setMessageValue(hint, { collapseLarge: true, forceCollapse: true });
-      textAreaFocus();
-    },
-    [setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
-  );
+  const {
+    watchlistHandoffContext,
+    dismissWatchlistHandoff,
+    applyDiscussWatchlistPayload,
+  } = useWatchlistChatHandoff({
+    currentMessage: String(form.values.message || ""),
+    setChatMode,
+    setRagMediaIds,
+    setFileRetrievalEnabled,
+    setMessageValue,
+    textAreaFocus,
+  });
 
   // Seed composer when a watchlist item requests discussion
   React.useEffect(() => {
@@ -3737,7 +3731,7 @@ export const PlaygroundForm = ({
     void (async () => {
       const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
       if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload, { clearAfterUse: true });
+      applyDiscussWatchlistPayload(payload);
     })();
     return () => {
       cancelled = true;
@@ -3800,7 +3794,11 @@ export const PlaygroundForm = ({
   } = attachments;
 
   // Process dropped files
-  useDroppedFiles(droppedFiles);
+  const dropPending = useDroppedFiles(droppedFiles, {
+    hasImage: () => Boolean(form.getValues().image),
+    captureOwner: () => captureDraftOwnership().isOwnerCurrent,
+    onComplete: onDroppedFilesProcessed,
+  });
 
   const handlePaste = React.useCallback(
     async (e: React.ClipboardEvent) => {
@@ -4348,6 +4346,7 @@ export const PlaygroundForm = ({
   );
 
   const { submitForm, submitFormRef, isPreparingDocuments } = usePlaygroundSubmit({
+    dropPending,
     historySelection,
     captureCompletionGuard,
     form,
@@ -6056,7 +6055,7 @@ export const PlaygroundForm = ({
       onStopListening={stopListening}
       onSubmitForm={handleComposerSend}
       characterChatSendBlocker={characterChatSendBlocker}
-      submitDisabledReason={personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
+      submitDisabledReason={dropPending ? t("playground:drop.preparing", "Preparing dropped files…") : personaSubmitDisabledReason ?? modelCatalogSubmitDisabledReason}
       hasDraftContent={composerDraftSendable}
       connectionPending={connectionPending}
       sendMenuOpen={sendMenuOpen}
@@ -6306,6 +6305,11 @@ export const PlaygroundForm = ({
               <QuickPromptInsertionReview form={form} ready={draftReady} destinationKey={handoffDestinationKey}
                 captureGuard={captureHandoffGuard} textareaRef={textareaRef}
                 setMessageValue={(value) => restoreMessageValue(value, { wasExpanded: true })} />
+              <WatchlistChatHandoffBanner
+                context={watchlistHandoffContext}
+                onReturn={(returnPath) => navigate(returnPath)}
+                onDismiss={dismissWatchlistHandoff}
+              />
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>

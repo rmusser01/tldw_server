@@ -9,6 +9,26 @@ const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed"
 const timestamp = (value: unknown): number | undefined => typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined
 const message = (error: unknown) => error instanceof Error ? error.message : "Workflow request failed."
 
+const lastWorkflowKey = (scopeKey: string) => `tldw:workflow-editor:last-definition:${scopeKey}`
+
+const readLastWorkflow = (scopeKey: string): number | null => {
+  try {
+    const id = Number(window.sessionStorage.getItem(lastWorkflowKey(scopeKey)))
+    return Number.isSafeInteger(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+
+const rememberWorkflow = (scopeKey: string, id: number | null) => {
+  try {
+    if (id === null) window.sessionStorage.removeItem(lastWorkflowKey(scopeKey))
+    else window.sessionStorage.setItem(lastWorkflowKey(scopeKey), String(id))
+  } catch {
+    // The private server definition is still available through Open if tab storage is unavailable.
+  }
+}
+
 /** Bind editor requests and async projections to the verified owner and view. */
 export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) => {
   const owner = useRef<ServicePromptSnapshot | null>(null)
@@ -32,6 +52,9 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
 
   useEffect(() => {
     mounted.current = true
+    const initial = useWorkflowEditorStore.getState()
+    if (!initial.nodes.length && !initial.workflowId && !initial.isDirty) initial.newWorkflow()
+    const initialView = useWorkflowEditorStore.getState().viewRevision
     const controller = new AbortController()
     let snapshot: ServicePromptSnapshot | null = null
     const revoke = () => {
@@ -61,9 +84,20 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         runBinding.current = binding
         void refreshRef.current(binding)
       }
+      const draft = useWorkflowEditorStore.getState()
+      if (!draft.workflowId && state.viewRevision !== initialView) {
+        // New or Import replaced the initial canvas before the owner resolved.
+        rememberWorkflow(resolved.scopeKey, null)
+      } else if (!draft.workflowId && !draft.isDirty) {
+        const id = readLastWorkflow(resolved.scopeKey)
+        if (id !== null) void open(id)
+      }
     }).catch((failure) => { if (mounted.current && !controller.signal.aborted) setError(message(failure)) })
     const unsubscribe = useWorkflowEditorStore.subscribe((state, previous) => {
       if (state.viewRevision !== previous.viewRevision || (previous.runId && !state.runId)) {
+        if (owner.current && !state.workflowId && state.viewRevision !== previous.viewRevision) {
+          rememberWorkflow(owner.current.scopeKey, null)
+        }
         operationController.current?.abort()
         runBinding.current = null
         stopPolling()
@@ -165,7 +199,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     } catch (failure) { if (currentRun(binding)) useWorkflowEditorStore.setState({ runInvestigationLoading: false, runInvestigationError: message(failure) }) }
   }
 
-  const save = () => perform(async (_snapshot, _view, options, isCurrent) => {
+  const save = () => perform(async (snapshot, _view, options, isCurrent) => {
     const state = useWorkflowEditorStore.getState()
     const canvas = state.saveWorkflow()
     const key = workflowCanvasKey(canvas)
@@ -184,6 +218,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     if (!isCurrent()) return undefined
     const clean = workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()) === key
     useWorkflowEditorStore.setState({ workflowId: String(saved.id), workflowVersion: saved.version, savedCanvasKey: key, isDirty: !clean })
+    rememberWorkflow(snapshot.scopeKey, saved.id)
     return { ...saved, clean }
   })
 
@@ -193,7 +228,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     return results
   })
 
-  const open = (id: number) => perform(async (_snapshot, _view, options, isCurrent) => {
+  const open = (id: number) => perform(async (snapshot, _view, options, isCurrent) => {
     const before = workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow())
     const saved = await getWorkflowDefinition(id, options)
     const canvas = reopenWorkflowDefinition(saved)
@@ -201,6 +236,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     if (workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()) !== before) throw new Error("Workflow changed while opening the saved workflow. Retry Open after reviewing your draft.")
     useWorkflowEditorStore.getState().loadWorkflow(canvas)
     useWorkflowEditorStore.setState({ savedCanvasKey: workflowCanvasKey(canvas) })
+    rememberWorkflow(snapshot.scopeKey, saved.id)
     return saved
   })
 

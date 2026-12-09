@@ -122,6 +122,8 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 
@@ -154,6 +156,7 @@ class TestUserEndpoints:
 
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
         app.dependency_overrides[get_password_service_dep] = lambda: password_service
+        _no_identity_write_limit(monkeypatch)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -179,6 +182,8 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
 
         # Mock the transaction context manager
         mock_db_pool.transaction.return_value.__aenter__.return_value = mock_conn
@@ -209,6 +214,7 @@ class TestUserEndpoints:
 
         app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
         app.dependency_overrides[get_password_service_dep] = lambda: password_service
+        counted = _no_identity_write_limit(monkeypatch)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -220,6 +226,7 @@ class TestUserEndpoints:
         # Should return 401 for incorrect password authentication
         assert response.status_code == 401
         assert "Current password is incorrect" in response.json()["detail"]
+        assert counted == [(int(test_user_copy["id"]), "current_password")]
 
         app.dependency_overrides.clear()
 
@@ -275,7 +282,7 @@ class TestUserEndpoints:
 
     @pytest.mark.asyncio
     async def test_revoke_session(self, session_manager, test_user, valid_access_token):
-        """Test revoking a user session."""
+        """Test revoking a user session (ending sessions needs an interactive session, supplied here)."""
         # Mock get_user_sessions to return a session with id 123
         session_manager.get_user_sessions = AsyncMock(
             return_value=[
@@ -295,6 +302,12 @@ class TestUserEndpoints:
             return test_user
 
         app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
+        from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import require_interactive_session
+        from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
+
+        app.dependency_overrides[require_interactive_session] = lambda: InteractiveSession(
+            user_id=test_user["id"], session_id=123
+        )
         app.dependency_overrides[get_session_manager_dep] = lambda: session_manager
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -309,7 +322,10 @@ class TestUserEndpoints:
 
         # Verify the session was revoked
         session_manager.revoke_session.assert_called_once_with(
-            123, revoked_by=test_user["id"], reason="User requested revocation"
+            123,
+            revoked_by=test_user["id"],
+            reason="User requested revocation",
+            expected_user_id=test_user["id"],
         )
 
         app.dependency_overrides.clear()
@@ -483,6 +499,24 @@ async def test_user_profile_audit_failure_log_is_sanitized(monkeypatch):
     assert "/private/audit.db" not in str(logger_stub.debugs)
 
 
+def _no_identity_write_limit(monkeypatch) -> list[tuple[int, str]]:
+    """For a test whose connection is a fake that holds no counter rows: no limit is reached, and what the
+    route counts is returned as ``(user id, kind)`` instead of being stored (TASK-15641)."""
+    from tldw_Server_API.app.core.AuthNZ import identity_write_limits
+
+    counted: list[tuple[int, str]] = []
+
+    async def _not_limited(_conn, _user_id, _kind):
+        return None
+
+    async def _count(_conn, user_id, kind):
+        counted.append((user_id, kind))
+
+    monkeypatch.setattr(identity_write_limits, "seconds_until_allowed", _not_limited)
+    monkeypatch.setattr(identity_write_limits, "count", _count)
+    return counted
+
+
 @pytest.mark.asyncio
 async def test_change_password_failure_log_is_sanitized(monkeypatch):
     from fastapi import HTTPException
@@ -548,8 +582,12 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
         def __init__(self) -> None:
             self.statements: list[tuple[str, tuple[object, ...]]] = []
 
-        async def execute(self, statement: str, *args: object) -> None:
+        async def execute(self, statement: str, *args: object) -> "_Db":
             self.statements.append((statement, args))
+            return self
+
+        async def fetchone(self) -> tuple[None, None]:
+            return (None, None)  # the account-lock read: not locked
 
     async def _fake_require_principal_active_verified(_principal):
         return {"id": 7, "username": "alice"}
@@ -569,6 +607,7 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
         return False
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _sqlite_backend)
+    _no_identity_write_limit(monkeypatch)
 
     response = await users.change_password(
         request=PasswordChangeRequest(
@@ -582,8 +621,12 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
 
     assert response.message == "Password changed successfully"
     assert response.details == {"user_id": 7}
-    # The password write and its history entry are PasswordService.set_password's job.
-    assert db.statements == [("set_password", (7, "new-hash"))]
+    # The lock read on the request transaction (it locks the row), then the password write and its history
+    # entry, which are PasswordService.set_password's job.
+    assert db.statements == [
+        ("SELECT security_locked_at, credentials_valid_after FROM users WHERE id = ?", ((7,),)),
+        ("set_password", (7, "new-hash")),
+    ]
     assert logger_stub.debugs == ["User repo lookup skipped for password change"]
     assert "repo lookup exploded" not in str(logger_stub.debugs)
     assert "/private/users.db" not in str(logger_stub.debugs)

@@ -372,7 +372,11 @@ describe("SourcesTab advanced details disclosure", () => {
     render(<SourcesTab />)
 
     expect(await screen.findByTestId("source-compact-summary-101")).toHaveTextContent("1 group • 2 tags")
-    expect(screen.getByTestId("watchlists-sources-density-hint")).toBeInTheDocument()
+    const healthyBadge = screen
+      .getAllByText("Healthy")
+      .map((el) => el.closest("[data-ds-component='Badge']"))
+      .find(Boolean)
+    expect(healthyBadge).toHaveAttribute("data-ds-variant", "success")
 
     fireEvent.click(screen.getByTestId("watchlists-sources-advanced-toggle"))
 
@@ -404,10 +408,10 @@ describe("SourcesTab advanced details disclosure", () => {
     for (const name of ["BBC", "NPR", "The Guardian"]) {
       expect(await screen.findByRole("switch", { name: `Toggle active: ${name}` })).toBeVisible()
       expect(screen.getByRole("button", { name: `Check now: ${name}` })).toBeVisible()
-      expect(screen.getByRole("link", { name: `Open source website: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Edit source: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Open source health: ${name}` })).toBeVisible()
-      expect(screen.getByRole("button", { name: `Delete source: ${name}` })).toBeVisible()
+      expect(screen.getByRole("link", { name: `Open feed website: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Edit feed: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Open feed health: ${name}` })).toBeVisible()
+      expect(screen.getByRole("button", { name: `Delete feed: ${name}` })).toBeVisible()
     }
   })
 
@@ -431,17 +435,17 @@ describe("SourcesTab advanced details disclosure", () => {
 
     for (const name of ["BBC", "NPR", "The Guardian"]) {
       const checkbox = await screen.findByRole("checkbox", { name: `Select ${name}` })
-      const website = screen.getByRole("link", { name: `Open source website: ${name}` })
+      const website = screen.getByRole("link", { name: `Open feed website: ${name}` })
 
       expect(screen.getAllByRole("checkbox", { name: `Select ${name}` })).toHaveLength(1)
-      expect(screen.getAllByRole("link", { name: `Open source website: ${name}` })).toHaveLength(1)
+      expect(screen.getAllByRole("link", { name: `Open feed website: ${name}` })).toHaveLength(1)
       expect(screen.getAllByRole("button", { name: `Check now: ${name}` })).toHaveLength(1)
       for (const actionName of [
         `Check now: ${name}`,
-        `Open source health: ${name}`,
+        `Open feed health: ${name}`,
         `Clone ${name}`,
-        `Edit source: ${name}`,
-        `Delete source: ${name}`
+        `Edit feed: ${name}`,
+        `Delete feed: ${name}`
       ]) {
         expect(screen.getByRole("button", { name: actionName })).toHaveClass("min-h-11", "min-w-11")
       }
@@ -583,39 +587,35 @@ describe("SourcesTab advanced details disclosure", () => {
     })
   })
 
-  it("server-filters every group page before client-side type filtering and paging", async () => {
-    const firstRssSource = buildSource(501)
-    const secondRssSource = buildSource(502)
+  it("passes source_type directly to server-side fetchWatchlistSources", async () => {
+    const rssSource = buildSource(502)
     const currentPageSource = { ...buildSource(503), source_type: "site" as const }
-    const firstPage = [
-      firstRssSource,
-      ...Array.from({ length: 199 }, (_unused, index) => ({
-        ...buildSource(600 + index),
-        source_type: "site" as const
-      }))
-    ]
 
     mocks.storeStateRef.current = baseState({
       selectedGroupId: 7,
       groups: [{ id: 7, name: "Priority", description: null, parent_group_id: null }],
-      sources: [secondRssSource],
+      sources: [currentPageSource],
       sourcesTotal: 201,
       sourcesPage: 2,
       sourcesPageSize: 1
     })
-    mocks.fetchWatchlistSourcesMock.mockImplementation(async ({ page, size }) => {
-      if (size === 1) {
+    mocks.fetchWatchlistSourcesMock.mockImplementation(async ({ source_type }) => {
+      if (source_type === "rss") {
         return {
-          items: [currentPageSource],
-          total: 201,
+          items: [rssSource],
+          total: 1,
           page: 2,
           size: 1,
-          has_more: true
+          has_more: false
         }
       }
-      return page === 1
-        ? { items: firstPage, total: 201, page: 1, size: 200, has_more: true }
-        : { items: [secondRssSource], total: 201, page: 2, size: 200, has_more: false }
+      return {
+        items: [currentPageSource],
+        total: 201,
+        page: 2,
+        size: 1,
+        has_more: true
+      }
     })
 
     render(<SourcesTab />)
@@ -634,14 +634,13 @@ describe("SourcesTab advanced details disclosure", () => {
     })
 
     await waitFor(() => {
-      expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalledTimes(2)
+      expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalledTimes(1)
     })
-    expect(mocks.fetchWatchlistSourcesMock.mock.calls.map(([params]) => params)).toEqual([
-      expect.objectContaining({ groups: [7], page: 1, size: 200 }),
-      expect.objectContaining({ groups: [7], page: 2, size: 200 })
-    ])
+    expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ groups: [7], source_type: "rss", page: 2, size: 1 }),
+      expect.any(AbortSignal)
+    )
     expect(await screen.findByText("Feed 502")).toBeInTheDocument()
-    expect(screen.queryByText("Feed 501")).not.toBeInTheDocument()
     expect(mocks.exportOpmlMock).not.toHaveBeenCalled()
   })
 
@@ -694,5 +693,19 @@ describe("SourcesTab advanced details disclosure", () => {
         watchlist_id: 42
       })
     })
+  })
+
+  it("says a feed is paused and resumes it without one request per feed", async () => {
+    const paused = { ...buildSource(101), active: false, status: "paused:404", consec_errors: 10 }
+    mocks.storeStateRef.current = baseState({ sources: [paused] })
+    mocks.fetchWatchlistSourcesMock.mockResolvedValue({ items: [paused], total: 1 })
+    mocks.updateWatchlistSourceMock.mockResolvedValue({ ...paused, active: true })
+    render(<SourcesTab />)
+
+    expect(await screen.findByText("Paused: Not found (404)")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed: Feed 101" }))
+
+    await waitFor(() => expect(mocks.updateWatchlistSourceMock).toHaveBeenCalledWith(101, { active: true }))
+    expect(mocks.getSourceSeenStatsMock).not.toHaveBeenCalled()
   })
 })

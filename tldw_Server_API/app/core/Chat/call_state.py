@@ -10,6 +10,7 @@ Stdlib only. An unset slot raises ``UnboundLocalError``, as the local it replace
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 from typing import Any
 
@@ -44,6 +45,7 @@ PARAMS: tuple[str, ...] = (
     "self_monitoring_service",
     "assistant_parent_message_id",
     "continuation_metadata",
+    "estimated_request_tokens",
 )
 
 LOCALS: tuple[str, ...] = (
@@ -140,6 +142,7 @@ STREAM_PARAMS: tuple[str, ...] = (
     "provider_factory_timeout",
     "native_persistence",
     "forward_usage_chunk",
+    "estimated_request_tokens",
 )
 
 STREAM_LOCALS: tuple[str, ...] = (
@@ -205,3 +208,176 @@ class StreamCall:
         if name in type(self).__slots__:
             raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+CHAT_COMPLETION_PARAMS: tuple[str, ...] = (
+    "request",
+    "request_data",
+    "scope_type",
+    "workspace_id",
+    "chat_db",
+    "routing_decision_store",
+    "current_user",
+    "Authorization",
+    "Token",
+    "X_API_KEY",
+    "audit_service",
+    "usage_log",
+    "billing_org_id",
+    "job_manager",
+)
+
+CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
+    "_active_provider_uses_openai_oauth",
+    "_await_in_stream_preflight_budget",
+    "_billing_enforcer",
+    "_billing_enforcer_entered",
+    "_dep_user_id",
+    "_estimated_request_tokens",
+    "_execute_stream_response",
+    "_get_moderation_with_guardian",
+    "_is_auth_401_error",
+    "_mark_provider_used",
+    "_on_stream_full_reply_for_persona_telemetry",
+    "_record_openai_oauth_retry",
+    "_rg_handle_id",
+    "_self_mon_service",
+    "_supervised_engine",
+    "_test_mode_flag",
+    "_track_request_cm",
+    "active_credential",
+    "allow_provider_fallback_for_request",
+    "analyzed_source_sha256",
+    "app_config_override",
+    "assistant_context",
+    "assistant_parent_message_id",
+    "attempted_providers",
+    "character_card_for_context",
+    "character_db_id_for_context",
+    "chat_macro_intent",
+    "cleaned_args",
+    "client_id",
+    "completion_save_message",
+    "context",
+    "continuation_meta",
+    "continuation_runtime",
+    "conversation_scope",
+    "credential_handle",
+    "credential_handles",
+    "credential_runtime",
+    "credential_runtime_owned_by_stream",
+    "current_loop",
+    "enforce_image_size",
+    "existing_input_selection",
+    "explicit_model_requested",
+    "explicit_provider_requested",
+    "final_conversation_id",
+    "final_system_message",
+    "history_admission",
+    "initial_provider",
+    "input_moderation_chat_type",
+    "llm_call_func",
+    "max_image_bytes",
+    "media_analysis_id",
+    "metrics",
+    "model",
+    "native_history_selection",
+    "native_stream_failure",
+    "oauth_retry_state",
+    "output_moderation_chat_type",
+    "override_error",
+    "persona_alias_used",
+    "persona_budget_adjustment_reason",
+    "persona_budget_auto_adjusted",
+    "persona_budget_tokens_used",
+    "persona_debug_meta",
+    "persona_debug_requested",
+    "persona_selected_exemplars",
+    "primed_chunks",
+    "provider",
+    "provider_api_key",
+    "provider_auth_is_resolved",
+    "provider_manager",
+    "provider_requires_api_key",
+    "raw_model_input",
+    "rebuild_call_params_for_provider",
+    "refreshed_args",
+    "refreshed_model",
+    "request_id",
+    "request_json",
+    "request_model_was_explicit",
+    "rg_finalized",
+    "routing_decision",
+    "selected_model",
+    "selected_provider",
+    "should_persist",
+    "should_record_persona_telemetry",
+    "stream_attempt_index",
+    "stream_error_state",
+    "stream_response",
+    "strict_model_selection",
+    "system_message_id",
+    "target_api_provider",
+    "telemetry_assistant_id",
+    "telemetry_assistant_kind",
+    "templated_llm_payload",
+    "trusted_terminal_local_response",
+    "user_base_dir",
+    "user_id",
+    "validation_request_data",
+)
+
+# The slots whose closures capture the state: the handler's nested functions close over it and these slots store them,
+# a reference cycle (state -> closure -> state). ``release`` drops exactly these. Plain data stays set: a stream body
+# and the callbacks it runs read it after the handler has returned.
+CHAT_COMPLETION_CLOSURE_SLOTS: tuple[str, ...] = (
+    "_active_provider_uses_openai_oauth",
+    "_await_in_stream_preflight_budget",
+    "_execute_stream_response",
+    "_get_moderation_with_guardian",
+    "_is_auth_401_error",
+    "_mark_provider_used",
+    "_on_stream_full_reply_for_persona_telemetry",
+    "_record_openai_oauth_retry",
+    "completion_save_message",
+    "llm_call_func",
+    "rebuild_call_params_for_provider",
+    "stream_response",
+)
+
+
+class ChatCompletionCall:
+    """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
+
+    The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
+    prologue builds it with ``from_call_locals(locals())``, which sets only the parameters.
+    """
+
+    PARAMS = CHAT_COMPLETION_PARAMS
+    LOCALS = CHAT_COMPLETION_LOCALS
+    __slots__ = (*CHAT_COMPLETION_PARAMS, *CHAT_COMPLETION_LOCALS, "__weakref__")
+
+    @classmethod
+    def from_call_locals(cls, values: Mapping[str, Any], /) -> ChatCompletionCall:
+        """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
+        self = cls()
+        for name in CHAT_COMPLETION_PARAMS:
+            setattr(self, name, values[name])
+        return self
+
+    def __getattr__(self, name: str) -> Any:
+        if name in type(self).__slots__:
+            raise UnboundLocalError(f"cannot access local variable '{name}' where it is not associated with a value")
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def release(self) -> None:
+        """Drop the slots that hold closures, partials and the response, breaking the state <-> closure cycle.
+
+        Without it a finished request's DB handle, request body and credentials stay alive until a cyclic GC.
+        Only those slots go: a streaming body runs after the handler returns and reads plain data slots such as
+        ``history_admission``, whereas no late reader reads a closure slot (the closures are passed to their
+        callers directly). Safe to call twice, and on a state with unset slots.
+        """
+        for name in CHAT_COMPLETION_CLOSURE_SLOTS:
+            with contextlib.suppress(AttributeError):
+                delattr(self, name)

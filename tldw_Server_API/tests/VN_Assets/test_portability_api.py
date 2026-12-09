@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import aiofiles.os
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
@@ -594,7 +595,7 @@ def test_import_preview_delete_marks_preview_and_removes_uploaded_archive(
             raise OSError("file removal interrupted")
 
         with monkeypatch.context() as patch:
-            patch.setattr(vn_assets, "_remove_file_if_exists", fail_unlink)
+            patch.setattr(aiofiles.os, "remove", fail_unlink)
             with pytest.raises(OSError, match="file removal interrupted"):
                 client.delete(endpoint)
         assert uploaded_archive_path.is_file()

@@ -48,11 +48,12 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("react-router-dom", () => ({
-  useNavigate: () => mocks.navigate
+  useNavigate: () => mocks.navigate,
+  useLocation: () => ({ pathname: "/media-trash", search: "", hash: "" })
 }))
 
 vi.mock("@tanstack/react-query", () => ({
-  keepPreviousData: {},
+  useQueryClient: () => ({ resetQueries: mocks.refetch }),
   useQuery: () => ({
     data: {
       items: [],

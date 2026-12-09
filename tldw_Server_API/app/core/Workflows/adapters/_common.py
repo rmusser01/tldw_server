@@ -19,6 +19,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
@@ -51,6 +52,7 @@ def extract_openai_content(response: Any) -> str | None:
         Extracted text content or None
     """
     if isinstance(response, dict):
+        raise_if_content_filtered(response)  # refused (moderation or the provider's filter): the step fails
         try:
             choices = response.get("choices") or []
             if choices:

@@ -70,6 +70,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress,
     Tooltip,
@@ -185,20 +188,20 @@ describe("RunsTab load-error retry", () => {
     render(<RunsTab />)
 
     await waitFor(() => {
-      const attentionTitle = screen.getByText("Reliability attention required")
+      const attentionTitle = screen.getByText("Some runs need attention")
       expect(attentionTitle).toBeInTheDocument()
       expect(attentionTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
       expect(
         screen.getByText(
-          "1 failed run and 1 stalled run need review. The source request timed out. Retry, or lower concurrency for this source."
+          "1 failed. 1 stalled. The source request timed out. Retry, or lower concurrency for this source."
         )
       ).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "View newest failed run" }))
+    fireEvent.click(screen.getByRole("button", { name: "View newest problem run" }))
     expect(openRunDetail).toHaveBeenCalledWith(71)
 
-    fireEvent.click(screen.getByRole("button", { name: "Show failed runs" }))
-    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed")
+    fireEvent.click(screen.getByRole("button", { name: "Show failed & partial" }))
+    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed,partial")
   })
 })

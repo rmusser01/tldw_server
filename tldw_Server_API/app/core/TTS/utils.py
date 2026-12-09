@@ -129,27 +129,50 @@ async def run_tts_blocking_next(iterator: Iterator[Any], sentinel: Any) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def hold_tts_engine(lock: asyncio.Lock) -> AsyncIterator[Callable[..., Awaitable[Any]]]:
+async def hold_tts_engine(
+    lock: asyncio.Lock, *, close: Callable[[], None] | None = None
+) -> AsyncIterator[Callable[..., Awaitable[Any]]]:
     """Hold a local TTS engine's lock, yielding ``run``, which makes one engine call on a worker thread.
 
     ``asyncio.to_thread`` cannot stop a thread, so when the holder is cancelled mid-call (a client
     disconnect), the lock passes to the next caller only once that call returns. Waiting for the
     thread inside the cancelled holder does not work: anyio re-cancels the wait. A stream holds the
     lock across chunks by pulling each one with ``await run(next, iterator, sentinel)``.
+    An optional synchronous closer runs on a worker after the last call and before unlocking.
     """
     await lock.acquire()
     last_call: asyncio.Future | None = None
 
     async def run(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """Wait for a thread call without cancelling the engine's owned work."""
         nonlocal last_call
         last_call = asyncio.ensure_future(run_tts_blocking_call(func, *args, **kwargs))
-        return await asyncio.shield(last_call)
+        if not last_call.done():
+            # The lock owner handles late failures; shield would also log them raw.
+            await asyncio.wait({last_call})
+        return last_call.result()
 
     try:
         yield run
     finally:
-        if last_call is None or last_call.done():
+        if close is not None:
+            # The disconnected request can return immediately while its call and closer retain the lock.
+            async def finish(previous: asyncio.Future | None) -> None:
+                if previous is not None:
+                    await asyncio.wait({previous})
+                    if not previous.cancelled():
+                        previous.exception()
+                await run_tts_blocking_call(close)
+
+            closer = asyncio.create_task(finish(last_call))
+            closer.add_done_callback(functools.partial(_release_engine_lock, lock))
+            if last_call is None or last_call.done():
+                await asyncio.wait({closer})
+                closer.result()
+        elif last_call is None:
             lock.release()
+        elif last_call.done():
+            _release_engine_lock(lock, last_call)
         else:
             # ponytail: a cancelled model load's result is discarded, so the next holder loads again
             # (after it, not alongside it); store the model from the thread if that cost matters.

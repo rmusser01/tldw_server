@@ -12,6 +12,7 @@ from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
 
 #
 # Local imports
+from tldw_Server_API.app.core.Utils.iso_datetime import UtcDatetime
 
 #######################################################################################################################
 #
@@ -204,6 +205,11 @@ class MagicLinkRequest(BaseModel):
 class MagicLinkVerifyRequest(BaseModel):
     """Verify a magic link token."""
     token: str = Field(..., description="Magic link token")
+    mfa_token: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="An authenticator (TOTP) code or a backup code; required when the account has MFA on",
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -341,9 +347,12 @@ class SessionResponse(BaseModel):
     id: int = Field(..., description="Session ID")
     ip_address: Optional[str] = Field(None, description="IP address")
     user_agent: Optional[str] = Field(None, description="User agent")
-    created_at: datetime = Field(..., description="Session creation time")
-    last_activity: datetime = Field(..., description="Last activity time")
-    expires_at: datetime = Field(..., description="Session expiration time")
+    created_at: UtcDatetime = Field(..., description="Session creation time (UTC)")
+    last_activity: UtcDatetime = Field(..., description="Last activity time (UTC)")
+    expires_at: UtcDatetime = Field(..., description="Session expiration time (UTC)")
+    is_current: bool = Field(False, description="True only for the session making this request, derived from the verified credential.")
+    device_label: str = Field("Unknown browser", description="Browser and OS family from the user agent.")
+    same_install: bool = Field(False, description="True when this session was signed in from the same browser install as the session making this request. The install id itself is never returned.")
 
     model_config = {
         "from_attributes": True,
@@ -352,9 +361,9 @@ class SessionResponse(BaseModel):
                 "id": 1,
                 "ip_address": "192.168.1.1",
                 "user_agent": "Mozilla/5.0...",
-                "created_at": "2025-01-14T10:00:00",
-                "last_activity": "2025-01-14T11:30:00",
-                "expires_at": "2025-01-14T12:00:00"
+                "created_at": "2025-01-14T10:00:00Z",
+                "last_activity": "2025-01-14T11:30:00Z",
+                "expires_at": "2025-01-14T12:00:00Z"
             }
         }
     }
@@ -437,6 +446,22 @@ class StorageQuotaResponse(BaseModel):
             }
         }
     }
+
+
+class AccountLockResponse(BaseModel):
+    """Result of locking one's own account."""
+
+    locked: bool
+    email_sent: bool
+    sent_to: list[str]  # masked addresses the unlock link was mailed to
+
+
+class LockAvailabilityResponse(BaseModel):
+    """Whether the account can be locked, and where the unlock link would go."""
+
+    available: bool
+    reason: str | None = None
+    sent_to: list[str]
 
 
 #

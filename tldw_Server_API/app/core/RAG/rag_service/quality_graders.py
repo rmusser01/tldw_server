@@ -31,6 +31,9 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
+from .generation_defaults import resolve_grading_config
+from .grader_verdicts import bounded_grader_score, parse_grader_object, parse_grader_verdict
+
 
 @dataclass
 class FastGroundednessResult:
@@ -99,41 +102,6 @@ Respond with a JSON object containing:
 JSON Response:"""
 
 
-def _resolve_quality_config(config_prefix: str = "RAG_QUALITY") -> tuple[str, Optional[str], float]:
-    """
-    Resolve LLM provider, model, and temperature from config with fallbacks.
-
-    Args:
-        config_prefix: Prefix for config keys (e.g., "RAG_QUALITY" or "RAG_UTILITY")
-
-    Returns:
-        Tuple of (provider, model_override, temperature)
-    """
-    try:
-        from tldw_Server_API.app.core.config import load_and_log_configs
-        cfg = load_and_log_configs() or {}
-    except (ImportError, AttributeError, OSError, TypeError, ValueError):
-        cfg = {}
-
-    provider = None
-    model_override = None
-    temperature = 0.1
-
-    # Try quality-specific config first
-    provider = str(cfg.get(f"{config_prefix}_PROVIDER", "")).strip() or None
-    model_override = str(cfg.get(f"{config_prefix}_MODEL", "")).strip() or None
-
-    # Fall back to general RAG config
-    if provider is None:
-        provider = str(cfg.get("RAG_DEFAULT_LLM_PROVIDER", "")).strip() or None
-
-    # Final fallback to default_api
-    if provider is None:
-        provider = str(cfg.get("default_api", "openai")).strip() or "openai"
-
-    return provider or "openai", model_override, temperature
-
-
 class FastGroundednessGrader:
     """
     Fast binary groundedness check for RAG answers.
@@ -146,7 +114,7 @@ class FastGroundednessGrader:
     def __init__(
         self,
         analyze_fn: Optional[Callable] = None,
-        provider: str = "openai",
+        provider: Optional[str] = None,
         model: Optional[str] = None,
         timeout_sec: float = 5.0,
         credential_runtime: Any = None,
@@ -188,7 +156,7 @@ class FastGroundednessGrader:
                         api_key,
                         system_message,
                         temp,
-                        **kwargs
+                        **{**kwargs, "llm_surface": "rag.auxiliary", "raise_on_error": True}
                     )
 
                 self._analyze = _default_analyze
@@ -231,9 +199,7 @@ class FastGroundednessGrader:
 
         try:
             # Resolve provider/model from config
-            cfg_provider, cfg_model, cfg_temp = _resolve_quality_config("RAG_GROUNDEDNESS")
-            use_provider = self.provider or cfg_provider
-            use_model = self.model or cfg_model
+            use_provider, use_model, cfg_temp = resolve_grading_config("RAG_GROUNDEDNESS", self.provider, self.model)
             credential_handle = None
             if self.credential_runtime is not None:
                 credential_handle = await self.credential_runtime.resolve(
@@ -363,43 +329,25 @@ class FastGroundednessGrader:
     def _parse_groundedness_response(self, raw_response: Any, latency_ms: int) -> FastGroundednessResult:
         """Parse LLM response into FastGroundednessResult."""
         try:
-            response_str = str(raw_response)
-            payload = parse_structured_output(
-                response_str,
-                options=StructuredOutputOptions(parse_mode="lenient", strip_think_tags=True),
+            parsed = parse_grader_object(str(raw_response))
+            is_grounded = parse_grader_verdict(parsed.get("is_grounded"))
+            confidence = bounded_grader_score(parsed.get("confidence", 0.5))
+        except (ValueError, OverflowError):
+            logger.debug("Failed to parse groundedness response")
+            return FastGroundednessResult(
+                is_grounded=False,
+                confidence=0.0,
+                rationale="Could not parse LLM response",
+                latency_ms=latency_ms,
+                method="error_fallback",
+                metadata={"parse_error": True, "verification_available": False},
             )
-            parsed: dict[str, Any] | None = None
-            if isinstance(payload, dict):
-                parsed = payload
-            elif isinstance(payload, list):
-                for item in payload:
-                    if isinstance(item, dict):
-                        parsed = item
-                        break
-            if parsed is not None:
-                is_grounded = bool(parsed.get("is_grounded", True))
-                confidence = float(parsed.get("confidence", 0.5))
-                rationale = str(parsed.get("rationale", ""))
-
-                return FastGroundednessResult(
-                    is_grounded=is_grounded,
-                    confidence=min(1.0, max(0.0, confidence)),
-                    rationale=rationale,
-                    latency_ms=latency_ms,
-                    method="llm",
-                )
-
-        except (StructuredOutputParseError, AttributeError, TypeError, ValueError):
-            logger.debug("Failed to parse groundedness response; using parse fallback")
-
-        # Default on parse failure
         return FastGroundednessResult(
-            is_grounded=True,
-            confidence=0.5,
-            rationale="Could not parse LLM response",
+            is_grounded=is_grounded,
+            confidence=confidence,
+            rationale=str(parsed.get("rationale", "")),
             latency_ms=latency_ms,
-            method="error_fallback",
-            metadata={"parse_error": True},
+            method="llm",
         )
 
     def _heuristic_groundedness(
@@ -457,7 +405,7 @@ class UtilityGrader:
     def __init__(
         self,
         analyze_fn: Optional[Callable] = None,
-        provider: str = "openai",
+        provider: Optional[str] = None,
         model: Optional[str] = None,
         timeout_sec: float = 5.0,
         credential_runtime: Any = None,
@@ -499,7 +447,7 @@ class UtilityGrader:
                         api_key,
                         system_message,
                         temp,
-                        **kwargs
+                        **{**kwargs, "llm_surface": "rag.auxiliary", "raise_on_error": True}
                     )
 
                 self._analyze = _default_analyze
@@ -536,9 +484,7 @@ class UtilityGrader:
 
         try:
             # Resolve provider/model from config
-            cfg_provider, cfg_model, cfg_temp = _resolve_quality_config("RAG_UTILITY")
-            use_provider = self.provider or cfg_provider
-            use_model = self.model or cfg_model
+            use_provider, use_model, cfg_temp = resolve_grading_config("RAG_UTILITY", self.provider, self.model)
             credential_handle = None
             if self.credential_runtime is not None:
                 credential_handle = await self.credential_runtime.resolve(
@@ -753,7 +699,7 @@ async def check_fast_groundedness(
     """
     grader = FastGroundednessGrader(
         analyze_fn=analyze_fn,
-        provider=provider or "openai",
+        provider=provider,
         model=model,
         timeout_sec=timeout_sec,
         credential_runtime=credential_runtime,
@@ -800,7 +746,7 @@ async def grade_utility(
     """
     grader = UtilityGrader(
         analyze_fn=analyze_fn,
-        provider=provider or "openai",
+        provider=provider,
         model=model,
         timeout_sec=timeout_sec,
         credential_runtime=credential_runtime,

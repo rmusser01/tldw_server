@@ -99,6 +99,8 @@ except Exception:
     _ = None
 import pytest
 
+from tldw_Server_API.tests._plugins.env_isolation import leak_prone_env, restore_leak_prone_env
+
 
 class _LocalPatchProxy:
     def __init__(self, request):
@@ -287,7 +289,10 @@ _RISKY_ENV_KEYS = (
 def _restore_risky_env_and_logging():
     """Reset noisy env/logging settings that can leak between tests."""
     baseline = {k: os.environ.get(k) for k in _RISKY_ENV_KEYS}
+    leak_baseline = leak_prone_env()
     yield
+
+    restore_leak_prone_env(leak_baseline)
 
     for key, baseline_value in baseline.items():
         if baseline_value is None:
@@ -391,6 +396,16 @@ def _reset_usage_quota_resolver_cache():
         quota_checks.reset_ledger_cache()
     except Exception:
         _ = None
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_blocked_owner_cache():
+    """Each test starts with no blocked-owner snapshot, and no refresh an earlier test left running can store one
+    (TASK-15851). Imported here, not at module level, so collection does not import the AuthNZ settings."""
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+
+    blocked_owners.reset()
     yield
 
 
@@ -719,6 +734,20 @@ def pytest_collection_modifyitems(config, items):  # pragma: no cover - collecti
         except Exception:
             # Never break collection on marker inspection
             _ = None
+
+
+@pytest.fixture(autouse=True)
+def _sign_in_alerts_silent_by_default(request, monkeypatch) -> None:
+    """Stub the new-sign-in alert unless the test is marked ``sign_in_alerts``.
+
+    Every production sign-in requests the alert, so any test that signs one user in twice would
+    otherwise write into the real ``Databases/user_databases/`` (git-ignored, so invisible).
+    """
+    if request.node.get_closest_marker("sign_in_alerts"):
+        return
+    from tldw_Server_API.app.core.AuthNZ import session_manager as session_manager_module
+
+    monkeypatch.setattr(session_manager_module, "schedule_new_sign_in_alert", lambda **_: None)
 
 
 @pytest.fixture(autouse=True)

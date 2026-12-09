@@ -79,9 +79,12 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
 
     try:
         from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as endpoint
+        import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
         from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
         created_tasks: list[asyncio.Task] = []
+        snapshots: list[int] = []
+        snapshot_built = asyncio.Event()
 
         class _FakeSSEStream:
             def __init__(self, **_kwargs):
@@ -94,6 +97,9 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
                 return None
 
             async def iter_sse(self):
+                # Close only after the producer has built a snapshot, so the stream ends because
+                # the producer ran, not because nothing ever started.
+                await asyncio.wait_for(snapshot_built.wait(), timeout=1.0)
                 if False:
                     yield ""
                 return
@@ -102,6 +108,8 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
             return object()
 
         async def _fake_build_snapshot(_client):
+            snapshots.append(1)
+            snapshot_built.set()
             return {"queues": {}, "stages": {}, "flags": {}, "ts": "now"}
 
         async def _fake_close(_client):
@@ -115,8 +123,8 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
             return task
 
         monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.SSEStream", _FakeSSEStream)
-        monkeypatch.setattr(endpoint, "_get_redis_client", _fake_get_redis_client)
-        monkeypatch.setattr(endpoint, "_build_orchestrator_snapshot", _fake_build_snapshot)
+        monkeypatch.setattr(emb_requests, "_get_redis_client", _fake_get_redis_client)
+        monkeypatch.setattr(emb_requests, "_build_orchestrator_snapshot", _fake_build_snapshot)
         monkeypatch.setattr("tldw_Server_API.app.core.Infrastructure.redis_factory.ensure_async_client_closed", _fake_close)
         monkeypatch.setattr(endpoint.asyncio, "create_task", _tracked_create_task)
 
@@ -125,8 +133,9 @@ async def test_embeddings_orchestrator_events_unified_normal_close_cancels_produ
         iterator = response.body_iterator
 
         with pytest.raises(StopAsyncIteration):
-            await asyncio.wait_for(iterator.__anext__(), timeout=0.2)
+            await asyncio.wait_for(iterator.__anext__(), timeout=2.0)
 
+        assert len(snapshots) == 1
         assert len(created_tasks) == 1
         assert created_tasks[0].cancelled()
     finally:

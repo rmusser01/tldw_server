@@ -177,7 +177,7 @@ describe("ItemsTab keyboard shortcuts", () => {
     })
   })
 
-  it("supports j/k/space/o/r/n shortcuts while ignoring typing targets", async () => {
+  it("supports j/k/m/s/x/o/r/n and / shortcuts without hijacking Space or ?", async () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null)
     render(<ItemsTab />)
 
@@ -198,10 +198,38 @@ describe("ItemsTab keyboard shortcuts", () => {
     expect(screen.getByTestId("watchlists-item-reader")).toHaveTextContent("Item One")
     searchInput.blur()
 
-    fireEvent.keyDown(document, { key: " " })
+    // Space must NOT be hijacked (allows natural scrolling).
+    const spaceNotPrevented = fireEvent.keyDown(document, { key: " " })
+    expect(spaceNotPrevented).toBe(true)
+    expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
+
+    // ? must NOT be hijacked (bubbles to Watchlists Help modal).
+    const questionNotPrevented = fireEvent.keyDown(document, { key: "?", shiftKey: true })
+    expect(questionNotPrevented).toBe(true)
+    expect(screen.queryByTestId("watchlists-items-shortcuts-modal")).not.toBeInTheDocument()
+
+    // m toggles read/unread
+    fireEvent.keyDown(document, { key: "m" })
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(101, { reviewed: true })
     })
+
+    // s stars/queues for briefing
+    fireEvent.keyDown(document, { key: "s" })
+    await waitFor(() => {
+      expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(101, {
+        queued_for_briefing: true
+      })
+    })
+
+    // x toggles checkbox selection
+    fireEvent.keyDown(document, { key: "x" })
+    expect(screen.getByTestId("watchlists-item-select-101")).toBeChecked()
+
+    // / focuses updates search
+    fireEvent.keyDown(document, { key: "/" })
+    expect(searchInput).toHaveFocus()
+    searchInput.blur()
 
     fireEvent.keyDown(document, { key: "o" })
     expect(openSpy).toHaveBeenCalledWith(
@@ -232,7 +260,7 @@ describe("ItemsTab keyboard shortcuts", () => {
     })
 
     fireEvent.click(screen.getByTestId("watchlists-item-reader"))
-    fireEvent.keyDown(document, { key: " " })
+    fireEvent.keyDown(document, { key: "m" })
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(101, { reviewed: true })
     })
@@ -298,19 +326,33 @@ describe("ItemsTab keyboard shortcuts", () => {
     )
   })
 
-  it("opens shortcut help panel from keyboard", async () => {
+  it("handles reader keys before page-level shortcuts while letting ? and Space bubble", async () => {
+    const pageKeys: string[] = []
+    const onPageKey = (event: KeyboardEvent) => {
+      if (!event.defaultPrevented) pageKeys.push(event.key)
+    }
+    document.addEventListener("keydown", onPageKey)
     render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
 
-    await waitFor(() => {
-      expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
-    })
-
-    fireEvent.keyDown(document, { key: "?", shiftKey: true })
-    expect(await screen.findByTestId("watchlists-items-shortcuts-modal")).toBeInTheDocument()
-    expect(screen.getByText("j / k")).toBeInTheDocument()
+    for (const key of ["j", "k", "r", "n", "?", " "]) fireEvent.keyDown(document.body, { key })
+    document.removeEventListener("keydown", onPageKey)
+    expect(pageKeys).toEqual(["?", " "])
   })
 
-  it("opens shortcut help panel from button", async () => {
+  it("leaves keys alone while another dialog is open", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "dialog")
+    document.body.appendChild(dialog)
+
+    expect(fireEvent.keyDown(document.body, { key: "j" })).toBe(true)
+    dialog.remove()
+    expect(fireEvent.keyDown(document.body, { key: "j" })).toBe(false)
+  })
+
+  it("opens shortcut help panel from button and lists m shortcut", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -319,6 +361,8 @@ describe("ItemsTab keyboard shortcuts", () => {
 
     fireEvent.click(screen.getByTestId("watchlists-items-shortcuts-help"))
     expect(await screen.findByTestId("watchlists-items-shortcuts-modal")).toBeInTheDocument()
+    expect(screen.getByText("j / k")).toBeInTheDocument()
+    expect(screen.getByText("m")).toBeInTheDocument()
   })
 
   it("supports shortcut hint strip dismiss and restore lifecycle", async () => {
@@ -346,7 +390,7 @@ describe("ItemsTab keyboard shortcuts", () => {
     expect(window.localStorage.getItem("watchlists:items:shortcuts-hint-dismissed")).toBe("0")
   })
 
-  it("restores focus to shortcuts button after dismissing help opened from keyboard", async () => {
+  it("restores focus to shortcuts button after dismissing help opened from button", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -354,8 +398,8 @@ describe("ItemsTab keyboard shortcuts", () => {
     })
 
     const shortcutsButton = screen.getByTestId("watchlists-items-shortcuts-help")
-
-    fireEvent.keyDown(document, { key: "?", shiftKey: true })
+    shortcutsButton.focus()
+    fireEvent.click(shortcutsButton)
     expect(await screen.findByTestId("watchlists-items-shortcuts-modal")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-items-shortcuts-close"))

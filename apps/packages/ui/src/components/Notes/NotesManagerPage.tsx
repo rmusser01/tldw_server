@@ -436,14 +436,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     window.addEventListener('tldw:auth-principal-changed', resetOnLogout)
     window.addEventListener('tldw:config-updated', retireOnConfigChange)
     return () => {
-      preparingDraftRef.current = null
+      retireDraftTransition()
       window.removeEventListener('tldw:auth-principal-changed', resetOnLogout)
       window.removeEventListener('tldw:config-updated', retireOnConfigChange)
     }
   }, [resetEditorToEmptyState, retireDraftTransition])
   const startDraftSession = React.useCallback(() => {
     setHasActiveDraft(true)
-    ed.resetEditor()
+    ed.resetEditor({ startNewDraft: true })
   }, [ed.resetEditor])
   const focusSearchInput = React.useCallback(() => {
     revealNotesListAndFocusSearch({ isMobileViewport, mobileSidebarOpen, sidebarCollapsed, setMobileSidebarOpen, setSidebarCollapsed, focusSearch: () => searchInputRef.current?.focus() })
@@ -3044,6 +3044,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         title={ed.title}
         content={ed.content}
         editorDisabled={editorDisabled || ed.loadingSelection || preparingDraft}
+        saveUnavailableReason={!notesGraphAuthorityScope || !canonicalConnectionConfig
+          ? t('option:notesSearch.saveOwnerUnverified', {
+              defaultValue: 'Saving is unavailable until your account is verified'
+            })
+          : null}
         isDirty={ed.isDirty}
         isOnline={isOnline}
         notesServerUnavailable={list.isError && isNotesServerUnavailableError(list.error)}

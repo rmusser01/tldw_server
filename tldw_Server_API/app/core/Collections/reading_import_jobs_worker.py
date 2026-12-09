@@ -8,14 +8,21 @@ Consumes core Jobs entries for reading list imports and delegates to
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+from collections.abc import Iterator
+from pathlib import Path
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     READING_IMPORT_DOMAIN,
+    READING_IMPORT_JOB_TYPE,
+    cleanup_settled_reading_import,
     handle_reading_import_job,
     reading_import_queue,
+    reclaim_settled_reading_imports,
+    staged_reading_imports,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
@@ -32,19 +39,51 @@ async def run_reading_import_jobs_worker() -> None:
     jm = JobManager()
     sdk = WorkerSDK(jm, cfg)
     logger.info(f"Reading import worker starting: queue={queue} worker_id={worker_id}")
+    staged: Iterator[Path] | None = None
+    more = False
+
+    async def reconcile_once() -> None:
+        nonlocal more, staged
+        try:
+            if not more or staged is None:
+                staged = staged_reading_imports()
+            more = await asyncio.to_thread(reclaim_settled_reading_imports, jm, staged)
+        except Exception as exc:
+            more = False
+            staged = None
+            logger.bind(error_type=type(exc).__name__).warning("Reading import reconciliation pass failed")
+
+    await reconcile_once()
+
+    async def reconcile() -> None:
+        while True:
+            await asyncio.sleep(1 if more else 300)
+            await reconcile_once()
+
+    recovery = asyncio.create_task(reconcile())
     try:
-        await sdk.run(handler=handle_reading_import_job)
+        await sdk.run(
+            handler=handle_reading_import_job, job_type=READING_IMPORT_JOB_TYPE,
+            on_completed=cleanup_settled_reading_import, on_failed=cleanup_settled_reading_import,
+        )
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception(f"Reading import worker crashed: queue={queue} worker_id={worker_id}")
         raise
+    finally:
+        recovery.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await recovery
 
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: LLM claims calls refuse until it is loaded (TASK-15581)."""
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
     async with standalone_llm_provider_overrides():
         await run_reading_import_jobs_worker()
 

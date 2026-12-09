@@ -21,6 +21,16 @@ describe("B09 scoped analysis versions", () => {
 })
 describe("Service Prompt scope policy", () => {
   it.each([
+    ["/api/v1/buddies/import-preview", "POST", true],
+    ["/api/v1/buddies/import", "POST", true],
+    ["/api/v1/buddies/import", "GET", false],
+    ["/api/v1/buddies/import/extra", "POST", false],
+    ["https://other.invalid/api/v1/buddies/import", "POST", false]
+  ])("bounds reviewed Buddy archive upload %s %s", (path, method, allowed) => {
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+  })
+
+  it.each([
     ["/api/v1/config/docs-info", "GET", true],
     ["/api/v1/config/docs-info", "POST", false],
     ["/api/v1/config/docs-info/extra", "GET", false],
@@ -118,6 +128,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/scenes/scene-a",
     "/api/v1/writing/manuscripts/projects/project-a/characters?role=protagonist",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
     "/api/v1/writing/manuscripts/projects/project-a/world-info?kind=location",
   ])("allows only GET for the bounded context read %s", (path) => {
     expect(isServicePromptRequestPath(path, "GET")).toBe(true)
@@ -129,7 +140,7 @@ describe("Service Prompt scope policy", () => {
   it.each([
     "/api/v1/writing/manuscripts/projects/project-a",
     "/api/v1/writing/manuscripts/scenes/scene-a/annotations",
-    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships",
+    "/api/v1/writing/manuscripts/projects/project-a/characters/relationships/relationship-a",
     "/api/v1/writing/manuscripts/projects/%2e%2e/characters",
     "/api/v1/writing/manuscripts/scenes/a%2fb",
     "/api/v1/writing/manuscripts/scenes/a%5cb",
@@ -254,6 +265,40 @@ describe("Service Prompt scope policy", () => {
   })
 
   it.each([
+    ["/api/v1/media/collections", "GET", true],
+    ["/api/v1/media/collections", "POST", true],
+    ["/api/v1/media/collections", "DELETE", false],
+    ["/api/v1/media/collections/42", "GET", true],
+    ["/api/v1/media/collections/42", "PATCH", true],
+    ["/api/v1/media/collections/42", "DELETE", true],
+    ["/api/v1/media/collections/42", "POST", false],
+    ["/api/v1/media/collections/42/items", "POST", true],
+    ["/api/v1/media/collections/42/items/7", "PATCH", true],
+    ["/api/v1/media/collections/42/items/7", "DELETE", true],
+    ["/api/v1/media/collections/42/items/7", "POST", false]
+  ])("allows scoped media collections CRUD requests (%s %s)", (path, method, allowed) => {
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+  })
+
+  it.each([
+    ["", "PUT", true],
+    ["", "POST", false],
+    ["/sources/url%3A1", "GET", true],
+    ["/sources/url%3A1", "POST", false],
+    ["/sources/url%3A1/claim", "POST", true],
+    ["/sources/url%3A1/dispatch/jobs?retry_count=1", "POST", true],
+    ["/sources/url%3A1/dispatch/web", "POST", true],
+    ["/sources/file-7/dispatch/add", "POST", true],
+    ["/sources/file-7/dispatch/add", "DELETE", false],
+    ["/sources/file-7/dispatch/jobs/extra", "POST", false],
+    ["/sources/file-7/dispatch/unknown", "POST", false],
+    ["/sources/a%252fb/claim", "POST", false],
+    ["/sources//claim", "POST", false],
+  ])("limits collection plan requests to the declared paths and methods (%s %s)", (suffix, method, allowed) => {
+    expect(isServicePromptRequestPath(`/api/v1/media/collections/quick-ingest-plans/draft-42${suffix}`, method)).toBe(allowed)
+  })
+
+  it.each([
     "/api/v1/chats/%2e%2e/messages",
     "/api/v1/chats/./messages",
     "/api/v1/chats/../messages",
@@ -371,11 +416,15 @@ it.each([
 })
 it.each([
   ["/api/v1/media/ingest/jobs?batch_id=known", "GET", true],
+  ["/api/v1/media/ingest/jobs/77?reason=user_cancelled", "DELETE", true],
+  ["/api/v1/media/ingest/jobs/77/extra", "DELETE", false],
+  ["/api/v1/media/ingest/jobs/77%2fextra", "DELETE", false],
+  ["/api/v1/media/ingest/jobs/77", "PATCH", false],
   ["/api/v1/media/ingest/jobs", "DELETE", false],
   ["/api/v1/media/ingest/jobs/", "GET", false],
   ["/api/v1/media/ingest/jobs/extra", "GET", false],
   ["/api/v1/media/ingest/jobs%2fextra", "GET", false]
-] as const)("bounds recent import reads %s %s", (path, method, allowed) => {
+] as const)("bounds ingest job status and cancellation %s %s", (path, method, allowed) => {
     expect(isServicePromptRequestPath(path, method)).toBe(allowed)
   })
 
@@ -520,6 +569,12 @@ it.each([
 });
 
 
+it("accepts captured document translation only on the translation POST", () => {
+  expect(isServicePromptRequestPath("/api/v1/translate", "POST")).toBe(true)
+  expect(isServicePromptRequestPath("/api/v1/translate", "GET")).toBe(false)
+  expect(isServicePromptRequestPath("/api/v1/translate/extra", "POST")).toBe(false)
+})
+
 describe('S03 captured Data Tables generation routes', () => {
   const id = '83569797-3613-42e0-b2a2-498794fc1cd0';
   it.each([
@@ -549,6 +604,39 @@ describe("ACP history scoped reads", () => {
     ["/api/v1/agent-orchestration/projects/a/tasks", "GET", false],
     ["/api/v1/agent-orchestration/projects/0/tasks", "GET", false],
     ["/api/v1/agent-orchestration/tasks/12%2fother", "GET", false]
+  ])("bounds %s %s", (path, method, allowed) =>
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed))
+})
+
+describe("ADR-143 scoped Media Library endpoints", () => {
+  it.each([
+    ["/api/v1/media/progress/batch", "POST", true],
+    ["/api/v1/media/progress/batch", "GET", false],
+    ["/api/v1/media/42/file-token", "POST", true],
+    ["/api/v1/media/0/file-token", "POST", false],
+    ["/api/v1/media/42/file-token", "GET", false],
+    ["/api/v1/media/42/embeddings/status", "GET", true],
+    ["/api/v1/media/42/embeddings/status", "POST", false],
+    ["/api/v1/media/42/embeddings", "POST", true],
+    ["/api/v1/media/42/embeddings", "DELETE", false],
+    ["/api/v1/media/embeddings/batch", "POST", true],
+    ["/api/v1/media/embeddings/search", "POST", true],
+    ["/api/v1/media/embeddings/search", "GET", false],
+    ["/api/v1/claims/42?limit=100&offset=0", "GET", true],
+    ["/api/v1/claims/0", "GET", false],
+    ["/api/v1/claims/42/rebuild", "POST", true],
+    ["/api/v1/claims/42/rebuild", "GET", false],
+    ["/api/v1/claims/verify/fva", "POST", true],
+    ["/api/v1/claims/verify/fva", "GET", false],
+    ["/api/v1/media/ingest/jobs/events/stream", "GET", true],
+    ["/api/v1/media/ingest/jobs/events/stream", "POST", false],
+    ["/api/v1/media/collections/7", "GET", true],
+    ["/api/v1/media/collections/7", "PATCH", true],
+    ["/api/v1/media/collections/7", "DELETE", true],
+    ["/api/v1/media/collections/0", "DELETE", false],
+    ["/api/v1/media/collections/7/items/9", "DELETE", true],
+    ["/api/v1/media/collections/7/items/0", "DELETE", false],
+    ["/api/v1/claims/../media/42", "GET", false]
   ])("bounds %s %s", (path, method, allowed) =>
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
 })

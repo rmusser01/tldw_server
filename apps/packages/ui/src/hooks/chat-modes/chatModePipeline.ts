@@ -1,4 +1,5 @@
 import { WORKSPACE_RAG_SOURCES_KEY, projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
+import { DOCUMENT_CHAT_SOURCES, projectDocumentChatCitations } from "@/utils/document-chat-citations"
 import { NativeHistoryBranchChoice, NativeHistoryBranchRefusal, NativeHistoryEditRefusal } from "@/hooks/chat/native-character-preflight"
 import type { BaseMessage } from "@/types/messages"
 import {
@@ -27,7 +28,7 @@ import type {
   SaveMessageData,
   SaveMessageErrorData
 } from "@/types/chat-modes"
-import { buildAssistantErrorContent } from "@/utils/chat-error-message"
+import { buildAssistantErrorContent, getChatProviderErrorPayload } from "@/utils/chat-error-message"
 import { formatChatModelLabel } from "@/utils/chat-model-label"
 import { applyMcpModuleDisclosureFromToolCalls } from "@/utils/mcp-disclosure"
 import {
@@ -741,6 +742,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     // Image preflight has dispatched its provider request; retrieval-only diagnostics have not.
     if (!isImageGenerationTurn && !preparationIsCurrent()) return chatSubmitSkipped("Conversation changed")
     if (preflight?.handled) {
+      if (mode.id === "rag" && historyTurn?.owner.kind === "native" && historyTurn.owner.documentTarget)
+        throw new Error(preflight.fullText)
       dispatched = isImageGenerationTurn
       fullText = preflight.fullText
       const sources = preflight.sources ?? []
@@ -890,14 +893,18 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     promptContent = promptData.promptContent
     promptId = promptData.promptId
     const sources = promptData.sources ?? []
+    const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
+    const documentCitations = documentTarget && sources.length
+      ? projectDocumentChatCitations(sources, documentTarget)
+      : null
     const humanMessage = promptData.humanMessage
     const outgoingMessages = humanMessage
       ? [...promptData.chatHistory, humanMessage]
       : [...promptData.chatHistory]
 
-    const nativeCompletion = Boolean(historyTurn?.owner.kind === "native" &&
+    const nativeCompletion = Boolean(historyTurn?.owner.kind === "native" && !documentTarget &&
       historyTurn.capture.status === "captured" && historyTurn.capture.native_completion_v1?.supported === true &&
-      !historyTurn.retryAdmission && !historyTurn.existingSelection && !historyTurn.historyEdit && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
+      !historyTurn.retryAdmission && !historyTurn.existingSelection && promptData.nativeCurrentInput !== undefined && humanMessage && mode.id === "normal")
     if (nativeCompletion) historyTurn!.persistence = "server"
     modelClient = await pageAssistModel({
       model: rawSelectedModel,
@@ -934,7 +941,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       : [...promptData.chatHistory]
     let preparedRequest: ChatCompletionRequest | undefined
     if (historyTurn) {
-      if (historyTurn.owner.kind === "native" && sources.length)
+      if (historyTurn.owner.kind === "native" && sources.length && !documentCitations)
         throw new Error("unsupported_history_native_result_metadata")
       preparedRequest = await admitHistoryInput(nativeCompletion
         ? modelClient.prepareNativeHistoryRequest([...promptData.nativeCurrentInput!, humanMessage] as BaseMessage[])
@@ -1166,23 +1173,24 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         ? buildDynamicUIEnvelope("openui", fullText)
         : null
     const sourceProvenance =
-      mode.id === "rag" && params.saveToDb === false && sources.length
+      !documentTarget && mode.id === "rag" && params.saveToDb === false && sources.length
         ? projectWorkspaceRagSources(sources)
         : null;
     if (
-      mode.id === "rag" &&
+      !documentTarget && mode.id === "rag" &&
       params.saveToDb === false &&
       sources.length &&
       !sourceProvenance
     )
       throw new Error("Source history is invalid or too large to save");
     const assistantMetadataExtra =
-      dynamicUIEnvelope || sourceProvenance
+      dynamicUIEnvelope || sourceProvenance || documentCitations
         ? {
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
               : {}),
+            ...(documentCitations ? { [DOCUMENT_CHAT_SOURCES]: documentCitations } : {})
           }
         : undefined;
     setMessagesWithTransition((prev) =>
@@ -1331,7 +1339,17 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       await historyTurn?.cancelPreparation?.()
       return chatSubmitSkipped("Conversation changed")
     }
+    const providerModelLabel = formatChatModelLabel({ modelId: rawSelectedModel, provider: modelClient?.apiProvider })
+    const provider = modelClient?.routing ? undefined : modelClient?.apiProvider || selectedModelSelection.provider
+    const providerFailure = getChatProviderErrorPayload(e, { modelLabel: providerModelLabel, provider })
+    const failureReason = providerFailure && fullText.trim()
+      ? [providerFailure.summary, providerFailure.hint].join(" ")
+      : e instanceof Error && e.message.trim() ? e.message.trim() : undefined
     if (historyTurn) {
+      if (providerFailure && historyTurn.replyModel) {
+        historyTurn.replyModel.label = providerModelLabel
+        historyTurn.replyModel.provider = providerFailure.provider
+      }
       if (historyTurn.dispatched || e instanceof NativeHistoryBranchChoice) {
         // The question is already saved with its owner. A reply that ended
         // early, or finished after its view went away, stays in the
@@ -1363,9 +1381,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
             : outcome === "interrupted"
               ? signal.aborted
                 ? DEFAULT_INTERRUPTION_REASON
-                : e instanceof Error && e.message.trim()
-                  ? e.message.trim()
-                  : DEFAULT_INTERRUPTION_REASON
+                : failureReason ?? DEFAULT_INTERRUPTION_REASON
               : undefined
         historyTurn.outcome = outcome
         try {
@@ -1417,7 +1433,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                           ? {
                               generationInfo: {
                                 ...(row.generationInfo || {}),
-                                ...marker
+                                ...marker,
+                                ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {})
                               }
                             }
                           : {})
@@ -1482,7 +1499,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantContent = isAbort
       ? fullText
       : buildAssistantErrorContent(fullText, e, {
-          modelLabel: formatChatModelLabel({ modelId: rawSelectedModel })
+          modelLabel: providerFailure ? providerModelLabel : formatChatModelLabel({ modelId: rawSelectedModel }),
+          provider
         })
     const assistantErrorDynamicUIEnvelope =
       params.dynamicUIRequest?.renderer === "openui"
@@ -1491,11 +1509,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantErrorMetadataExtra = assistantErrorDynamicUIEnvelope
       ? { dynamic_ui: assistantErrorDynamicUIEnvelope }
       : undefined
-    const interruptionReason = isAbort
-      ? "Request cancelled"
-      : e instanceof Error && e.message.trim().length > 0
-        ? e.message
-        : "Something went wrong."
+    const interruptionReason = isAbort ? "Request cancelled" : failureReason ?? "Something went wrong."
     const stoppedByUser = isAbort && params.wasStoppedByUser?.() === true
     setMessagesWithTransition((prev) =>
       prev.map((msg) =>
@@ -1508,6 +1522,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                   ...(msg.generationInfo || {}),
                   interrupted: true,
                   ...(stoppedByUser ? { stopped: true } : {}),
+                  ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {}),
                   interruptionReason,
                   interruptedAt: Date.now()
                 }

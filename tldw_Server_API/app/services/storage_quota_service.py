@@ -958,13 +958,14 @@ class StorageQuotaService:
             if raise_on_exceed:
                 level = combined_info["blocking_level"]
                 if level == "user":
-                    used_mb = user_info.get("projected_usage_mb") or 0
-                    quota_mb = user_info.get("quota_mb") or 0
+                    # Summary values are rounded for display; the exception carries actual usage.
+                    used_mb = user_info["legacy_usage_mb"] + user_info["native_usage_mb"]
+                    quota_mb = user_info["quota_mb"]
                 else:
                     pool = team_info if level == "team" else org_info
-                    used_mb = (pool.get("used_mb") or 0) + new_bytes / (1024 * 1024)
+                    used_mb = pool.get("used_mb") or 0
                     quota_mb = pool.get("quota_mb") or 0
-                raise QuotaExceededError(used_mb, quota_mb)
+                raise QuotaExceededError(used_mb + new_bytes / (1024 * 1024), quota_mb)
 
         return has_quota, combined_info
 
@@ -1005,6 +1006,16 @@ class StorageQuotaService:
     # =========================================================================
     # Generated Files Integration
     # =========================================================================
+
+    @contextlib.asynccontextmanager
+    async def file_export_transaction(self, user_id: int):
+        """Serialize a Files registration and its quota charge under the existing owner lock."""
+        if not self._initialized:
+            await self.initialize()
+        async with self._accounting_transaction() as bound:
+            repo = await bound.get_generated_files_repo()
+            await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
+            yield bound, repo
 
     async def get_vn_generated_file(
         self, *, user_id: int, source_ref: str,
@@ -1124,6 +1135,7 @@ class StorageQuotaService:
         expires_at: Optional[datetime] = None,
         retention_policy: str = "user_default",
         check_quota: bool = True,
+        file_uuid: str | None = None,
         publication_guard: Callable[[], object] | None = None,
         prepare_vn_import_bytes: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
@@ -1187,6 +1199,8 @@ class StorageQuotaService:
             "retention_policy": retention_policy,
         }
 
+        if file_uuid is not None:
+            file_values["file_uuid"] = file_uuid
         if is_vn_item_source_ref(source_feature, source_ref):
             return await self._register_vn_generated_file(
                 file_values, check_quota=check_quota, publication_guard=publication_guard,

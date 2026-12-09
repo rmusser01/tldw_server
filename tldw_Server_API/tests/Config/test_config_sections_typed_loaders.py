@@ -9,6 +9,7 @@ import tldw_Server_API.app.core.config_sections as config_sections_mod
 from tldw_Server_API.app.core.config_sections import load_config_sections
 from tldw_Server_API.app.core.config_sections.audio import load_audio_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.chunking import load_chunking_config
 from tldw_Server_API.app.core.config_sections.database import load_database_config
 from tldw_Server_API.app.core.config_sections.embeddings import load_embeddings_config
@@ -22,6 +23,26 @@ from tldw_Server_API.app.core.config_sections.slides import load_slides_config
 from tldw_Server_API.app.core.config_sections.stt import load_stt_config
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.parametrize(
+    ("file_value", "environment", "expected"),
+    [
+        (None, {}, False),
+        ("yes", {}, True),
+        ("no", {"CHAT_QUEUED_EXECUTION": "enabled"}, True),
+        ("yes", {"CHAT_QUEUED_EXECUTION": ""}, False),
+        ("yes", {"CHAT_QUEUED_EXECUTION": "off"}, False),
+    ],
+)
+def test_chat_queue_setting_preserves_environment_precedence(
+    file_value: str | None, environment: dict[str, str], expected: bool
+) -> None:
+    parser = ConfigParser()
+    if file_value is not None:
+        parser["Chat-Module"] = {"queued_execution": file_value}
+
+    assert load_chat_queued_execution(parser, env=environment) is expected
 
 
 def _build_parser_with_required_sections() -> ConfigParser:
@@ -743,3 +764,37 @@ def test_max_request_size_chars_keeps_its_precedence(env, cfg, expected) -> None
         parser.add_section("Chat-Module")
         parser.set("Chat-Module", "max_request_size_chars", cfg)
     assert max_request_size_chars(parser, env=env) == expected
+
+
+def test_chat_database_and_watchlists_env_section_helpers() -> None:
+    from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
+    from tldw_Server_API.app.core.config_sections.database import content_db_backend_env
+    from tldw_Server_API.app.core.config_sections.watchlists import (
+        get_watchlists_forum_default_top_n,
+        get_watchlists_forums_enabled,
+        get_watchlists_starter_lists_file,
+    )
+
+    assert chat_max_tool_calls_cap_env(env={}) is None
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": ""}) == ""
+    assert chat_max_tool_calls_cap_env(env={"CHAT_MAX_TOOL_CALLS_CAP": "2000"}) == "2000"
+
+    assert content_db_backend_env(env={}) is None
+    assert content_db_backend_env(env={"TLDW_CONTENT_DB_BACKEND": "postgresql"}) == "postgresql"
+
+    assert get_watchlists_starter_lists_file(env={}) is None
+    assert get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": "  "}) is None
+    assert (
+        get_watchlists_starter_lists_file(env={"WATCHLISTS_STARTER_LISTS_FILE": " /tmp/starter.yaml "})
+        == "/tmp/starter.yaml"
+    )
+
+    assert get_watchlists_forums_enabled(env={}) is False
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "true"}) is True
+    assert get_watchlists_forums_enabled(env={"WATCHLIST_FORUMS_ENABLED": "0"}) is False
+
+    assert get_watchlists_forum_default_top_n(env={}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "0"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "abc"}) == 20
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "50"}) == 50
+    assert get_watchlists_forum_default_top_n(env={"WATCHLIST_FORUM_DEFAULT_TOP_N": "999"}) == 200

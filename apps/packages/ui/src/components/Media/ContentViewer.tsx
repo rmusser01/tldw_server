@@ -20,7 +20,11 @@ import {
   Trash2,
   UploadCloud,
   User,
-  Download
+  Download,
+  BookOpen,
+  PanelRight,
+  Volume2,
+  ListTree
 } from 'lucide-react'
 import React, { useState, Suspense, useMemo, useRef, useCallback, useEffect } from 'react'
 import { Select, Dropdown, Tooltip, message, Spin } from 'antd'
@@ -38,6 +42,9 @@ import {
 } from '@/services/settings/ui-settings'
 // estimateReadingTimeMinutes moved to useContentMetadata hook
 import type { MediaNavigationTargetLike } from '@/utils/media-navigation-target'
+import { smoothScrollBehavior } from '@/utils/reduced-motion'
+import { downloadBlob } from '@/utils/download-blob'
+import { fetchAnnotatedMediaPdf } from '@/services/tldw/media-paths'
 
 // Hooks
 import {
@@ -63,6 +70,7 @@ import { MediaReadAlongTransport } from './read-along/MediaReadAlongTransport'
 import { useContentSelectionActions } from './read-along/useContentSelectionActions'
 import { useMediaReadAlongSession } from './read-along/useMediaReadAlongSession'
 import type { ReadAlongScope } from './read-along/types'
+import { ContentViewerMetadataEditor } from './ContentViewerMetadataEditor'
 
 // Re-export for test compatibility
 export {
@@ -113,6 +121,49 @@ const LazyMarkdownPreview = React.lazy(() =>
     default: m.MarkdownPreview
   }))
 )
+const LazyContentViewerClaimsTab = React.lazy(() =>
+  import('./ContentViewerClaimsTab').then((m) => ({
+    default: m.ContentViewerClaimsTab
+  }))
+)
+
+const DOCUMENT_READER_MEDIA_TYPES = new Set([
+  'pdf',
+  'epub',
+  'document',
+  'ebook',
+  'docx',
+  'rtf',
+  'odt'
+])
+
+const isDocumentReaderType = (mediaType?: string | null): boolean =>
+  DOCUMENT_READER_MEDIA_TYPES.has(String(mediaType || '').toLowerCase().trim())
+
+const getSafeHttpUrl = (raw?: string | null): string | null => {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString()
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+const parseTimestampToSeconds = (timestamp: string): number | null => {
+  const cleaned = timestamp.replace(/[\[\]()]/g, '').trim()
+  const parts = cleaned.split(':').map((part) => Number(part))
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null
+  if (parts.length === 2) return parts[0] * 60 + parts[1]
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
+  return null
+}
+
+type InspectorTabKey = 'info' | 'claims' | 'intel' | 'versions'
 
 export const shouldShowMediaDeveloperTools = (
   env: Record<string, unknown> | null | undefined
@@ -136,15 +187,6 @@ const clearDocumentSelection = (): void => {
     return
   }
   window.getSelection()?.removeAllRanges()
-}
-
-const getReadAlongScrollBehavior = (): ScrollBehavior => {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return 'smooth'
-  }
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? 'auto'
-    : 'smooth'
 }
 
 const escapeCssAttributeValue = (value: string): string => {
@@ -177,6 +219,16 @@ interface ContentViewerProps {
   onChatWithMedia?: () => void
   chatWithMediaDisabledReason?: string
   onChatAboutMedia?: () => void
+  onAskKnowledge?: () => void
+  onOpenResearch?: () => void
+  onCreateStudyPack?: () => void
+  onOpenDocumentReader?: () => void
+  onOpenShortcuts?: () => void
+  onNavigate?: (path: string) => void
+  sectionsNavigatorToggle?: {
+    open: boolean
+    onToggle: () => void
+  }
   onGenerateFlashcardsFromContent?: (payload: {
     text: string
     sourceId?: string
@@ -217,6 +269,13 @@ export function ContentViewer({
   onChatWithMedia,
   chatWithMediaDisabledReason,
   onChatAboutMedia,
+  onAskKnowledge,
+  onOpenResearch,
+  onCreateStudyPack,
+  onOpenDocumentReader,
+  onOpenShortcuts,
+  onNavigate,
+  sectionsNavigatorToggle,
   onGenerateFlashcardsFromContent,
   onRefreshMedia,
   onKeywordsUpdated,
@@ -250,9 +309,38 @@ export function ContentViewer({
   const contentScrollContainerRef = useRef<HTMLDivElement | null>(null)
   const readAlongTransportAnchorRef = useRef<DOMRect | null>(null)
   const [versionHistoryMounted, setVersionHistoryMounted] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [activeInspectorTab, setActiveInspectorTab] = useState<InspectorTabKey>('info')
+  const [activePlaybackLineIndex, setActivePlaybackLineIndex] = useState<number | null>(null)
 
   const selectedMediaId = selectedMedia?.id != null ? String(selectedMedia.id) : null
+  const numericMediaId = useMemo(() => {
+    const num = Number(selectedMedia?.id)
+    return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null
+  }, [selectedMedia?.id])
+  const selectedMediaUuid = useMemo(() => {
+    const candidate =
+      mediaDetail?.uuid ??
+      selectedMedia?.raw?.uuid ??
+      null
+    return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null
+  }, [mediaDetail?.uuid, selectedMedia?.raw?.uuid])
   const isNote = selectedMedia?.kind === 'note'
+  const showDocumentReaderCta = !isNote && isDocumentReaderType(selectedMedia?.meta?.type)
+  const isPdfMedia = !isNote && String(selectedMedia?.meta?.type || '').toLowerCase().trim() === 'pdf'
+  const safeSourceUrl = useMemo(
+    () => getSafeHttpUrl(selectedMedia?.meta?.source),
+    [selectedMedia?.meta?.source]
+  )
+  const currentVersionNumber = useMemo(() => {
+    const raw =
+      mediaDetail?.latest_version?.version_number ??
+      mediaDetail?.version_number ??
+      mediaDetail?.content?.version_number ??
+      selectedMedia?.raw?.version_number
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : undefined
+  }, [mediaDetail, selectedMedia?.raw?.version_number])
 
   const setRootContainerRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -277,24 +365,6 @@ export function ContentViewer({
     t
   })
 
-  // --- Hook: Content Rendering ---
-  const rendering = useContentRendering({
-    content,
-    selectedMedia,
-    contentDisplayMode,
-    resolvedContentFormat,
-    allowRichRendering,
-    hideTranscriptTimings,
-    textSizePreset,
-    selectedMediaId,
-    shouldShowEmbeddedPlayer: false // placeholder, resolved below
-  })
-  const markdownFallbackContent =
-    rendering.contentForPreview ||
-    t('review:mediaPage.noContent', {
-      defaultValue: 'No content available'
-    })
-
   // --- Hook: Content Viewer Modals ---
   const modals = useContentViewerModals({
     selectedMedia,
@@ -311,6 +381,24 @@ export function ContentViewer({
     t
   })
 
+  // --- Hook: Content Rendering ---
+  const rendering = useContentRendering({
+    content,
+    selectedMedia,
+    contentDisplayMode,
+    resolvedContentFormat,
+    allowRichRendering,
+    hideTranscriptTimings,
+    textSizePreset,
+    selectedMediaId,
+    shouldShowEmbeddedPlayer: modals.shouldShowEmbeddedPlayer
+  })
+  const markdownFallbackContent =
+    rendering.contentForPreview ||
+    t('review:mediaPage.noContent', {
+      defaultValue: 'No content available'
+    })
+
   const contentSelectionIdentityKey = useMemo(
     () => [
       selectedMediaId || 'none',
@@ -325,7 +413,11 @@ export function ContentViewer({
   const selectionActions = useContentSelectionActions({
     contentBodyRef,
     contentIdentityKey: contentSelectionIdentityKey,
-    onApplyAnnotationSelection: modals.captureAnnotationSelection
+    onApplyAnnotationSelection: (selection) => {
+      modals.captureAnnotationSelection(selection)
+      setInspectorOpen(true)
+      setActiveInspectorTab('intel')
+    }
   })
 
   useEffect(() => {
@@ -358,6 +450,45 @@ export function ContentViewer({
     [readAlong, selectionActions]
   )
 
+  const handleStartFullItemReadAlong = useCallback(() => {
+    readAlongTransportAnchorRef.current = null
+    void readAlong.start('full-item')
+  }, [readAlong])
+
+  const handleOpenDocumentReaderClick = useCallback(() => {
+    if (!selectedMediaId) return
+    if (onOpenDocumentReader) {
+      onOpenDocumentReader()
+      return
+    }
+    const targetPath = `/document-workspace?open=${encodeURIComponent(selectedMediaId)}`
+    if (onNavigate) {
+      onNavigate(targetPath)
+      return
+    }
+    if (typeof window !== 'undefined') {
+      window.location.assign(targetPath)
+    }
+  }, [onNavigate, onOpenDocumentReader, selectedMediaId])
+
+  const handleDownloadAnnotatedPdf = useCallback(async () => {
+    if (!numericMediaId) return
+    try {
+      const bytes = await fetchAnnotatedMediaPdf(numericMediaId)
+      if (!bytes) {
+        throw new Error('No annotated PDF bytes returned')
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' })
+      downloadBlob(blob, `media-${numericMediaId}-annotated.pdf`)
+    } catch {
+      message.error(
+        t('review:mediaPage.annotatedPdfDownloadFailed', {
+          defaultValue: 'Could not download annotated PDF.'
+        })
+      )
+    }
+  }, [numericMediaId, t])
+
   const handleStopReadAlong = useCallback(() => {
     readAlong.stop()
     selectionActions.clearSelectionActions()
@@ -385,17 +516,54 @@ export function ContentViewer({
     return ['selection', 'full-item']
   }, [selectionActions.selectionActionState])
 
-  // Now we have shouldShowEmbeddedPlayer from modals, re-run rendering with correct value
-  // Actually, we need to use the modals result. Let's restructure:
-  // The rendering hook needs shouldShowEmbeddedPlayer which comes from modals.
-  // Since hooks can't be called conditionally, we use the modals value directly.
-  // We already called rendering with false, but the only thing that uses shouldShowEmbeddedPlayer
-  // in the rendering hook is hasClickableTranscriptTimestamps. Let's fix this by
-  // re-computing it here.
-  const hasClickableTranscriptTimestamps = useMemo(
-    () => modals.shouldShowEmbeddedPlayer && rendering.hasTranscriptTimingLines,
-    [modals.shouldShowEmbeddedPlayer, rendering.hasTranscriptTimingLines]
-  )
+  const hasClickableTranscriptTimestamps = rendering.hasClickableTranscriptTimestamps
+
+  // Track active transcript line while embedded audio/video plays
+  const transcriptLineTimings = useMemo(() => {
+    if (!hasClickableTranscriptTimestamps) return [] as Array<{ lineIndex: number; seconds: number }>
+    const entries: Array<{ lineIndex: number; seconds: number }> = []
+    rendering.transcriptLines.forEach((line, lineIndex) => {
+      const parsed = parseLeadingTranscriptTiming(line)
+      if (!parsed) return
+      const seconds = parseTimestampToSeconds(parsed.timestamp)
+      if (seconds !== null) {
+        entries.push({ lineIndex, seconds })
+      }
+    })
+    return entries
+  }, [hasClickableTranscriptTimestamps, rendering.transcriptLines])
+
+  useEffect(() => {
+    setActivePlaybackLineIndex(null)
+  }, [selectedMediaId])
+
+  useEffect(() => {
+    const player = modals.mediaPlayerRef.current
+    if (!player || !hasClickableTranscriptTimestamps || transcriptLineTimings.length === 0) {
+      return
+    }
+    const handleTimeUpdate = () => {
+      const current = player.currentTime
+      let matched: number | null = null
+      for (const entry of transcriptLineTimings) {
+        if (entry.seconds <= current + 0.25) {
+          matched = entry.lineIndex
+        } else {
+          break
+        }
+      }
+      setActivePlaybackLineIndex((prev) => (prev === matched ? prev : matched))
+    }
+    player.addEventListener('timeupdate', handleTimeUpdate)
+    return () => {
+      player.removeEventListener('timeupdate', handleTimeUpdate)
+    }
+  }, [
+    hasClickableTranscriptTimestamps,
+    modals.embeddedMediaUrl,
+    modals.mediaPlayerRef,
+    transcriptLineTimings
+  ])
 
   // --- Hook: Transcript Display ---
   const transcript = useTranscriptDisplay({
@@ -441,7 +609,7 @@ export function ContentViewer({
 
     if (isOutside && typeof activeNode.scrollIntoView === 'function') {
       activeNode.scrollIntoView({
-        behavior: getReadAlongScrollBehavior(),
+        behavior: smoothScrollBehavior(),
         block: 'center'
       })
     }
@@ -524,6 +692,9 @@ export function ContentViewer({
     onChatWithMedia,
     chatWithMediaDisabledReason: fullContentDisabledReason,
     onChatAboutMedia,
+    onAskKnowledge,
+    onOpenResearch,
+    onCreateStudyPack,
     onGenerateFlashcardsFromContent,
     onCreateNoteWithContent,
     onOpenInMultiReview,
@@ -613,7 +784,7 @@ export function ContentViewer({
                   onClick={() => {
                     requestQuickIngestOpen()
                   }}
-                  className="mt-6 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-primary/90"
+                  className="mt-6 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90"
                 >
                   <UploadCloud className="h-4 w-4" />
                   {t('review:mediaPage.openQuickIngest', {
@@ -629,6 +800,7 @@ export function ContentViewer({
                   >
                     <button
                       type="button"
+                      onClick={() => onOpenShortcuts?.()}
                       className="mt-4 inline-flex items-center gap-1 text-xs text-text-subtle hover:text-text-muted"
                     >
                       {t('review:mediaPage.keyboardShortcuts', {
@@ -707,13 +879,54 @@ export function ContentViewer({
 
           {/* Center: Title */}
           <Tooltip title={selectedMedia.title || ''} placement="bottom">
-            <h3 className="min-w-0 flex-1 text-sm font-medium text-text truncate text-center px-2 max-w-full md:max-w-none">
+            <h2 className="min-w-0 flex-1 text-sm font-medium text-text truncate text-center px-2 max-w-full md:max-w-none m-0">
               {selectedMedia.title || `${selectedMedia.kind} ${selectedMedia.id}`}
-            </h3>
+            </h2>
           </Tooltip>
 
-          {/* Right: Chat Button + Actions Dropdown */}
+          {/* Right: Reader CTA + Listen + Chat + Analyze + Inspector + Actions */}
           <div className="flex max-w-full flex-wrap items-center justify-center gap-1">
+            {showDocumentReaderCta && (
+              <Tooltip
+                title={t('review:mediaPage.openInDocumentReaderTooltip', {
+                  defaultValue: 'Open full PDF/EPUB layout in Document Reader'
+                })}
+              >
+                <button
+                  type="button"
+                  onClick={handleOpenDocumentReaderClick}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-border bg-surface2 text-text hover:bg-surface transition-colors"
+                  data-testid="open-in-document-reader"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  {t('review:mediaPage.openInDocumentReader', {
+                    defaultValue: 'Document Reader'
+                  })}
+                </button>
+              </Tooltip>
+            )}
+            {!isNote && content.trim().length > 0 && (
+              <Tooltip
+                title={t('review:mediaPage.listenReadAlongTooltip', {
+                  defaultValue: 'Listen with TTS read-along'
+                })}
+              >
+                <button
+                  type="button"
+                  onClick={handleStartFullItemReadAlong}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text transition-colors"
+                  aria-label={t('review:mediaPage.listenReadAlong', {
+                    defaultValue: 'Listen'
+                  })}
+                  data-testid="media-listen-tts-button"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">
+                    {t('review:mediaPage.listenReadAlong', { defaultValue: 'Listen' })}
+                  </span>
+                </button>
+              </Tooltip>
+            )}
             {!isNote && onChatWithMedia && (
               <Tooltip
                 title={fullContentDisabledReason || t('review:reviewPage.chatWithMediaTooltipClarified', {
@@ -722,9 +935,10 @@ export function ContentViewer({
                 })}
               >
                 <button
+                  type="button"
                   onClick={onChatWithMedia}
                   disabled={Boolean(fullContentDisabledReason)}
-                  className="p-1.5 text-text-muted hover:bg-surface2 rounded"
+                  className="p-1.5 text-text-muted hover:bg-surface2 rounded disabled:opacity-50"
                   aria-label={chatWithLabel}
                   title={fullContentDisabledReason || chatWithLabel}
                 >
@@ -735,6 +949,7 @@ export function ContentViewer({
             {!isNote && (
               <Tooltip title={t('review:mediaPage.analyzeButtonTooltip', { defaultValue: 'Generate AI analysis of this content' })}>
                 <button
+                  type="button"
                   onClick={() => modals.setAnalysisModalOpen(true)}
                   className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-primaryStrong bg-primary/10 hover:bg-primary/20 rounded transition-colors"
                   aria-label={t('review:mediaPage.analyzeButton', { defaultValue: 'Analyze' })}
@@ -744,12 +959,35 @@ export function ContentViewer({
                 </button>
               </Tooltip>
             )}
+            <Tooltip
+              title={
+                inspectorOpen
+                  ? t('review:mediaPage.hideInspector', { defaultValue: 'Hide inspector panel' })
+                  : t('review:mediaPage.showInspector', { defaultValue: 'Show inspector panel' })
+              }
+            >
+              <button
+                type="button"
+                onClick={() => setInspectorOpen((prev) => !prev)}
+                aria-pressed={inspectorOpen}
+                aria-label={t('review:mediaPage.toggleInspector', { defaultValue: 'Toggle inspector panel' })}
+                className={`p-1.5 rounded transition-colors ${
+                  inspectorOpen
+                    ? 'bg-primary/10 text-primaryStrong'
+                    : 'text-text-muted hover:bg-surface2 hover:text-text'
+                }`}
+                data-testid="media-inspector-toggle"
+              >
+                <PanelRight className="w-4 h-4" />
+              </button>
+            </Tooltip>
             <Dropdown
               menu={{ items: actionMenuItems }}
               trigger={['click']}
               placement="bottomRight"
             >
               <button
+                type="button"
                 className="p-1.5 text-text-muted hover:bg-surface2 rounded"
                 aria-label={t('review:mediaPage.actionsLabel', {
                   defaultValue: 'Actions'
@@ -765,7 +1003,8 @@ export function ContentViewer({
         </div>
       </div>
 
-      {/* Content Area */}
+      {/* Content Area + Right Inspector */}
+      <div className="min-h-0 flex-1 flex flex-col xl:flex-row overflow-hidden">
       <div
         ref={contentScrollContainerRef}
         className="min-h-0 flex-1 overflow-y-auto p-4"
@@ -795,9 +1034,23 @@ export function ContentViewer({
               </span>
             )}
             {selectedMedia.meta?.source && (
-              <span className="truncate max-w-[200px]" title={selectedMedia.meta.source}>
-                {selectedMedia.meta.source}
-              </span>
+              safeSourceUrl ? (
+                <a
+                  href={safeSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 truncate max-w-[220px] text-primary hover:underline"
+                  title={safeSourceUrl}
+                  data-testid="media-source-link"
+                >
+                  <span className="truncate">{selectedMedia.meta.source}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              ) : (
+                <span className="truncate max-w-[200px]" title={selectedMedia.meta.source}>
+                  {selectedMedia.meta.source}
+                </span>
+              )
             )}
             {selectedMedia.meta?.author && (
               <span
@@ -932,100 +1185,13 @@ export function ContentViewer({
             ))}
           </div>
 
-          <div className="mb-4 rounded-lg border border-border bg-surface">
-            <button
-              type="button"
-              onClick={() => modals.setMetadataDetailsExpanded((prev) => !prev)}
-              className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-text hover:bg-surface2"
-              aria-expanded={modals.metadataDetailsExpanded}
-              data-testid="metadata-details-toggle"
-            >
-              <span>
-                {t('review:mediaPage.metadataDetailsLabel', {
-                  defaultValue: 'Metadata details'
-                })}
-              </span>
-              <span className="text-text-muted">
-                {modals.metadataDetailsExpanded
-                  ? t('review:mediaPage.hideMetadataDetails', {
-                      defaultValue: 'Hide'
-                    })
-                  : t('review:mediaPage.showMetadataDetails', {
-                      defaultValue: hasDetailedMetadata ? 'Show' : 'Open'
-                    })}
-              </span>
-            </button>
-            {modals.metadataDetailsExpanded && (
-              <div
-                className="space-y-3 border-t border-border px-3 py-2 text-xs"
-                data-testid="metadata-details-panel"
-              >
-                <div className="space-y-1">
-                  <p className="font-medium text-text">
-                    {t('review:mediaPage.processingStatusLabel', {
-                      defaultValue: 'Processing status'
-                    })}
-                  </p>
-                  {processingStatusBadges.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {processingStatusBadges.map((badge) => (
-                        <span
-                          key={`detail-${badge.key}`}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${processingStatusClass(
-                            badge.status
-                          )}`}
-                          data-testid={`metadata-processing-${badge.key}`}
-                          data-status={badge.status}
-                        >
-                          {badge.label}: {formatProcessingStatus(badge.status)}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-text-muted" data-testid="metadata-processing-empty">
-                      {t('review:mediaPage.processingStatusEmpty', {
-                        defaultValue: 'Processing status is not available for this item.'
-                      })}
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <p className="font-medium text-text">
-                    {t('review:mediaPage.additionalMetadataLabel', {
-                      defaultValue: 'Additional metadata'
-                    })}
-                  </p>
-                  {safeMetadataEntries.length > 0 ? (
-                    <dl className="grid gap-1">
-                      {safeMetadataEntries.map((entry) => (
-                        <div
-                          key={entry.key}
-                          className="grid grid-cols-[minmax(0,150px)_1fr] gap-2 rounded bg-surface2 px-2 py-1"
-                          data-testid={`metadata-field-${entry.key}`}
-                        >
-                          <dt className="text-text-muted">{entry.label}</dt>
-                          <dd className="break-words text-text">{entry.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <p className="text-text-muted" data-testid="metadata-safe-empty">
-                      {t('review:mediaPage.additionalMetadataEmpty', {
-                        defaultValue: 'No additional metadata is available for this item.'
-                      })}
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
           {/* Keywords - Compact */}
           <div className="mb-4">
             <Select
               mode="tags"
               allowClear
               data-testid="media-keywords-select"
+              aria-label={t('review:mediaPage.keywordsLabel', { defaultValue: 'Keywords' })}
               placeholder={
                 editState.savingKeywords
                   ? t('review:mediaPage.savingKeywords', { defaultValue: 'Saving...' })
@@ -1048,7 +1214,9 @@ export function ContentViewer({
           <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface2">
               <button
+                type="button"
                 onClick={() => toggleSection('content')}
+                aria-expanded={!collapsedSections.content}
                 className="flex items-center gap-2 hover:bg-surface -ml-1 px-1 rounded transition-colors"
                 title={t('review:mediaPage.content', { defaultValue: 'Content' })}
               >
@@ -1062,6 +1230,22 @@ export function ContentViewer({
                 )}
               </button>
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+                  {sectionsNavigatorToggle ? (
+                    <button
+                      type="button"
+                      onClick={sectionsNavigatorToggle.onToggle}
+                      aria-pressed={sectionsNavigatorToggle.open}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors ${
+                        sectionsNavigatorToggle.open
+                          ? 'border-primary bg-primary/10 text-primaryStrong'
+                          : 'border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text'
+                      }`}
+                      data-testid="content-sections-toggle"
+                    >
+                      <ListTree className="h-3 w-3" />
+                      {t('review:mediaPage.sectionsButton', { defaultValue: 'Sections' })}
+                    </button>
+                  ) : null}
                   {readingProgress.navigationTargetDescription ? (
                     <span className="rounded bg-surface px-2 py-0.5 text-[11px] text-text-muted">
                       {readingProgress.navigationTargetDescription}
@@ -1101,7 +1285,7 @@ export function ContentViewer({
                         }}
                         className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                           isActive
-                            ? 'bg-primary text-white'
+                            ? 'bg-primary text-primary-foreground'
                             : 'text-text-muted hover:bg-surface2 hover:text-text'
                         }`}
                         aria-pressed={isActive}
@@ -1294,7 +1478,7 @@ export function ContentViewer({
                   </div>
                 )}
                 {modals.shouldShowEmbeddedPlayer ? (
-                  <div className="mb-3 rounded-md border border-border bg-surface2 p-2">
+                  <div className="sticky top-0 z-10 mb-3 rounded-md border border-border bg-surface2 p-2 shadow-sm">
                     {modals.embeddedMediaLoading ? (
                       <div
                         className="flex items-center gap-2 text-xs text-text-muted"
@@ -1310,15 +1494,21 @@ export function ContentViewer({
                         <video
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
+                          crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
+                          onError={modals.handleEmbeddedMediaError}
+                          onLoadedMetadata={modals.handleEmbeddedMediaLoadedMetadata}
                           controls
                           preload="metadata"
-                          className="w-full rounded"
+                          className="w-full max-h-[45vh] rounded"
                           data-testid="embedded-video-player"
                         />
                       ) : (
                         <audio
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
+                          crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
+                          onError={modals.handleEmbeddedMediaError}
+                          onLoadedMetadata={modals.handleEmbeddedMediaLoadedMetadata}
                           controls
                           preload="metadata"
                           className="w-full"
@@ -1326,7 +1516,22 @@ export function ContentViewer({
                         />
                       )
                     ) : modals.embeddedMediaError ? (
-                      <p className="m-0 text-xs text-warn">{modals.embeddedMediaError}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="m-0 text-xs text-warn">{modals.embeddedMediaError}</p>
+                        {modals.embeddedMediaTooLarge ? (
+                          <button
+                            type="button"
+                            onClick={modals.handleDownloadOriginalFile}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-xs font-medium text-text hover:bg-surface2"
+                            data-testid="embedded-media-download-fallback"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {t('review:mediaPage.downloadOriginalFile', {
+                              defaultValue: 'Download original file'
+                            })}
+                          </button>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -1354,6 +1559,7 @@ export function ContentViewer({
                       supportedScopes={supportedReadAlongScopes}
                       onReadScope={handleStartReadAlongScope}
                       onAnnotate={selectionActions.applyAnnotationSelection}
+                      onDismiss={selectionActions.clearSelectionActions}
                       t={t}
                     />
                   ) : null}
@@ -1368,6 +1574,7 @@ export function ContentViewer({
                     onToggle={handleToggleReadAlong}
                     onStop={handleStopReadAlong}
                     onRetry={readAlong.retry}
+                    onPrevious={() => readAlong.skip('previous')}
                     onSkip={() => readAlong.skip('next')}
                     t={t}
                   />
@@ -1394,8 +1601,15 @@ export function ContentViewer({
                                 : undefined
                             const isActive =
                               readAlongSegment?.id === readAlong.activeSegmentId
+                            const isPlayingLine = activePlaybackLineIndex === lineIndex
                             return (
-                              <div key={`line-${lineIndex}`} className="flex flex-wrap items-start gap-2">
+                              <div
+                                key={`line-${lineIndex}`}
+                                data-playback-active={isPlayingLine ? 'true' : undefined}
+                                className={`flex flex-wrap items-start gap-2 rounded px-1 -mx-1 transition-colors ${
+                                  isPlayingLine ? 'bg-primary/10' : ''
+                                }`}
+                              >
                                 <button
                                   type="button"
                                   onClick={() => transcript.handleTranscriptTimestampSeek(timestamp)}
@@ -1467,7 +1681,7 @@ export function ContentViewer({
                   ) : rendering.effectiveRenderMode === 'html' ? (
                     rendering.displayContent ? (
                       <div
-                        className={`${rendering.richTextTypographyClass} break-words dark:prose-invert max-w-none prose-p:leading-relaxed`}
+                        className={`${rendering.richTextTypographyClass} break-words dark:prose-invert max-w-prose prose-p:leading-relaxed`}
                         dangerouslySetInnerHTML={{
                           __html: rendering.sanitizedRichContent
                         }}
@@ -1480,20 +1694,22 @@ export function ContentViewer({
                       </p>
                     )
                   ) : (
-                    <Suspense
-                      fallback={
-                        <div
-                          className={`whitespace-pre-wrap text-text ${rendering.contentBodyTypographyClass}`}
-                        >
-                          {markdownFallbackContent}
-                        </div>
-                      }
-                    >
-                      <LazyMarkdownPreview
-                        content={markdownFallbackContent}
-                        size={rendering.markdownPreviewSize}
-                      />
-                    </Suspense>
+                    <div className="max-w-prose">
+                      <Suspense
+                        fallback={
+                          <div
+                            className={`whitespace-pre-wrap text-text ${rendering.contentBodyTypographyClass}`}
+                          >
+                            {markdownFallbackContent}
+                          </div>
+                        }
+                      >
+                        <LazyMarkdownPreview
+                          content={markdownFallbackContent}
+                          size={rendering.markdownPreviewSize}
+                        />
+                      </Suspense>
+                    </div>
                   )}
                   {/* Fade overlay when collapsed */}
                   {!modals.contentExpanded && shouldShowExpandToggle && (
@@ -1529,7 +1745,9 @@ export function ContentViewer({
             <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface2">
               <button
+                type="button"
                 onClick={() => toggleSection('analysis')}
+                aria-expanded={!collapsedSections.analysis}
                 className="flex items-center gap-2 hover:bg-surface -ml-1 px-1 rounded transition-colors"
                 title={t('review:reviewPage.analysisTitle', { defaultValue: 'Analysis' })}
               >
@@ -1544,8 +1762,9 @@ export function ContentViewer({
                 </button>
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => modals.setAnalysisModalOpen(true)}
-                  className="px-2 py-1 bg-primary hover:bg-primaryStrong text-white rounded text-xs font-medium flex items-center gap-1 transition-colors"
+                  className="px-2 py-1 bg-primary hover:bg-primaryStrong text-primary-foreground rounded text-xs font-medium flex items-center gap-1 transition-colors"
                   title={t('review:mediaPage.generateAnalysisHint', {
                     defaultValue: 'Generate new analysis'
                   })}
@@ -1711,190 +1930,6 @@ export function ContentViewer({
             </div>
           )}
 
-          {/* Statistics */}
-          <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
-            <button
-              onClick={() => toggleSection('statistics')}
-              className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors"
-              title={t('review:mediaPage.statistics', { defaultValue: 'Statistics' })}
-            >
-              <span className="text-sm font-medium text-text">
-                {t('review:mediaPage.statistics', { defaultValue: 'Statistics' })}
-              </span>
-              {collapsedSections.statistics ? (
-                <ChevronDown className="w-4 h-4 text-text-subtle" />
-              ) : (
-                <ChevronUp className="w-4 h-4 text-text-subtle" />
-              )}
-            </button>
-            {!collapsedSections.statistics && (
-              <div className="p-3 bg-surface animate-in fade-in slide-in-from-top-1 duration-150">
-                <div className="grid grid-cols-3 gap-3 text-sm">
-                  <div className="flex flex-col">
-                    <span className="text-text-muted text-xs">
-                      {t('review:mediaPage.words', { defaultValue: 'Words' })}
-                    </span>
-                    <span className="text-text font-medium">
-                      {wordCount}
-                    </span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-text-muted text-xs">
-                      {t('review:mediaPage.characters', { defaultValue: 'Characters' })}
-                    </span>
-                    <span className="text-text font-medium">
-                      {charCount}
-                    </span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-text-muted text-xs">
-                      {t('review:mediaPage.paragraphs', { defaultValue: 'Paragraphs' })}
-                    </span>
-                    <span className="text-text font-medium">
-                      {paragraphCount}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Metadata */}
-          <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
-            <button
-              onClick={() => toggleSection('metadata')}
-              className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors"
-              title={t('review:mediaPage.metadata', { defaultValue: 'Metadata' })}
-            >
-              <span className="text-sm font-medium text-text">
-                {t('review:mediaPage.metadata', { defaultValue: 'Metadata' })}
-              </span>
-              {collapsedSections.metadata ? (
-                <ChevronDown className="w-4 h-4 text-text-subtle" />
-              ) : (
-                <ChevronUp className="w-4 h-4 text-text-subtle" />
-              )}
-            </button>
-            {!collapsedSections.metadata && (
-              <Suspense fallback={null}>
-                <LazyContentViewerMetadataSectionBody
-                  selectedMedia={selectedMedia}
-                  t={t}
-                />
-              </Suspense>
-            )}
-          </div>
-
-          {/* Document Intelligence */}
-          {!isNote && (
-            <Suspense
-              fallback={
-                <div
-                  className="bg-surface border border-border rounded-lg mb-2 overflow-hidden"
-                  data-testid="media-intelligence-section"
-                >
-                  <button
-                    onClick={() => toggleSection('intelligence')}
-                    className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors"
-                    title={t('review:mediaPage.documentIntelligence', {
-                      defaultValue: 'Document Intelligence'
-                    })}
-                    data-testid="media-intelligence-toggle"
-                  >
-                    <span className="text-sm font-medium text-text">
-                      {t('review:mediaPage.documentIntelligence', {
-                        defaultValue: 'Document Intelligence'
-                      })}
-                    </span>
-                    {modals.intelligenceSectionCollapsed ? (
-                      <ChevronDown className="w-4 h-4 text-text-subtle" />
-                    ) : (
-                      <ChevronUp className="w-4 h-4 text-text-subtle" />
-                    )}
-                  </button>
-                  {!modals.intelligenceSectionCollapsed ? (
-                    <div
-                      className="space-y-2 p-3 bg-surface animate-in fade-in slide-in-from-top-1 duration-150"
-                      data-testid="media-intelligence-panel"
-                    >
-                      <div
-                        className="text-xs text-text-muted"
-                        data-testid="media-intelligence-loading"
-                      >
-                        {t('review:mediaPage.intelligenceLoading', {
-                          defaultValue: 'Loading intelligence data...'
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              }
-            >
-              <LazyContentViewerDocumentIntelligenceSection
-                modals={modals}
-                onToggleCollapsed={() => toggleSection('intelligence')}
-                t={t}
-              />
-            </Suspense>
-          )}
-
-          {/* Version History - only for media */}
-          {!isNote && (
-            <div className="mb-2">
-              {versionHistoryMounted ? (
-                <Suspense
-                  fallback={
-                    <div className="rounded-lg border border-border bg-surface overflow-hidden">
-                      <div className="w-full flex items-center justify-between px-3 py-2 bg-surface2 text-text">
-                        <div className="flex items-center gap-2">
-                          <History className="w-4 h-4 text-text-subtle" />
-                          <span className="text-sm font-medium text-text">
-                            {t('mediaPage.versionHistory', 'Version History')}
-                          </span>
-                        </div>
-                        <Loader2 className="w-4 h-4 animate-spin text-text-subtle" />
-                      </div>
-                    </div>
-                  }
-                >
-                  <LazyVersionHistoryPanel
-                    mediaId={selectedMedia.id}
-                    currentContent={content}
-                    currentPrompt={editState.derivedPrompt}
-                    currentAnalysis={editState.derivedAnalysisContent}
-                    defaultExpanded
-                    onVersionLoad={(vContent, vAnalysis, vPrompt, vNum) => {
-                      if (vAnalysis) {
-                        editState.setEditingAnalysisText(vAnalysis)
-                        editState.setAnalysisEditModalOpen(true)
-                      }
-                    }}
-                    onRefresh={onRefreshMedia}
-                    onShowDiff={modals.handleShowDiff}
-                  />
-                </Suspense>
-              ) : (
-                <div className="rounded-lg border border-border bg-surface overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setVersionHistoryMounted(true)}
-                    className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors text-text"
-                    title={t('mediaPage.versionHistory', 'Version History')}
-                    aria-label={t('mediaPage.versionHistory', 'Version History')}
-                  >
-                    <div className="flex items-center gap-2">
-                      <History className="w-4 h-4 text-text-subtle" />
-                      <span className="text-sm font-medium text-text">
-                        {t('mediaPage.versionHistory', 'Version History')}
-                      </span>
-                    </div>
-                    <ChevronDown className="w-4 h-4 text-text-subtle" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* Developer Tools */}
           {showDeveloperTools ? (
             <Suspense fallback={null}>
@@ -1931,6 +1966,345 @@ export function ContentViewer({
         )}
       </div>
 
+      {/* Right Inspector Drawer (Info | Claims | Intel | Versions) */}
+      {inspectorOpen && !isDetailLoading && (
+        <aside
+          className="w-full xl:w-80 shrink-0 border-t xl:border-t-0 xl:border-l border-border bg-surface flex flex-col min-h-0 max-h-[45vh] xl:max-h-none overflow-hidden"
+          aria-label={t('review:mediaPage.inspectorPanel', { defaultValue: 'Item inspector' })}
+          data-testid="media-inspector-drawer"
+        >
+          <div
+            className="shrink-0 flex items-center gap-1 border-b border-border bg-surface2 px-2 py-1.5 overflow-x-auto"
+            role="tablist"
+            aria-label={t('review:mediaPage.inspectorTabs', { defaultValue: 'Inspector sections' })}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeInspectorTab === 'info'}
+              onClick={() => setActiveInspectorTab('info')}
+              className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                activeInspectorTab === 'info'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-text-muted hover:bg-surface hover:text-text'
+              }`}
+              data-testid="inspector-tab-info"
+            >
+              {t('review:mediaPage.inspectorTabInfo', { defaultValue: 'Info' })}
+            </button>
+            {!isNote && numericMediaId ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeInspectorTab === 'claims'}
+                onClick={() => setActiveInspectorTab('claims')}
+                className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeInspectorTab === 'claims'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-text-muted hover:bg-surface hover:text-text'
+                }`}
+                data-testid="inspector-tab-claims"
+              >
+                {t('review:mediaPage.inspectorTabClaims', { defaultValue: 'Claims' })}
+              </button>
+            ) : null}
+            {!isNote ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeInspectorTab === 'intel'}
+                onClick={() => {
+                  if (activeInspectorTab !== 'intel') {
+                    setActiveInspectorTab('intel')
+                    if (modals.intelligenceSectionCollapsed) {
+                      toggleSection('intelligence')
+                    }
+                  } else {
+                    toggleSection('intelligence')
+                  }
+                }}
+                aria-expanded={activeInspectorTab === 'intel' && !modals.intelligenceSectionCollapsed}
+                className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeInspectorTab === 'intel'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-text-muted hover:bg-surface hover:text-text'
+                }`}
+                data-testid="media-intelligence-toggle"
+              >
+                {t('review:mediaPage.inspectorTabIntel', { defaultValue: 'Intel' })}
+              </button>
+            ) : null}
+            {!isNote ? (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeInspectorTab === 'versions'}
+                aria-label={t('mediaPage.versionHistory', 'Version History')}
+                onClick={() => {
+                  setActiveInspectorTab('versions')
+                  setVersionHistoryMounted(true)
+                }}
+                className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeInspectorTab === 'versions'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-text-muted hover:bg-surface hover:text-text'
+                }`}
+                data-testid="inspector-tab-versions"
+              >
+                {t('review:mediaPage.inspectorTabVersions', { defaultValue: 'Versions' })}
+              </button>
+            ) : null}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
+            {activeInspectorTab === 'info' && (
+              <div className="space-y-3" role="tabpanel" data-testid="inspector-panel-info">
+                {/* Metadata details disclosure */}
+                <div className="rounded-lg border border-border bg-surface">
+                  <button
+                    type="button"
+                    onClick={() => modals.setMetadataDetailsExpanded((prev) => !prev)}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-medium text-text hover:bg-surface2"
+                    aria-expanded={modals.metadataDetailsExpanded}
+                    data-testid="metadata-details-toggle"
+                  >
+                    <span>
+                      {t('review:mediaPage.metadataDetailsLabel', {
+                        defaultValue: 'Metadata details'
+                      })}
+                    </span>
+                    <span className="text-text-muted">
+                      {modals.metadataDetailsExpanded
+                        ? t('review:mediaPage.hideMetadataDetails', {
+                            defaultValue: 'Hide'
+                          })
+                        : t('review:mediaPage.showMetadataDetails', {
+                            defaultValue: hasDetailedMetadata ? 'Show' : 'Open'
+                          })}
+                    </span>
+                  </button>
+                  {modals.metadataDetailsExpanded && (
+                    <div
+                      className="space-y-3 border-t border-border px-3 py-2 text-xs"
+                      data-testid="metadata-details-panel"
+                    >
+                      <div className="space-y-1">
+                        <p className="font-medium text-text m-0">
+                          {t('review:mediaPage.processingStatusLabel', {
+                            defaultValue: 'Processing status'
+                          })}
+                        </p>
+                        {processingStatusBadges.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {processingStatusBadges.map((badge) => (
+                              <span
+                                key={`detail-${badge.key}`}
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${processingStatusClass(
+                                  badge.status
+                                )}`}
+                                data-testid={`metadata-processing-${badge.key}`}
+                                data-status={badge.status}
+                              >
+                                {badge.label}: {formatProcessingStatus(badge.status)}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-text-muted m-0" data-testid="metadata-processing-empty">
+                            {t('review:mediaPage.processingStatusEmpty', {
+                              defaultValue: 'Processing status is not available for this item.'
+                            })}
+                          </p>
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-medium text-text m-0">
+                          {t('review:mediaPage.additionalMetadataLabel', {
+                            defaultValue: 'Additional metadata'
+                          })}
+                        </p>
+                        {safeMetadataEntries.length > 0 ? (
+                          <dl className="grid gap-1 m-0">
+                            {safeMetadataEntries.map((entry) => (
+                              <div
+                                key={entry.key}
+                                className="grid grid-cols-[minmax(0,110px)_1fr] gap-2 rounded bg-surface2 px-2 py-1"
+                                data-testid={`metadata-field-${entry.key}`}
+                              >
+                                <dt className="text-text-muted">{entry.label}</dt>
+                                <dd className="break-words text-text m-0">{entry.value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : (
+                          <p className="text-text-muted m-0" data-testid="metadata-safe-empty">
+                            {t('review:mediaPage.additionalMetadataEmpty', {
+                              defaultValue: 'No additional metadata is available for this item.'
+                            })}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Inline Bibliographic Editor, Embeddings Status & Linked Chats */}
+                {!isNote && numericMediaId ? (
+                  <ContentViewerMetadataEditor
+                    selectedMedia={selectedMedia}
+                    mediaId={numericMediaId}
+                    mediaUuid={selectedMediaUuid}
+                    active={inspectorOpen && activeInspectorTab === 'info'}
+                    onRefreshMedia={onRefreshMedia}
+                    onNavigate={onNavigate}
+                  />
+                ) : null}
+
+                {/* Compact Statistics */}
+                <div className="rounded-lg border border-border bg-surface p-2.5">
+                  <div className="text-xs font-medium text-text mb-2">
+                    {t('review:mediaPage.statistics', { defaultValue: 'Statistics' })}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="flex flex-col">
+                      <span className="text-text-muted text-[11px]">
+                        {t('review:mediaPage.words', { defaultValue: 'Words' })}
+                      </span>
+                      <span className="text-text font-medium tabular-nums">
+                        {wordCount}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-text-muted text-[11px]">
+                        {t('review:mediaPage.characters', { defaultValue: 'Characters' })}
+                      </span>
+                      <span className="text-text font-medium tabular-nums">
+                        {charCount}
+                      </span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-text-muted text-[11px]">
+                        {t('review:mediaPage.paragraphs', { defaultValue: 'Paragraphs' })}
+                      </span>
+                      <span className="text-text font-medium tabular-nums">
+                        {paragraphCount}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Raw Metadata section */}
+                <div className="rounded-lg border border-border bg-surface overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => toggleSection('metadata')}
+                    aria-expanded={!collapsedSections.metadata}
+                    className="w-full flex items-center justify-between px-3 py-2 bg-surface2 hover:bg-surface transition-colors"
+                    title={t('review:mediaPage.metadata', { defaultValue: 'Metadata' })}
+                  >
+                    <span className="text-xs font-medium text-text">
+                      {t('review:mediaPage.metadata', { defaultValue: 'Metadata' })}
+                    </span>
+                    {collapsedSections.metadata ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-text-subtle" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 text-text-subtle" />
+                    )}
+                  </button>
+                  {!collapsedSections.metadata && (
+                    <Suspense fallback={null}>
+                      <LazyContentViewerMetadataSectionBody
+                        selectedMedia={selectedMedia}
+                        t={t}
+                      />
+                    </Suspense>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeInspectorTab === 'claims' && !isNote && numericMediaId && (
+              <div role="tabpanel">
+                <Suspense
+                  fallback={
+                    <div className="py-4 text-xs text-text-muted">
+                      {t('common:loading.title', { defaultValue: 'Loading...' })}
+                    </div>
+                  }
+                >
+                  <LazyContentViewerClaimsTab
+                    mediaId={numericMediaId}
+                    mediaTitle={selectedMedia.title || ''}
+                    active={inspectorOpen && activeInspectorTab === 'claims'}
+                    onNavigate={onNavigate}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {activeInspectorTab === 'intel' && !isNote && (
+              <div role="tabpanel">
+                <Suspense
+                  fallback={
+                    <div
+                      className="space-y-2 p-2 text-xs text-text-muted"
+                      data-testid="media-intelligence-loading"
+                    >
+                      {t('review:mediaPage.intelligenceLoading', {
+                        defaultValue: 'Loading intelligence data...'
+                      })}
+                    </div>
+                  }
+                >
+                  <LazyContentViewerDocumentIntelligenceSection
+                    modals={modals}
+                    onToggleCollapsed={() => toggleSection('intelligence')}
+                    embedded
+                    t={t}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {activeInspectorTab === 'versions' && !isNote && (
+              <div role="tabpanel">
+                {versionHistoryMounted ? (
+                  <Suspense
+                    fallback={
+                      <div className="flex items-center gap-2 py-4 text-xs text-text-muted">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {t('mediaPage.versionHistory', 'Version History')}
+                      </div>
+                    }
+                  >
+                    <LazyVersionHistoryPanel
+                      mediaId={selectedMedia.id}
+                      currentContent={content}
+                      currentPrompt={editState.derivedPrompt}
+                      currentAnalysis={editState.derivedAnalysisContent}
+                      currentVersionNumber={currentVersionNumber}
+                      defaultExpanded
+                      onVersionLoad={(vContent, vAnalysis) => {
+                        if (vAnalysis) {
+                          editState.setEditingAnalysisText(vAnalysis)
+                          editState.setAnalysisEditModalOpen(true)
+                        } else if (vContent) {
+                          editState.setEditingContentText(vContent)
+                          editState.setContentEditModalOpen(true)
+                        }
+                      }}
+                      onRefresh={onRefreshMedia}
+                      onShowDiff={modals.handleShowDiff}
+                    />
+                  </Suspense>
+                ) : null}
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
+      </div>
+
       {readingProgress.showBackToTop && (
         <button
           type="button"
@@ -1955,7 +2329,12 @@ export function ContentViewer({
       !isNote &&
       (modals.exportModalOpen || modals.scheduleRefreshModalOpen) ? (
         <Suspense fallback={null}>
-          <LazyContentViewerActionModals modals={modals} t={t} />
+          <LazyContentViewerActionModals
+            modals={modals}
+            isPdf={isPdfMedia}
+            onDownloadAnnotatedPdf={handleDownloadAnnotatedPdf}
+            t={t}
+          />
         </Suspense>
       ) : null}
 
@@ -1966,7 +2345,6 @@ export function ContentViewer({
             open={modals.analysisModalOpen}
             onClose={() => modals.setAnalysisModalOpen(false)}
             mediaId={selectedMedia.id}
-            mediaContent={content}
             onAnalysisGenerated={(analysisText) => {
               if (analysisText) {
                 editState.setOptimisticAnalysis(analysisText)

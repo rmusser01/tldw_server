@@ -8,6 +8,10 @@ const i18nMocks = vi.hoisted(() => ({
   translations: {} as Record<string, string>
 }))
 
+vi.mock("../../shared/AudioProviderNotice", () => ({
+  AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
+}))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (_key: string, fallback?: string, options?: Record<string, unknown>) =>
@@ -117,7 +121,7 @@ describe("PipelineWizard", () => {
     renderWizard()
 
     expect(inDialog().getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Sources"),
+      expect.stringContaining("Feeds"),
       expect.stringContaining("Cadence"),
       expect.stringContaining("Briefing"),
       expect.stringContaining("Delivery"),
@@ -148,7 +152,7 @@ describe("PipelineWizard", () => {
 
     const progress = inDialog().getByRole("navigation", { name: "Briefing setup steps" })
     expect(within(progress).getByRole("list")).toHaveClass("overflow-x-auto")
-    expect(within(progress).getByRole("button", { name: "Sources" })).toHaveClass("text-start")
+    expect(within(progress).getByRole("button", { name: "Feeds" })).toHaveClass("text-start")
   })
 
   it("shows a complete activation receipt", () => {
@@ -157,13 +161,20 @@ describe("PipelineWizard", () => {
     const receipt = screen.getByTestId("watchlists-pipeline-receipt")
     expect(receipt).toHaveTextContent("Sunday, July 12 at 6:00 PM PDT")
     expect(receipt).toHaveTextContent("America/Los_Angeles")
-    expect(receipt).toHaveTextContent("8 sources")
+    expect(receipt).toHaveTextContent("8 feeds")
     expect(receipt).toHaveTextContent("two-host sportscast")
     expect(receipt).toHaveTextContent("targeting 20 minutes")
     expect(receipt).toHaveTextContent("Reports")
     expect(receipt).toHaveTextContent(
-      "Sunday, July 12 at 6:00 PM PDT (America/Los_Angeles), collect updates from 8 sources, generate text show notes and audio as a two-host sportscast, targeting 20 minutes, then save and deliver them to Reports."
+      "Sunday, July 12 at 6:00 PM PDT (America/Los_Angeles), collect updates from 8 feeds, generate text show notes and audio as a two-host sportscast, targeting 20 minutes, then save and deliver them to Reports."
     )
+  })
+
+  it.each([false, true])("checks speech next to the audio option (audio on: %s)", (audioEnabled) => {
+    renderWizard({ initialStep: "briefing", initialDraft: { ...sportscastDraft, audioEnabled } })
+
+    expect(inDialog().getByRole("switch", { name: "Audio" })).toBeInTheDocument()
+    expect(inDialog().getByTestId("audio-provider-notice")).toBeInTheDocument()
   })
 
   it("requires a successful current-draft audio test before activation", async () => {
@@ -359,16 +370,16 @@ describe("PipelineWizard", () => {
     expect(inDialog().queryByText("Select updates")).not.toBeInTheDocument()
     fireEvent.click(inDialog().getByRole("button", { name: "Generate 60-second sample" }))
 
-    expect(await inDialog().findByText("Collect sources")).toBeInTheDocument()
+    expect(await inDialog().findByText("Collect feeds")).toBeInTheDocument()
     expect(inDialog().getByText("Create report")).toBeInTheDocument()
     expect(inDialog().getAllByText("Ready")).toHaveLength(2)
     expect(inDialog().queryByText("Create audio")).not.toBeInTheDocument()
     expect(inDialog().queryByText("Check test delivery")).not.toBeInTheDocument()
 
-    fireEvent.click(inDialog().getByRole("button", { name: "Sources" }))
+    fireEvent.click(inDialog().getByRole("button", { name: "Feeds" }))
     fireEvent.click(inDialog().getByLabelText("Lakers source 1"))
     expect(inDialog().queryByText(/Test started/)).not.toBeInTheDocument()
-    expect(inDialog().queryByText("Collect sources")).not.toBeInTheDocument()
+    expect(inDialog().queryByText("Collect feeds")).not.toBeInTheDocument()
   })
 
   it("uses text-only test actions, disclosure, receipt, and metadata", async () => {
@@ -479,19 +490,23 @@ describe("PipelineWizard", () => {
       },
       onTestSource: vi.fn().mockResolvedValue({
         status: "ready",
-        sourceTest: {
-          total: 3,
-          ingestable: 2,
-          filtered: 1,
-          items: [
-            { source_id: 1, source_type: "rss", title: "Ready item", decision: "ingest" },
-            { source_id: 1, source_type: "rss", title: "Filtered item", decision: "filtered" }
-          ]
-        }
+        sourceTests: [{
+          name: "Policy feed",
+          url: "https://example.com/policy.xml",
+          result: {
+            total: 3,
+            ingestable: 2,
+            filtered: 1,
+            items: [
+              { source_id: 1, source_type: "rss", title: "Ready item", decision: "ingest" },
+              { source_id: 1, source_type: "rss", title: "Filtered item", decision: "filtered" }
+            ]
+          }
+        }]
       })
     })
 
-    fireEvent.click(inDialog().getByRole("button", { name: "Test source" }))
+    fireEvent.click(inDialog().getByRole("button", { name: "Test feed" }))
 
     await waitFor(() => {
       expect(props.onTestSource).toHaveBeenCalledWith(
@@ -501,13 +516,133 @@ describe("PipelineWizard", () => {
         })
       )
     })
-    expect(inDialog().getByText("2 ready, 1 filtered from 3 items.")).toBeInTheDocument()
-    const sample = inDialog().getByRole("list", { name: "Source test sample" })
+    expect(inDialog().getByText("2 ready, 1 filtered")).toBeInTheDocument()
+    const sample = inDialog().getByRole("list", { name: "Sample items" })
     const [readyItem, filteredItem] = within(sample).getAllByRole("listitem")
     expect(within(readyItem).getByText("Ready item")).toBeInTheDocument()
     expect(within(readyItem).getByText("Ready")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered item")).toBeInTheDocument()
     expect(within(filteredItem).getByText("Filtered")).toBeInTheDocument()
+  })
+
+  it("reports an unreachable source as a failure, not as ready", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Dead feed",
+        sourceUrl: "https://example.com/nope.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [{
+          name: "Dead feed",
+          url: "https://example.com/nope.xml",
+          result: {
+            total: 0,
+            ingestable: 0,
+            filtered: 0,
+            items: [],
+            diagnostics: { fetch_mode: "rss", fetch_status: 404, fetch_error: "HTTP 404" }
+          }
+        }]
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test feed" }))
+
+    expect(await inDialog().findByText("Feed test failed. HTTP 404")).toBeInTheDocument()
+    expect(inDialog().queryByText(/ready/i)).not.toBeInTheDocument()
+  })
+
+  it("warns when a reachable source returned nothing to collect", async () => {
+    renderWizard({
+      initialDraft: {
+        sourceMode: "new",
+        sourceName: "Empty feed",
+        sourceUrl: "https://example.com/empty.xml"
+      },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [{
+          name: "Empty feed",
+          url: "https://example.com/empty.xml",
+          result: { total: 0, ingestable: 0, filtered: 0, items: [] }
+        }]
+      })
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test feed" }))
+
+    expect(
+      await inDialog().findByText(/reachable but returned no updates/i)
+    ).toBeInTheDocument()
+  })
+
+  it("shows every source's outcome when several are tested", async () => {
+    renderWizard({
+      initialDraft: { sourceMode: "new", sourceUrl: "good.example\nbad.example" },
+      onTestSource: vi.fn().mockResolvedValue({
+        status: "ready",
+        sourceTests: [
+          { name: "good.example", url: "https://good.example", result: { total: 4, ingestable: 4, filtered: 0, items: [] } },
+          { name: "bad.example", url: "https://bad.example", error: "Timed out" }
+        ]
+      })
+    })
+
+    expect(inDialog().queryByLabelText("Feed name")).not.toBeInTheDocument()
+    fireEvent.click(inDialog().getByRole("button", { name: "Test feed" }))
+
+    const results = await inDialog().findByRole("list", { name: "Feed test results" })
+    const [good, bad] = within(results).getAllByRole("listitem")
+    expect(good).toHaveTextContent("good.example: 4 ready, 0 filtered")
+    expect(bad).toHaveTextContent("bad.example: Feed test failed. Timed out")
+    expect(bad).toHaveTextContent("bad.example")
+  })
+
+  it("offers the feed a pasted web page advertises", async () => {
+    const onTestSource = vi.fn().mockResolvedValue({
+      status: "ready",
+      sourceTests: [{
+        name: "news.example",
+        url: "https://news.example/",
+        result: {
+          total: 0,
+          ingestable: 0,
+          filtered: 0,
+          items: [],
+          diagnostics: {
+            fetch_error: "This is a web page, not a feed",
+            suggested_feed_urls: ["https://news.example/rss.xml"]
+          }
+        }
+      }]
+    })
+    renderWizard({
+      initialDraft: { sourceMode: "new", sourceUrl: "https://other.example/feed\nhttps://news.example/" },
+      onTestSource
+    })
+
+    fireEvent.click(inDialog().getByRole("button", { name: "Test feed" }))
+    fireEvent.click(await inDialog().findByRole("button", { name: "Use https://news.example/rss.xml" }))
+
+    expect(inDialog().getByLabelText("Feed URL")).toHaveValue(
+      "https://other.example/feed\nhttps://news.example/rss.xml"
+    )
+    expect(inDialog().queryByRole("list", { name: "Feed test results" })).not.toBeInTheDocument()
+  })
+
+  it("lets someone without speech providers drop audio and activate", async () => {
+    const props = renderWizard({ initialStep: "test", initialDraft: sportscastDraft })
+
+    expect(await readyActionButton("Activate schedule")).toBeDisabled()
+    fireEvent.click(inDialog().getByRole("button", { name: "Turn off audio" }))
+    const activate = await readyActionButton("Activate schedule")
+    expect(activate).toBeEnabled()
+    fireEvent.click(activate)
+    await waitFor(() =>
+      expect(props.onActivate).toHaveBeenCalledWith(expect.objectContaining({ audioEnabled: false }), expect.any(Object))
+    )
   })
 
   it("keeps the draft after server failure and distinguishes explicit cancellation", async () => {
@@ -673,12 +808,12 @@ describe("PipelineWizard", () => {
         initialDraft={{ sourceMode: "new", sourceName: "Fresh feed", sourceUrl: "https://example.com/fresh.xml" }}
       />
     )
-    expect(inDialog().getByLabelText("Source name")).toHaveValue("Fresh feed")
+    expect(inDialog().getByLabelText("Feed name")).toHaveValue("Fresh feed")
     expect(firstSignal.aborted).toBe(true)
     resolveFirst?.({ jobId: 77, status: "ready" })
     await waitFor(() => {
       expect(inDialog().queryByText(/Test started/)).not.toBeInTheDocument()
-      expect(inDialog().getByLabelText("Source name")).toHaveValue("Fresh feed")
+      expect(inDialog().getByLabelText("Feed name")).toHaveValue("Fresh feed")
     })
   })
 
@@ -687,14 +822,14 @@ describe("PipelineWizard", () => {
 
     fireEvent.click(inDialog().getByRole("button", { name: "Next: Cadence" }))
 
-    const sourceName = inDialog().getByLabelText("Source name")
-    await waitFor(() => expect(sourceName).toHaveFocus())
-    expect(sourceName).toHaveAttribute("id", "pipeline-source-name")
-    expect(sourceName).toHaveAttribute("aria-invalid", "true")
-    expect(sourceName).toHaveAttribute("aria-describedby", "pipeline-source-name-error")
-    expect(inDialog().getByText("Enter a source name.")).toHaveAttribute(
+    const sourceUrl = inDialog().getByLabelText("Feed URL")
+    await waitFor(() => expect(sourceUrl).toHaveFocus())
+    expect(sourceUrl).toHaveAttribute("id", "pipeline-source-url")
+    expect(sourceUrl).toHaveAttribute("aria-invalid", "true")
+    expect(sourceUrl).toHaveAttribute("aria-describedby", "pipeline-source-url-error")
+    expect(inDialog().getByText("Enter a valid HTTP or HTTPS feed URL.")).toHaveAttribute(
       "id",
-      "pipeline-source-name-error"
+      "pipeline-source-url-error"
     )
   })
 
@@ -734,7 +869,7 @@ describe("PipelineWizard", () => {
     }
     renderWizard({
       sources: [{ ...sources[0], name: "" }],
-      initialDraft: { sourceIds: [1] }
+      initialDraft: { sourceIds: [1], audioEnabled: true }
     })
 
     expect(inDialog().getByRole("button", { name: "Siguiente: Ritmo" })).toBeInTheDocument()
@@ -761,5 +896,38 @@ describe("PipelineWizard", () => {
       inDialog().getByRole("combobox", { name: "Cast size" })
     )
     expect(inDialog().getByLabelText("Sportscast").closest(".ant-radio-wrapper")).toBeInTheDocument()
+  })
+
+  it("hides podcast and audio-program controls for written briefings until Audio is enabled", () => {
+    renderWizard({
+      initialStep: "briefing",
+      initialDraft: {
+        programFormat: "concise_briefing",
+        audioEnabled: false
+      }
+    })
+
+    const audioSwitch = inDialog().getByRole("switch", { name: "Audio" })
+    expect(audioSwitch).toHaveAttribute("aria-checked", "false")
+    expect(inDialog().queryByLabelText("Show name")).not.toBeInTheDocument()
+    expect(inDialog().queryByLabelText("Target duration in minutes")).not.toBeInTheDocument()
+    expect(inDialog().queryByLabelText("Sportscast")).not.toBeInTheDocument()
+
+    fireEvent.click(audioSwitch)
+    expect(inDialog().getByLabelText("Target duration in minutes")).toBeInTheDocument()
+    expect(inDialog().getByLabelText("Sportscast")).toBeInTheDocument()
+    fireEvent.click(inDialog().getByLabelText("Sportscast"))
+    expect(inDialog().getByLabelText("Show name")).toBeInTheDocument()
+  })
+
+  it("hides Use existing feeds when the watchlist has no feeds yet and supports searchable timezone select", () => {
+    renderWizard({ sources: [] })
+    expect(inDialog().queryByLabelText("Use existing feeds")).not.toBeInTheDocument()
+    expect(inDialog().getByLabelText("Feed URL")).toBeInTheDocument()
+
+    fireEvent.change(inDialog().getByLabelText("Feed URL"), { target: { value: "https://example.com/feed.xml" } })
+    fireEvent.click(inDialog().getByRole("button", { name: "Next: Cadence" }))
+    const tzSelect = inDialog().getByLabelText("Timezone")
+    expect(tzSelect.closest(".ant-select")).toBeInTheDocument()
   })
 })

@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSetting, setSetting } from '@/services/settings/registry';
-import { SPLASH_DISABLED_SETTING } from '@/services/settings/ui-settings';
-import { SPLASH_TRIGGER_EVENT } from '@/services/splash-events';
+import { SPLASH_DISABLED_SETTING, SPLASH_ENABLED_CARD_NAMES_SETTING } from '@/services/settings/ui-settings';
+import { emitSplashAfterLoginSuccess, SPLASH_TRIGGER_EVENT } from '@/services/splash-events';
 import { useSetting } from '@/hooks/useSetting';
 import type { SplashCard } from '@/components/Common/SplashScreen/engine/types';
 
@@ -52,8 +52,8 @@ vi.mock('@ant-design/cssinjs', () => ({
   StyleProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@tanstack/react-query', () => ({
-  QueryClientProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+vi.mock('@/components/Common/AccountQueryClientProvider', () => ({
+  AccountQueryClientProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -79,10 +79,6 @@ vi.mock('@/context/demo-mode', () => ({
   DemoModeProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('@/services/query-client', () => ({
-  getQueryClient: () => ({}),
-}));
-
 vi.mock('@web/components/notifications/NotificationToastBridge', () => ({
   NotificationToastBridge: () => <div data-testid="notification-toast-bridge" />,
 }));
@@ -106,6 +102,7 @@ describe('AppProviders', () => {
     mocks.loadVisual.mockReset();
     mocks.waitForVisual = () => Promise.resolve();
     await clearSetting(SPLASH_DISABLED_SETTING);
+    await clearSetting(SPLASH_ENABLED_CARD_NAMES_SETTING);
     localStorage.clear();
     vi.doMock('@/components/Common/SplashScreen', () => {
       mocks.loadVisual();
@@ -139,6 +136,21 @@ describe('AppProviders', () => {
 
     expect(screen.getByText('child content')).toBeInTheDocument();
     expect(screen.queryByTestId('notification-toast-bridge')).not.toBeInTheDocument();
+  });
+
+  it('announces feedback from WebUI route children', async () => {
+    const { AppProviders } = await import('@web/components/AppProviders');
+    const { useAnnounce } = await import('@/components/a11y/LiveAnnouncer');
+    function AnnouncementTrigger() {
+      const announce = useAnnounce();
+      return <button type="button" onClick={() => announce('Chat exported.')}>Export chat</button>;
+    }
+
+    render(<AppProviders><AnnouncementTrigger /></AppProviders>);
+    const polite = screen.getByTestId('live-announcer-polite');
+    expect(polite).toBeEmptyDOMElement();
+    fireEvent.click(screen.getByRole('button', { name: 'Export chat' }));
+    expect(polite).toHaveTextContent('Chat exported.');
   });
 
   it('does not request hidden splash visuals', async () => {
@@ -202,27 +214,19 @@ describe('AppProviders', () => {
     }
   });
 
-  it('preserves disabled preferences and explicit forced display', async () => {
-    await setSetting(SPLASH_DISABLED_SETTING, true);
+  it.each([
+    { disabled: true, cards: ['minimal_fade'] },
+    { disabled: false, cards: [] },
+  ])('honors the saved login splash preference %o', async ({ disabled, cards }) => {
+    await setSetting(SPLASH_DISABLED_SETTING, disabled);
+    await setSetting(SPLASH_ENABLED_CARD_NAMES_SETTING, cards);
     const { AppProviders } = await import('@web/components/AppProviders');
-    render(
-      <AppProviders>
-        <WorkingChat />
-      </AppProviders>
-    );
-    await screen.findByText('Splash disabled');
-    act(() => window.dispatchEvent(new CustomEvent(SPLASH_TRIGGER_EVENT)));
-    expect(mocks.loadVisual).not.toHaveBeenCalled();
-    act(() =>
-      window.dispatchEvent(
-        new CustomEvent(SPLASH_TRIGGER_EVENT, {
-          detail: { force: true },
-        })
-      )
-    );
-    expect(await screen.findByRole('dialog', { name: 'Splash preview' })).toBeInTheDocument();
-    expect(mocks.loadVisual).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss splash' }));
+    render(<AppProviders><WorkingChat /></AppProviders>);
+    await act(async () => {
+      emitSplashAfterLoginSuccess();
+      await vi.dynamicImportSettled();
+    });
     expect(screen.queryByRole('dialog', { name: 'Splash preview' })).not.toBeInTheDocument();
+    expect(mocks.loadVisual).not.toHaveBeenCalled();
   });
 });

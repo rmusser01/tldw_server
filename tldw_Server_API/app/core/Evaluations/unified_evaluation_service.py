@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
@@ -574,6 +575,8 @@ class UnifiedEvaluationService:
             if eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
                 effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
                 run = self.db.get_run(run_id)
+                if not run or run.get("status") != "completed":
+                    return
                 await self.webhook_manager.send_webhook(
                     user_id=effective_webhook_user,
                     event=WebhookEvent.EVALUATION_COMPLETED,
@@ -591,7 +594,7 @@ class UnifiedEvaluationService:
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_cancelled = can_transition_run_status(current_status, "cancelled")
             if transitioned_to_cancelled and current_status != "cancelled":
-                self.db.update_run_status(run_id, "cancelled")
+                transitioned_to_cancelled = self.db.update_run_status(run_id, "cancelled")
             if (
                 transitioned_to_cancelled
                 and eval_config.get("webhook_url")
@@ -614,7 +617,7 @@ class UnifiedEvaluationService:
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_failed = can_transition_run_status(current_status, "failed")
             if transitioned_to_failed and current_status != "failed":
-                self.db.update_run_status(run_id, "failed", error_message=str(e))
+                transitioned_to_failed = self.db.update_run_status(run_id, "failed", error_message=str(e))
 
             # Send failure webhook
             if transitioned_to_failed and eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
@@ -674,14 +677,16 @@ class UnifiedEvaluationService:
             success = self.runner.cancel_run(run_id)
             task_cleaned_up = task_was_registered and run_id not in getattr(self.runner, "running_tasks", {})
 
-            if task_cleaned_up and not success:
-                return True
-
             if not success:
                 if not can_transition_run_status(current_status, "cancelled"):
-                    return False
-                # Update status directly if not in runner
-                self.db.update_run_status(run_id, "cancelled")
+                    # Cleaning up a registered task already known to be terminal succeeded.
+                    return task_cleaned_up
+                if current_status == "cancelled":
+                    return True
+                # An independent worker can finish after the owner-scoped read.
+                if task_cleaned_up or not self.db.update_run_status(run_id, "cancelled"):
+                    winner = self.db.get_run(run_id, created_by=created_by)
+                    return bool(winner and normalize_run_status(winner.get("status")) == "cancelled")
 
             await log_run_cancelled_async(user_id=cancelled_by, run_id=run_id)
 
@@ -1186,7 +1191,7 @@ class UnifiedEvaluationService:
         def call_llm(prompt: str) -> str:
             try:
                 # use analyze(api_name, input_data, custom_prompt_arg, api_key, system_message, temp, streaming=False, recursive_summarization=False, chunked_summarization=False)
-                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None)
+                result = sgl.analyze(api_name, prompt, None, api_key, "You output one token only.", temperature, False, False, False, None, llm_surface="evaluations")
                 if isinstance(result, tuple) and result:
                     return str(result[0])
                 return str(result)
@@ -1194,7 +1199,7 @@ class UnifiedEvaluationService:
                 logger.error(f"LLM call failed in QA3: {e}")
                 return ""
 
-        async def call_llm_async(prompt: str) -> str:
+        async def call_llm_async(prompt: str) -> str | None:
             try:
                 return await asyncio.wait_for(
                     asyncio.to_thread(call_llm, prompt),
@@ -1203,6 +1208,8 @@ class UnifiedEvaluationService:
             except asyncio.TimeoutError:
                 logger.error(f"LLM call timed out in QA3 after {qa3_timeout}s")
                 return ""
+            except LLMPolicyRefusal:
+                return None  # a refused prediction is a sample error below, never a label
 
         # Compute predictions
         results = []
@@ -1213,6 +1220,9 @@ class UnifiedEvaluationService:
             if generate_predictions or not pred:
                 prompt = build_prompt(q, ", ".join(allowed), it.get("context"))
                 raw = await call_llm_async(prompt)
+                if raw is None:
+                    results.append({"id": it.get("id"), "question": q, "gold": gold, "error": "llm_policy_refused"})
+                    continue  # unscored: in no metric
                 parsed = parse_prediction(raw) or "NEI"
                 pred = parsed
                 results.append({"id": it.get("id"), "question": q, "gold": gold, "pred": pred, "raw": raw})
@@ -1224,6 +1234,8 @@ class UnifiedEvaluationService:
         total = 0
         correct = 0
         for r in results:
+            if r.get("error"):
+                continue  # a sample error is in no matrix, accuracy or F1
             g = r.get("gold") or "NEI"
             p = r.get("pred") or "NEI"
             if g not in cm:
@@ -1511,27 +1523,6 @@ class UnifiedEvaluationService:
             # Generate evaluation ID
             eval_id = f"eval_{evaluation_type}_{uuid.uuid4().hex[:12]}"
 
-            # Store using unified method if available (best-effort)
-            if hasattr(self.db, 'store_unified_evaluation'):
-                try:
-                    success = self.db.store_unified_evaluation(
-                        evaluation_id=eval_id,
-                        name=f"{evaluation_type}_{int(time.time())}",
-                        evaluation_type=evaluation_type,
-                        input_data=input_data,
-                        results=results if isinstance(results, dict) else {"result": results},
-                        status="completed",
-                        user_id=metadata.get("user_id", "system"),
-                        metadata=metadata,
-                        embedding_provider=metadata.get("embedding_provider"),
-                        embedding_model=metadata.get("embedding_model")
-                    )
-                    if success:
-                        logger.info(f"Stored evaluation {eval_id} in unified table")
-                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                    pass
-
-            # Fallback to standard approach (ensure evals are runnable via CRUD)
             eval_type_value = evaluation_type
             eval_spec_payload = {"type": evaluation_type, "input": input_data}
             if metadata.get("api_name"):
@@ -1564,11 +1555,33 @@ class UnifiedEvaluationService:
             )
 
             # Update run with results (atomically sets status and completed_at)
-            self.db.store_run_results(
+            stored = self.db.store_run_results(
                 run_id,
                 results if isinstance(results, dict) else {"result": results},
                 usage=metadata.get("usage"),
             )
+            if not stored:
+                raise RuntimeError("Evaluation run retired before synchronous results were stored")
+
+            # Publish the optional unified view only after the run owns completion.
+            if hasattr(self.db, 'store_unified_evaluation'):
+                try:
+                    success = self.db.store_unified_evaluation(
+                        evaluation_id=eval_id,
+                        name=f"{evaluation_type}_{int(time.time())}",
+                        evaluation_type=evaluation_type,
+                        input_data=input_data,
+                        results=results if isinstance(results, dict) else {"result": results},
+                        status="completed",
+                        user_id=metadata.get("user_id", "system"),
+                        metadata=metadata,
+                        embedding_provider=metadata.get("embedding_provider"),
+                        embedding_model=metadata.get("embedding_model")
+                    )
+                    if success:
+                        logger.info(f"Stored evaluation {eval_id} in unified table")
+                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning(f"Could not publish unified view for evaluation {eval_id}: {type(exc).__name__}")
 
             return eval_id
 

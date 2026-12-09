@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import {
+  AutoComplete,
   Button,
   Checkbox,
   Form,
@@ -15,7 +16,6 @@ import { useTranslation } from "react-i18next"
 import { Alert as DesignSystemAlert } from "@/components/ui"
 import { READY_STATE_LABEL } from "@/design-system"
 import type {
-  JobPreviewResult,
   WatchlistBriefingProjection,
   WatchlistProgramFormat,
   WatchlistSource
@@ -28,11 +28,13 @@ import {
   type ScheduleIntervalUnit,
   type WeekdayToken
 } from "../JobsTab/schedule-utils"
+import { AudioProviderNotice } from "../shared/AudioProviderNotice"
 import { buildBriefingReceiptModel } from "../shared/briefing-receipt"
 import { toPipelineJobCreatePayload } from "./pipeline-contract"
 import {
   mergePipelineWizardDraft,
   getPipelineWizardBriefingOutcome,
+  parseSourceUrls,
   projectPipelineWizardOccurrences,
   toBriefingPipelineDraft,
   type PipelineWizardAudioSpeakerDraft,
@@ -41,6 +43,7 @@ import {
   type PipelineWizardSourceMode,
   validatePipelineWizardDraft
 } from "./pipeline-wizard-state"
+import type { PipelineWizardSourceTest } from "./pipeline-wizard-sources"
 
 export type PipelineWizardStep = "sources" | "cadence" | "briefing" | "delivery" | "test"
 
@@ -52,13 +55,21 @@ export interface PipelineWizardTestOptions {
   signal: AbortSignal
 }
 
+type SourceTestTone = "success" | "warning" | "danger"
+
+const SOURCE_TEST_TONE_CLASS: Record<SourceTestTone, string> = {
+  success: "text-success",
+  warning: "text-warn",
+  danger: "text-danger"
+}
+
 export interface PipelineWizardActionResult {
   jobId?: number
   runId?: number
   status?: "ready" | "running" | "failed" | "active" | "cancelled"
   message?: string
   briefing?: WatchlistBriefingProjection
-  sourceTest?: JobPreviewResult
+  sourceTests?: PipelineWizardSourceTest[]
 }
 
 export interface PipelineWizardSchedulePreviewResult {
@@ -100,6 +111,7 @@ interface PipelineWizardProps {
   initialDraft?: Partial<PipelineWizardDraft>
   sessionKey?: string | number
   onCancel: () => void
+  onBackFromFirstStep?: () => void
   onSaveDraft?: (draft: PipelineWizardDraft) => void | Promise<void>
   onTest?: PipelineWizardTestHandler
   onActivate?: PipelineWizardActivateHandler
@@ -117,7 +129,7 @@ export type { PipelineWizardProps }
 
 const STEPS: PipelineWizardStep[] = ["sources", "cadence", "briefing", "delivery", "test"]
 const STEP_FALLBACKS: Record<PipelineWizardStep, string> = {
-  sources: "Sources",
+  sources: "Feeds",
   cadence: "Cadence",
   briefing: "Briefing",
   delivery: "Delivery",
@@ -125,9 +137,58 @@ const STEP_FALLBACKS: Record<PipelineWizardStep, string> = {
 }
 const LAST_STEP = STEPS.length - 1
 const DEFAULT_SPEAKER_VOICES = ["alloy", "nova", "echo", "fable"]
+const COMMON_TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "America/Toronto",
+  "America/Sao_Paulo",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Europe/Madrid",
+  "Europe/Rome",
+  "Europe/Stockholm",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Australia/Sydney",
+  "Pacific/Auckland"
+]
+const REPORT_TEMPLATE_PRESETS = [
+  { value: "briefing_markdown", label: "briefing_markdown (Default briefing)" },
+  { value: "daily_digest", label: "daily_digest (Daily digest)" },
+  { value: "cti_briefing", label: "cti_briefing (CTI / Advisory brief)" },
+  { value: "executive_summary", label: "executive_summary (Executive summary)" }
+]
+const AUDIO_PROVIDER_PRESETS = [
+  { value: "", label: "Default server speech provider" },
+  { value: "openai", label: "openai" },
+  { value: "kokoro", label: "kokoro" },
+  { value: "elevenlabs", label: "elevenlabs" },
+  { value: "local", label: "local" }
+]
+const getSupportedTimezones = (): string[] => {
+  try {
+    const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] }
+    if (typeof intl.supportedValuesOf === "function") {
+      const supported = intl.supportedValuesOf("timeZone")
+      if (Array.isArray(supported) && supported.length > 0) {
+        return supported.includes("UTC") ? supported : ["UTC", ...supported]
+      }
+    }
+  } catch {
+    // Fall back to curated list when Intl.supportedValuesOf is unavailable.
+  }
+  return COMMON_TIMEZONES
+}
 const TOUCH_TARGET_CLASS = "[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
 const FIELD_IDS: Partial<Record<string, string>> = {
-  sourceName: "pipeline-source-name",
   sourceUrl: "pipeline-source-url",
   monitorName: "pipeline-monitor-name",
   timezone: "pipeline-timezone",
@@ -195,6 +256,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   initialDraft,
   sessionKey,
   onCancel,
+  onBackFromFirstStep,
   onSaveDraft,
   onTest,
   onActivate,
@@ -215,8 +277,11 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   )
   const initial = useMemo(() => {
     const merged = mergePipelineWizardDraft(initialDraft)
+    const effectiveSourceMode: PipelineWizardSourceMode =
+      !sourcesLoading && sources.length === 0 ? "new" : merged.sourceMode
     return {
       ...merged,
+      sourceMode: effectiveSourceMode,
       audioSpeakers: merged.audioSpeakers.map((speaker, index) => {
         const isDefaultSpeaker = speaker.id === `speaker_${index + 1}` &&
           (!speaker.label || speaker.label === `Speaker ${index + 1}`)
@@ -229,7 +294,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
           : speaker
       })
     }
-  }, [initialDraft, t])
+  }, [initialDraft, sources.length, sourcesLoading, t])
   const [currentStep, setCurrentStep] = useState(() => stepIndex(initialStep))
   const [draft, setDraft] = useState<PipelineWizardDraft>(initial)
   const draftRef = useRef(draft)
@@ -248,8 +313,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const [actionBusy, setActionBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
-  const [sourceTestMessage, setSourceTestMessage] = useState<string | null>(null)
-  const [sourceTestResult, setSourceTestResult] = useState<JobPreviewResult | null>(null)
+  const [sourceTests, setSourceTests] = useState<PipelineWizardSourceTest[] | null>(null)
+  const [sourceTestCancelled, setSourceTestCancelled] = useState(false)
   const [inactiveJobId, setInactiveJobId] = useState<number | undefined>()
   const [testProjection, setTestProjection] = useState<WatchlistBriefingProjection | null>(null)
   const [audioTestPassed, setAudioTestPassed] = useState(false)
@@ -275,8 +340,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       setStepErrors([])
       setActionError(null)
       setActionMessage(null)
-      setSourceTestMessage(null)
-      setSourceTestResult(null)
+      setSourceTests(null)
+      setSourceTestCancelled(false)
       setInactiveJobId(undefined)
       setTestProjection(null)
       setAudioTestPassed(false)
@@ -409,7 +474,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     setStepErrors([])
     setActionError(null)
     setActionMessage(null)
-    setSourceTestResult(null)
+    setSourceTests(null)
+    setSourceTestCancelled(false)
     setTestProjection(null)
     setAudioTestPassed(false)
     const generation = ++saveGenerationRef.current
@@ -468,11 +534,17 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     [t]
   )
 
+  const timezoneOptions = useMemo(() => {
+    const zones = getSupportedTimezones()
+    const current = draft.timezone?.trim()
+    const list = current && !zones.includes(current) ? [current, ...zones] : zones
+    return list.map((zone) => ({ value: zone, label: zone }))
+  }, [draft.timezone])
+
   const validationMessage = (field: string): string => {
     const messages: Record<string, string> = {
-      sourceIds: t("watchlists:overview.pipelineSetup.validation.sourcesRequired", "Choose at least one source before continuing."),
-      sourceName: t("watchlists:overview.pipelineSetup.validation.sourceNameRequired", "Enter a source name."),
-      sourceUrl: t("watchlists:overview.pipelineSetup.validation.sourceUrlInvalid", "Enter a valid HTTP or HTTPS source URL."),
+      sourceIds: t("watchlists:overview.pipelineSetup.validation.sourcesRequired", "Choose at least one feed before continuing."),
+      sourceUrl: t("watchlists:overview.pipelineSetup.validation.sourceUrlInvalid", "Enter a valid HTTP or HTTPS feed URL."),
       monitorName: t("watchlists:overview.pipelineSetup.validation.monitorNameRequired", "Enter a monitor name."),
       timezone: t("watchlists:overview.pipelineSetup.validation.timezoneInvalid", "Enter a valid IANA timezone."),
       scheduleIntervalValue: t("watchlists:overview.pipelineSetup.validation.intervalInvalid", "Enter a supported schedule interval."),
@@ -496,7 +568,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const validateStep = (index = currentStep): boolean => {
     const validation = validatePipelineWizardDraft(draftRef.current)
     const stepFields = index === 0
-      ? draft.sourceMode === "new" ? ["sourceName", "sourceUrl"] : ["sourceIds"]
+      ? draft.sourceMode === "new" ? ["sourceUrl"] : ["sourceIds"]
       : index === 1
         ? [
             "monitorName",
@@ -539,7 +611,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     if (validation.valid) return true
     const first = validation.errors[0]
     setStepErrors(validation.errors)
-    if (["sourceIds", "sourceName", "sourceUrl"].includes(first)) setCurrentStep(0)
+    if (["sourceIds", "sourceUrl"].includes(first)) setCurrentStep(0)
     else if (["monitorName", "timezone", "scheduleIntervalValue", "scheduleHour", "scheduleMinute", "scheduleAdvancedCron", "scheduleAdvancedCronTooFrequent"].includes(first)) setCurrentStep(1)
     else if (["templateName", "audioSpeakers", "audioSpeakerVoices", "targetAudioMinutes"].includes(first)) setCurrentStep(2)
     else setCurrentStep(3)
@@ -560,7 +632,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       )
     }
     const labels: Record<string, [string, string]> = {
-      collect: ["collection", "Collect sources"],
+      collect: ["collection", "Collect feeds"],
       select: ["selection", "Select updates"],
       render_text: ["text", "Create report"],
       persist_text: ["persistence", "Save report in Reports"],
@@ -622,7 +694,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 stage,
                 runId: observedOutcome.runId
               })
-            : actionResult?.message || t("watchlists:overview.pipelineSetup.test.failed", "Test failed. Your draft is saved."))
+            : actionResult?.message || t("watchlists:overview.pipelineSetup.test.failed", "Test failed. Your draft is saved. {{message}}", { message: "" }).trim())
       } else if (resultStatus === "cancelled") {
         const stage = briefingStageLabel(observedOutcome?.stage)
         setActionMessage(observedOutcome?.code
@@ -634,12 +706,11 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             ? t("watchlists:overview.pipelineSetup.test.cancelledStage", "{{stage}} was cancelled. Your draft is saved.", { stage })
             : actionResult?.message || t("watchlists:overview.pipelineSetup.test.cancelled", "Test cancelled. Your draft is saved."))
       } else if (resultStatus === "running") {
-        setActionMessage(observedOutcome
-          ? t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
-              runId: observedOutcome.runId,
-              stage: briefingStageLabel(observedOutcome.stage)
-            })
-          : actionResult?.message || t("watchlists:overview.pipelineSetup.test.running", "Test is still running. Monitor it from Overview."))
+        setActionMessage((!observedOutcome && actionResult?.message) ||
+          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
+            runId: observedOutcome?.runId ?? actionResult?.runId ?? "",
+            stage: briefingStageLabel(observedOutcome?.stage)
+          }))
       } else {
         setActionMessage(t("watchlists:overview.pipelineSetup.test.ready", "Test completed. Your briefing is ready. This draft stays inactive until you activate its schedule."))
       }
@@ -701,30 +772,17 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     const generation = ++requestGenerationRef.current
     setActionBusy(true)
     setActionError(null)
-    setSourceTestMessage(null)
+    setSourceTests(null)
+    setSourceTestCancelled(false)
     try {
       const result = await onTestSource?.(draftRef.current)
       if (generation !== requestGenerationRef.current) return
-      setSourceTestResult(result && result.sourceTest ? result.sourceTest : null)
-      setSourceTestMessage(
-        result && result.status === "cancelled"
-          ? t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Source test cancelled.")
-          : result && result.sourceTest
-            ? t(
-                "watchlists:overview.pipelineSetup.sourceTest.summary",
-                "{{ingestable}} ready, {{filtered}} filtered from {{total}} items.",
-                {
-                  ingestable: result.sourceTest.ingestable,
-                  filtered: result.sourceTest.filtered,
-                  total: result.sourceTest.total
-                }
-              )
-          : t("watchlists:overview.pipelineSetup.sourceTest.ready", "Source is ready.")
-      )
+      setSourceTestCancelled(Boolean(result && result.status === "cancelled"))
+      setSourceTests((result && result.sourceTests) || null)
     } catch (error) {
       if (generation === requestGenerationRef.current) {
         setActionError(
-          t("watchlists:overview.pipelineSetup.sourceTest.failed", "Source test failed. {{message}}", {
+          t("watchlists:overview.pipelineSetup.sourceTest.failed", "Feed test failed. {{message}}", {
             message: getErrorMessage(error)
           })
         )
@@ -736,6 +794,42 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       }
     }
   }
+
+  const describeSourceTest = (test: PipelineWizardSourceTest): { tone: SourceTestTone; text: string } => {
+    const failure = test.error || test.result?.diagnostics?.fetch_error
+    if (failure || !test.result) {
+      return {
+        tone: "danger",
+        text: t("watchlists:overview.pipelineSetup.sourceTest.failed", "Feed test failed. {{message}}", {
+          message: failure || ""
+        })
+      }
+    }
+    if (test.result.ingestable === 0) {
+      return {
+        tone: "warning",
+        text: t(
+          "watchlists:overview.pipelineSetup.sourceTest.empty",
+          "The feed is reachable but returned no updates. Check that the address points to a feed or a list page."
+        )
+      }
+    }
+    return {
+      tone: "success",
+      text: t("watchlists:overview.pipelineSetup.sourceTest.summary", "{{ready}} ready, {{filtered}} filtered", {
+        ready: test.result.ingestable,
+        filtered: test.result.filtered
+      })
+    }
+  }
+
+  const replaceSourceUrl = (testedUrl: string, feedUrl: string) => {
+    const { urls } = parseSourceUrls(draft.sourceUrl)
+    updateDraft({ sourceUrl: urls.map((url) => (url === testedUrl ? feedUrl : url)).join("\n") })
+  }
+
+  const newSourceCount = parseSourceUrls(draft.sourceUrl).urls.length
+  const sourceSamples = (sourceTests ?? []).flatMap((test) => test.result?.items ?? []).slice(0, 6)
 
   const occurrences = useMemo(
     () => draft.scheduleMode === "advanced"
@@ -749,7 +843,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     if (!contract) return null
     return buildBriefingReceiptModel({
       contract,
-      sourceCount: draft.sourceMode === "new" ? 1 : draft.sourceIds.length,
+      sourceCount: draft.sourceMode === "new" ? parseSourceUrls(draft.sourceUrl).urls.length : draft.sourceIds.length,
       nextRunAt: occurrences.nextRunAt,
       followingRunAt: occurrences.followingRunAt,
       scheduled: draft.scheduleMode !== "manual",
@@ -812,7 +906,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       })
     : ""
   const receiptSourceCount = receipt
-    ? t("watchlists:overview.pipelineSetup.receipt.sources", "{{count}} sources", {
+    ? t("watchlists:overview.pipelineSetup.receipt.sources", "{{count}} feeds", {
         count: receipt.sourceCount
       })
     : ""
@@ -880,7 +974,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   })
   const stageLabel = (stage: string): string => {
     const labels: Record<string, string> = {
-      collect: t("watchlists:overview.pipelineSetup.test.stages.collection", "Collect sources"),
+      collect: t("watchlists:overview.pipelineSetup.test.stages.collection", "Collect feeds"),
       select: t("watchlists:overview.pipelineSetup.test.stages.selection", "Select updates"),
       render_text: t("watchlists:overview.pipelineSetup.test.stages.text", "Create report"),
       persist_text: t("watchlists:overview.pipelineSetup.test.stages.persistence", "Save report in Reports"),
@@ -912,9 +1006,11 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     : INTERVAL_HOURS_MAX
   const hasExternalDelivery = draft.emailDeliveryEnabled || draft.chatbookDeliveryEnabled
   const isBusy = submitting || actionBusy
+  const showExistingSourceChoice = sourcesLoading || sources.length > 0
+  const showEditorialAudioControls = draft.audioEnabled || draft.programFormat !== "concise_briefing"
 
   const errorMessage = stepErrors.includes("sourceIds")
-    ? t("watchlists:overview.pipelineSetup.validation.sourcesRequired", "Choose at least one source before continuing.")
+    ? t("watchlists:overview.pipelineSetup.validation.sourcesRequired", "Choose at least one feed before continuing.")
     : t("watchlists:overview.pipelineSetup.validationError", "Review the highlighted fields before continuing.")
 
   const footerActions = currentStep === LAST_STEP
@@ -929,17 +1025,31 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
           disabled={isBusy}
         >
           {t("common:back", "Back")}
+        </Button>,
+        <Button
+          key="activate"
+          type="primary"
+          className="min-h-11 w-full whitespace-normal sm:w-auto"
+          data-testid="watchlists-pipeline-activate"
+          onClick={() => void activate()}
+          loading={actionBusy}
+          disabled={draft.audioEnabled && !audioTestPassed}
+        >
+          {t("watchlists:overview.pipelineSetup.test.activate", "Activate schedule")}
         </Button>
       ]
     : [
         <Button key="cancel" className="min-h-11 w-full whitespace-normal sm:w-auto" onClick={onCancel} disabled={isBusy}>
           {t("common:cancel", "Cancel")}
         </Button>,
-        currentStep > 0 ? (
+        currentStep > 0 || onBackFromFirstStep ? (
           <Button
             key="back"
             className="min-h-11 w-full whitespace-normal sm:w-auto"
-            onClick={() => setCurrentStep((value) => Math.max(0, value - 1))}
+            onClick={() => {
+              if (currentStep > 0) setCurrentStep((value) => Math.max(0, value - 1))
+              else onBackFromFirstStep?.()
+            }}
             disabled={isBusy}
           >
             {t("common:back", "Back")}
@@ -1000,7 +1110,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                     if (index <= currentStep) setCurrentStep(index)
                   }}
                 >
-                  {t(`watchlists:overview.pipelineSetup.steps.${step}`, step[0].toUpperCase() + step.slice(1))}
+                  {t(`watchlists:overview.pipelineSetup.steps.${step}`, STEP_FALLBACKS[step])}
                 </button>
               </li>
             ))}
@@ -1025,26 +1135,28 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
           <section aria-labelledby="pipeline-sources-heading" className="space-y-4">
             <div>
               <h2 id="pipeline-sources-heading" className="text-base font-semibold">
-                {t("watchlists:overview.pipelineSetup.steps.sources", "Sources")}
+                {t("watchlists:overview.pipelineSetup.steps.sources", "Feeds")}
               </h2>
               <p className="mt-1 text-sm text-text-muted">
-                {t("watchlists:overview.pipelineSetup.sources.help", "Choose existing sources or add one, then test the connection.")}
+                {t("watchlists:overview.pipelineSetup.sources.help", "Choose existing feeds or add one, then test the connection.")}
               </p>
             </div>
-            <Radio.Group
-              className={TOUCH_TARGET_CLASS}
-              value={draft.sourceMode}
-              onChange={(event) => updateDraft({ sourceMode: event.target.value as PipelineWizardSourceMode })}
-            >
-              <Space orientation="vertical">
-                <Radio value="existing">{t("watchlists:overview.pipelineSetup.source.existing", "Use existing sources")}</Radio>
-                <Radio value="new">{t("watchlists:overview.pipelineSetup.source.new", "Add a new source")}</Radio>
-              </Space>
-            </Radio.Group>
-            {draft.sourceMode === "existing" ? (
+            {showExistingSourceChoice && (
+              <Radio.Group
+                className={TOUCH_TARGET_CLASS}
+                value={draft.sourceMode}
+                onChange={(event) => updateDraft({ sourceMode: event.target.value as PipelineWizardSourceMode })}
+              >
+                <Space orientation="vertical">
+                  <Radio value="existing">{t("watchlists:overview.pipelineSetup.source.existing", "Use existing feeds")}</Radio>
+                  <Radio value="new">{t("watchlists:overview.pipelineSetup.source.new", "Add a new feed")}</Radio>
+                </Space>
+              </Radio.Group>
+            )}
+            {showExistingSourceChoice && draft.sourceMode === "existing" ? (
               <Form layout="vertical">
                 <Form.Item
-                  label={t("watchlists:overview.pipelineSetup.fields.sources", "Sources")}
+                  label={t("watchlists:overview.pipelineSetup.fields.sources", "Feeds")}
                   validateStatus={stepErrors.includes("sourceIds") ? "error" : undefined}
                   help={fieldError("sourceIds")}
                 >
@@ -1058,32 +1170,91 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                   >
                     {sources.map((source) => (
                       <Checkbox key={source.id} value={source.id} className="min-h-11 py-2">
-                        {source.name || t("watchlists:overview.pipelineSetup.source.fallback", "Source {{id}}", { id: source.id })}
+                        {source.name || t("watchlists:overview.pipelineSetup.source.fallback", "Feed {{id}}", { id: source.id })}
                       </Checkbox>
                     ))}
                   </Checkbox.Group>
                 </Form.Item>
-                {sourcesLoading && <p className="text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.sourcesLoading", "Loading sources...")}</p>}
+                {sourcesLoading && <p className="text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.sourcesLoading", "Loading feeds...")}</p>}
               </Form>
             ) : (
               <Form layout="vertical">
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")} htmlFor="pipeline-source-name" validateStatus={stepErrors.includes("sourceName") ? "error" : undefined} help={fieldError("sourceName")}>
-                  <Input id="pipeline-source-name" aria-label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Source name")} aria-invalid={stepErrors.includes("sourceName")} aria-describedby={stepErrors.includes("sourceName") ? "pipeline-source-name-error" : undefined} value={draft.sourceName} onChange={(event) => updateDraft({ sourceName: event.target.value })} />
+                <Form.Item
+                  label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Feed URL")}
+                  htmlFor="pipeline-source-url"
+                  validateStatus={stepErrors.includes("sourceUrl") ? "error" : undefined}
+                  help={fieldError("sourceUrl")}
+                  extra={t(
+                    "watchlists:overview.pipelineSetup.sources.urlsHelp",
+                    "One per line. Paste feed addresses, or a site's home page and test it to find its feed."
+                  )}
+                >
+                  <Input.TextArea
+                    id="pipeline-source-url"
+                    autoSize={{ minRows: 2, maxRows: 8 }}
+                    aria-label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Feed URL")}
+                    aria-invalid={stepErrors.includes("sourceUrl")}
+                    aria-describedby={stepErrors.includes("sourceUrl") ? "pipeline-source-url-error" : undefined}
+                    value={draft.sourceUrl}
+                    onChange={(event) => updateDraft({ sourceUrl: event.target.value })}
+                  />
                 </Form.Item>
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")} htmlFor="pipeline-source-url" validateStatus={stepErrors.includes("sourceUrl") ? "error" : undefined} help={fieldError("sourceUrl")}>
-                  <Input id="pipeline-source-url" aria-label={t("watchlists:overview.pipelineSetup.fields.sourceUrl", "Source URL")} aria-invalid={stepErrors.includes("sourceUrl")} aria-describedby={stepErrors.includes("sourceUrl") ? "pipeline-source-url-error" : undefined} value={draft.sourceUrl} onChange={(event) => updateDraft({ sourceUrl: event.target.value })} />
-                </Form.Item>
+                {newSourceCount <= 1 && (
+                  <Form.Item label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Feed name")} htmlFor="pipeline-source-name">
+                    <Input
+                      id="pipeline-source-name"
+                      aria-label={t("watchlists:overview.pipelineSetup.fields.sourceName", "Feed name")}
+                      placeholder={t("watchlists:overview.pipelineSetup.sources.nameOptional", "Optional")}
+                      value={draft.sourceName}
+                      onChange={(event) => updateDraft({ sourceName: event.target.value })}
+                    />
+                  </Form.Item>
+                )}
               </Form>
             )}
             <div className="flex flex-wrap items-center gap-3">
               <Button className="min-h-11 w-full whitespace-normal sm:w-auto" onClick={() => void testSource()} loading={actionBusy}>
-                {t("watchlists:overview.pipelineSetup.sourceTest.action", "Test source")}
+                {t("watchlists:overview.pipelineSetup.sourceTest.action", "Test feed")}
               </Button>
-              {sourceTestMessage && <p className="text-sm text-success">{sourceTestMessage}</p>}
+              {sourceTestCancelled && (
+                <p className="text-sm text-text-muted" role="status">
+                  {t("watchlists:overview.pipelineSetup.sourceTest.cancelled", "Feed test cancelled.")}
+                </p>
+              )}
             </div>
-            {sourceTestResult && sourceTestResult.items.length > 0 && (
-              <ul className="space-y-1 text-sm" aria-label={t("watchlists:overview.pipelineSetup.sourceTest.sample", "Source test sample")}>
-                {sourceTestResult.items.slice(0, 6).map((item, index) => (
+            {sourceTests && sourceTests.length > 0 && (
+              <ul
+                className="space-y-2 text-sm"
+                role="list"
+                aria-live="polite"
+                aria-label={t("watchlists:overview.pipelineSetup.sourceTest.results", "Feed test results")}
+              >
+                {sourceTests.map((test) => {
+                  const outcome = describeSourceTest(test)
+                  return (
+                    <li key={test.url} className="space-y-1">
+                      <p className={SOURCE_TEST_TONE_CLASS[outcome.tone]}>
+                        {sourceTests.length > 1 && <span className="font-medium">{test.name}: </span>}
+                        <span>{outcome.text}</span>
+                      </p>
+                      {draft.sourceMode === "new" && (test.result?.diagnostics?.suggested_feed_urls ?? []).map((feedUrl) => (
+                        <Button
+                          key={feedUrl}
+                          size="small"
+                          className="max-w-full whitespace-normal"
+                          onClick={() => replaceSourceUrl(test.url, feedUrl)}
+                        >
+                          {t("watchlists:overview.pipelineSetup.sourceTest.useFeed", "Use {{url}}", { url: feedUrl })}
+                        </Button>
+                      ))}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {sourceSamples.length > 0 && (
+              <ul className="space-y-1 text-sm" aria-label={t("watchlists:overview.pipelineSetup.sourceTest.sample", "Sample items")}>
+                {sourceSamples.map((item, index) => (
                   <li key={`${item.source_id}-${item.url || item.title || index}`} className="flex min-h-11 items-center justify-between gap-3 border-b border-border py-2">
                     <span>{item.title || item.url || t("watchlists:overview.pipelineSetup.sourceTest.untitled", "Untitled item")}</span>
                     <span className="text-text-muted">
@@ -1112,7 +1283,18 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                   <Select className={TOUCH_TARGET_CLASS} aria-label={t("watchlists:overview.pipelineSetup.fields.schedule", "Schedule")} value={draft.scheduleMode} options={scheduleOptions} onChange={(value) => updateDraft({ scheduleMode: value, createScheduledOutput: value !== "manual", nextRunAt: undefined, followingRunAt: undefined })} />
                 </Form.Item>
                 <Form.Item label={t("watchlists:overview.pipelineSetup.fields.timezone", "Timezone")} htmlFor="pipeline-timezone" validateStatus={stepErrors.includes("timezone") ? "error" : undefined} help={fieldError("timezone")}>
-                  <Input id="pipeline-timezone" aria-label={t("watchlists:overview.pipelineSetup.fields.timezone", "Timezone")} aria-invalid={stepErrors.includes("timezone")} aria-describedby={stepErrors.includes("timezone") ? "pipeline-timezone-error" : undefined} value={draft.timezone} onChange={(event) => updateDraft({ timezone: event.target.value, nextRunAt: undefined, followingRunAt: undefined })} />
+                  <Select
+                    id="pipeline-timezone"
+                    showSearch
+                    optionFilterProp="label"
+                    className={TOUCH_TARGET_CLASS}
+                    aria-label={t("watchlists:overview.pipelineSetup.fields.timezone", "Timezone")}
+                    aria-invalid={stepErrors.includes("timezone")}
+                    aria-describedby={stepErrors.includes("timezone") ? "pipeline-timezone-error" : undefined}
+                    value={draft.timezone}
+                    options={timezoneOptions}
+                    onChange={(value) => updateDraft({ timezone: value, nextRunAt: undefined, followingRunAt: undefined })}
+                  />
                 </Form.Item>
               </div>
               {draft.scheduleMode === "interval" && (
@@ -1141,12 +1323,11 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 </div>
               )}
               {draft.scheduleMode === "advanced" && (
-                <details className="rounded-md border border-border px-3 py-2">
-                  <summary className="min-h-11 cursor-pointer py-3 font-medium">{t("watchlists:overview.pipelineSetup.advancedCron", "Advanced cron")}</summary>
+                <div className="rounded-md border border-border px-3 pt-3">
                   <Form.Item label={t("watchlists:overview.pipelineSetup.fields.cronExpression", "Cron expression")} htmlFor="pipeline-schedule-cron" validateStatus={stepErrors.some((error) => error.startsWith("scheduleAdvancedCron")) ? "error" : undefined} help={fieldError(stepErrors.includes("scheduleAdvancedCronTooFrequent") ? "scheduleAdvancedCronTooFrequent" : "scheduleAdvancedCron")}>
                     <Input id="pipeline-schedule-cron" aria-label={t("watchlists:overview.pipelineSetup.fields.cronExpression", "Cron expression")} aria-invalid={stepErrors.some((error) => error.startsWith("scheduleAdvancedCron"))} aria-describedby={stepErrors.some((error) => error.startsWith("scheduleAdvancedCron")) ? "pipeline-schedule-cron-error" : undefined} value={draft.scheduleAdvancedCron} placeholder="0 8 * * MON-FRI" onChange={(event) => updateDraft({ scheduleAdvancedCron: event.target.value, nextRunAt: undefined, followingRunAt: undefined })} />
                   </Form.Item>
-                </details>
+                </div>
               )}
             </Form>
             <div className="border-t border-border pt-3 text-sm">
@@ -1174,43 +1355,59 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               <h2 id="pipeline-briefing-heading" className="text-lg font-semibold">
                 {t("watchlists:overview.pipelineSetup.briefing.question", "What are you making?")}
               </h2>
-              <p className="mt-1 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.briefing.help", "Choose the editorial shape. Every option stays grounded in your selected sources.")}</p>
+              <p className="mt-1 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.briefing.help", "Choose the editorial shape. Every option stays grounded in your selected feeds.")}</p>
             </div>
-            <Radio.Group
-              className="grid gap-2 sm:grid-cols-2"
-              value={draft.programFormat}
-              onChange={(event) => {
-                const programFormat = event.target.value as WatchlistProgramFormat
-                updateDraft({
-                  programFormat,
-                  outcomeNoun: programFormat === "concise_briefing" ? "briefing" : "episode",
-                  showNotes: programFormat !== "concise_briefing"
-                })
-              }}
-            >
-              {PROGRAM_FORMATS.map((format) => (
-                <Radio key={format.value} value={format.value} className="min-h-11 rounded-md border border-border px-3 py-2">
-                  {t(`watchlists:overview.pipelineSetup.formats.${format.value}`, format.label)}
-                </Radio>
-              ))}
-            </Radio.Group>
-            {draft.programFormat !== "concise_briefing" && (
-              <Form layout="vertical">
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.showName", "Show name")}>
-                  <Input aria-label={t("watchlists:overview.pipelineSetup.fields.showName", "Show name")} value={draft.showName} onChange={(event) => updateDraft({ showName: event.target.value })} />
-                </Form.Item>
-                <Form.Item label={t("watchlists:overview.pipelineSetup.fields.premise", "Show premise")}>
-                  <Input.TextArea aria-label={t("watchlists:overview.pipelineSetup.fields.premise", "Show premise")} value={draft.premise} rows={3} onChange={(event) => updateDraft({ premise: event.target.value })} />
-                </Form.Item>
-              </Form>
-            )}
-            <div className="flex min-h-11 items-center justify-between gap-3 border-t border-border pt-4">
+            <div className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-border bg-surface p-3">
               <div>
-                <p className="font-medium">{t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")}</p>
-                <p className="text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.fields.audioHelp", "Add a playable spoken version.")}</p>
+                <p className="m-0 font-medium text-text">{t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")}</p>
+                <p className="m-0 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.fields.audioHelp", "Add a playable spoken version.")}</p>
               </div>
-              <Switch className={TOUCH_TARGET_CLASS} aria-label={t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")} checked={draft.audioEnabled} onChange={(checked) => updateDraft({ audioEnabled: checked, audioSpeakers: checked ? createSpeakers(currentSpeakerCount, draft.audioSpeakers, getSpeakerLabel, getSpeakerRole) : [] })} />
+              <Switch
+                className={TOUCH_TARGET_CLASS}
+                aria-label={t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")}
+                checked={draft.audioEnabled}
+                onChange={(checked) => updateDraft({
+                  audioEnabled: checked,
+                  audioSpeakers: checked ? createSpeakers(currentSpeakerCount, draft.audioSpeakers, getSpeakerLabel, getSpeakerRole) : [],
+                  ...(!checked && draft.programFormat !== "concise_briefing"
+                    ? { programFormat: "concise_briefing", outcomeNoun: "briefing", showNotes: false }
+                    : {})
+                })}
+              />
             </div>
+            <AudioProviderNotice preserveContext />
+            {showEditorialAudioControls && (
+              <>
+                <Radio.Group
+                  className="grid gap-2 sm:grid-cols-2"
+                  value={draft.programFormat}
+                  onChange={(event) => {
+                    const programFormat = event.target.value as WatchlistProgramFormat
+                    updateDraft({
+                      programFormat,
+                      outcomeNoun: programFormat === "concise_briefing" ? "briefing" : "episode",
+                      showNotes: programFormat !== "concise_briefing"
+                    })
+                  }}
+                >
+                  {PROGRAM_FORMATS.map((format) => (
+                    <Radio key={format.value} value={format.value} className="min-h-11 rounded-md border border-border px-3 py-2">
+                      {t(`watchlists:overview.pipelineSetup.formats.${format.value}`, format.label)}
+                    </Radio>
+                  ))}
+                </Radio.Group>
+                {draft.programFormat !== "concise_briefing" && (
+                  <Form layout="vertical">
+                    <Form.Item label={t("watchlists:overview.pipelineSetup.fields.showName", "Show name")}>
+                      <Input aria-label={t("watchlists:overview.pipelineSetup.fields.showName", "Show name")} value={draft.showName} onChange={(event) => updateDraft({ showName: event.target.value })} />
+                    </Form.Item>
+                    <Form.Item label={t("watchlists:overview.pipelineSetup.fields.premise", "Show premise")}>
+                      <Input.TextArea aria-label={t("watchlists:overview.pipelineSetup.fields.premise", "Show premise")} value={draft.premise} rows={3} onChange={(event) => updateDraft({ premise: event.target.value })} />
+                    </Form.Item>
+                  </Form>
+                )}
+              </>
+            )}
             {draft.audioEnabled && (
               <div className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -1240,12 +1437,37 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               <div className="space-y-3 pt-2">
                 <Form layout="vertical">
                   <Form.Item label={t("watchlists:overview.pipelineSetup.fields.template", "Report template")} htmlFor="pipeline-template-name" validateStatus={stepErrors.includes("templateName") ? "error" : undefined} help={fieldError("templateName")}>
-                    <Input id="pipeline-template-name" aria-label={t("watchlists:overview.pipelineSetup.fields.template", "Report template")} aria-invalid={stepErrors.includes("templateName")} aria-describedby={stepErrors.includes("templateName") ? "pipeline-template-name-error" : undefined} value={draft.templateName} onChange={(event) => updateDraft({ templateName: event.target.value })} />
+                    <AutoComplete
+                      options={REPORT_TEMPLATE_PRESETS}
+                      value={draft.templateName}
+                      filterOption={(inputValue, option) =>
+                        String(option?.value ?? "").toLowerCase().includes(inputValue.toLowerCase()) ||
+                        String(option?.label ?? "").toLowerCase().includes(inputValue.toLowerCase())
+                      }
+                      onChange={(value) => updateDraft({ templateName: value })}
+                    >
+                      <Input
+                        id="pipeline-template-name"
+                        aria-label={t("watchlists:overview.pipelineSetup.fields.template", "Report template")}
+                        aria-invalid={stepErrors.includes("templateName")}
+                        aria-describedby={stepErrors.includes("templateName") ? "pipeline-template-name-error" : undefined}
+                      />
+                    </AutoComplete>
                   </Form.Item>
                   {draft.audioEnabled && (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Form.Item label={t("watchlists:overview.pipelineSetup.fields.audioProvider", "Audio provider override")}>
-                        <Input aria-label={t("watchlists:overview.pipelineSetup.fields.audioProvider", "Audio provider override")} value={draft.audioProvider} onChange={(event) => updateDraft({ audioProvider: event.target.value })} />
+                        <AutoComplete
+                          options={AUDIO_PROVIDER_PRESETS}
+                          value={draft.audioProvider}
+                          filterOption={(inputValue, option) =>
+                            String(option?.value ?? "").toLowerCase().includes(inputValue.toLowerCase()) ||
+                            String(option?.label ?? "").toLowerCase().includes(inputValue.toLowerCase())
+                          }
+                          onChange={(value) => updateDraft({ audioProvider: value })}
+                        >
+                          <Input aria-label={t("watchlists:overview.pipelineSetup.fields.audioProvider", "Audio provider override")} />
+                        </AutoComplete>
                       </Form.Item>
                       <Form.Item label={t("watchlists:overview.pipelineSetup.fields.audioModel", "Audio model override")}>
                         <Input aria-label={t("watchlists:overview.pipelineSetup.fields.audioModel", "Audio model override")} value={draft.audioModel} onChange={(event) => updateDraft({ audioModel: event.target.value })} />
@@ -1380,9 +1602,9 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                         ? t("watchlists:overview.pipelineSetup.nextOccurrencePending", "Save a valid schedule to calculate the exact time.")
                         : t("watchlists:overview.pipelineSetup.receipt.schedule.manual", "Manual only")}
                   </dd>
-                  <dt className="font-medium">{t("watchlists:overview.pipelineSetup.receipt.labels.sources", "Sources")}</dt>
+                  <dt className="font-medium">{t("watchlists:overview.pipelineSetup.receipt.labels.sources", "Feeds")}</dt>
                   <dd className="text-text-muted">
-                    {t("watchlists:overview.pipelineSetup.receipt.sources", "{{count}} sources", {
+                    {t("watchlists:overview.pipelineSetup.receipt.sources", "{{count}} feeds", {
                       count: receipt.sourceCount
                     })}
                   </dd>
@@ -1445,17 +1667,19 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               <Button className="min-h-11 w-full whitespace-normal" onClick={() => void runTest({ externalDelivery: true, audioSampleSeconds: draft.audioEnabled ? 60 : null })} disabled={!hasExternalDelivery || isBusy}>
                 {t("watchlists:overview.pipelineSetup.test.send", "Send test")}
               </Button>
-              <Button type="primary" className="min-h-11 w-full whitespace-normal" onClick={() => void activate()} loading={actionBusy} disabled={draft.audioEnabled && !audioTestPassed}>
-                {t("watchlists:overview.pipelineSetup.test.activate", "Activate schedule")}
-              </Button>
             </div>
             {draft.audioEnabled && !audioTestPassed && (
-              <p className="text-sm text-text-muted" role="status">
-                {t(
-                  "watchlists:overview.pipelineSetup.test.audioTestRequired",
-                  "Generate a successful audio sample or full test before activation."
-                )}
-              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="m-0 text-sm text-text-muted" role="status">
+                  {t(
+                    "watchlists:overview.pipelineSetup.test.audioTestRequired",
+                    "Generate a successful audio sample or full test before activation."
+                  )}
+                </p>
+                <Button size="small" disabled={isBusy} onClick={() => updateDraft({ audioEnabled: false })}>
+                  {t("watchlists:overview.pipelineSetup.test.turnOffAudio", "Turn off audio")}
+                </Button>
+              </div>
             )}
           </section>
         )}

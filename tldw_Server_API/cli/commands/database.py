@@ -2,14 +2,15 @@
 Database management commands for tldw Evaluations CLI.
 """
 
-import contextlib
+import json
+import sqlite3
 import sys
 from pathlib import Path
 
 import click
 from loguru import logger
 
-from tldw_Server_API.cli.utils.output import print_error, print_info, print_json, print_success, print_table
+from tldw_Server_API.cli.utils.output import print_error, print_info, print_success, print_table
 
 
 @click.group()
@@ -31,9 +32,12 @@ def init_db(ctx):
         # Ensure database directory exists
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
 
-        # Run migrations
-        from tldw_Server_API.app.core.DB_Management.migrations_v6_audit_logging import run_migration
-        run_migration(db_path)
+        from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+        from tldw_Server_API.app.core.DB_Management.migrations_v6_audit_logging import migrate_audit_logging
+
+        EvaluationsDatabase.initialize_sqlite_schema(db_path)
+        if not migrate_audit_logging(db_path):
+            raise RuntimeError("Evaluation audit migration failed")
 
         print_success(f"Database initialized at {db_path}")
 
@@ -47,37 +51,19 @@ def init_db(ctx):
 @click.option('--format', 'output_format', type=click.Choice(['table', 'json']), default='table')
 @click.pass_context
 def db_status(ctx, output_format):
-    """Show database status and statistics."""
+    """Check the selected evaluation store using a read-only CLI connection."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import evaluation_store_status
+
     cli_context = ctx.obj['cli_context']
-
-    try:
-        cli_context.load_config()
-
-        from tldw_Server_API.app.core.Evaluations.connection_pool import get_connection_health, get_connection_stats
-
-        stats = get_connection_stats()
-        health = get_connection_health()
-
-        status_data = {
-            'database_path': cli_context.config['database']['path'],
-            'connection_health': health['status'],
-            'total_connections': stats.total_connections,
-            'active_connections': stats.active_connections,
-            'idle_connections': stats.idle_connections,
-            'checkout_count': stats.checkout_count,
-            'connection_errors': stats.connection_errors
-        }
-
-        if output_format == 'json':
-            print_json(status_data, "Database Status")
-        else:
-            table_data = [{'Metric': k.replace('_', ' ').title(), 'Value': v} for k, v in status_data.items()]
-            print_table(table_data, "Database Status")
-
-    except Exception as e:
-        logger.exception("Database status check failed")
-        print_error(f"Database status check failed: {e}")
-        sys.exit(1)
+    cli_context.load_config()
+    status_data = evaluation_store_status(Path(cli_context.config['database']['path']))
+    if output_format == 'json':
+        click.echo(json.dumps(status_data, indent=2))
+    else:
+        rows = [{'Metric': k.replace('_', ' ').title(), 'Value': v} for k, v in status_data.items()]
+        print_table(rows, "Database Status")
+    if status_data['connection_health'] != 'healthy':
+        ctx.exit(1)
 
 
 @db_group.command('backup')
@@ -95,14 +81,10 @@ def backup_db(ctx, backup_path):
             print_error(f"Database file not found: {db_path}")
             sys.exit(1)
 
-        # Ensure backup directory exists
-        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file
 
-        # Simple file copy for SQLite
-        import shutil
-        shutil.copy2(db_path, backup_path)
-
-        print_success(f"Database backed up to {backup_path}")
+        destination = backup_sqlite_database_file(db_path, backup_path)
+        print_success(f"Database backed up to {destination}")
 
     except Exception as e:
         logger.exception("Database backup failed")
@@ -111,33 +93,26 @@ def backup_db(ctx, backup_path):
 
 
 @db_group.command('cleanup')
-@click.option('--days', type=int, default=90, help='Days to retain records')
-@click.option('--dry-run', is_flag=True, help='Show what would be deleted without deleting')
+@click.option('--days', type=click.IntRange(min=1), default=90, show_default=True,
+              help='Days of evaluation audit events to retain.')
+@click.option('--dry-run', is_flag=True, help='Count matching events without deleting them.')
 @click.pass_context
 def cleanup_db(ctx, days, dry_run):
-    """Clean up old evaluation records."""
+    """Remove expired evaluation audit events from the selected database."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import clean_evaluation_audit_events
+
     cli_context = ctx.obj['cli_context']
-
+    cli_context.load_config()
+    db_path = Path(cli_context.config['database']['path']).resolve()
     try:
-        cli_context.load_config()
+        count = clean_evaluation_audit_events(db_path, days, dry_run=dry_run)
+    except sqlite3.Error as exc:
+        raise click.ClickException(f"Evaluation audit cleanup failed for {db_path}: {exc}") from exc
 
-        from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
-
-        if dry_run:
-            print_info(f"DRY RUN: Would clean up records older than {days} days")
-        else:
-            # Cleanup unified audit logs by retention window
-            svc = UnifiedAuditService()
-            import asyncio as _asyncio
-            with contextlib.suppress(RuntimeError):
-                _asyncio.run(svc.initialize())
-            # Set retention_days temporarily and execute cleanup
-            svc.retention_days = days
-            with contextlib.suppress(RuntimeError):
-                _asyncio.run(svc.cleanup_old_logs())
-            print_success(f"Unified audit cleanup completed for records older than {days} days")
-
-    except Exception as e:
-        logger.exception("Database cleanup failed")
-        print_error(f"Database cleanup failed: {e}")
-        sys.exit(1)
+    action = "Would remove" if dry_run else "Removed"
+    noun = "event" if count == 1 else "events"
+    message = f"{action} {count} evaluation audit {noun} older than {days} days from {db_path}"
+    if dry_run:
+        print_info(message)
+    else:
+        print_success(message)

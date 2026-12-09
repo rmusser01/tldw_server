@@ -10,6 +10,7 @@ from fastapi import HTTPException, Response
 from pydantic import ValidationError
 from starlette.requests import Request
 
+from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.core.AuthNZ.lockout_tracker import (
     build_login_client_lockout_key,
     validate_login_client_lockout_key,
@@ -81,7 +82,7 @@ async def test_org_bootstrap_uses_atomic_owner_creation(monkeypatch):
         def __init__(self, *, db_pool):
             observed["pool"] = db_pool
 
-        async def create_organization_with_owner_membership(self, **kwargs):
+        async def create_personal_organization_if_needed(self, **kwargs):
             observed["kwargs"] = kwargs
             return {"id": 11}
 
@@ -131,13 +132,17 @@ async def test_reset_password_weak_and_success(monkeypatch):
         async def fetchval(self, *args, **kwargs):
             return None
 
-        async def execute(self, *args, **kwargs):
+        async def execute(self, query, *args, **kwargs):
+            # The account-lock read (security_locked_at, credentials_valid_after): not locked.
+            row = (None, None) if "security_locked_at" in str(query) else (1, None)
+
             class _C:
                 lastrowid = 1
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
 
                 async def fetchone(self):
                     # Simulate existing reset token record
-                    return (1, None)
+                    return row
 
             return _C()
 
@@ -169,8 +174,11 @@ async def test_reset_password_weak_and_success(monkeypatch):
     async def _fake_is_pg() -> bool:
         return False
 
+    revoked: list[tuple] = []
+
     class _StubBlacklist:
-        async def revoke_all_user_tokens(self, *_args, **_kwargs):
+        async def revoke_all_user_tokens(self, *args, **_kwargs):
+            revoked.append(args)
             return 0
 
     monkeypatch.setattr(_auth, "is_postgres_backend", _fake_is_pg)
@@ -207,6 +215,8 @@ async def test_reset_password_weak_and_success(monkeypatch):
         password_service=_StubPwd(weak=False),
     )
     assert "success" in out.get("message", "").lower()
+    # No request transaction owns an after-commit scope here, so the revoke runs inside the call.
+    assert revoked == [(42, "Password reset")]
 
 
 @pytest.mark.asyncio
@@ -1011,6 +1021,7 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     response = Response()
     form_data = SimpleNamespace(username="mfa_user", password="password")
     session_manager = _StubSessionManager()
+    started = int(time.time())
 
     result = await auth.login(
         request=request,
@@ -1030,6 +1041,8 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     assert result.session_token
     assert session_manager.cached
     cached = json.loads(session_manager.stored_value)
+    # issued_at: an unlock refuses a challenge started before it (TASK-15679).
+    assert started <= cached.pop("issued_at") <= int(time.time())
     assert cached == {"user_id": 5, "login_lockout_key": build_login_client_lockout_key("203.0.113.9", "mfa_user")}
     assert "203.0.113.9" not in session_manager.stored_value
     assert "mfa_user" not in session_manager.stored_value
@@ -1375,79 +1388,9 @@ async def test_setup_mfa_accepts_dict_current_user(monkeypatch):
     assert auth._mfa_setup_cache_key(7) in sm.cached
 
 
-@pytest.mark.asyncio
-async def test_verify_mfa_setup_succeeds_when_email_send_fails(monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "multi_user")
-    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
-    reset_settings()
-
-    import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _fake_mfa_supported() -> bool:
-        return True
-
-    class _StubMFA:
-        def verify_totp(self, _secret: str, _token: str) -> bool:
-            return True
-
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
-            return bool(user_id and secret and backup_codes)
-
-    class _StubSessionManager:
-        def __init__(self):
-            self.redis_client = object()
-            self.deleted = []
-            self.values = {
-                auth._mfa_setup_cache_key(9): json.dumps(
-                    {"secret": "SECRET", "backup_codes": ["b1", "b2"]}
-                )
-            }
-
-        async def initialize(self):
-            return None
-
-        async def get_ephemeral_value(self, key: str):
-            return self.values.get(key)
-
-        async def delete_ephemeral_value(self, key: str):
-            self.deleted.append(key)
-
-    class _FailingEmail:
-        async def send_mfa_enabled_email(self, **kwargs):
-            raise RuntimeError("mail provider unavailable")
-
-    monkeypatch.setattr(auth, "_is_mfa_backend_supported", _fake_mfa_supported)
-    monkeypatch.setattr(auth, "_get_mfa_service", lambda: _StubMFA())
-    monkeypatch.setattr(auth, "_get_email_service", lambda: _FailingEmail())
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/mfa/verify",
-        "headers": [],
-        "client": ("203.0.113.10", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
-    sm = _StubSessionManager()
-    out = await auth.verify_mfa_setup(
-        data=auth.MFAVerifyRequest(token="123456"),
-        request=request,
-        current_user={
-            "id": 9,
-            "username": "dictmfa",
-            "email": "dictmfa@example.com",
-            "is_active": True,
-            "is_verified": True,
-        },
-        session_manager=sm,
-    )
-
-    assert "enabled" in out.get("message", "").lower()
-    assert out.get("backup_codes") == ["b1", "b2"]
-    assert auth._mfa_setup_cache_key(9) in sm.deleted
+# The mail-failure case of /auth/mfa/verify is tested over HTTP on a real database since the route checks the
+# password on a transaction (TASK-15680): tests/AuthNZ_SQLite/test_mfa_login_sqlite.py,
+# test_turning_mfa_on_succeeds_when_the_mail_fails.
 
 
 @pytest.mark.asyncio
@@ -1636,6 +1579,30 @@ async def test_logout_accepts_lowercase_bearer(monkeypatch):
     assert captured["revoked"] is True
 
 
+def _interactive_logout_args(session_id: int = 5, user_id: int = 12):
+    """A browser-session principal plus a request whose bearer carries a ``session_id`` claim."""
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    token = get_jwt_service().create_access_token(
+        user_id, "alice", "user", additional_claims={"session_id": session_id}
+    )
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/logout",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+            "client": ("203.0.113.5", 1234),
+            "scheme": "http",
+            "query_string": b"",
+            "server": ("testserver", 80),
+        }
+    )
+    principal = AuthPrincipal(kind="user", user_id=user_id, token_type="access")
+    return request, principal
+
+
 @pytest.mark.asyncio
 async def test_logout_all_devices_uses_session_manager_only(monkeypatch):
     reset_settings()
@@ -1645,6 +1612,9 @@ async def test_logout_all_devices_uses_session_manager_only(monkeypatch):
     captured = {"calls": 0, "user_id": None, "reason": None}
 
     class _StubSessionManager:
+        async def get_user_sessions(self, user_id, strict=False):
+            return [{"id": 5}]
+
         async def revoke_all_user_sessions(
             self,
             *,
@@ -1666,22 +1636,12 @@ async def test_logout_all_devices_uses_session_manager_only(monkeypatch):
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.token_blacklist.get_token_blacklist", lambda: _BlacklistShouldNotBeCalled())
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/logout",
-        "headers": [(b"authorization", b"Bearer unused-for-all-devices")],
-        "client": ("203.0.113.5", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
+    request, principal = _interactive_logout_args()
 
     result = await auth.logout(
         data=auth.LogoutRequest(all_devices=True),
         request=request,
-        current_user=SimpleNamespace(id=12),
+        current_user=principal,
         session_manager=_StubSessionManager(),
         jwt_service=object(),
     )
@@ -1753,6 +1713,9 @@ async def test_logout_all_devices_ignores_blacklist_factory_failure(monkeypatch)
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
     class _StubSessionManager:
+        async def get_user_sessions(self, user_id, strict=False):
+            return [{"id": 5}]
+
         async def revoke_all_user_sessions(
             self,
             *,
@@ -1767,22 +1730,12 @@ async def test_logout_all_devices_ignores_blacklist_factory_failure(monkeypatch)
 
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.token_blacklist.get_token_blacklist", _failing_blacklist_factory)
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/logout",
-        "headers": [],
-        "client": ("203.0.113.5", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
+    request, principal = _interactive_logout_args()
 
     result = await auth.logout(
         data=auth.LogoutRequest(all_devices=True),
         request=request,
-        current_user=SimpleNamespace(id=12),
+        current_user=principal,
         session_manager=_StubSessionManager(),
         jwt_service=object(),
     )
@@ -1797,6 +1750,9 @@ async def test_logout_all_devices_raises_when_session_revoke_fails(monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
     class _FailingSessionManager:
+        async def get_user_sessions(self, user_id, strict=False):
+            return [{"id": 5}]
+
         async def revoke_all_user_sessions(
             self,
             *,
@@ -1806,23 +1762,13 @@ async def test_logout_all_devices_raises_when_session_revoke_fails(monkeypatch):
         ) -> int:
             raise RuntimeError("session revoke failed")
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/logout",
-        "headers": [],
-        "client": ("203.0.113.5", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
+    request, principal = _interactive_logout_args()
 
     with pytest.raises(auth.HTTPException) as exc:
         await auth.logout(
             data=auth.LogoutRequest(all_devices=True),
             request=request,
-            current_user=SimpleNamespace(id=12),
+            current_user=principal,
             session_manager=_FailingSessionManager(),
             jwt_service=object(),
         )
@@ -1855,6 +1801,8 @@ async def test_revoke_all_sessions_returns_revoked_count():
     result = await auth.revoke_all_sessions(
         current_user={"id": 77, "username": "carol"},
         session_manager=_StubSessionManager(),
+        keep_current=False,
+        interactive=InteractiveSession(user_id=77, session_id=5),
     )
 
     assert result.message == "Successfully revoked 3 sessions"
@@ -1879,6 +1827,7 @@ async def test_list_user_sessions_sanitizes_backend_error_in_test_mode(monkeypat
         await auth.list_user_sessions(
             current_user=SimpleNamespace(id=77),
             session_manager=_FailingSessionManager(),
+            current_session_id=None,
         )
 
     assert exc.value.status_code == 500

@@ -9,6 +9,8 @@ import {
   type ChatResearchContext
 } from "./TldwApiClient"
 import { extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
+import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
+import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import {
   captureChatRequestDebugSnapshot,
   getLastChatCompletionDebugSnapshot,
@@ -92,6 +94,50 @@ const hasReasoningProgress = (chunk: unknown): boolean => {
 // The native Chat display withholds typed reasoning; only answer text is visible.
 const hasVisibleAssistantProgress = (chunk: unknown): boolean =>
   extractTokenFromChunk(chunk).length > 0;
+
+export const hasToolCallProgress = (chunk: unknown): boolean => {
+  if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) return false
+  const record = chunk as Record<string, unknown>
+  if (Array.isArray(record.tool_results) && record.tool_results.length > 0) {
+    return true
+  }
+  const firstChoice = Array.isArray(record.choices)
+    ? record.choices[0]
+    : undefined
+  if (!firstChoice || typeof firstChoice !== "object") return false
+  const choice = firstChoice as Record<string, unknown>
+  const delta =
+    choice.delta && typeof choice.delta === "object"
+      ? (choice.delta as Record<string, unknown>)
+      : null
+  if (delta && Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+    return true
+  }
+  const message =
+    choice.message && typeof choice.message === "object"
+      ? (choice.message as Record<string, unknown>)
+      : null
+  if (
+    message &&
+    Array.isArray(message.tool_calls) &&
+    message.tool_calls.length > 0
+  ) {
+    return true
+  }
+  const functionCall =
+    delta?.function_call && typeof delta.function_call === "object"
+      ? (delta.function_call as Record<string, unknown>)
+      : null
+  if (functionCall) {
+    const hasName =
+      typeof functionCall.name === "string" && functionCall.name.length > 0
+    const hasArgs =
+      typeof functionCall.arguments === "string" &&
+      functionCall.arguments.length > 0
+    if (hasName || hasArgs) return true
+  }
+  return false
+}
 
 const readErrorMessage = (error: unknown, fallback = "Aborted"): string => {
   const seen = new Set<unknown>()
@@ -315,6 +361,11 @@ export const prepareChatCompletionRequest = (
               tools: normalizedTools
             }
           : {}),
+        ...(typeof options.maxToolCalls === "number" &&
+        Number.isFinite(options.maxToolCalls) &&
+        options.maxToolCalls >= 1
+          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
+          : {}),
         save_to_db: options.saveToDb,
         ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ||
           options.continueFromMessageId ? { metadata: {
@@ -361,6 +412,7 @@ export interface TldwChatOptions {
   reasoningEffort?: "low" | "medium" | "high"
   toolChoice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   saveToDb?: boolean
   retryFailedTurn?: boolean
   clientMessageId?: string
@@ -493,6 +545,11 @@ export class TldwChatService {
               ...(toolChoice ? { tool_choice: toolChoice } : {}),
               tools: normalizedTools
             }
+          : {}),
+        ...(typeof options.maxToolCalls === "number" &&
+        Number.isFinite(options.maxToolCalls) &&
+        options.maxToolCalls >= 1
+          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
           : {}),
         save_to_db: options.saveToDb,
         ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ? { metadata: {
@@ -674,7 +731,7 @@ export class TldwChatService {
         armStartupTimer()
         try {
           for await (const chunk of stream) {
-            if (hasVisibleAssistantProgress(chunk)) {
+            if (hasVisibleAssistantProgress(chunk) || hasToolCallProgress(chunk)) {
               sawVisibleProgress = true
               clearStartupTimer()
               resetIdleTimer()
@@ -688,6 +745,15 @@ export class TldwChatService {
             // Call the onChunk callback if provided
             if (onChunk) {
               await onChunk(chunk);
+            }
+
+            // Error frames have no assistant token. Preserve their public code
+            // before text extraction can turn a refused reply into a success.
+            if (chunk?.error) {
+              const frame = extractStreamingChunkError(chunk)
+              if (frame?.code && chatProviderFailureKind({ code: frame.code })) {
+                throw Object.assign(new Error("Chat provider request failed."), { code: frame.code })
+              }
             }
 
             if (includeReasoning && hasReasoningProgress(chunk)) {
@@ -729,7 +795,7 @@ export class TldwChatService {
         clearStartupTimer()
       }
     } catch (error) {
-      console.warn('Stream completion failed:', readErrorMessage(error))
+      console.warn('Stream completion failed:', chatProviderFailureKind(error, options.apiProvider) || readErrorMessage(error))
       if (isRequestConfigScopeChangedError(error)) throw error
       if (error instanceof ChatStreamTimeoutError) throw error
       if (isAbortLikeError(error)) {

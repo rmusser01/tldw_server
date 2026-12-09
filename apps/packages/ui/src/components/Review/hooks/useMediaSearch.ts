@@ -1,8 +1,10 @@
 import { useState, useCallback, useEffect, useMemo, useRef, useId } from 'react'
 import { useConnectionStore } from '@/store/connection'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { watchChatAccountChanges } from '@/services/chat-account-boundary'
 import { bgRequest } from '@/services/background-proxy'
+import { tldwClient } from '@/services/tldw/TldwApiClient'
+import { MEDIA_EMBEDDINGS_SEARCH_PATH } from '@/services/tldw/media-paths'
 import { classifyBackendUnreachableError } from '@/services/backend-unreachable'
 import { useDebounce } from '@/hooks/useDebounce'
 import {
@@ -32,9 +34,24 @@ import {
   readNotesTotal
 } from '@/components/Review/reviewNotesRequest'
 import type { MediaResultItem } from '@/components/Media/types'
+import { isMediaTypesCacheFresh } from '@/components/Review/mediaTypeCache'
 
 const MEDIA_KEYWORD_ENDPOINT_RETRY_COOLDOWN_MS = 30_000
 const EMPTY_MEDIA_RESULTS: MediaResultItem[] = []
+const mediaTypeFacets = new WeakMap<QueryClient, {
+  revision: number
+  cachedAt: number
+  types: string[]
+}>()
+
+async function getMediaTypeCacheRevision(): Promise<number | null> {
+  try {
+    return await tldwClient.getDomainCacheRevision()
+  } catch {
+    // A listing can still succeed when a reusable account scope is unavailable.
+    return null
+  }
+}
 
 export const deriveMediaMeta = (m: any): {
   type: string
@@ -246,20 +263,34 @@ export function useMediaRequestLifetime(onRetire?: () => void) {
 export interface UseMediaSearchDeps {
   t: (key: string, opts?: Record<string, any>) => string
   message: { error: (msg: string) => void; warning: (msg: string) => void }
+  collectionId?: number | null
+  initialState?: {
+    query?: string
+    searchMode?: MediaSearchMode
+    mediaTypes?: string[]
+    keywordTokens?: string[]
+    excludeKeywordTokens?: string[]
+    sortBy?: MediaSortBy
+    dateRange?: MediaDateRange
+    exactPhrase?: string
+    searchFields?: MediaSearchField[]
+    enableBoostFields?: boolean
+    boostFields?: MediaBoostFields
+    metadataFilters?: MetadataSearchFilter[]
+    metadataMatchMode?: MetadataMatchMode
+  }
 }
 
 export function useMediaSearch(deps: UseMediaSearchDeps) {
-  const { t, message } = deps
+  const { t, message, collectionId = null, initialState } = deps
   const lifetimeKey = useId()
   const queryClient = useQueryClient()
   useEffect(() => () => {
     queryClient.removeQueries({ queryKey: ['media-search', lifetimeKey] })
   }, [queryClient, lifetimeKey])
   const lifetime = useMediaRequestLifetime(() => {
+    mediaTypeFacets.delete(queryClient)
     queryClient.removeQueries({ queryKey: ['media-search', lifetimeKey] })
-    setMediaTotal(0)
-    setNotesTotal(0)
-    setCombinedTotal(0)
     setAvailableMediaTypes([])
     setKeywordOptions([])
   })
@@ -273,8 +304,10 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     return result
   }, [lifetime])
 
-  const [searchMode, setSearchMode] = useState<MediaSearchMode>('full_text')
-  const [query, setQuery] = useState<string>('')
+  const [searchMode, setSearchMode] = useState<MediaSearchMode>(
+    () => initialState?.searchMode ?? 'full_text'
+  )
+  const [query, setQuery] = useState<string>(() => initialState?.query ?? '')
   const debouncedQuery = useDebounce(query, 300)
   const [kinds, setKinds] = useState<{ media: boolean; notes: boolean }>({
     media: true,
@@ -282,32 +315,46 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   })
   const [page, setPage] = useState<number>(1)
   const [pageSize, setPageSize] = useState<number>(20)
-  const [mediaTotal, setMediaTotal] = useState<number>(0)
-  const [notesTotal, setNotesTotal] = useState<number>(0)
-  const [combinedTotal, setCombinedTotal] = useState<number>(0)
-  const [mediaTypes, setMediaTypes] = useState<string[]>([])
+  const [mediaTypes, setMediaTypes] = useState<string[]>(
+    () => initialState?.mediaTypes ?? []
+  )
   const [availableMediaTypes, setAvailableMediaTypes] = useState<string[]>([])
-  const [keywordTokens, setKeywordTokens] = useState<string[]>([])
-  const [excludeKeywordTokens, setExcludeKeywordTokens] = useState<string[]>([])
-  const [sortBy, setSortBy] = useState<MediaSortBy>('relevance')
-  const [dateRange, setDateRange] = useState<MediaDateRange>({
-    startDate: null,
-    endDate: null
-  })
-  const [exactPhrase, setExactPhrase] = useState<string>('')
-  const [searchFields, setSearchFields] = useState<MediaSearchField[]>([
-    ...DEFAULT_MEDIA_SEARCH_FIELDS
-  ])
-  const [enableBoostFields, setEnableBoostFields] = useState(false)
-  const [boostFields, setBoostFields] = useState<MediaBoostFields>({
-    title: 2,
-    content: 1
-  })
-  const [metadataFilters, setMetadataFilters] = useState<MetadataSearchFilter[]>([
-    createMetadataSearchFilter()
-  ])
-  const [metadataMatchMode, setMetadataMatchMode] =
-    useState<MetadataMatchMode>('all')
+  const [keywordTokens, setKeywordTokens] = useState<string[]>(
+    () => initialState?.keywordTokens ?? []
+  )
+  const [excludeKeywordTokens, setExcludeKeywordTokens] = useState<string[]>(
+    () => initialState?.excludeKeywordTokens ?? []
+  )
+  const [sortBy, setSortBy] = useState<MediaSortBy>(
+    () => initialState?.sortBy ?? 'relevance'
+  )
+  const [dateRange, setDateRange] = useState<MediaDateRange>(
+    () => initialState?.dateRange ?? { startDate: null, endDate: null }
+  )
+  const [exactPhrase, setExactPhrase] = useState<string>(
+    () => initialState?.exactPhrase ?? ''
+  )
+  const [searchFields, setSearchFields] = useState<MediaSearchField[]>(
+    () =>
+      initialState?.searchFields && initialState.searchFields.length > 0
+        ? initialState.searchFields
+        : [...DEFAULT_MEDIA_SEARCH_FIELDS]
+  )
+  const [enableBoostFields, setEnableBoostFields] = useState(
+    () => initialState?.enableBoostFields ?? false
+  )
+  const [boostFields, setBoostFields] = useState<MediaBoostFields>(
+    () => initialState?.boostFields ?? { title: 2, content: 1 }
+  )
+  const [metadataFilters, setMetadataFilters] = useState<MetadataSearchFilter[]>(
+    () =>
+      initialState?.metadataFilters && initialState.metadataFilters.length > 0
+        ? initialState.metadataFilters
+        : [createMetadataSearchFilter()]
+  )
+  const [metadataMatchMode, setMetadataMatchMode] = useState<MetadataMatchMode>(
+    () => initialState?.metadataMatchMode ?? 'all'
+  )
   const [metadataValidationError, setMetadataValidationError] = useState<string | null>(
     null
   )
@@ -331,7 +378,6 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     if (error && !isMediaEndpointMissingError(error)) return
     mediaApiUnavailableNotifiedRef.current = true
     setMediaApiUnavailable(true)
-    setMediaTotal(0)
     message.warning(
       t('review:mediaPage.mediaApiUnavailable', {
         defaultValue:
@@ -340,7 +386,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     )
   }, [message, t])
 
-  const runSearch = useCallback(async ({ signal: querySignal }: { signal: AbortSignal }): Promise<MediaResultItem[]> => {
+  const runSearch = useCallback(async ({ signal: querySignal }: { signal: AbortSignal }) => {
     const signal = AbortSignal.any([querySignal, lifetime.current.signal])
     signal.throwIfAborted()
     const request = <T,>(init: Parameters<typeof bgRequest<T>>[0]) => scopedRequest<T>({ ...init, abortSignal: signal })
@@ -358,25 +404,72 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
       fields: searchFields,
       boostFields: enableBoostFields ? boostFields : undefined
     })
-    let actualMediaCount = 0
-    let actualNotesCount = 0
 
     // Media and notes searches are independent requests; dispatch them
     // together (WP-43) instead of paying notes latency after media settles.
-    const searchMedia = async (): Promise<MediaResultItem[]> => {
-      const sideResults: MediaResultItem[] = []
+    const searchMedia = async () => {
+      const rows: MediaResultItem[] = []
+      let total = 0
       if (kinds.media && !mediaApiUnavailable) {
         try {
           // Snapshot for O(1) membership checks in the row loops below; state
           // updates inside the loops are already deduped by their updaters.
           const availableMediaTypesSet = new Set(availableMediaTypes)
-          if (searchMode === 'metadata') {
+          if (searchMode === 'semantic' && hasTextQuery) {
+            const requestedTopK = Math.min(100, Math.max(page * pageSize * 2, 20))
+            const semanticBody: Record<string, unknown> = {
+              query: query.trim(),
+              top_k: requestedTopK
+            }
+            if (typeof collectionId === 'number' && Number.isFinite(collectionId) && collectionId > 0) {
+              semanticBody.collection_id = Math.trunc(collectionId)
+            }
+            const semanticResp = await request<any>({
+              path: MEDIA_EMBEDDINGS_SEARCH_PATH,
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: semanticBody
+            })
+            const rawMatches = Array.isArray(semanticResp?.results)
+              ? semanticResp.results
+              : Array.isArray(semanticResp?.matches)
+                ? semanticResp.matches
+                : []
+            const seenMediaIds = new Set<string>()
+            const dedupedRows: MediaResultItem[] = []
+            for (const hit of rawMatches) {
+              const meta = hit?.metadata && typeof hit.metadata === 'object' ? hit.metadata : {}
+              const rawId = hit?.media_id ?? meta?.media_id ?? hit?.id
+              if (rawId == null || String(rawId).trim().length === 0) continue
+              const idStr = String(rawId).trim()
+              if (seenMediaIds.has(idStr)) continue
+              seenMediaIds.add(idStr)
+              const score =
+                typeof hit?.score === 'number'
+                  ? hit.score
+                  : typeof hit?.distance === 'number'
+                    ? Math.max(0, 1 - hit.distance)
+                    : null
+              const snippetText = String(hit?.text || hit?.content || hit?.document || '').slice(0, 260)
+              const scorePrefix = score != null ? `[${Math.round(score * 100)}% match] ` : ''
+              dedupedRows.push({
+                kind: 'media',
+                id: Number.isFinite(Number(idStr)) ? Number(idStr) : idStr,
+                title: String(meta?.title || hit?.title || `Media ${idStr}`),
+                snippet: `${scorePrefix}${snippetText}`.trim(),
+                keywords: extractKeywordsFromMedia(meta),
+                meta: deriveMediaMeta({ ...meta, type: meta?.type || meta?.media_type || 'document' }),
+                raw: { ...meta, ...hit }
+              })
+            }
+            total = dedupedRows.length
+            const pageStart = Math.max(0, (page - 1) * pageSize)
+            rows.push(...dedupedRows.slice(pageStart, pageStart + pageSize))
+          } else if (searchMode === 'metadata') {
             const normalizedFilters = normalizeMetadataSearchFilters(metadataFilters)
             const validationError = validateMetadataSearchFilters(normalizedFilters)
             if (validationError) {
               setMetadataValidationError(validationError)
-              setMediaTotal(0)
-              actualMediaCount = 0
             } else {
               setMetadataValidationError(null)
               const path = buildMetadataSearchPath({
@@ -389,13 +482,14 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 includeKeywords: keywordTokens,
                 excludeKeywords: excludeKeywordTokens,
                 dateRange,
-                sortBy
+                sortBy,
+                collectionId
               })
               const metadataResp = await request<any>({
                 path: path as any,
                 method: 'GET' as any
               })
-              const rows = Array.isArray(metadataResp?.results)
+              const metadataRows = Array.isArray(metadataResp?.results)
                 ? metadataResp.results
                 : []
 
@@ -409,7 +503,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 'license'
               ]
 
-              for (const row of rows) {
+              for (const row of metadataRows) {
                 const id = row?.media_id ?? row?.id ?? row?.pk ?? row?.uuid
                 const type =
                   typeof row?.type === 'string'
@@ -436,7 +530,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                   .filter((value): value is string => Boolean(value))
                   .join(' • ')
 
-                sideResults.push({
+                rows.push({
                   kind: 'media',
                   id,
                   title: row?.title || `Media ${id}`,
@@ -450,32 +544,52 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 })
               }
 
-              const serverTotal = Number(metadataResp?.pagination?.total || rows.length || 0)
-              setMediaTotal(serverTotal)
-              actualMediaCount = serverTotal
+              total = Number(metadataResp?.pagination?.total || metadataRows.length || 0)
             }
           } else if (!hasQuery && !hasMediaFilters) {
+            // Cache across visits only after the API client verifies the active account.
+            const cached = mediaTypeFacets.get(queryClient)
+            const owner = getMediaTypeCacheRevision()
+            // The first listing can start immediately. Only reusing a previous visit needs to wait.
+            const revision = cached ? await owner : null
+            signal.throwIfAborted()
+            const configSnapshot = revision === null ? undefined : tldwClient.getDomainCacheConfigSnapshot(revision)
+            const fresh = revision !== null && cached?.revision === revision && isMediaTypesCacheFresh(cached.cachedAt)
+            if (fresh) setAvailableMediaTypes(previous => previous.length ? previous : cached.types)
+            const collectionQuery =
+              typeof collectionId === 'number' && collectionId > 0
+                ? `&collection_id=${encodeURIComponent(String(collectionId))}`
+                : ''
             const listing = await request<any>({
-              path: `/api/v1/media/?page=${page}&results_per_page=${pageSize}&include_keywords=true` as any,
+              path: `/api/v1/media/?page=${page}&results_per_page=${pageSize}&include_keywords=true${fresh ? '' : '&include_media_types=true'}${collectionQuery}` as any,
+              ...(configSnapshot ? { configSnapshot } : {}),
               method: 'GET' as any
             })
+            const currentRevision = await owner
+            signal.throwIfAborted()
+            if (currentRevision !== null) tldwClient.assertDomainCacheRevision(currentRevision)
+            const reportedTypes = Array.isArray(listing?.media_types)
+              ? new Set<string>(listing.media_types
+                  .filter((value: unknown) => typeof value === 'string' && value.trim())
+                  .map((value: string) => value.trim().toLowerCase()))
+              : null
             const items = Array.isArray(listing?.items) ? listing.items : []
             const pagination = listing?.pagination
-            const mediaServerTotal = Number(pagination?.total_items || items.length || 0)
-            setMediaTotal(mediaServerTotal)
-            actualMediaCount = mediaServerTotal
+            total = Number(pagination?.total_items || items.length || 0)
             for (const m of items) {
               const id = m?.id ?? m?.media_id ?? m?.pk ?? m?.uuid
               const meta = deriveMediaMeta(m)
               const type = meta.type
-              if (type && !availableMediaTypesSet.has(type)) {
+              if (type && reportedTypes) {
+                reportedTypes.add(type)
+              } else if (type && !availableMediaTypesSet.has(type)) {
                 setAvailableMediaTypes((prev) =>
                   prev.includes(type) ? prev : [...prev, type]
                 )
               }
               const keywords = extractKeywordsFromMedia(m)
 
-              sideResults.push({
+              rows.push({
                 kind: 'media',
                 id,
                 title: m?.title || m?.filename || `Media ${id}`,
@@ -484,6 +598,16 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 meta: meta,
                 raw: m
               })
+            }
+            if (reportedTypes) {
+              const types = [...reportedTypes].sort()
+              setAvailableMediaTypes(types)
+              if (currentRevision !== null) {
+                mediaTypeFacets.set(queryClient, { revision: currentRevision, types, cachedAt: Date.now() })
+              }
+            } else if (!items.length && pagination?.total_items === 0) {
+              mediaTypeFacets.delete(queryClient)
+              setAvailableMediaTypes([])
             }
           } else {
             const body = buildMediaSearchPayload({
@@ -495,7 +619,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
               dateRange,
               exactPhrase,
               fields: searchFields,
-              boostFields: enableBoostFields ? boostFields : undefined
+              boostFields: enableBoostFields ? boostFields : undefined,
+              collectionId
             })
             const mediaResp = await request<any>({
               path: `/api/v1/media/search?page=${page}&results_per_page=${pageSize}&include_keywords=true` as any,
@@ -509,9 +634,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
                 ? mediaResp.results
                 : []
             const pagination = mediaResp?.pagination
-            const mediaServerTotal = Number(pagination?.total_items || items.length || 0)
-            setMediaTotal(mediaServerTotal)
-            actualMediaCount = mediaServerTotal
+            total = Number(pagination?.total_items || items.length || 0)
             for (const m of items) {
               const id = m?.id ?? m?.media_id ?? m?.pk ?? m?.uuid
               const meta = deriveMediaMeta(m)
@@ -523,7 +646,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
               }
               const keywords = extractKeywordsFromMedia(m)
 
-              sideResults.push({
+              rows.push({
                 kind: 'media',
                 id,
                 title: m?.title || m?.filename || `Media ${id}`,
@@ -538,8 +661,6 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           if (signal.aborted) throw err
           if (isMediaEndpointMissingError(err)) {
             markMediaApiUnavailable(err)
-            actualMediaCount = 0
-            setMediaTotal(0)
           } else {
             if (classifyBackendUnreachableError(err).kind === 'backend_unreachable') {
               console.warn('Media search request failed.')
@@ -549,15 +670,13 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
             message.error(t('review:mediaPage.searchError', { defaultValue: 'Failed to search media' }))
           }
         }
-      } else if (kinds.media) {
-        setMediaTotal(0)
-        actualMediaCount = 0
       }
-      return sideResults
+      return { rows, total }
     }
 
-    const searchNotes = async (): Promise<MediaResultItem[]> => {
-      const sideResults: MediaResultItem[] = []
+    const searchNotes = async () => {
+      const rows: MediaResultItem[] = []
+      let total = 0
       // Fetch notes if enabled
       if (kinds.notes && searchMode !== 'metadata') {
         try {
@@ -589,13 +708,11 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
             method: 'GET'
           })
           const items = Array.isArray(notesResp?.items) ? notesResp.items : []
-          const notesServerTotal = readNotesTotal(notesResp, items.length)
-          setNotesTotal(notesServerTotal)
-          actualNotesCount = notesServerTotal
+          total = readNotesTotal(notesResp, items.length)
 
           for (const n of items) {
             const id = n?.id ?? n?.note_id ?? n?.pk ?? n?.uuid
-            sideResults.push({
+            rows.push({
               kind: 'note',
               id,
               title: n?.title || `Note ${id}`,
@@ -614,19 +731,18 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           message.error(t('review:mediaPage.notesSearchError', { defaultValue: 'Failed to search notes' }))
         }
       }
-      return sideResults
+      return { rows, total }
     }
 
     // One search = one media + one notes request, both in flight together.
     // Row order keeps media results before notes results.
-    const [mediaItems, notesItems] = await Promise.all([searchMedia(), searchNotes()])
-    const results: MediaResultItem[] = [...mediaItems, ...notesItems]
-
-    const finalCombinedTotal = actualMediaCount + actualNotesCount
+    const [media, notes] = await Promise.all([searchMedia(), searchNotes()])
     signal.throwIfAborted()
-    setCombinedTotal(finalCombinedTotal)
-
-    return results
+    return {
+      results: [...media.rows, ...notes.rows],
+      mediaTotal: media.total,
+      notesTotal: notes.total
+    }
   }, [
     searchMode,
     query,
@@ -645,12 +761,14 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     metadataMatchMode,
     lifetime,
     scopedRequest,
+    queryClient,
     metadataFilters,
     mediaApiUnavailable,
     markMediaApiUnavailable,
     message,
     page,
     pageSize,
+    collectionId,
     availableMediaTypes,
     t
   ])
@@ -679,16 +797,20 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           ({ field, op, value }) => ({ field, op, value }),
         ),
       ),
+      collectionId,
       page,
       pageSize
     ],
     queryFn: runSearch,
     enabled: false
   })
-  const safeRefetch = useCallback((...args: Parameters<typeof refetch>) => {
-    if (lifetime.current.signal.aborted) return Promise.resolve(undefined)
-    return refetch(...args)
-  }, [lifetime, refetch])
+  const safeRefetch = useCallback(async (...args: Parameters<typeof refetch>) => {
+    if (lifetime.current.signal.aborted) return
+    mediaTypeFacets.delete(queryClient)
+    const refreshed = await refetch(...args)
+    // Navigation and undo consume the refreshed row list.
+    return { ...refreshed, data: refreshed.data?.results }
+  }, [lifetime, queryClient, refetch])
   const isCurrent = useCallback(() => !lifetime.current.signal.aborted, [lifetime])
   const refreshRef = useRef(safeRefetch)
   refreshRef.current = safeRefetch
@@ -701,7 +823,11 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     window.addEventListener('tldw:quick-ingest-complete', complete)
     return () => window.removeEventListener('tldw:quick-ingest-complete', complete)
   }, [isCurrent])
-  const results = lifetime.current.signal.aborted ? EMPTY_MEDIA_RESULTS : queryResults ?? EMPTY_MEDIA_RESULTS
+  const currentPage = lifetime.current.signal.aborted ? undefined : queryResults
+  const results = currentPage?.results ?? EMPTY_MEDIA_RESULTS
+  const mediaTotal = mediaApiUnavailable ? 0 : currentPage?.mediaTotal ?? 0
+  const notesTotal = currentPage?.notesTotal ?? 0
+  const combinedTotal = mediaTotal + notesTotal
 
   const normalizedMetadataFilters = useMemo(
     () => normalizeMetadataSearchFilters(metadataFilters),
@@ -729,11 +855,13 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
           field: filter.field,
           op: filter.op,
           value: filter.value
-        }))
+        })),
+        collectionId
       }),
     [
       boostFields.content,
       boostFields.title,
+      collectionId,
       dateRange.endDate,
       dateRange.startDate,
       debouncedQuery,
@@ -761,7 +889,9 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     !hasDefaultMediaSearchFields(searchFields) ||
     enableBoostFields ||
     searchMode === 'metadata' ||
-    normalizedMetadataFilters.length > 0
+    searchMode === 'semantic' ||
+    normalizedMetadataFilters.length > 0 ||
+    Boolean(collectionId)
 
   const activeFilterCount = useMemo(() => {
     return (
@@ -813,7 +943,6 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
       return
     }
     setKinds((prev) => (prev.media && !prev.notes ? prev : { media: true, notes: false }))
-    setNotesTotal(0)
   }, [searchMode])
 
   const activeTotalCount =
@@ -1050,8 +1179,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const handleSearch = useCallback(() => {
     if (lifetime.current.signal.aborted) return
     setPage(1)
-    refetch()
-  }, [refetch, lifetime])
+    safeRefetch()
+  }, [safeRefetch, lifetime])
 
   return {
     // State

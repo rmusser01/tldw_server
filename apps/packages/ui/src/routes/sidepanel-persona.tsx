@@ -1709,6 +1709,9 @@ const SidepanelPersona = ({
     </div>
   ) : null
 
+  const stateWritePending = Boolean(
+    stateDocs.personaStateSaving || stateDocs.restoringStateEntryId || stateDocs.archivingStateEntryId
+  )
   const stateDocsCard = (
     <div className="rounded-lg border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1768,7 +1771,7 @@ const SidepanelPersona = ({
               data-testid="persona-state-load-button"
               size="small"
               loading={stateDocs.personaStateLoading}
-              disabled={!connected || stateDocs.personaStateSaving}
+              disabled={!connected || stateWritePending}
               onClick={() => {
                 void stateDocs.loadPersonaStateDocs()
               }}
@@ -1780,7 +1783,7 @@ const SidepanelPersona = ({
               size="small"
               type="primary"
               loading={stateDocs.personaStateSaving}
-              disabled={!connected || !stateDocs.hasUnsavedPersonaStateChanges}
+              disabled={!connected || stateWritePending || !stateDocs.hasUnsavedPersonaStateChanges}
               onClick={() => {
                 void stateDocs.savePersonaStateDocs()
               }}
@@ -1790,7 +1793,7 @@ const SidepanelPersona = ({
             <Button
               data-testid="persona-state-revert-button"
               size="small"
-              disabled={!stateDocs.hasUnsavedPersonaStateChanges || stateDocs.personaStateSaving}
+              disabled={!stateDocs.hasUnsavedPersonaStateChanges || stateWritePending}
               onClick={stateDocs.revertPersonaStateDraft}
             >
               {t("sidepanel:persona.stateRevert", "Revert")}
@@ -1855,7 +1858,7 @@ const SidepanelPersona = ({
                     <Button
                       data-testid={`persona-state-restore-${entry.entry_id}`}
                       size="small"
-                      disabled={entry.is_active === true}
+                      disabled={stateWritePending || entry.is_active === true}
                       loading={stateDocs.restoringStateEntryId === entry.entry_id}
                       onClick={() => {
                         void stateDocs.restorePersonaStateHistoryEntry(entry.entry_id)
@@ -1869,6 +1872,7 @@ const SidepanelPersona = ({
                         size="small"
                         danger
                         loading={stateDocs.archivingStateEntryId === entry.entry_id}
+                        disabled={stateWritePending}
                         onClick={() => {
                           void stateDocs.archivePersonaStateHistoryEntry(entry.entry_id)
                         }}

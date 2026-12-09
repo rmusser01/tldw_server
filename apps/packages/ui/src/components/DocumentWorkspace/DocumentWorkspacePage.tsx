@@ -28,6 +28,7 @@ import {
 } from "lucide-react"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import { useDocumentOperation } from "@/hooks/document-workspace/useDocumentOperation"
+import type { DocumentChatCache } from "@/hooks/document-workspace/useDocumentChat"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { useMobile, useTablet } from "@/hooks/useMediaQuery"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
@@ -258,7 +259,10 @@ const LeftSidebarContent: React.FC = () => {
 const RIGHT_PRIMARY_KEYS: RightPanelTab[] = ["chat", "annotations"]
 const RIGHT_SECONDARY_KEYS: RightPanelTab[] = ["citations", "quiz"]
 
-const RightPanelContent: React.FC = () => {
+const RightPanelContent: React.FC<{
+  operation: QuickIngestOperation
+  conversations: DocumentChatCache
+}> = ({ operation, conversations }) => {
   const { t } = useTranslation(["option", "common"])
   const activeRightTab = useDocumentWorkspaceStore((s) => s.activeRightTab)
   const setActiveRightTab = useDocumentWorkspaceStore(
@@ -268,7 +272,7 @@ const RightPanelContent: React.FC = () => {
   const renderRightTab = (tab: RightPanelTab) => {
     switch (tab) {
       case "chat":
-        return <DocumentChat />
+        return <DocumentChat operation={operation} conversations={conversations} />
       case "annotations":
         return <AnnotationsPanel />
       case "citations":
@@ -373,6 +377,7 @@ const WorkspaceHeader: React.FC<{
   onShowShortcuts: () => void
   onGenerate: () => void
   onOpenPicker: (tab: "library" | "upload") => void
+  openButtonRef: React.RefObject<HTMLButtonElement | null>
   onRetrySync?: () => void
   hideToggles?: boolean
 }> = ({
@@ -382,6 +387,7 @@ const WorkspaceHeader: React.FC<{
   onToggleRightPane,
   onShowShortcuts,
   onOpenPicker,
+  openButtonRef,
   onGenerate,
   onRetrySync,
   hideToggles
@@ -434,6 +440,7 @@ const WorkspaceHeader: React.FC<{
 
         <Tooltip title={t("option:documentWorkspace.openDocument", "Open document")}>
           <button
+            ref={openButtonRef}
             onClick={() => onOpenPicker("library")}
             className="rounded p-1.5 hover:bg-hover text-text-subtle hover:text-text"
             aria-label={t("option:documentWorkspace.openDocument", "Open document")}
@@ -552,11 +559,13 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   const isMobile = useMobile()
   const isTablet = useTablet()
   const message = useAntdMessage()
+  const conversations = useRef<DocumentChatCache>(new Map()).current
 
   // Get active document for hooks
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const openDocuments = useDocumentWorkspaceStore((s) => s.openDocuments)
   const openDocument = useDocumentWorkspaceStore((s) => s.openDocument)
+  const openButtonRef = useRef<HTMLButtonElement>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const annotationsHealth = useDocumentWorkspaceStore((s) => s.annotationsHealth)
   const progressHealth = useDocumentWorkspaceStore((s) => s.progressHealth)
@@ -590,6 +599,18 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   const [activeTab, setActiveTab] = useState<"sidebar" | "viewer" | "chat">(
     "viewer"
   )
+
+  const pendingSelectionPrompt = useDocumentWorkspaceStore(state => state.pendingSelectionPrompt)
+  useLayoutEffect(() => {
+    if (!pendingSelectionPrompt || !owner.isCurrent()) return
+    if (pendingSelectionPrompt.documentId !== activeDocumentId) {
+      useDocumentWorkspaceStore.setState({ pendingSelectionPrompt: null })
+      return
+    }
+    if (isMobile) setActiveTab("chat")
+    else if (isTablet) setRightDrawerOpen(true)
+    else if (!rightPaneOpen) setRightPaneOpen(true)
+  }, [activeDocumentId, isMobile, isTablet, owner, pendingSelectionPrompt, rightPaneOpen, setRightPaneOpen])
 
   // Keyboard shortcuts modal state
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
@@ -641,7 +662,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   const doClose = useCallback((id: number) => {
     const doc = openDocuments.find((d) => d.id === id)
     closeDocument(id)
-    if (id === activeDocumentId && openDocuments.length === 1) {
+    if (id === activeDocumentId && openDocuments.length === 1 && searchParams.has("open")) {
       const next = new URLSearchParams(searchParams)
       next.delete("open")
       setSearchParams(next, {replace: true})
@@ -1083,7 +1104,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
           />
         </Suspense>
       ),
-      chat: <RightPanelContent />
+      chat: <RightPanelContent operation={owner} conversations={conversations} />
     }
 
     return (
@@ -1093,6 +1114,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
           data-testid="document-workspace-root"
         >
           <WorkspaceHeader
+            openButtonRef={openButtonRef}
             leftPaneOpen={false}
             rightPaneOpen={false}
             onToggleLeftPane={handleToggleLeftPane}
@@ -1160,6 +1182,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
         data-testid="document-workspace-root"
       >
         <WorkspaceHeader
+          openButtonRef={openButtonRef}
           leftPaneOpen={!!leftPaneOpen}
           rightPaneOpen={!!rightPaneOpen}
           onToggleLeftPane={handleToggleLeftPane}
@@ -1190,7 +1213,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
 
         {/* Document tabs - shown when multiple documents are open */}
         <div className="relative">
-          <DocumentTabBar onOpenPicker={() => handleOpenPicker("library")} onCloseDocument={handleCloseDocument} />
+          <DocumentTabBar openButtonRef={openButtonRef} onOpenPicker={() => handleOpenPicker("library")} onCloseDocument={handleCloseDocument} />
           <MultiDocTip />
         </div>
 
@@ -1243,7 +1266,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
           </main>
 
           {/* Right pane - Chat/Annotations (desktop) */}
-          {rightPaneOpen && (
+          {!isTablet && rightPaneOpen && (
             <div
               className="hidden lg:flex h-full w-1 cursor-col-resize items-center justify-center hover:bg-primary/30 active:bg-primary/50 transition-colors"
               onMouseDown={rightPanel.handleMouseDown}
@@ -1252,9 +1275,9 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
               aria-label="Resize right panel"
             />
           )}
-          {rightPaneOpen && (
+          {!isTablet && rightPaneOpen && (
             <aside className="hidden shrink-0 border-l border-border bg-surface lg:flex lg:flex-col" style={{ width: rightPanel.width }}>
-              <RightPanelContent />
+              <RightPanelContent operation={owner} conversations={conversations} />
             </aside>
           )}
 
@@ -1268,12 +1291,12 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
             }
             placement="right"
             onClose={() => setRightDrawerOpen(false)}
-            open={rightDrawerOpen}
+            open={isTablet && rightDrawerOpen}
             size={Math.min(360, typeof window !== "undefined" ? window.innerWidth * 0.85 : 360)}
             className="lg:hidden"
             styles={{ body: { padding: 0 } }}
           >
-            <RightPanelContent />
+            {isTablet && rightDrawerOpen && <RightPanelContent operation={owner} conversations={conversations} />}
           </Drawer>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import React from "react"
-import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, XCircle, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { getDesignSystemState, type DesignSystemStateKey } from "@/design-system"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
@@ -11,7 +11,7 @@ interface StatusTagProps {
   size?: "small" | "default"
 }
 
-type StatusIconToken = "pending" | "running" | "completed" | "failed" | "cancelled" | "unknown"
+type StatusIconToken = "pending" | "running" | "completed" | "partial" | "failed" | "cancelled" | "unknown"
 
 const STATUS_CONFIG: Record<string, {
   stateKey: DesignSystemStateKey
@@ -48,15 +48,22 @@ const STATUS_CONFIG: Record<string, {
     iconToken: "completed",
     icon: CheckCircle2
   },
+  partial: {
+    stateKey: "degraded",
+    labelKey: "watchlists:runs.statusLabels.partial",
+    fallbackLabel: "Partly completed",
+    iconToken: "partial",
+    icon: AlertTriangle
+  },
   failed: {
     stateKey: "error",
     labelKey: "watchlists:runs.statusLabels.failed",
     fallbackLabel: "Failed",
     iconToken: "failed",
-    icon: AlertTriangle
+    icon: XCircle
   },
   cancelled: {
-    stateKey: "degraded",
+    stateKey: "empty",
     labelKey: "watchlists:runs.statusLabels.cancelled",
     fallbackLabel: "Cancelled",
     iconToken: "cancelled",
@@ -108,6 +115,7 @@ export const StatusTag: React.FC<StatusTagProps> = ({ status, size = "default" }
     <Badge
       variant={SEVERITY_BADGE_VARIANTS[state.severity]}
       size={size === "small" ? "sm" : "md"}
+      className="whitespace-nowrap"
       aria-label={ariaLabel}
       title={ariaLabel}
     >

@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState } from "react"
-import { Button, Checkbox, Modal, Tag } from "antd"
-import { AlertCircle, Download, FileText, Headphones, Play, Pause, RotateCcw, ScrollText } from "lucide-react"
+import { Button, Checkbox, Modal, Popover } from "antd"
+import {
+  AlertCircle,
+  ChevronRight,
+  Download,
+  FileText,
+  Headphones,
+  MoreHorizontal,
+  Pause,
+  Play,
+  RotateCcw,
+  ScrollText
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
 import { READY_STATE_LABEL, UNAVAILABLE_STATE_LABEL } from "@/design-system"
 import type {
   WatchlistBriefingProjection,
@@ -16,6 +28,7 @@ import {
   revokeWatchlistArtifactObjectUrl,
   type WatchlistArtifactErrorKind
 } from "@/services/watchlists-artifacts"
+import { describeNextRun, isOverdue } from "../shared/next-run"
 import { hasCurrentBriefingAudio } from "../shared/watchlists-announcements"
 
 type RetryOptions = { confirm_unknown_delivery_retry?: boolean }
@@ -187,11 +200,58 @@ const statusLabel = (status: string, t: TFunction): string => {
   return entry ? t(`watchlists:overview.latest.status.${entry[0]}`, entry[1]) : status
 }
 
-const statusColor = (status: string): string => {
-  if (["ready", "successful", "delivered"].includes(status)) return "green"
-  if (["failed", "cancelled"].includes(status)) return "red"
-  if (["queued", "running", "sending", "unknown", "partial"].includes(status)) return "gold"
-  return "default"
+const statusBadgeVariant = (status: string): BadgeVariant => {
+  if (["ready", "successful", "delivered"].includes(status)) return "success"
+  if (["failed", "cancelled"].includes(status)) return "danger"
+  if (["queued", "running", "sending", "unknown", "partial"].includes(status)) return "warning"
+  return "secondary"
+}
+
+const stripMarkdownPreview = (raw: string): string =>
+  raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_`>~-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+
+const extractBriefingExcerpt = (
+  output: Record<string, unknown>,
+  metadata: Record<string, unknown>
+): { summary: string | null; highlights: string[] } => {
+  const rawHighlights = Array.isArray(metadata.highlights)
+    ? metadata.highlights
+    : Array.isArray(output.highlights)
+      ? output.highlights
+      : []
+  const highlights = rawHighlights
+    .map((entry) => stringValue(entry))
+    .filter((entry): entry is string => Boolean(entry))
+    .slice(0, 3)
+
+  const directSummary =
+    stringValue(output.excerpt) ||
+    stringValue(output.summary) ||
+    stringValue(metadata.excerpt) ||
+    stringValue(metadata.summary)
+  if (directSummary) {
+    return { summary: directSummary, highlights }
+  }
+
+  const rawContent = stringValue(output.content) || stringValue(output.body)
+  if (rawContent) {
+    const cleaned = stripMarkdownPreview(rawContent)
+    if (cleaned) {
+      return {
+        summary: cleaned.length > 240 ? `${cleaned.slice(0, 237).trimEnd()}…` : cleaned,
+        highlights
+      }
+    }
+  }
+
+  return { summary: null, highlights }
 }
 
 const sentenceCase = (value: string): string =>
@@ -233,10 +293,17 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   const [deliveryReview, setDeliveryReview] = useState<DeliveryReview | null>(null)
   const [deliveryReviewed, setDeliveryReviewed] = useState(false)
   const deliveryTriggerRef = useRef<HTMLElement | null>(null)
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false)
+  const [pipelineDetailsOpen, setPipelineDetailsOpen] = useState(false)
   const locale = i18n.resolvedLanguage || i18n.language || "en"
   const effectiveNextRun = projection?.next_run_at ?? nextRunAt
   const effectiveTimezone = projection?.timezone || timezone || "UTC"
   const nextRunLabel = formatWatchlistOccurrenceDate(effectiveNextRun, effectiveTimezone, locale)
+  const readerTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const readerNextRun = effectiveNextRun && effectiveTimezone !== readerTimezone
+    ? new Intl.DateTimeFormat(locale, { weekday: "short", hour: "numeric", minute: "2-digit" })
+        .format(new Date(effectiveNextRun))
+    : null
   const projectedAudio = projection?.audio
   const scriptArtifact = projectedAudio?.script_artifact
   const scriptArtifactPath = stringValue(scriptArtifact?.download_url)
@@ -335,9 +402,24 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
     setDeliveryReviewed(false)
   }, [deliveryReview, deliveryReviewIsCurrent])
 
+  const projectedHasPipelineIssue = Boolean(
+    projection && (
+      ["failed", "cancelled", "partial", "running", "queued"].includes(projection.artifact_status) ||
+      Boolean(artifactErrorKind) ||
+      (projection.audio?.status === "completed" && !hasCurrentAudio) ||
+      Object.entries(projection.stages).some(([, stage]) =>
+        ["failed", "cancelled", "unknown", "partial", "running", "queued"].includes(stage.outcome || stage.status)
+      )
+    )
+  )
+
+  useEffect(() => {
+    setPipelineDetailsOpen(projectedHasPipelineIssue)
+  }, [projectedHasPipelineIssue, projection?.occurrence_id, projection?.run_id])
+
   if (!projection) {
     return (
-      <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
+      <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby="latest-briefing-heading">
         <div className="max-w-[72ch] space-y-3">
           <h2 id="latest-briefing-heading" className="text-lg font-semibold text-text">
             {t("watchlists:overview.latest.heading.briefing", "Latest briefing")}
@@ -345,11 +427,15 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <p className="text-sm text-text-muted">
             {nextRunLabel
               ? t("watchlists:overview.latest.empty.scheduled", "Your first briefing is scheduled for {{date}}.", { date: nextRunLabel })
-              : t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run a safe test when you are ready.")}
+              : emptyJobId
+                ? t("watchlists:overview.latest.empty.manual", "No briefing has been generated yet. Run the monitor when you are ready.")
+                : t("watchlists:overview.firstBriefing.help", "Choose feeds, a schedule and a format to get your first briefing.")}
           </p>
-          <div className="flex flex-col gap-2 @lg:flex-row">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="primary" className={ACTION_CLASS} onClick={() => onTestNow(emptyJobId)}>
-              {t("watchlists:overview.latest.actions.testNow", "Test now")}
+              {emptyJobId
+                ? t("watchlists:overview.latest.actions.testNow", "Run now")
+                : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
           </div>
         </div>
@@ -419,7 +505,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   )
   const generatedAt = formatWatchlistOccurrenceDate(
     stringValue(output.created_at),
-    effectiveTimezone,
+    readerTimezone,
     locale,
     true
   )
@@ -564,17 +650,85 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
     setDeliveryReviewed(false)
   }
 
+  const briefingExcerpt = extractBriefingExcerpt(output, metadata)
+  const headingText = outcomeNounKey === "episode"
+    ? t("watchlists:overview.latest.heading.episode", "Latest episode")
+    : t("watchlists:overview.latest.heading.briefing", "Latest briefing")
+  const overallStatusKey = audioUnavailable && textReady ? "partial" : overallArtifactStatus
+  const secondaryOperatorActions = (
+    <div className="flex min-w-48 flex-col gap-1" data-testid="latest-briefing-more-menu">
+      {retryableArtifactStages.length === 0 && projection.recovery?.can_regenerate_audio && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start whitespace-normal text-start"
+          icon={<RotateCcw className="h-4 w-4" aria-hidden />}
+          aria-label={t("watchlists:overview.latest.actions.regenerateAudioAria", "Regenerate {{style}} {{noun}} audio for {{name}}", { style: speakerStyle, noun: outcomeNoun, name: objectName })}
+          onClick={() => {
+            setMoreActionsOpen(false)
+            onRegenerate(projection.run_id, "generate_audio")
+          }}
+        >
+          {t("watchlists:overview.latest.actions.regenerateAudio", "Regenerate audio")}
+        </Button>
+      )}
+      {audioArtifactPath && !audioUnavailable && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start whitespace-normal text-start"
+          icon={<Download className="h-4 w-4" aria-hidden />}
+          aria-label={t("watchlists:overview.latest.actions.downloadAudioAria", "Download audio for {{name}}", { name: objectName })}
+          onClick={() => {
+            setMoreActionsOpen(false)
+            void handleDownloadAudio()
+          }}
+        >
+          {t("watchlists:overview.latest.actions.downloadAudio", "Download audio")}
+        </Button>
+      )}
+      {scriptArtifactPath && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start whitespace-normal text-start"
+          icon={<ScrollText className="h-4 w-4" aria-hidden />}
+          aria-label={t("watchlists:overview.latest.actions.reviewScriptAria", "Review script for {{name}}", { name: objectName })}
+          onClick={() => {
+            setMoreActionsOpen(false)
+            void handleReviewScript()
+          }}
+        >
+          {t("watchlists:overview.latest.actions.reviewScript", "Review script")}
+        </Button>
+      )}
+      <Button
+        type="text"
+        block
+        className="min-h-11 justify-start whitespace-normal text-start"
+        aria-label={t("watchlists:overview.latest.actions.inspectAria", "Inspect run {{runId}} for {{name}}", { runId: projection.run_id, name: objectName })}
+        icon={<AlertCircle className="h-4 w-4" aria-hidden />}
+        onClick={() => {
+          setMoreActionsOpen(false)
+          onInspectRun(projection.run_id)
+        }}
+      >
+        {t("watchlists:overview.latest.actions.inspect", "Inspect run")}
+      </Button>
+    </div>
+  )
+
   return (
     <>
-    <section className="@container rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
+    <section className="rounded-xl border border-border bg-surface p-4" aria-labelledby={`latest-briefing-heading-${projection.occurrence_id}`}>
       <div
-        className="grid min-w-0 grid-cols-1 gap-5 @3xl:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
+        className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]"
         data-testid="latest-briefing-layout"
       >
-        <div className="min-w-0 space-y-5">
+        <div className="min-w-0 space-y-4">
           <header className="space-y-1">
             <h2 id={`latest-briefing-heading-${projection.occurrence_id}`} className="text-lg font-semibold text-text">
-              {t("watchlists:overview.latest.heading.briefing", "Latest briefing")}
+              {headingText}
             </h2>
             {showName && <p className="break-words text-base font-semibold text-text">{showName}</p>}
             {outputTitle && outputTitle !== showName && (
@@ -585,25 +739,23 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 {t("watchlists:overview.latest.generatedAt", "Generated {{date}}", { date: generatedAt })}
               </p>
             )}
-            <div className="flex flex-wrap gap-2 pt-1">
-              {programFormat && <Tag>{sentenceCase(programFormat)}</Tag>}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {programFormat && <Badge variant="secondary">{sentenceCase(programFormat)}</Badge>}
               {speakers.length > 0 && (
-                <Tag className="max-w-full whitespace-normal break-words">{speakers.join(", ")}</Tag>
+                <Badge variant="secondary" className="max-w-full whitespace-normal break-words">
+                  {speakers.join(", ")}
+                </Badge>
               )}
               {targetMinutes !== undefined && (
-                <Tag>
-                  {t("watchlists:overview.pipelineSetup.receipt.duration", "targeting {{count}} minutes", {
-                    count: targetMinutes
-                  })}
-                </Tag>
+                <Badge variant="secondary">{`~${targetMinutes} min`}</Badge>
               )}
-              <Tag color={statusColor(audioUnavailable && textReady ? "partial" : overallArtifactStatus)}>
-                {statusLabel(audioUnavailable && textReady ? "partial" : overallArtifactStatus, t)}
-              </Tag>
+              <Badge variant={statusBadgeVariant(overallStatusKey)}>
+                {statusLabel(overallStatusKey, t)}
+              </Badge>
             </div>
           </header>
 
-          {noMaterialUpdates && (
+          {noMaterialUpdates ? (
             <p className="rounded-lg bg-bg p-3 text-sm text-text">
               {t(
                 "watchlists:overview.latest.noUpdates",
@@ -611,7 +763,30 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 { noun: outcomeNoun }
               )}
             </p>
-          )}
+          ) : (briefingExcerpt.summary || briefingExcerpt.highlights.length > 0) ? (
+            <div
+              className="space-y-2 rounded-lg border border-border/70 bg-bg/50 p-3 text-sm text-text"
+              data-testid="latest-briefing-excerpt"
+            >
+              {briefingExcerpt.summary && (
+                <p className="m-0 leading-relaxed text-text">{briefingExcerpt.summary}</p>
+              )}
+              {briefingExcerpt.highlights.length > 0 && (
+                <ul className="m-0 list-disc space-y-1 ps-5 text-sm text-text-muted">
+                  {briefingExcerpt.highlights.map((highlight) => (
+                    <li key={highlight}>{highlight}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : textReady ? (
+            <p
+              className="m-0 rounded-lg border border-border/70 bg-bg/50 p-3 text-sm text-text-muted"
+              data-testid="latest-briefing-excerpt"
+            >
+              {t("watchlists:overview.latest.actions.openReport", "Open {{report}}", { report: reportNoun })}
+            </p>
+          ) : null}
 
           {audioLoading && audioArtifactPath && !audioObjectUrl && (
             <p className="text-xs text-text-muted">
@@ -626,7 +801,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </p>
           )}
           {audioReady && audioObjectUrl && (
-            <div className="space-y-3" aria-label={t("watchlists:overview.latest.playback.region", "Audio playback for {{name}}", { name: objectName })}>
+            <div
+              role="region"
+              className="space-y-3"
+              aria-label={t("watchlists:overview.latest.playback.region", "Audio playback for {{name}}", { name: objectName })}
+            >
               <audio
                 ref={audioRef}
                 preload="metadata"
@@ -651,11 +830,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                   setAudioError(true)
                 }}
               />
-              <div className="flex flex-col gap-3 @lg:flex-row @lg:items-center">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Button
                   type="primary"
                   className={ACTION_CLASS}
-                  icon={playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                  icon={playing ? <Pause className="h-4 w-4" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
                   aria-label={playbackAria}
                   onClick={() => void handlePlayback()}
                 >
@@ -671,13 +850,15 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                     max={duration || 0}
                     step={1}
                     value={Math.min(elapsed, duration || 0)}
+                    disabled={duration <= 0}
                     aria-label={t("watchlists:overview.latest.playback.seekAria", "Seek {{name}}", { name: objectName })}
+                    aria-valuetext={`${formatClock(elapsed)} of ${formatClock(duration)}`}
                     onChange={(event) => {
                       const next = Number(event.target.value)
                       if (audioRef.current) audioRef.current.currentTime = next
                       setElapsed(next)
                     }}
-                    className="min-h-11 w-full accent-primary"
+                    className="min-h-11 w-full accent-primary disabled:cursor-not-allowed disabled:opacity-50"
                   />
                 </label>
                 <span className="shrink-0 text-xs tabular-nums text-text-muted">
@@ -693,77 +874,107 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </div>
           )}
 
-          <div className="grid gap-x-6 gap-y-2 text-sm @lg:grid-cols-2" aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}>
-            <div className="flex items-center justify-between gap-3 border-b border-border py-2">
-              <span className="inline-flex min-w-0 items-center gap-2"><FileText className="h-4 w-4 shrink-0" />{sentenceCase(reportNoun)}</span>
-              <span className={textReady ? "text-success" : "text-text-muted"}>{textReady ? statusLabel("ready", t) : statusLabel(projection.stages.persist_text?.status || "not_started", t)}</span>
-            </div>
-            {scriptStage && (
+          <details
+            open={pipelineDetailsOpen}
+            onToggle={(event) => setPipelineDetailsOpen(event.currentTarget.open)}
+            className="rounded-lg border border-border bg-bg/40 px-3 py-2 text-text"
+            data-testid="latest-briefing-pipeline-status"
+          >
+            <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text">
+              <span className="inline-flex items-center gap-1.5">
+                <ChevronRight
+                  className={`h-4 w-4 text-text-muted transition-transform ${pipelineDetailsOpen ? "rotate-90" : ""}`}
+                  aria-hidden
+                />
+                <span>{t("watchlists:overview.latest.artifacts", "Pipeline & delivery status")}</span>
+              </span>
+              <Badge variant={statusBadgeVariant(overallStatusKey)} size="sm">
+                {statusLabel(overallStatusKey, t)}
+              </Badge>
+            </summary>
+            <div
+              role="region"
+              className="mt-2 grid gap-x-6 gap-y-2 text-sm text-text sm:grid-cols-2"
+              aria-label={t("watchlists:overview.latest.artifacts", "Artifact status")}
+            >
               <div className="flex items-center justify-between gap-3 border-b border-border py-2">
-                <span>{t("watchlists:overview.latest.script", "Audio script")}</span>
-                <span className={scriptStage.status === "failed" ? "text-danger" : "text-text-muted"}>
-                  {t("watchlists:overview.latest.stageWithStatus", "{{stage}} {{status}}", {
-                    stage: t("watchlists:overview.latest.script", "Audio script"),
-                    status: statusLabel(scriptStage.status, t).toLowerCase()
-                  })}
+                <span className="inline-flex min-w-0 items-center gap-2 text-text">
+                  <FileText className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
+                  {sentenceCase(reportNoun)}
+                </span>
+                <span className={textReady ? "font-medium text-success" : "text-text-muted"}>
+                  {textReady ? statusLabel("ready", t) : statusLabel(projection.stages.persist_text?.status || "not_started", t)}
                 </span>
               </div>
-            )}
-            <div className="flex items-center justify-between gap-3 border-b border-border py-2">
-              <span className="inline-flex min-w-0 items-center gap-2"><Headphones className="h-4 w-4 shrink-0" />{t("watchlists:overview.latest.audio", "Audio")}</span>
-              <span className={audioFailedStage || audioUnavailable ? "text-danger" : audioReady ? "text-success" : "text-text-muted"}>
-                {audioFailedStage
-                  ? t("watchlists:overview.latest.audioFailed", "Audio failed")
-                  : audioUnavailable
-                    ? t("watchlists:overview.latest.status.unavailable", UNAVAILABLE_STATE_LABEL)
-                  : noncurrentAudioStatus
-                    ? t(`watchlists:overview.latest.status.${noncurrentAudioStatus[0]}`, noncurrentAudioStatus[1])
-                    : audioReady
-                    ? t("watchlists:overview.latest.ready", READY_STATE_LABEL)
-                    : statusLabel(projection.audio?.status || projection.stages.generate_audio?.status || "not_started", t)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-3 border-b border-border py-2">
-              <span>{t("watchlists:overview.latest.delivery.reports", "Reports")}</span>
-              <span className={textReady ? "text-success" : "text-text-muted"}>{textReady ? t("watchlists:overview.latest.saved", "Saved") : t("watchlists:overview.latest.waiting", "Waiting")}</span>
-            </div>
-            {deliveryRows.map(({ adapter, stageName, stage }) => {
-              const outcome = stage.outcome || stage.status
-              const unknown = outcome === "unknown"
-              const canRetry = unknown || (
-                stage.retryable === true && ["failed", "cancelled"].includes(stage.status)
-              )
-              return (
-                <div key={stageName} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2">
-                  <span>{sentenceCase(adapter)}</span>
-                  <span className={stage.status === "failed" ? "text-danger" : "text-text-muted"}>
-                    {sentenceCase(adapter)} {statusLabel(outcome, t).toLowerCase()}
+              {scriptStage && (
+                <div className="flex items-center justify-between gap-3 border-b border-border py-2">
+                  <span className="text-text">{t("watchlists:overview.latest.script", "Audio script")}</span>
+                  <span className={scriptStage.status === "failed" ? "font-medium text-danger" : scriptStage.status === "ready" ? "font-medium text-success" : "text-text-muted"}>
+                    {statusLabel(scriptStage.status, t)}
                   </span>
-                  {canRetry && (
-                    <Button
-                      size="small"
-                      className={ACTION_CLASS}
-                      aria-label={unknown
-                        ? t("watchlists:overview.latest.delivery.retryUnknownAria", "Review and retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })
-                        : t("watchlists:overview.latest.delivery.retryAria", "Retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })}
-                      onClick={(event) => retryDelivery(stageName, adapter, outcome, event.currentTarget)}
-                    >
-                      {unknown ? t("watchlists:overview.latest.delivery.reviewRetry", "Review and retry") : t("watchlists:overview.latest.actions.retry", "Retry")}
-                    </Button>
-                  )}
                 </div>
-              )
-            })}
-          </div>
+              )}
+              <div className="flex items-center justify-between gap-3 border-b border-border py-2">
+                <span className="inline-flex min-w-0 items-center gap-2 text-text">
+                  <Headphones className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
+                  {t("watchlists:overview.latest.audio", "Audio")}
+                </span>
+                <span className={audioFailedStage || audioUnavailable ? "font-medium text-danger" : audioReady ? "font-medium text-success" : "text-text-muted"}>
+                  {audioFailedStage
+                    ? t("watchlists:overview.latest.audioFailed", "Audio failed")
+                    : audioUnavailable
+                      ? t("watchlists:overview.latest.status.unavailable", UNAVAILABLE_STATE_LABEL)
+                    : noncurrentAudioStatus
+                      ? t(`watchlists:overview.latest.status.${noncurrentAudioStatus[0]}`, noncurrentAudioStatus[1])
+                      : audioReady
+                      ? t("watchlists:overview.latest.ready", READY_STATE_LABEL)
+                      : statusLabel(projection.audio?.status || projection.stages.generate_audio?.status || "not_started", t)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 border-b border-border py-2">
+                <span className="text-text">{t("watchlists:overview.latest.delivery.reports", "Reports")}</span>
+                <span className={textReady ? "font-medium text-success" : "text-text-muted"}>
+                  {textReady ? t("watchlists:overview.latest.saved", "Saved") : t("watchlists:overview.latest.waiting", "Waiting")}
+                </span>
+              </div>
+              {deliveryRows.map(({ adapter, stageName, stage }) => {
+                const outcome = stage.outcome || stage.status
+                const unknown = outcome === "unknown"
+                const canRetry = unknown || (
+                  stage.retryable === true && ["failed", "cancelled"].includes(stage.status)
+                )
+                return (
+                  <div key={stageName} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2">
+                    <span className="text-text">{sentenceCase(adapter)}</span>
+                    <span className={stage.status === "failed" ? "font-medium text-danger" : ["successful", "delivered", "ready"].includes(outcome) ? "font-medium text-success" : "text-text-muted"}>
+                      {statusLabel(outcome, t)}
+                    </span>
+                    {canRetry && (
+                      <Button
+                        size="small"
+                        className={ACTION_CLASS}
+                        aria-label={unknown
+                          ? t("watchlists:overview.latest.delivery.retryUnknownAria", "Review and retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })
+                          : t("watchlists:overview.latest.delivery.retryAria", "Retry {{adapter}} delivery for {{name}}", { adapter, name: objectName })}
+                        onClick={(event) => retryDelivery(stageName, adapter, outcome, event.currentTarget)}
+                      >
+                        {unknown ? t("watchlists:overview.latest.delivery.reviewRetry", "Review and retry") : t("watchlists:overview.latest.actions.retry", "Retry")}
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </details>
 
           <div className="space-y-2 text-sm text-text-muted">
-            <div className="flex flex-wrap gap-x-4 gap-y-1" aria-label={t("watchlists:overview.latest.counts", "Briefing counts")}>
+            <div role="region" className="flex flex-wrap gap-x-4 gap-y-1" aria-label={t("watchlists:overview.latest.counts", "Briefing counts")}>
               <span>{t("watchlists:overview.latest.count.included", "Included {{count}}", { count: includedCount })}</span>
               {unreadCount !== undefined && <span>{t("watchlists:overview.latest.count.unread", "Unread {{count}}", { count: unreadCount })}</span>}
               {newCount !== undefined && <span>{t("watchlists:overview.latest.count.new", "New {{count}}", { count: newCount })}</span>}
             </div>
             {sourceCount !== undefined && (
-              <p>{t("watchlists:overview.latest.provenance.sources", "{{count}} tracked sources", { count: sourceCount })}</p>
+              <p>{t("watchlists:overview.latest.provenance.sources", "{{count}} tracked feeds", { count: sourceCount })}</p>
             )}
             {nextRunLabel && (
               <div>
@@ -772,9 +983,16 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </p>
                 {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
                   <p className="text-xs">
-                    {t("watchlists:overview.latest.nextRunRelative", "Schedule timing: {{relative}}", {
-                      relative: relativeDate(effectiveNextRun, locale)
-                    })}
+                    {isOverdue(effectiveNextRun)
+                      ? describeNextRun(effectiveNextRun, t)
+                      : t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
+                          relative: relativeDate(effectiveNextRun, locale)
+                        })}
+                  </p>
+                )}
+                {readerNextRun && (
+                  <p className="text-xs">
+                    {t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })}
                   </p>
                 )}
               </div>
@@ -782,10 +1000,10 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           </div>
         </div>
 
-        <aside className="min-w-0 space-y-2 border-t border-border pt-4 @3xl:border-s @3xl:border-t-0 @3xl:ps-4 @3xl:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
+        <aside className="min-w-0 space-y-2.5 border-t border-border pt-4 lg:border-s lg:border-t-0 lg:ps-4 lg:pt-0" aria-label={t("watchlists:overview.latest.actions.label", "Latest outcome actions")}>
           {textReady && numberValue(output.id) !== undefined && (
             <Button
-              type={audioReady ? "default" : "primary"}
+              type="primary"
               block
               className={ACTION_CLASS}
               aria-label={t("watchlists:overview.latest.actions.openReportAria", "Open {{report}} for {{name}}", { report: reportNoun, name: objectName })}
@@ -800,7 +1018,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
               danger
               block
               className={ACTION_CLASS}
-              icon={AUDIO_STAGES.includes(stageName) ? <RotateCcw className="h-4 w-4" /> : undefined}
+              icon={AUDIO_STAGES.includes(stageName) ? <RotateCcw className="h-4 w-4" aria-hidden /> : undefined}
               aria-label={t(
                 "watchlists:overview.latest.actions.retryExactAria",
                 "Retry {{stage}} for {{name}}",
@@ -813,57 +1031,30 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
               })}
             </Button>
           ))}
-          {retryableArtifactStages.length === 0 && projection.recovery.can_regenerate_audio && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button
-              block
-              className={ACTION_CLASS}
-              icon={<RotateCcw className="h-4 w-4" />}
-              aria-label={t("watchlists:overview.latest.actions.regenerateAudioAria", "Regenerate {{style}} {{noun}} audio for {{name}}", { style: speakerStyle, noun: outcomeNoun, name: objectName })}
-              onClick={() => onRegenerate(projection.run_id, "generate_audio")}
+              className={`flex-1 ${ACTION_CLASS}`}
+              aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
+              onClick={() => onTestNow(projection.job_id)}
             >
-              {t("watchlists:overview.latest.actions.regenerateAudio", "Regenerate audio")}
+              {t("watchlists:overview.latest.actions.testNow", "Run now")}
             </Button>
-          )}
-          {audioArtifactPath && !audioUnavailable && (
-            <Button
-              block
-              className={ACTION_CLASS}
-              icon={<Download className="h-4 w-4" />}
-              aria-label={t("watchlists:overview.latest.actions.downloadAudioAria", "Download audio for {{name}}", { name: objectName })}
-              onClick={() => void handleDownloadAudio()}
+            <Popover
+              trigger="click"
+              placement="bottomRight"
+              open={moreActionsOpen}
+              onOpenChange={setMoreActionsOpen}
+              content={secondaryOperatorActions}
             >
-              {t("watchlists:overview.latest.actions.downloadAudio", "Download audio")}
-            </Button>
-          )}
-          {scriptArtifactPath && (
-            <Button
-              block
-              className={ACTION_CLASS}
-              icon={<ScrollText className="h-4 w-4" />}
-              aria-label={t("watchlists:overview.latest.actions.reviewScriptAria", "Review script for {{name}}", { name: objectName })}
-              onClick={() => void handleReviewScript()}
-            >
-              {t("watchlists:overview.latest.actions.reviewScript", "Review script")}
-            </Button>
-          )}
-          <Button
-            block
-            className={ACTION_CLASS}
-            aria-label={t("watchlists:overview.latest.actions.inspectAria", "Inspect run {{runId}} for {{name}}", { runId: projection.run_id, name: objectName })}
-            icon={<AlertCircle className="h-4 w-4" />}
-            onClick={() => onInspectRun(projection.run_id)}
-          >
-            {t("watchlists:overview.latest.actions.inspect", "Inspect run")}
-          </Button>
-          <Button
-            block
-            className={ACTION_CLASS}
-            aria-label={`${t("watchlists:overview.latest.actions.testNow", "Test now")}: ${objectName}`}
-            onClick={() => onTestNow(projection.job_id)}
-          >
-            {t("watchlists:overview.latest.actions.testNow", "Test now")}
-          </Button>
-          <Button block type="link" className={ACTION_CLASS} onClick={onViewReports}>
+              <Button
+                className="min-h-11 min-w-11 shrink-0"
+                icon={<MoreHorizontal className="h-4 w-4" aria-hidden />}
+                aria-label={`${t("watchlists:overview.latest.actions.label", "Latest briefing actions")}: ${objectName}`}
+                data-testid="latest-briefing-more-actions"
+              />
+            </Popover>
+          </div>
+          <Button block type="text" className={`${ACTION_CLASS} !text-primaryStrong dark:!text-primary hover:underline`} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}
           </Button>
         </aside>
@@ -879,7 +1070,11 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           )
         : ""}
       onCancel={closeDeliveryReview}
-      afterClose={() => deliveryTriggerRef.current?.focus()}
+      afterClose={() => {
+        if (deliveryTriggerRef.current?.isConnected) {
+          deliveryTriggerRef.current.focus()
+        }
+      }}
       footer={deliveryReview ? [
         <Button
           key="settings"

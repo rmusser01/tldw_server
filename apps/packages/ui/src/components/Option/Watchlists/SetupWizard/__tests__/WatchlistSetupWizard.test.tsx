@@ -13,10 +13,13 @@ const services = vi.hoisted(() => ({
   previewSchedule: vi.fn()
 }))
 
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
+
 vi.mock("@/services/watchlists", () => ({
   triggerWatchlistRun: (...args: unknown[]) => services.triggerRun(...args),
   getWatchlistRunBriefing: (...args: unknown[]) => services.getBriefing(...args),
   createWatchlistOutput: (...args: unknown[]) => services.createOutput(...args),
+  deleteWatchlistSource: vi.fn(),
   testWatchlistSourceDraft: (...args: unknown[]) => services.testSource(...args),
   previewWatchlistSchedule: (...args: unknown[]) => services.previewSchedule(...args)
 }))
@@ -95,33 +98,65 @@ beforeEach(() => {
 })
 
 describe("WatchlistSetupWizard", () => {
-  it("creates the container, then continues in the canonical wizard at Sources", async () => {
+  it("continues in the canonical wizard at Feeds without saving anything and supports going Back", async () => {
     const props = renderWizard()
 
     fireEvent.change(screen.getByLabelText("Watchlist name"), {
       target: { value: "Lakers weekly" }
     })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
 
-    await waitFor(() => expect(props.onCreateWatchlist).toHaveBeenCalledTimes(1))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    expect(pipeline.getByLabelText("Add a new source")).toBeChecked()
+    expect(pipeline.queryByLabelText("Use existing feeds")).not.toBeInTheDocument()
+    expect(pipeline.getByLabelText("Feed URL")).toBeInTheDocument()
     expect(pipeline.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Sources"),
+      expect.stringContaining("Feeds"),
       expect.stringContaining("Cadence"),
       expect.stringContaining("Briefing"),
       expect.stringContaining("Delivery"),
       expect.stringContaining("Test")
     ])
+
+    // Back from step 0 returns to the Watchlist container step preserving the name.
+    fireEvent.click(pipeline.getByRole("button", { name: "Back" }))
+    expect(await screen.findByLabelText("Watchlist name")).toHaveValue("Lakers weekly")
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
+    const reopened = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
+
+    fireEvent.click(reopened.getByRole("button", { name: "Cancel" }))
+    expect(props.onCancel).toHaveBeenCalledTimes(1)
+    expect(props.onCreateWatchlist).not.toHaveBeenCalled()
+    expect(props.onComplete).not.toHaveBeenCalled()
+  })
+
+  it("can create just the Watchlist", async () => {
+    const props = renderWizard()
+    fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Reading list" } })
+    fireEvent.click(screen.getByRole("button", { name: "Create without a briefing" }))
+
+    await waitFor(() => expect(props.onComplete).toHaveBeenCalledWith({
+      destination: "sources",
+      watchlist,
+      sourceIds: []
+    }))
+    expect(props.onCreateJob).not.toHaveBeenCalled()
+  })
+
+  it("keeps the form when creating just the Watchlist fails", async () => {
+    renderWizard({ onCreateWatchlist: vi.fn().mockRejectedValue(new Error("Server unavailable")) })
+    fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Reading list" } })
+    fireEvent.click(screen.getByRole("button", { name: "Create without a briefing" }))
+
+    expect(await screen.findByText("Server unavailable")).toBeInTheDocument()
+    expect(screen.getByLabelText("Watchlist name")).toHaveValue("Reading list")
   })
 
   it("uses the same advanced schedule preview adapter after container setup", async () => {
     renderWizard()
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Lakers weekly" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "Lakers feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/lakers.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/lakers.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
 
     fireEvent.mouseDown(pipeline.getByLabelText("Schedule"))
@@ -138,32 +173,63 @@ describe("WatchlistSetupWizard", () => {
     ), { timeout: 2_000 })
   })
 
-  it("keeps container input after creation failure", async () => {
-    renderWizard({ onCreateWatchlist: vi.fn().mockRejectedValue(new Error("Server unavailable")) })
+  it("keeps the draft when the Watchlist cannot be created, and creates it once on retry", async () => {
+    const onCreateWatchlist = vi.fn()
+      .mockRejectedValueOnce(new Error("Server unavailable"))
+      .mockResolvedValue(watchlist)
+    const props = renderWizard({ onCreateWatchlist })
 
-    fireEvent.change(screen.getByLabelText("Watchlist name"), {
-      target: { value: "Research watchlist" }
-    })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Research watchlist" } })
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
+    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "example.com/feed.xml" } })
+    for (const step of ["Cadence", "Briefing", "Delivery", "Test"]) {
+      fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
+    }
 
-    expect(await screen.findByText("Server unavailable")).toBeInTheDocument()
-    expect(screen.getByLabelText("Watchlist name")).toHaveValue("Research watchlist")
-  })
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
+    expect(await pipeline.findByText(/Server unavailable/)).toBeInTheDocument()
+    expect(props.onCreateSources).not.toHaveBeenCalled()
+
+    const retry = pipeline.getByRole("button", { name: /Generate test report$/ })
+    await waitFor(() => expect(retry).not.toHaveClass("ant-btn-loading"))
+    fireEvent.click(retry)
+    await waitFor(() => expect(props.onCreateJob).toHaveBeenCalledTimes(1))
+    expect(onCreateWatchlist).toHaveBeenCalledTimes(2)
+    expect(onCreateWatchlist).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Research watchlist" }))
+  }, 20_000)
+
+  it("keeps what a test already saved when the user stops there", async () => {
+    const props = renderWizard()
+    fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
+    const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "example.com/feed.xml" } })
+    for (const step of ["Cadence", "Briefing", "Delivery", "Test"]) {
+      fireEvent.click(pipeline.getByRole("button", { name: `Next: ${step}` }))
+    }
+    const test = pipeline.getByRole("button", { name: /Generate test report$/ })
+    fireEvent.click(test)
+    await waitFor(() => expect(props.onCreateJob).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(test).not.toHaveClass("ant-btn-loading"))
+
+    fireEvent.click(pipeline.getByRole("button", { name: "Cancel" }))
+    expect(props.onComplete).toHaveBeenCalledWith(expect.objectContaining({ watchlist, sourceIds: [301] }))
+  }, 20_000)
 
   it("tests an inactive canonical monitor and activates the same id", async () => {
     const props = renderWizard()
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Lakers weekly" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "Lakers feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/lakers.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/lakers.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.change(pipeline.getByLabelText("Monitor name"), { target: { value: "Lakers weekly monitor" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => {
       expect(props.onCreateJob).toHaveBeenCalledWith(
@@ -192,25 +258,25 @@ describe("WatchlistSetupWizard", () => {
     const onUpdateSource = vi.fn().mockResolvedValue({ id: 301, active: true })
     const props = renderWizard({ onCreateSources, onUpdateSource })
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "Policy feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/one.xml" } })
+    fireEvent.change(pipeline.getByLabelText("Feed name"), { target: { value: "Policy feed" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/one.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(onCreateSources).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/two.xml" } })
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/two.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(onUpdateSource).toHaveBeenCalledWith(
       301,
@@ -234,27 +300,27 @@ describe("WatchlistSetupWizard", () => {
     }
     const props = renderWizard({ sources: [existingSource] })
     fireEvent.change(screen.getByLabelText("Watchlist name"), { target: { value: "Policy" } })
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Sources" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue to feeds" }))
     const pipeline = within(await screen.findByRole("dialog", { name: "Set up briefing" }))
 
-    fireEvent.click(pipeline.getByLabelText("Use existing sources"))
+    fireEvent.click(pipeline.getByLabelText("Use existing feeds"))
     fireEvent.click(pipeline.getByLabelText("Existing feed"))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate 60-second sample" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
     await waitFor(() => expect(props.onCreateJob).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline.getByLabelText("Add a new source"))
-    fireEvent.change(pipeline.getByLabelText("Source name"), { target: { value: "New feed" } })
-    fireEvent.change(pipeline.getByLabelText("Source URL"), { target: { value: "https://example.com/new.xml" } })
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline.getByLabelText("Add a new feed"))
+    fireEvent.change(pipeline.getByLabelText("Feed name"), { target: { value: "New feed" } })
+    fireEvent.change(pipeline.getByLabelText("Feed URL"), { target: { value: "https://example.com/new.xml" } })
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(props.onCreateSources).toHaveBeenCalledTimes(1))
     expect(props.onUpdateSource).not.toHaveBeenCalled()
@@ -263,14 +329,14 @@ describe("WatchlistSetupWizard", () => {
       expect.objectContaining({ scope: { sources: [301] }, active: false })
     )
 
-    fireEvent.click(pipeline.getByRole("button", { name: "Sources" }))
-    fireEvent.click(pipeline.getByLabelText("Use existing sources"))
+    fireEvent.click(pipeline.getByRole("button", { name: "Feeds" }))
+    fireEvent.click(pipeline.getByLabelText("Use existing feeds"))
     fireEvent.click(pipeline.getByLabelText("Existing feed"))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Cadence" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Briefing" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Delivery" }))
     fireEvent.click(pipeline.getByRole("button", { name: "Next: Test" }))
-    fireEvent.click(pipeline.getByRole("button", { name: "Generate full test episode" }))
+    fireEvent.click(pipeline.getByRole("button", { name: "Generate test report" }))
 
     await waitFor(() => expect(props.onUpdateJob).toHaveBeenCalledWith(
       77,

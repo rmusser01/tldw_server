@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { UNAVAILABLE_STATE_LABEL, getDesignSystemState } from '@/design-system'
+import { EmptyState } from '@/components/ui/feedback/EmptyState'
 import NotesEditorHeader from '@/components/Notes/NotesEditorHeader'
 import NotesStudioView from '@/components/Notes/NotesStudioView'
 import CollapsibleSection from '@/components/Notes/CollapsibleSection'
@@ -130,6 +131,7 @@ export interface NotesEditorPaneProps {
   title: string
   content: string
   editorDisabled: boolean
+  saveUnavailableReason?: string | null
   isDirty: boolean
   isOnline: boolean
   /** The notes list cannot reach the server; edits fall back to this device (NL-16). */
@@ -316,36 +318,36 @@ export const NotesEditorEmptyState: React.FC<{
 }> = ({ disabled, onCreateNote }) => {
   const { t } = useTranslation(['option', 'common'])
   return (
-    <div
-      className="flex flex-col items-center justify-center gap-4 px-8 py-12 text-center"
+    <EmptyState
+      variant="inline"
+      size="lg"
+      className="max-w-md px-8 py-12"
       data-testid="notes-editor-empty-state"
+      title={t('option:notesSearch.editorEmptyTitle', {
+        defaultValue: 'Select or create a note'
+      })}
+      description={t('option:notesSearch.editorEmptyDescription', {
+        defaultValue: 'Choose a note from the list to start editing, or create a new one.'
+      })}
     >
-      <div className="text-lg font-medium text-text">
-        {t('option:notesSearch.editorEmptyTitle', {
-          defaultValue: 'Select or create a note'
-        })}
+      <div className="space-y-6 pt-1">
+        <Button
+          type="primary"
+          onClick={onCreateNote}
+          disabled={disabled}
+          data-testid="notes-editor-empty-create"
+        >
+          {t('option:notesSearch.editorEmptyCreateAction', {
+            defaultValue: 'Create note'
+          })}
+        </Button>
+        <p className="text-xs text-text-muted">
+          {t('option:notesSearch.editorEmptyHint', {
+            defaultValue: 'Tip: Type [[ in a note to link to another note.'
+          })}
+        </p>
       </div>
-      <div className="max-w-sm text-sm text-text-muted">
-        {t('option:notesSearch.editorEmptyDescription', {
-          defaultValue: 'Choose a note from the list to start editing, or create a new one.'
-        })}
-      </div>
-      <Button
-        type="primary"
-        onClick={onCreateNote}
-        disabled={disabled}
-        data-testid="notes-editor-empty-create"
-      >
-        {t('option:notesSearch.editorEmptyCreateAction', {
-          defaultValue: 'Create note'
-        })}
-      </Button>
-      <div className="mt-2 text-xs text-text-muted">
-        {t('option:notesSearch.editorEmptyHint', {
-          defaultValue: 'Tip: Type [[ in a note to link to another note.'
-        })}
-      </div>
-    </div>
+    </EmptyState>
   )
 }
 
@@ -359,6 +361,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   title,
   content,
   editorDisabled,
+  saveUnavailableReason = null,
   isDirty,
   notesServerUnavailable = false,
   isOnline,
@@ -711,11 +714,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         backlinkMessageId={backlinkMessageId}
         sourceLinks={noteRelations.sources}
         editorDisabled={editorDisabled}
+        saveUnavailableReason={saveUnavailableReason}
         openingLinkedChat={openingLinkedChat}
         editorMode={editorMode}
         hasContent={content.trim().length > 0}
         canSave={
           !editorDisabled &&
+          !saveUnavailableReason &&
           !saving &&
           (title.trim().length > 0 || content.trim().length > 0)
         }
@@ -776,7 +781,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         studioBadgeLabel={studioBadgeLabel}
       />
       <div className="flex-1 flex flex-col px-4 py-3 overflow-auto" data-testid="notes-editor-body">
-        {notesServerUnavailable && <NotesServerUnavailableBanner />}
+        <NotesServerUnavailableBanner unavailable={notesServerUnavailable} />
         {showStudioMarkdownOnlyNotice ? (
           <div className="mb-3 flex items-center justify-between gap-3 rounded border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-warn">
             <span>

@@ -44,9 +44,7 @@ export function usePlaygroundAttachments(deps: UsePlaygroundAttachmentsDeps) {
     captureImageOwnership,
     setImageField: (base64) => setFieldValue("image", base64),
     onImageAccepted: (file) => setFieldValue("imageFilename", file.name),
-    onDocumentUpload: async (file) => {
-      await handleFileUpload(file)
-    },
+    onDocumentUpload: async (file) => Boolean(await handleFileUpload(file)),
     ragBlocksImages: true,
     onImageBlockedInRagMode: notifyImageAttachmentDisabled,
     onImageReadError: notifyImageReadError,

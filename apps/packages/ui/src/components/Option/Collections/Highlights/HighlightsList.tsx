@@ -1,5 +1,6 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react"
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  Alert,
   Button,
   Empty,
   Input,
@@ -17,7 +18,12 @@ import { useTranslation } from "react-i18next"
 import { HighlightCard } from "@/components/Option/Collections/Highlights/HighlightCard"
 import { useCollectionsStore } from "@/store/collections"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
-import type { Highlight, HighlightColor, ReadingItemSummary } from "@/types/collections"
+import type { Highlight, HighlightColor } from "@/types/collections"
+import { useDebounce } from "@/hooks/useDebounce"
+import { useChatDraftOwner } from "@/hooks/useChatDraftOwner"
+import { readHttpStatus } from "@/services/notification-lifecycle"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { loadLegacyHighlights } from "./legacy-highlights"
 
 const HighlightEditor = React.lazy(() =>
   import("@/components/Option/Collections/Highlights/HighlightEditor").then((m) => ({
@@ -36,6 +42,34 @@ const COLOR_OPTIONS: { value: HighlightColor | "all"; label: string; color?: str
 ]
 
 export const HighlightsList: React.FC = () => {
+  const { t } = useTranslation(["collections", "common"])
+  const closeEditor = useCollectionsStore((s) => s.closeHighlightEditor)
+  const authority = useChatDraftOwner(closeEditor)
+  if (!authority.requestScope || !authority.serverScopeKey) {
+    if (authority.verificationState !== "error") return <Spin size="large" />
+    return (
+      <Empty description={t("collections:highlights.accountUnavailable", "Could not verify the account for this collection.")}>
+        <Button onClick={authority.retryVerification}>{t("common:retry", "Retry")}</Button>
+      </Empty>
+    )
+  }
+  return (
+    <OwnedHighlights
+      key={authority.serverScopeKey}
+      ownerKey={authority.serverScopeKey}
+      scope={authority.requestScope}
+      isCurrent={authority.isCurrent}
+    />
+  )
+}
+
+type OwnedHighlightsProps = {
+  ownerKey: string
+  scope: ServicePromptRequestScope
+  isCurrent: () => boolean
+}
+
+function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
   const { t } = useTranslation(["collections", "common"])
   const api = useTldwApiClient()
 
@@ -60,92 +94,73 @@ export const HighlightsList: React.FC = () => {
   const [deleteModalOpen, setDeleteModalOpen] = useState(false)
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
 
-  const fetchHighlights = useCallback(async (): Promise<Highlight[]> => {
-    const allItems: ReadingItemSummary[] = []
-    const pageSize = 200
-    let page = 1
-    let listTotal: number | null = null
-    let maxPages: number | null = null
-    while (maxPages === null || page <= maxPages) {
-      const listResponse = await api.getReadingList({ page, size: pageSize })
-      const pageItems = Array.isArray(listResponse?.items) ? listResponse.items : []
-      allItems.push(...pageItems)
-      if (listTotal === null && typeof listResponse?.total === "number") {
-        listTotal = listResponse.total
-        maxPages = Math.ceil(listTotal / pageSize)
-      }
-      if (pageItems.length === 0) break
-      if (listTotal !== null && allItems.length >= listTotal) break
-      if (pageItems.length < pageSize) break
-      page += 1
-    }
-    const results = await Promise.all(
-      allItems.map(async (item) => {
-        const itemHighlights = await api.getHighlights(item.id)
-        return itemHighlights.map((highlight: Highlight) => ({
-          ...highlight,
-          item_title: highlight.item_title || item.title
-        }))
-      })
-    )
-    return results.flat()
-  }, [api])
-
-  const highlightsQuery = useQuery({
-    queryKey: ["collections-highlights"],
-    queryFn: fetchHighlights,
+  const queryPrefix = useMemo(() => ["collections-highlights", ownerKey] as const, [ownerKey])
+  const q = highlightsSearch.trim()
+  const settledSearch = useDebounce(q, 300)
+  const color = filterColor === "all" ? undefined : filterColor
+  const [useLegacy, setUseLegacy] = useState(false)
+  const pageQuery = useQuery({
+    queryKey: [...queryPrefix, "page", highlightsPage, highlightsPageSize, q, color],
+    queryFn: ({ signal }) => api.listHighlightsPage(
+      { page: highlightsPage, size: highlightsPageSize, q, color }, { signal, requestScope: scope }
+    ),
+    enabled: !useLegacy && q === settledSearch,
+    retry: false,
     staleTime: 30_000
   })
-
-  const highlightsError = highlightsQuery.error
-    ? highlightsQuery.error instanceof Error
-      ? highlightsQuery.error.message
-      : "Failed to fetch highlights"
-    : null
-
+  const status = readHttpStatus(pageQuery.error)
+  const legacy = useLegacy || status === 404 || status === 405
   useEffect(() => {
-    if (!highlightsQuery.error) return
-    const err =
-      highlightsQuery.error instanceof Error
-        ? highlightsQuery.error
-        : new Error(String(highlightsQuery.error))
-    console.error("Failed to fetch highlights", err)
-    message.error(err.message || "Failed to fetch highlights")
-  }, [highlightsQuery.error])
+    if (legacy) setUseLegacy(true)
+  }, [legacy])
 
-  const filteredHighlights = useMemo(() => {
-    const allHighlights = highlightsQuery.data ?? []
-    const q = highlightsSearch.trim().toLowerCase()
-    return allHighlights.filter((highlight) => {
-      if (filterColor !== "all" && highlight.color !== filterColor) return false
-      if (!q) return true
-      const haystack = `${highlight.quote} ${highlight.note || ""}`.toLowerCase()
-      return haystack.includes(q)
-    })
-  }, [highlightsQuery.data, highlightsSearch, filterColor])
-
-  const highlightsTotal = filteredHighlights.length
+  type LegacyRows = Awaited<ReturnType<typeof loadLegacyHighlights>>
+  const retryFrom = useRef<LegacyRows | undefined>(undefined)
+  const legacyQuery = useQuery({
+    queryKey: [...queryPrefix, "legacy"],
+    queryFn: ({ signal }) => {
+      const previous = retryFrom.current
+      retryFrom.current = undefined
+      return loadLegacyHighlights(api, { signal, requestScope: scope }, previous)
+    },
+    enabled: legacy,
+    retry: false,
+    staleTime: 30_000
+  })
+  const retryMissing = () => {
+    retryFrom.current = legacyQuery.data
+    void legacyQuery.refetch()
+  }
+  const legacyFiltered = useMemo(() => {
+    const search = q.toLowerCase()
+    return (legacyQuery.data ?? []).flatMap(({ highlights }) => (highlights ?? []).filter(row =>
+      (!color || row.color === color) && (!search || `${row.quote} ${row.note || ""}`.toLowerCase().includes(search))
+    ))
+  }, [legacyQuery.data, q, color])
+  const partial = legacy && legacyQuery.data?.some(result => result.highlights === null)
+  const result = legacy ? legacyQuery : pageQuery
+  const highlightsTotal = legacy ? legacyFiltered.length : pageQuery.data?.total ?? 0
+  const effectivePage = Math.min(highlightsPage, Math.max(1, Math.ceil(highlightsTotal / highlightsPageSize)))
+  const correcting = result.isSuccess && effectivePage !== highlightsPage
+  useEffect(() => {
+    if (correcting) setHighlightsPage(effectivePage)
+  }, [correcting, effectivePage, setHighlightsPage])
 
   const highlights = useMemo(() => {
-    const start = (highlightsPage - 1) * highlightsPageSize
-    return filteredHighlights.slice(start, start + highlightsPageSize)
-  }, [filteredHighlights, highlightsPage, highlightsPageSize])
+    if (!legacy) return pageQuery.data?.items ?? []
+    const start = (effectivePage - 1) * highlightsPageSize
+    return legacyFiltered.slice(start, start + highlightsPageSize)
+  }, [legacy, pageQuery.data, effectivePage, highlightsPageSize, legacyFiltered])
+  const highlightsError = result.error ? result.error.message : null
+  const highlightsFetching = result.isFetching
+  const highlightsLoading = result.isPending || correcting
 
   const deleteHighlightMutation = useMutation({
-    mutationFn: async (id: string) => {
-      await api.deleteHighlight(id)
-    }
+    mutationFn: (id: string) => api.deleteHighlight(id, { requestScope: scope })
   })
-
-  const {
-    refetch: refetchHighlights,
-    isLoading: highlightsLoading,
-    isFetching: highlightsFetching
-  } = highlightsQuery
-
   const handleRefresh = useCallback(() => {
-    void refetchHighlights()
-  }, [refetchHighlights])
+    void queryClient.invalidateQueries({ queryKey: queryPrefix })
+  }, [queryClient, queryPrefix])
 
   const handleSearchChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -170,16 +185,19 @@ export const HighlightsList: React.FC = () => {
     if (!deleteTargetId) return
     try {
       await deleteHighlightMutation.mutateAsync(deleteTargetId)
-      await queryClient.invalidateQueries({ queryKey: ["collections-highlights"] })
+      if (!isCurrent()) return
+      await queryClient.invalidateQueries({ queryKey: queryPrefix })
+      if (!isCurrent()) return
       message.success(t("collections:highlights.deleted", "Highlight deleted"))
       setDeleteModalOpen(false)
       setDeleteTargetId(null)
     } catch (error: unknown) {
+      if (!isCurrent()) return
       const err = error instanceof Error ? error : new Error(String(error))
       console.error("Failed to delete highlight", err)
       message.error(err.message || "Failed to delete highlight")
     }
-  }, [deleteHighlightMutation, deleteTargetId, queryClient, t])
+  }, [deleteHighlightMutation, deleteTargetId, isCurrent, queryClient, queryPrefix, t])
 
   // Group highlights by item if enabled
   const groupedHighlights = useMemo(() => {
@@ -254,6 +272,13 @@ export const HighlightsList: React.FC = () => {
         </div>
       </div>
 
+      {partial && (
+        <Alert type="warning" showIcon role="alert"
+          title={t("collections:highlights.partialLoad", "Some articles could not load their highlights.")}
+          action={<Button size="small" onClick={retryMissing} loading={highlightsFetching}>{t("common:retry", "Retry")}</Button>}
+        />
+      )}
+
       {/* Highlights List */}
       {highlightsLoading && highlights.length === 0 ? (
         <div className="flex items-center justify-center py-12">
@@ -263,7 +288,7 @@ export const HighlightsList: React.FC = () => {
         <Empty description={highlightsError} image={Empty.PRESENTED_IMAGE_SIMPLE}>
           <Button onClick={handleRefresh}>{t("common:retry", "Retry")}</Button>
         </Empty>
-      ) : highlights.length === 0 ? (
+      ) : partial && highlights.length === 0 ? null : highlights.length === 0 ? (
         <Empty
           description={
             highlightsSearch || filterColor !== "all"
@@ -333,7 +358,7 @@ export const HighlightsList: React.FC = () => {
       {highlightsTotal > highlightsPageSize && (
         <div className="flex justify-center pt-4">
           <Pagination
-            current={highlightsPage}
+            current={effectivePage}
             pageSize={highlightsPageSize}
             total={highlightsTotal}
             onChange={handlePageChange}

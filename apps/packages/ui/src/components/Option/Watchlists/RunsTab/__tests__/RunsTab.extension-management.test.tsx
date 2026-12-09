@@ -140,6 +140,9 @@ vi.mock("antd", () => {
       </div>
     ) : null,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Empty: ({ description }: any) => <div>{description}</div>,
     Progress: () => <div />,
     Select,
@@ -261,7 +264,7 @@ describe("RunsTab constrained management", () => {
 
     expect(await screen.findByTestId("watchlists-runs-constrained-list")).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: "Activity runs table" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show advanced columns" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Export CSV/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Export options" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
@@ -366,7 +369,7 @@ describe("RunDetailDrawer constrained management", () => {
     expect(within(card).getByText("Advisory update")).toBeInTheDocument()
     expect(within(card).getByText("Exploit activity observed.")).toBeInTheDocument()
     expect(within(card).getByText("Vendor feed")).toBeInTheDocument()
-    expect(within(card).getByText("Included in briefing")).toBeInTheDocument()
+    expect(within(card).getByText("Collected")).toBeInTheDocument()
     expect(within(card).getByRole("button", { name: "Toggle reviewed for Advisory update" })).toBeInTheDocument()
     expect(within(card).getByRole("link", { name: "Open source" })).toHaveAttribute(
       "href",

@@ -3,6 +3,7 @@ import { Drawer, Button, Popconfirm, Empty, Spin, Collapse, message } from "antd
 import { Archive, RotateCcw, Trash2 } from "lucide-react"
 
 import { useKanbanScope } from "./KanbanScope"
+import { BoardLoadError, BoardPageControls, useBoardPage } from "./BoardBrowser"
 import type { KanbanList, Card } from "@/types/kanban"
 
 interface ArchivedItemsDrawerProps {
@@ -18,30 +19,25 @@ export const ArchivedItemsDrawer = ({
 }: ArchivedItemsDrawerProps) => {
   const queryClient = useQueryClient()
   const { api, key, isActive } = useKanbanScope()
-  const { listBoards, getBoard, unarchiveBoard, deleteBoard, unarchiveList, deleteList, unarchiveCard, deleteCard } = api
+  const { getBoard, unarchiveBoard, deleteBoard, unarchiveList, deleteList, unarchiveCard, deleteCard } = api
 
-  // Fetch all boards including archived
-  const { data: boardsData, isLoading: boardsLoading } = useQuery({
-    queryKey: key("kanban-boards-archived"),
-    queryFn: () => listBoards({ limit: 200, includeArchived: true }),
-    enabled: open,
-    staleTime: 15 * 1000
-  })
+  const browser = useBoardPage("archived", open)
 
   // Fetch board data WITH archived items included
-  const { data: boardWithArchived, isLoading: boardArchiveLoading } = useQuery({
+  const { data: boardWithArchived, isLoading: boardArchiveLoading, error: boardError, refetch: refetchBoard } = useQuery({
     queryKey: key("kanban-board-archived", boardId),
     queryFn: () => getBoard(boardId!, { includeArchived: true }),
     enabled: open && boardId != null,
+    retry: false,
     staleTime: 15 * 1000
   })
 
-  const archivedBoards = (boardsData?.boards ?? []).filter((b) => b.archived)
+  const archivedBoards = (browser.page?.boards ?? []).filter((b) => b.archived)
 
   // Collect archived lists and cards from board data fetched with include_archived
   const archivedLists: KanbanList[] = []
   const archivedCards: Card[] = []
-  if (boardWithArchived) {
+  if (boardWithArchived && !boardError) {
     for (const list of boardWithArchived.lists) {
       if (list.archived) archivedLists.push(list)
       for (const card of list.cards) {
@@ -268,12 +264,16 @@ export const ArchivedItemsDrawer = ({
       onClose={onClose}
       size={400}
     >
-      {boardsLoading || boardArchiveLoading ? (
+      {browser.error && <BoardLoadError error={browser.error} subject="archived boards" retry={() => void browser.refetch()} />}
+      {boardError && <BoardLoadError error={boardError} subject="archived board details" retry={() => void refetchBoard()} />}
+      <BoardPageControls browser={browser} />
+      {browser.loading || boardArchiveLoading ? (
         <div className="flex justify-center py-10">
           <Spin />
         </div>
       ) : isEmpty ? (
-        <Empty description="No archived items" />
+        !browser.error && !boardError && browser.page &&
+          <Empty description={browser.pagination?.offset || browser.pagination?.has_more ? "No archived items on this page" : "No archived items"} />
       ) : (
         <Collapse
           items={collapseItems}

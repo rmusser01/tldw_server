@@ -15,6 +15,12 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
+from tldw_Server_API.app.core.AuthNZ import account_lock
+from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     get_auth_principal,
@@ -70,7 +76,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
-from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected
+from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.UserProfiles.contracts import (
     ProfileContractMode,
@@ -93,6 +99,7 @@ import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
 import tldw_Server_API.app.core.AuthNZ.database as _database
 import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
 import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
 import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
 import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
@@ -141,13 +148,15 @@ def _profile_error_response(
     error_code: str,
     detail: str,
     errors: Optional[list[UserProfileErrorDetail]] = None,
+    retry_after: int | None = None,
 ) -> JSONResponse:
     payload = UserProfileErrorResponse(
         error_code=error_code,
         detail=detail,
         errors=errors or [],
     )
-    return JSONResponse(status_code=status_code, content=payload.model_dump())
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(status_code=status_code, content=payload.model_dump(), headers=headers)
 
 
 def _legacy_profile_command_response(
@@ -159,6 +168,7 @@ def _legacy_profile_command_response(
             error_code=result.error_code or "profile_update_invalid",
             detail=result.detail or "One or more updates failed validation",
             errors=[UserProfileErrorDetail(**item) for item in result.skipped],
+            retry_after=result.retry_after,
         )
     return UserProfileUpdateResponse(
         profile_version=result.profile_version,
@@ -669,11 +679,13 @@ async def update_user_profile(
                     ),
                 )
             except _email_change.EmailChangeRefused as exc:
+                # Returned, not raised: the request transaction commits, and with it the count of a wrong password.
                 return _profile_error_response(
-                    status_code=status.HTTP_403_FORBIDDEN,
+                    status_code=exc.status_code,
                     error_code=exc.code,
                     detail=exc.detail,
                     errors=[UserProfileErrorDetail(key="email", message=exc.code)],
+                    retry_after=exc.retry_after,
                 )
             try:
                 write = await update_user_email(
@@ -689,6 +701,7 @@ async def update_user_profile(
                 ) from None
 
             if write.affected_user_ids:
+                await _identity_write_limits.count(db, user_id, _identity_write_limits.EMAIL_CHANGE)
                 await _notify_email_change(http_request, user_context, request.email)
             updates_made = True
             user_context["email"] = request.email.lower()
@@ -752,6 +765,7 @@ async def change_password(
     try:
         user_context = await _require_principal_active_verified(principal)
         user_id = int(user_context["id"])
+        await account_lock.assert_identity_write_allowed(db, user_id, is_postgres=await _database.is_postgres_backend())
         # Prefer the request-scoped DB transaction for compatibility with legacy
         # tests that override get_db_transaction.
         password_hash = await _fetch_password_hash_for_user(db, user_id)
@@ -773,11 +787,24 @@ async def change_password(
         if not password_hash:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+        # Five wrong passwords in 15 minutes stop the check for this user, on every route that makes it (TASK-15641).
+        wait = await _identity_write_limits.seconds_until_allowed(db, user_id, _identity_write_limits.WRONG_PASSWORD)
+        if wait is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many wrong passwords. Try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
         # Verify current password
         is_valid, _ = password_service.verify_password(request.current_password, password_hash)
         if not is_valid:
             logger.warning(f"Failed password change attempt for user {username}")
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+            await _identity_write_limits.count(db, user_id, _identity_write_limits.WRONG_PASSWORD)
+            # Returned, not raised: a raise rolls the request transaction back and the count with it.
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Current password is incorrect"}
+            )
 
         # Validate new password strength
         try:
@@ -937,6 +964,11 @@ async def rotate_api_key(
             actor_kind=principal.kind,
             actor_roles=list(principal.roles or []),
         )
+    except APIKeySuspendedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "api_key_suspended", "message": "This API key is suspended; restore it first"},
+        ) from exc
     except APIKeyRotationRejected as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found") from exc
     except MandatoryAuditWriteError as exc:
@@ -945,6 +977,29 @@ async def rotate_api_key(
             detail="Mandatory audit persistence unavailable",
         ) from exc
     return APIKeyCreateResponse(**result)
+
+
+@router.post("/api-keys/{key_id}/unsuspend", response_model=APIKeyMetadata)
+async def unsuspend_api_key(
+    key_id: int,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    interactive: InteractiveSession = Depends(require_interactive_session),
+) -> APIKeyMetadata:
+    """Restore one API key that an account lock suspended (browser session only)."""
+    user_context = await _require_principal_active_verified(principal)
+    try:
+        row = await account_lock.unsuspend_api_key(user_id=int(user_context["id"]), key_id=key_id)
+    except MandatoryAuditWriteError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Mandatory audit persistence unavailable",
+        ) from exc
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "api_key_not_suspended", "message": "API key not found or not suspended"},
+        )
+    return APIKeyMetadata(**row)
 
 
 @router.delete(
@@ -987,6 +1042,7 @@ async def revoke_api_key(
 async def list_user_sessions(
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    current_session_id: Optional[int] = Depends(get_current_session_id),
 ) -> list[SessionResponse]:
     """
     List all active sessions for the current user.
@@ -1005,6 +1061,7 @@ async def list_user_sessions(
     return await _auth_list_sessions(
         current_user=current_user,
         session_manager=session_manager,
+        current_session_id=current_session_id,
     )
 
 
@@ -1013,6 +1070,7 @@ async def revoke_session(
     session_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke a specific session.
@@ -1040,6 +1098,7 @@ async def revoke_session(
         session_id=session_id,
         current_user=current_user,
         session_manager=session_manager,
+        interactive=interactive,
     )
 
 
@@ -1047,6 +1106,8 @@ async def revoke_session(
 async def revoke_all_sessions(
     principal: AuthPrincipal = Depends(get_auth_principal),
     session_manager: SessionManager = Depends(get_session_manager_dep),
+    keep_current: bool = Query(False, description="Keep the caller's own session."),
+    interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
     Revoke all sessions for the current user.
@@ -1067,6 +1128,8 @@ async def revoke_all_sessions(
     return await _auth_revoke_all_sessions(
         current_user=current_user,
         session_manager=session_manager,
+        keep_current=keep_current,
+        interactive=interactive,
     )
 
 

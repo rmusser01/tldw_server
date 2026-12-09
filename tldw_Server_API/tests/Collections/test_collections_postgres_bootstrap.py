@@ -5,6 +5,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 
 @pytest.fixture
@@ -16,6 +17,34 @@ def collections_backend(pg_database_config):
     finally:
         CollectionsDatabase._bootstrapped_backend_targets.discard(CollectionsDatabase._backend_target_key(backend))
         backend.get_pool().close_all()
+
+
+def test_reading_import_receipt_commits_with_tags_on_one_postgres_connection(collections_backend):
+    """A rolled-back import leaves no rows; a committed reply can be replayed without replacing later tags."""
+    from tldw_Server_API.app.core.Collections.reading_importers import parse_instapaper_export
+    from tldw_Server_API.app.core.Collections.reading_service import ReadingImportService
+
+    db = CollectionsDatabase.from_backend("1", collections_backend)
+    importer = ReadingImportService(collections=db, normalize_url=lambda url, source: url)
+    items = parse_instapaper_export(b"URL,Title,Tags\nhttps://example.com/a,Book,red\n")
+
+    def apply(connection):
+        result = importer.import_items(items=items, merge_tags=False, connection=connection)
+        return {"imported": result.imported, "updated": result.updated}
+
+    def interrupt(connection):
+        apply(connection)
+        raise OSError("simulated storage interruption")
+
+    with pytest.raises(OSError, match="simulated storage"):
+        db.apply_reading_import_once("job-a", interrupt)
+    assert db.get_content_item_by_url(items[0].url) is None  # nosec B101
+    assert db.apply_reading_import_once("job-a", apply) == {"imported": 1, "updated": 0}  # nosec B101
+    row = db.get_content_item_by_url(items[0].url)
+    assert row.tags == ["red"]  # nosec B101
+    db.update_content_item(row.id, tags=["edited"])
+    assert db.apply_reading_import_once("job-a", apply) == {"imported": 1, "updated": 0}  # nosec B101
+    assert db.get_content_item(row.id).tags == ["edited"]  # nosec B101
 
 
 def test_fresh_and_repeated_postgres_collections_schema_preserve_content(collections_backend):
@@ -162,12 +191,34 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
     assert _collections_schema_metadata(owner) == before  # nosec B101 -- direct runtime ensure leaves owner schema intact.
 
 
+def test_nonowner_removes_render_atomically_after_owner_migration(migrated_collections_serving):
+    """Ordinary DML roles record only the deleting owner's immutable publication and filename token."""
+    owner, serving_backend, _ = migrated_collections_serving
+    db = CollectionsDatabase.from_backend("1", serving_backend)
+    other = CollectionsDatabase.from_backend("2", serving_backend)
+    key = "presentation-render:job-uuid:deck-uuid:1:webm"
+    token = "a" * 32
+    artifact = db.create_output_artifact(
+        type_="presentation_render", title="Private title", format_="webm", job_id=7,
+        storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, metadata_json='{"caption":"private"}',
+    )
+    assert db.delete_output_artifact(artifact.id, hard=True)
+    assert db.get_removed_presentation_render_token(key) == token
+    assert other.get_removed_presentation_render_token(key) is None
+    assert owner.execute("SELECT * FROM removed_presentation_renders").rows == [
+        {"user_id": "1", "render_key": key, "file_token": token}
+    ]
+
+
 @pytest.mark.parametrize(
     "drift",
     [
         ("DROP TABLE public.audio_studio_idempotency_keys",),
+        ("ALTER TABLE public.outputs DISABLE TRIGGER record_removed_presentation_render",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
+        ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id_checked_at",),
+        ("DROP INDEX public.ux_collection_tags_user_name_identity",),
         ("DROP INDEX public.ux_outputs_user_idempotency_active",),
         (
             "DROP INDEX public.ux_outputs_user_idempotency_active",
@@ -192,8 +243,11 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
     ],
     ids=[
         "late-table",
+        "disabled-render-removal-trigger",
         "backfill-column",
         "project-column",
+        "project-repair-revision",
+        "tag-identity-index",
         "unique-index",
         "predicate",
         "predicate-grouping",
@@ -279,3 +333,239 @@ def test_nonowner_collections_reconciles_templates_and_projects_per_user(migrate
     assert count == 1 and rows[0].user_id == "1"  # nosec B101 -- second tenant also receives its own template.
     assert alice.get_audiobook_project(old[0].id).project_id == "x01-project-1"  # nosec B101 -- per-user backfill survives schema separation.
     assert bob.get_audiobook_project(old[1].id).project_id == "x01-project-2"  # nosec B101 -- later reconciliation preserves the other user.
+
+
+def test_pre_plan_postgres_migrates_before_serving_role_reuses_bindings(migrated_collections_serving):
+    from psycopg import sql
+
+    owner_backend, server_backend, retained = migrated_collections_serving
+    owner = CollectionsDatabase.from_backend("1", owner_backend)
+    old = owner.create_media_collection(name="Original", kind="conference")
+    for statement in ("DROP TABLE quick_ingest_plan_attempts", "DROP TABLE quick_ingest_plan_sources",
+                      "DROP TABLE quick_ingest_plans"):
+        owner_backend.execute(statement)
+    CollectionsDatabase._bootstrapped_backend_targets.clear()
+    with pytest.raises(DatabaseError):
+        CollectionsDatabase.from_backend("1", server_backend)
+    owner.ensure_schema()
+    with owner_backend.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}").format(
+            sql.Identifier(server_backend.config.pg_user)))
+    serving = CollectionsDatabase.from_backend("1", server_backend)
+    assert serving.get_media_collection(old.id).name == "Original"
+    args = ("draft", {"name": "Original", "kind": "conference"}, [("one", {"source_url": "url"})])
+    with scoped_context(user_id=1):
+        collection, rows = serving.put_quick_ingest_plan(*args)
+        assert collection != old.id and serving.put_quick_ingest_plan(*args)[1]["one"].id == rows["one"].id
+        assert serving.claim_quick_ingest_source("draft", "one")[0]
+    assert serving.list_output_templates(q=retained.name, limit=1, offset=0)[1] == 1
+
+
+@pytest.mark.parametrize("table", ["quick_ingest_plans", "quick_ingest_plan_sources", "quick_ingest_plan_attempts"])
+def test_plan_ledger_isolates_serving_role_reads_and_writes(migrated_collections_serving, table):
+    """Even an unfiltered statement sees only the authenticated owner's ledger rows."""
+    from psycopg import errors, sql
+
+    _, backend, _ = migrated_collections_serving
+    select_owners = sql.SQL("SELECT user_id FROM {}").format(sql.Identifier(table))
+    change_owner = sql.SQL("UPDATE {} SET user_id=%s WHERE user_id=%s").format(sql.Identifier(table))
+    for user_id in (1, 2):
+        with scoped_context(user_id=user_id):
+            db = CollectionsDatabase.from_backend(user_id, backend)
+            db.put_quick_ingest_plan("shared-key", {"name": "Shared", "kind": "conference"}, [("source", {"source_url": "url"})])
+    for user_id in (1, 2):
+        with scoped_context(user_id=user_id):
+            with backend.transaction() as conn:
+                assert [row["user_id"] for row in conn.execute(select_owners)] == [str(user_id)]
+            with pytest.raises(errors.InsufficientPrivilege), backend.transaction() as conn:
+                conn.execute(change_owner, ("99", str(user_id)))
+    with scoped_context(user_id=None), backend.transaction() as conn:
+        assert conn.execute(select_owners).fetchall() == []
+
+
+def test_plan_policy_upgrade_preserves_preexisting_bindings(migrated_collections_serving):
+    """Migrate populated ledgers in place and refuse a DML-only startup before that migration."""
+    from psycopg import sql
+
+    owner, backend, _ = migrated_collections_serving
+    args = ("draft", {"name": "Original", "kind": "conference"}, [("source", {"source_url": "url"})])
+    with scoped_context(user_id=1):
+        serving = CollectionsDatabase.from_backend(1, backend)
+        collection, rows = serving.put_quick_ingest_plan(*args)
+    with owner.transaction() as conn:
+        for table in ("quick_ingest_plans", "quick_ingest_plan_sources", "quick_ingest_plan_attempts"):
+            conn.execute(sql.SQL("ALTER TABLE {} DISABLE ROW LEVEL SECURITY").format(sql.Identifier(table)))
+            conn.execute(sql.SQL("DROP POLICY IF EXISTS quick_ingest_owner ON {}").format(sql.Identifier(table)))
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, backend)
+    CollectionsDatabase.from_backend(1, owner).ensure_schema()
+    with scoped_context(user_id=1):
+        serving = CollectionsDatabase.from_backend(1, backend)
+        recovered, same = serving.put_quick_ingest_plan(*args)
+        assert (recovered, same["source"].id, same["source"].idempotency_key) == (
+            collection, rows["source"].id, rows["source"].idempotency_key,
+        )
+
+
+@pytest.mark.parametrize("ddl", [
+    "ALTER TABLE quick_ingest_plan_sources NO FORCE ROW LEVEL SECURITY",
+    "ALTER POLICY quick_ingest_owner ON quick_ingest_plan_attempts WITH CHECK (true)",
+    "ALTER POLICY quick_ingest_owner ON quick_ingest_plan_sources USING (true)",
+    "CREATE POLICY unscoped_read ON quick_ingest_plans FOR SELECT USING (true)",
+])
+def test_serving_role_requires_enforced_owner_plan_policies(migrated_collections_serving, ddl):
+    owner, backend, _ = migrated_collections_serving
+    owner.execute(ddl)
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, backend)
+
+
+def test_owner_migration_refuses_an_unexpected_permissive_plan_policy(pg_restricted_backend):
+    """A single migration-and-serving role needs the same check as a split-role deployment."""
+    owner = CollectionsDatabase.from_backend(1, pg_restricted_backend)
+    with scoped_context(user_id=1):
+        owner.put_quick_ingest_plan("draft", {"name": "Owned", "kind": "conference"}, [("source", {"source_url": "url"})])
+    with scoped_context(user_id=2):
+        assert pg_restricted_backend.execute("SELECT user_id FROM quick_ingest_plans").rows == []
+    pg_restricted_backend.execute("CREATE POLICY custom_read ON quick_ingest_plans FOR SELECT USING (true)")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        owner.ensure_schema()
+
+
+def _reserve_file_export(backend, user_id):
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    with scoped_context(user_id=user_id):
+        db = CollectionsDatabase.from_backend(user_id, backend)
+        return FileExportHandoffs(db).reserve(
+            {"file_type": "markdown_table", "title": "Owner export", "structured_json": "{}", "validation_json": "{}"},
+            request_key="same-request", request_digest="digest", settings={"format": "md"},
+        )
+
+
+def test_file_export_ledger_owner_scopes_and_discovery_grant(migrated_collections_serving):
+    """Only the explicitly granted service gets the pending-owner projection; DML stays tenant scoped."""
+    from psycopg import errors, sql
+
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    migration, serving, _ = migrated_collections_serving
+    intents = [_reserve_file_export(serving, user) for user in (1, 2)]
+    owners = "SELECT user_id FROM public.file_export_handoffs ORDER BY user_id"
+    for user in (1, 2):
+        with scoped_context(user_id=user), serving.transaction() as conn:
+            assert [r["user_id"] for r in conn.execute(owners)] == [str(user)]  # nosec B101
+        with scoped_context(user_id=user), pytest.raises(errors.InsufficientPrivilege), serving.transaction() as conn:
+            conn.execute("UPDATE public.file_export_handoffs SET user_id='3' WHERE user_id=%s", (str(user),))
+    with scoped_context(user_id=None), serving.transaction() as conn:
+        assert conn.execute(owners).fetchall() == []  # nosec B101
+    with pytest.raises(DatabaseError):
+        FileExportHandoffs.pending_shared_owners(serving)
+    with migration.transaction() as conn:
+        conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO {}").format(
+            sql.Identifier(serving.config.pg_user)))
+    # Repeated deploys preserve the explicit worker grant.
+    CollectionsDatabase.from_backend(1, migration).ensure_schema()
+    assert sorted(FileExportHandoffs.pending_shared_owners(serving)) == ["1", "2"]  # nosec B101
+    with scoped_context(user_id=None), serving.transaction() as conn:
+        assert conn.execute("SELECT settings_json FROM public.file_export_handoffs").fetchall() == []  # nosec B101
+    with scoped_context(user_id=1):
+        db = CollectionsDatabase.from_backend(1, serving)
+        assert db.delete_file_artifact(intents[0].file_id, hard=True)  # nosec B101
+    assert sorted(FileExportHandoffs.pending_shared_owners(serving)) == ["1", "2"]  # nosec B101
+
+
+def test_file_export_table_owner_is_scoped_and_can_discover(pg_restricted_backend):
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+
+    ids = [_reserve_file_export(pg_restricted_backend, user).generation for user in (1, 2)]
+    with scoped_context(user_id=1):
+        assert [row["generation"] for row in pg_restricted_backend.execute(
+            "SELECT generation FROM public.file_export_handoffs").rows] == ids[:1]  # nosec B101
+    with scoped_context(user_id=None):
+        assert sorted(FileExportHandoffs.pending_shared_owners(pg_restricted_backend)) == ["1", "2"]  # nosec B101
+        assert pg_restricted_backend.execute("SELECT settings_json FROM public.file_export_handoffs").rows == []  # nosec B101
+
+
+def test_existing_file_export_ledger_requires_policy_upgrade(migrated_collections_serving):
+    owner, serving, _ = migrated_collections_serving
+    intent = _reserve_file_export(serving, 1)
+    # Recreate the published pre-policy schema with live data and a replay identity.
+    with owner.transaction() as conn:
+        conn.execute("DROP POLICY file_export_owner ON public.file_export_handoffs")
+        conn.execute("DROP POLICY file_export_discovery ON public.file_export_handoffs")
+        conn.execute("ALTER TABLE public.file_export_handoffs DISABLE ROW LEVEL SECURITY")
+        conn.execute("DROP FUNCTION public.file_export_pending_owners()")
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+    CollectionsDatabase.from_backend(1, owner).ensure_schema()
+    with scoped_context(user_id=1):
+        assert _reserve_file_export(serving, 1).generation == intent.generation  # nosec B101
+
+
+def test_file_export_runtime_requires_full_dml_grants(migrated_collections_serving):
+    from psycopg import sql
+
+    owner, serving, _ = migrated_collections_serving
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE DELETE ON public.file_export_handoffs FROM {}").format(sql.Identifier(serving.config.pg_user)))
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)
+
+
+def test_nonbypass_owner_projects_only_pending_ids_to_separate_worker(
+    pg_restricted_backend, pg_database_config, collections_backend,
+):
+    """A separately granted service can discover work even when the function owner is subject to FORCE RLS."""
+    from contextlib import contextmanager
+
+    from psycopg import sql
+
+    from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+    from tldw_Server_API.tests._plugins.postgres import pg_restricted_backend as provision_role
+
+    owner = pg_restricted_backend
+    with contextmanager(provision_role.__wrapped__)(pg_database_config) as worker:
+        worker_role = sql.Identifier(worker.config.pg_user)
+        with collections_backend.transaction() as conn:
+            conn.execute(sql.SQL("ALTER SCHEMA public OWNER TO {}").format(sql.Identifier(owner.config.pg_user)))
+            conn.execute(sql.SQL("REVOKE CREATE ON SCHEMA public FROM {}").format(worker_role))
+            conn.execute(sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
+                sql.Identifier(pg_database_config.pg_database), worker_role))
+        db = CollectionsDatabase.from_backend(1, owner)
+        with owner.transaction() as conn:
+            conn.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {}").format(worker_role))
+            conn.execute(sql.SQL("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO {}").format(worker_role))
+            conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO {}").format(worker_role))
+        first = _reserve_file_export(worker, 1)
+        _reserve_file_export(worker, 2)
+        with scoped_context(user_id=1):
+            assert FileExportHandoffs(db).publish(  # nosec B101
+                first, install=lambda: None, storage_path="1.md", byte_count=5, content_type="text/markdown",
+                expires_at="2030-12-01T00:00:00+00:00", updated_at="2026-12-01T00:00:00+00:00",
+            )
+        with scoped_context(user_id=1), worker.transaction() as conn:
+            conn.execute("CREATE TEMP TABLE file_export_handoffs(user_id text, settings_json text)")
+            conn.execute("SET LOCAL search_path = pg_temp, public, pg_catalog")
+            conn.execute("SET LOCAL application_name = 'ordinary_files_worker'")
+            assert list(conn.execute("SELECT * FROM public.file_export_pending_owners()")) == [  # nosec B101
+                {"file_export_pending_owners": "2"}
+            ]
+            assert conn.execute("SHOW application_name").fetchone()["application_name"] == "ordinary_files_worker"  # nosec B101
+            # Ordinary DML rights cannot opt into the definer's additional read policy.
+            conn.execute("SET LOCAL application_name = 'tldw_file_export_discovery'")
+            assert [r["user_id"] for r in conn.execute("SELECT user_id FROM public.file_export_handoffs")] == ["1"]  # nosec B101
+
+
+@pytest.mark.parametrize("drift", [
+    "ALTER TABLE public.file_export_handoffs NO FORCE ROW LEVEL SECURITY",
+    "ALTER POLICY file_export_owner ON public.file_export_handoffs WITH CHECK (true)",
+    "CREATE POLICY unexpected_policy ON public.file_export_handoffs FOR SELECT USING (true)",
+    "GRANT EXECUTE ON FUNCTION public.file_export_pending_owners() TO PUBLIC",
+    "ALTER FUNCTION public.file_export_pending_owners() SET search_path = public",
+])
+def test_file_export_readiness_refuses_drift(migrated_collections_serving, drift):
+    owner, serving, _ = migrated_collections_serving
+    owner.execute(drift)
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, serving)

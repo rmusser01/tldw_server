@@ -34,7 +34,11 @@ from tldw_Server_API.app.core.Agent_Orchestration.models import (
     is_valid_transition,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
+    execute_sqlite_schema,
+    open_versioned_sqlite_connection,
+    sqlite_schema_upgrade,
+)
 
 # ---------------------------------------------------------------------------
 # Custom exceptions
@@ -266,9 +270,7 @@ class OrchestrationDB:
         if conn is None:
             if self._managed_db_dir:
                 self._db_dir.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            conn = open_versioned_sqlite_connection(self._db_path, "Orchestration", _SCHEMA_VERSION)
             self._conn_local.conn = conn
         return conn
 
@@ -279,11 +281,15 @@ class OrchestrationDB:
             if self._initialized:
                 return
             conn = self._get_conn()
-            current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self._upgrade_schema(conn)
+            self._initialized = True
 
+    def _upgrade_schema(self, conn: sqlite3.Connection) -> None:
+        """Apply supported migrations and publish the resulting version together."""
+        with sqlite_schema_upgrade(conn, "Orchestration", _SCHEMA_VERSION) as current_version:
             if current_version < 1:
                 # Fresh database — apply v1 base schema
-                conn.executescript(_SCHEMA_V1_SQL)
+                execute_sqlite_schema(conn, _SCHEMA_V1_SQL)
                 current_version = 1
 
             if current_version < 2:
@@ -299,24 +305,18 @@ class OrchestrationDB:
             if current_version < 4:
                 # Migrate v3 → v4
                 self._migrate_v3_to_v4(conn)
-                current_version = 4
-
-            conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-            conn.commit()
-            self._initialized = True
 
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
         logger.info("Orchestration DB: migrating schema v1 → v2")
         # Create new tables
-        conn.executescript(_SCHEMA_V2_SQL)
+        execute_sqlite_schema(conn, _SCHEMA_V2_SQL)
         # Add workspace_id column to projects if not already present
         if not _col_exists(conn, "projects", "workspace_id"):
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN workspace_id INTEGER "
                 "REFERENCES acp_workspaces(id) ON DELETE SET NULL"
             )
-        conn.commit()
 
     def _migrate_v2_to_v3(self, conn: sqlite3.Connection) -> None:
         """Apply v3 canonical workspace link column and uniqueness index."""
@@ -355,8 +355,7 @@ class OrchestrationDB:
             "UPDATE acp_workspaces SET canonical_workspace_id = ? WHERE id = ?",
             updates,
         )
-        conn.executescript(_SCHEMA_V3_SQL)
-        conn.commit()
+        execute_sqlite_schema(conn, _SCHEMA_V3_SQL)
 
     def _migrate_v3_to_v4(self, conn: sqlite3.Connection) -> None:
         """Apply v4 run uniqueness invariant for active dispatches."""
@@ -364,7 +363,7 @@ class OrchestrationDB:
         # Some legacy test/dev databases were stamped with a version after
         # creating only a subset of the base tables. The base schema is
         # idempotent and guarantees the runs table exists before indexing it.
-        conn.executescript(_SCHEMA_V1_SQL)
+        execute_sqlite_schema(conn, _SCHEMA_V1_SQL)
         duplicates = conn.execute(
             "SELECT task_id, COUNT(*) AS count "
             "FROM runs "
@@ -381,8 +380,7 @@ class OrchestrationDB:
                 "Duplicate running orchestration runs detected during schema migration; "
                 f"resolve duplicate active runs before retrying: {details}"
             )
-        conn.executescript(_SCHEMA_V4_SQL)
-        conn.commit()
+        execute_sqlite_schema(conn, _SCHEMA_V4_SQL)
 
     # ------------------------------------------------------------------
     # Row -> dataclass helpers

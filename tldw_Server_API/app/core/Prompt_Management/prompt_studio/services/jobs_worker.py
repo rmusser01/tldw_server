@@ -54,7 +54,7 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
@@ -647,6 +647,8 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
         return exc
     if isinstance(exc, LLMQuotaExceededError):
         return PromptStudioJobError("LLM quota exceeded", retryable=False, failure_code=exc.failure_code)
+    if isinstance(exc, LLMPolicyRefusal):  # moderation is deterministic: failed, never retried
+        return PromptStudioJobError("LLM policy refused", retryable=False, failure_code=exc.failure_code)
     if isinstance(exc, ByokResolutionError):
         code = str(getattr(exc, "policy_code", None) or exc.code)
         return PromptStudioJobError(
@@ -873,8 +875,9 @@ def _sync_live_job_cancellation(
     optimization_id: int,
     job: dict[str, Any],
     job_manager: JobManager,
+    published_completion: bool = False,
 ) -> bool:
-    """Mirror a terminal Jobs cancellation into the Prompt optimization row."""
+    """Stop a cancelled job and guard any domain result it did not publish."""
 
     expected_uuid = _required_optimization_uuid(job)
     current = processor.db.get_optimization(
@@ -899,18 +902,19 @@ def _sync_live_job_cancellation(
             "error_message": reason,
         },
         expected_statuses=(
-            "pending",
-            "queued",
-            "running",
-            "completed",
-            "failed",
-            "cancelled",
+            ("pending", "queued", "running", "completed", "failed", "cancelled")
+            if published_completion
+            else ("pending", "queued", "running")
         ),
         set_completed_at=True,
         expected_uuid=expected_uuid,
         _return_transition_applied=True,
     )
     if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
+        # A delayed leased worker must still stop if another attempt published
+        # its outcome before this guarded write. Only the row identity can fail.
+        if str(updated[0].get("uuid") or "") == expected_uuid:
+            return True
         raise PromptStudioJobError(
             "Prompt Studio optimization identity changed",
             retryable=False,
@@ -1002,16 +1006,6 @@ def _archive_cursor_from_job(
     )
 
 
-def _cancelled_job_should_override_prompt(
-    _cancelled_job: dict[str, Any],
-    optimization: dict[str, Any],
-) -> bool:
-    """Keep the core Jobs cancellation authoritative across terminal races."""
-
-    status = str(optimization.get("status") or "").lower()
-    return status in {"pending", "queued", "running", "completed", "failed"}
-
-
 def _optimization_identity_matches(
     optimization: dict[str, Any],
     job: dict[str, Any],
@@ -1075,34 +1069,21 @@ def _converge_terminal_prompt_state(
         return False
     current_status = str(current.get("status") or "").strip().lower()
 
+    # Recovery replays old live and archived attempts. A later job may have
+    # completed this same optimization, even if its Jobs row was already pruned.
+    active = ("pending", "queued", "running")
+    if current_status not in active:
+        return False
     if target == "cancelled":
-        if not _cancelled_job_should_override_prompt(job, current):
+        source = job if archived else _read_live_job_state(job, job_manager)
+        if _terminal_prompt_target(source) != target and source.get("cancel_requested_at") is None:
             return False
-        if not archived:
-            return _sync_live_job_cancellation(
-                processor=processor,
-                optimization_id=optimization_id,
-                job=job,
-                job_manager=job_manager,
-            )
-        expected_statuses = (
-            "pending",
-            "queued",
-            "running",
-            "completed",
-            "failed",
-        )
-        error_message = str(
-            job.get("cancellation_reason") or "Jobs runtime cancellation"
-        )
+        error_message = str(source.get("cancellation_reason") or "Jobs runtime cancellation")
     else:
-        if current_status not in {"pending", "queued", "running"}:
-            return False
         if not archived:
             live_job = _read_exact_job_state(job, job_manager)
             if _terminal_prompt_target(live_job) != "failed":
                 return False
-        expected_statuses = ("pending", "queued", "running")
         error_message = (
             "Jobs runtime quarantined repeated failures"
             if str(job.get("status") or "").strip().lower() == "quarantined"
@@ -1115,7 +1096,7 @@ def _converge_terminal_prompt_state(
             "status": target,
             "error_message": error_message,
         },
-        expected_statuses=expected_statuses,
+        expected_statuses=active,
         expected_uuid=(
             str(_normalize_payload(job.get("payload")).get("optimization_uuid") or "").strip()
             or None
@@ -1461,6 +1442,17 @@ async def _cancelled_job_reconciliation_loop(
             await asyncio.sleep(interval_seconds)
 
 
+def _strip_internal_provider_result_keys(result: dict[str, Any]) -> None:
+    """Remove worker-internal provider dispatch markers before returning a job result."""
+    for key in (
+        "_provider_dispatches",
+        "provider_dispatches",
+        "_scorer_provider_dispatched",
+        "scorer_provider_dispatched",
+    ):
+        result.pop(key, None)
+
+
 async def _handle_job(
     job: dict[str, Any],
     *,
@@ -1475,6 +1467,9 @@ async def _handle_job(
     payload.setdefault("request_id", job.get("request_id"))
 
     if job_type == "optimization":
+        # The SDK passes the same in-memory job to its completion callback.
+        # A recovered result belongs to whichever attempt actually wrote it.
+        job.pop("_prompt_completion_applied", None)
         payload = _scrub_optimization_job_payload_snapshot(
             job=job,
             payload=payload,
@@ -1771,6 +1766,10 @@ async def _handle_job(
                     "before_completion": _before_completion,
                 }
                 if job_manager is not None:
+                    def _record_prompt_completion() -> None:
+                        job["_prompt_completion_applied"] = True
+
+                    processor_kwargs["on_completion_applied"] = _record_prompt_completion
                     processor_kwargs["before_finalize"] = _before_finalize
                     if _sync_live_job_cancellation(
                         processor=processor,
@@ -1800,19 +1799,14 @@ async def _handle_job(
                         raise _cancelled_job_error()
                     cancelled_result = dict(result)
                     cancelled_result["status"] = "cancelled"
-                    for key in (
-                        "_provider_dispatches",
-                        "provider_dispatches",
-                        "_scorer_provider_dispatched",
-                        "scorer_provider_dispatched",
-                    ):
-                        cancelled_result.pop(key, None)
+                    _strip_internal_provider_result_keys(cancelled_result)
                     return cancelled_result
                 if job_manager is not None and _sync_live_job_cancellation(
                     processor=processor,
                     optimization_id=entity_id,
                     job=job,
                     job_manager=job_manager,
+                    published_completion=bool(job.get("_prompt_completion_applied")),
                 ):
                     raise _cancelled_job_error()
                 if latest_status != "completed":
@@ -1832,13 +1826,7 @@ async def _handle_job(
                 ).strip().lower()
                 if result_status == "completed":
                     _require_provider_success(result)
-                for key in (
-                    "_provider_dispatches",
-                    "provider_dispatches",
-                    "_scorer_provider_dispatched",
-                    "scorer_provider_dispatched",
-                ):
-                    result.pop(key, None)
+                _strip_internal_provider_result_keys(result)
                 return result
             except asyncio.CancelledError:
                 raise
@@ -2008,6 +1996,7 @@ async def _reconcile_rejected_optimization_completion(
                 optimization_id=optimization_id,
                 job=job,
                 job_manager=job_manager,
+                published_completion=bool(job.get("_prompt_completion_applied")),
             )
     except asyncio.CancelledError:
         raise
@@ -2084,6 +2073,10 @@ async def run_prompt_studio_jobs_worker(stop_event: asyncio.Event | None = None)
 
 
 async def main() -> None:
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
+
     await refresh_llm_provider_overrides(force=True)
     try:
         start_llm_provider_override_refresh_service()

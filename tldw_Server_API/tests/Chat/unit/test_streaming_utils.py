@@ -2395,6 +2395,7 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
     async def provider():
         yield 'data: ' + json.dumps({"choices": [{"delta": {"content": "reply"}, "finish_reason": "stop"}],
             "tldw_message_id": "forged", "tldw_user_message_id": "forged-user", "tldw_conversation_id": "forged-conversation", "tldw_history_admission_v1": {"input_message_id": "forged"}}) + '\n\n'
+        yield 'data: {"choices":[],"usage":{"completion_tokens":1}}\n\n'
 
     async def save(*_args):
         if save_fails:
@@ -2408,7 +2409,24 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
         assert "forged" not in wire
         assert "tldw_history_admission_v1" not in wire
         assert '"tldw_user_message_id": "owner-input"' in wire
-        assert ('"tldw_message_id": "owner-result"' in wire) is (not save_fails)
+        data_chunks = [json.loads(frame[6:]) for frame in frames if frame.startswith("data: {")]
+        assert any(chunk.get("tldw_message_id") == "owner-result" for chunk in data_chunks) is (not save_fails)
+        reasons = [
+            choice["finish_reason"]
+            for chunk in data_chunks
+            for choice in chunk.get("choices", [])
+            if choice.get("finish_reason")
+        ]
+        assert reasons == ["stop"]
+        if not save_fails:
+            terminal = next(
+                i
+                for i, chunk in enumerate(data_chunks)
+                if any(c.get("finish_reason") for c in chunk.get("choices", []))
+            )
+            usage = next(i for i, chunk in enumerate(data_chunks) if chunk.get("usage"))
+            saved = next(i for i, chunk in enumerate(data_chunks) if chunk.get("tldw_message_id") == "owner-result")
+            assert terminal < usage < saved
     else:
         assert "owner-result" not in wire
 
@@ -2455,3 +2473,25 @@ async def test_stream_passes_exact_reasoning_to_completed_save_only(capture):
 
     assert any('"delta": {"content": "Answer"}' in frame for frame in frames)
     assert saved == [("Answer", "  Plan <tool> & preserve\n" if capture else None)]
+
+
+@pytest.mark.asyncio
+async def test_locally_stopped_chunk_keeps_fallback_finish():
+    def stop_on_boundary(text: str) -> str:
+        if text == "boundary":
+            raise StopIteration
+        return text
+
+    handler = StreamingResponseHandler("conv-transform", "model", text_transform=stop_on_boundary)
+
+    async def provider():
+        yield 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+        yield 'data: {"choices":[{"delta":{"content":"boundary"},"finish_reason":"length"}]}\n\n'
+
+    frames = [
+        json.loads(chunk[6:])
+        async for chunk in handler.safe_stream_generator(provider())
+        if chunk.startswith("data: {")
+    ]
+    reasons = [c["finish_reason"] for frame in frames for c in frame.get("choices", []) if c.get("finish_reason")]
+    assert reasons == ["stop"]

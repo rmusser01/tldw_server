@@ -81,12 +81,20 @@ class MediaKeywordsUpdateRequest(BaseModel):
 
 # Make prompt and analysis_content REQUIRED so missing them yields 422
 class VersionCreateRequest(BaseModel):
-    content: str = Field(..., max_length=5000000, description="Content (max 5MB)")
+    content: str | None = Field(None, max_length=5000000, description="Content, or omit with the analyzed source hash")
+    source_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$", description="Hash of the saved text analyzed")
     prompt: str = Field(..., max_length=10000, description="Prompt (max 10KB)")
     analysis_content: str = Field(..., max_length=100000, description="Analysis content (max 100KB)")
     safe_metadata: Optional[dict[str, Any]] = Field(
         None, description="Optional safe metadata JSON to store with this version."
     )
+
+
+    @model_validator(mode="after")
+    def require_text_or_source(self):
+        if self.content is None and self.source_sha256 is None:
+            raise ValueError("Content or the analyzed source hash is required.")
+        return self
 
 
 class VersionResponse(BaseModel):
@@ -120,6 +128,11 @@ class SearchRequest(BaseModel):
     must_not_have: Optional[list[str]] = None
     sort_by: Optional[str] = "relevance"
     boost_fields: Optional[dict[str, float]] = None
+    collection_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results to collection members.",
+    )
 
 
 class ProcessCodeForm(BaseModel):
@@ -492,6 +505,9 @@ class WebScrapingRequest(BaseModel):
     temperature: float = 0.7
     custom_cookies: Optional[list[dict[str, Any]]] = None
     mode: str = "persist"  # or "ephemeral"
+    include_extracted_content: bool = Field(
+        False, description="Include article titles, URLs and text in an ephemeral response."
+    )
     user_agent: Optional[str] = None
     custom_headers: Optional[dict[str, str]] = None
     crawl_strategy: Optional[str] = None
@@ -554,6 +570,21 @@ class IngestWebContentRequest(BaseModel):
     crawl_strategy: Optional[str] = None  # e.g., "best_first" or "default"
     include_external: Optional[bool] = None
     score_threshold: Optional[float] = None
+
+    @model_validator(mode="after")
+    def validate_analysis_stages(self) -> "IngestWebContentRequest":
+        """Reject unimplemented or disabled analysis stages before fetching a page."""
+        if self.perform_translation:
+            raise ValueError("perform_translation is unsupported for web ingestion")
+        if self.perform_confabulation_check_of_analysis:
+            raise ValueError("perform_confabulation_check_of_analysis is unsupported for web ingestion")
+        if self.perform_rolling_summarization:
+            if not self.perform_analysis:
+                raise ValueError("perform_rolling_summarization requires perform_analysis")
+            direct = self.scrape_method in {ScrapeMethod.INDIVIDUAL, ScrapeMethod.SITEMAP}
+            if (direct or self.api_name) and (self.api_name or "").strip().lower() in {"", "none"}:
+                raise ValueError("perform_rolling_summarization requires an analysis provider in api_name")
+        return self
 
     @model_validator(mode="after")
     def validate_credential_free_profile(self) -> "IngestWebContentRequest":

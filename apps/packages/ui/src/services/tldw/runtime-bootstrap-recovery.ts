@@ -59,6 +59,12 @@ export const subscribeRuntimeAuthCookieNotKept = (
   }
 }
 
+/** Time until the next shared bootstrap attempt is eligible. */
+export const getRuntimeAuthBootstrapRetryDelayMs = (): number | null =>
+  bootstrapRecovery
+    ? Math.max(0, Math.ceil(nextRecoveryAt - performance.now()))
+    : null
+
 /** Share the current eligible bootstrap attempt between initializing clients. */
 export const recoverRuntimeAuthBootstrap = async (): Promise<void> => {
   const recover = bootstrapRecovery
