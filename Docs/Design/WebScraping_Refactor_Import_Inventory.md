@@ -95,7 +95,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | Path | Line | Import |
 | --- | ---: | --- |
 | `tldw_Server_API/app/api/v1/endpoints/research.py` | 43 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
-| `tldw_Server_API/app/core/MCP_unified/modules/implementations/web_search_module.py` | 73 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
+| `tldw_Server_API/app/core/MCP_unified/modules/implementations/web_search_module.py` | 62 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
 | `tldw_Server_API/app/core/RAG/rag_service/media_search.py` | 210 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
 | `tldw_Server_API/app/core/RAG/rag_service/media_search.py` | 300 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
 | `tldw_Server_API/app/core/RAG/rag_service/pipeline/query_prep.py` | 107 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.search_discussions` |
@@ -108,7 +108,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/app/core/RAG/rag_service/research_agent.py` | 574 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.search_discussions` |
 | `tldw_Server_API/app/core/RAG/rag_service/web_fallback.py` | 118 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.generate_and_search` |
 | `tldw_Server_API/app/core/Research/providers/web.py` | 10 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.perform_websearch` |
-| `tldw_Server_API/app/core/Workflows/adapters/rag/search.py` | 386 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
+| `tldw_Server_API/app/core/Workflows/adapters/rag/search.py` | 410 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/Config/test_provider_ini_scalars.py` | 9 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/Moderation/surfaces/test_direct_adapter_migrations.py` | 171 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py` | 13 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
@@ -163,6 +163,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/tests/Web_Scraping/test_websearch_headers.py` | 2 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs._websearch_browser_headers` |
 | `tldw_Server_API/tests/Web_Scraping/test_websearch_searx_json.py` | 3 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 | `tldw_Server_API/tests/Web_Scraping/test_websearch_smoke.py` | 21 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
+| `tldw_Server_API/tests/Workflows/adapters/test_rag_adapters.py` | 953 | `tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs` |
 
 ### enhanced_web_scraping
 
@@ -366,8 +367,8 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | `tldw_Server_API/app/core/Web_Scraping/scraper_router.py` | 29 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.profile_to_impersonate` |
 | `tldw_Server_API/app/core/Web_Scraping/search_providers/tavily.py` | 12 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.build_browser_headers` |
 | `tldw_Server_API/app/core/Web_Scraping/search_providers/tavily.py` | 12 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.pick_ua_profile` |
-| `tldw_Server_API/app/core/Web_Scraping/search_support.py` | 21 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.build_browser_headers` |
-| `tldw_Server_API/app/core/Web_Scraping/search_support.py` | 21 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.pick_ua_profile` |
+| `tldw_Server_API/app/core/Web_Scraping/search_support.py` | 25 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.build_browser_headers` |
+| `tldw_Server_API/app/core/Web_Scraping/search_support.py` | 25 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.pick_ua_profile` |
 | `tldw_Server_API/tests/Web_Scraping/test_ua_profiles.py` | 1 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.build_browser_headers` |
 | `tldw_Server_API/tests/Web_Scraping/test_ua_profiles.py` | 1 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.pick_ua_profile` |
 | `tldw_Server_API/tests/Web_Scraping/test_ua_profiles.py` | 1 | `tldw_Server_API.app.core.Web_Scraping.ua_profiles.profile_to_impersonate` |
