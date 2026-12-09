@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,8 +28,9 @@ const (
 var envPlaceholderPattern = regexp.MustCompile(`\$\{([A-Za-z0-9_]+)\}`)
 
 type Runner struct {
-	cfg      *config.Config
-	upstream *Conn
+	cfg        *config.Config
+	promptOnly bool
+	upstream   *Conn
 
 	sessions     map[string]*Session
 	sessionsMu   sync.Mutex
@@ -88,8 +90,9 @@ func (s *Session) runDirectTool(operation *sessionPromptOperation, id json.RawMe
 
 func NewRunner(cfg *config.Config) *Runner {
 	runner := &Runner{
-		cfg:      cfg,
-		sessions: make(map[string]*Session),
+		cfg:        cfg,
+		promptOnly: cfg.ACPPromptOnly,
+		sessions:   make(map[string]*Session),
 	}
 	runner.spawnFunc = runner.spawnDownstream
 	runner.lookPathFunc = exec.LookPath
@@ -241,6 +244,15 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		return NewErrorResponse(msg.ID, ErrInvalidParams, "cwd must be an absolute path"), nil
 	}
 
+	var downstreamParams json.RawMessage
+	if r.promptOnly {
+		safeParams, err := promptOnlySessionNewParams(msg.Params, params.Cwd)
+		if err != nil {
+			return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
+		}
+		downstreamParams = safeParams
+	}
+
 	agentEntry, err := r.resolveAgentEntry(params.AgentType)
 	if err != nil {
 		return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
@@ -286,10 +298,10 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		"protocolVersion": defaultProtocolVersion,
 		"clientCapabilities": map[string]interface{}{
 			"fs": map[string]bool{
-				"readTextFile":  true,
-				"writeTextFile": true,
+				"readTextFile":  !r.promptOnly,
+				"writeTextFile": !r.promptOnly,
 			},
-			"terminal": r.cfg.Execution.Enabled,
+			"terminal": !r.promptOnly && r.cfg.Execution.Enabled,
 		},
 		"clientInfo": map[string]string{
 			"name":    runnerName,
@@ -312,14 +324,15 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		}
 	}
 
-	if err := validateSessionNewMCPTransports(msg.Params, session.capabilities); err != nil {
-		r.terminateProcess(cmd)
-		return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
-	}
-
-	downstreamParams, err := stripSessionRoutingParams(msg.Params)
-	if err != nil {
-		return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/new params"), nil
+	if !r.promptOnly {
+		if err := validateSessionNewMCPTransports(msg.Params, session.capabilities); err != nil {
+			r.terminateProcess(cmd)
+			return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
+		}
+		downstreamParams, err = stripSessionRoutingParams(msg.Params)
+		if err != nil {
+			return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/new params"), nil
+		}
 	}
 
 	resp, err := downstream.CallRaw(context.Background(), "session/new", downstreamParams)
@@ -357,6 +370,30 @@ func stripSessionRoutingParams(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	delete(params, "agentType")
 	return json.Marshal(params)
+}
+
+type emptyMCPServers struct{}
+
+func (*emptyMCPServers) UnmarshalJSON(raw []byte) error {
+	// Validate each occurrence so a duplicate empty list cannot mask an injection.
+	var servers []json.RawMessage
+	if err := json.Unmarshal(raw, &servers); err != nil || servers == nil || len(servers) != 0 {
+		return fmt.Errorf("mcpServers must be an empty array")
+	}
+	return nil
+}
+
+func promptOnlySessionNewParams(raw json.RawMessage, cwd string) (json.RawMessage, error) {
+	var params struct {
+		sessionNewParams
+		MCPServers emptyMCPServers `json:"mcpServers"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&params); err != nil {
+		return nil, fmt.Errorf("prompt-only session/new accepts only cwd, agentType and an empty mcpServers array")
+	}
+	return json.Marshal(map[string]interface{}{"cwd": cwd, "mcpServers": []struct{}{}})
 }
 
 type sessionPromptParams struct {
@@ -533,7 +570,7 @@ func (r *Runner) buildAgentCapabilities() map[string]interface{} {
 	if promptCaps, ok := cached["promptCapabilities"]; ok {
 		merged["promptCapabilities"] = promptCaps
 	}
-	if mcpCaps, ok := cached["mcpCapabilities"]; ok {
+	if mcpCaps, ok := cached["mcpCapabilities"]; ok && !r.promptOnly {
 		merged["mcpCapabilities"] = mcpCaps
 	}
 	if sessionCaps, ok := cached["sessionCapabilities"]; ok {
@@ -1032,7 +1069,7 @@ func (r *Runner) shutdown() {
 }
 
 func (r *Runner) handleDownstreamNotification(session *Session, msg *RPCMessage) {
-	if r.upstream == nil {
+	if r.upstream == nil || (r.promptOnly && msg.Method != "session/update") {
 		return
 	}
 	if msg.Method == "session/update" {
@@ -1083,6 +1120,12 @@ func (r *Runner) handleDownstreamNotification(session *Session, msg *RPCMessage)
 }
 
 func (r *Runner) handleDownstreamRequest(session *Session, msg *RPCMessage) (*RPCResponse, error) {
+	if r.promptOnly {
+		if msg.Method == "session/request_permission" {
+			return NewResultResponse(msg.ID, json.RawMessage(`{"outcome":{"outcome":"cancelled"}}`)), nil
+		}
+		return NewErrorResponse(msg.ID, ErrInvalidReq, "downstream requests are disabled in prompt-only mode"), nil
+	}
 	switch msg.Method {
 	case "fs/read_text_file":
 		return r.handleFSRead(session, msg)

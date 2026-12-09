@@ -7030,5 +7030,11 @@
   },
   "jobs_preview_loadError": {
     "message": "모니터 미리 보기를 불러올 수 없습니다."
+  },
+  "setupWizard_startModes_custom": {
+    "message": "사용자 지정 관심 목록"
+  },
+  "setupWizard_startModes_starterPack": {
+    "message": "스타터 팩에서 시작"
   }
 }

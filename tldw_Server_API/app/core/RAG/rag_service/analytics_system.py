@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 
 try:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
@@ -359,6 +360,10 @@ class AnalyticsStore:
         return 0
 
 
+class FeedbackOwnershipError(Exception):
+    """The live parent conversation belongs to another user."""
+
+
 class UserFeedbackStore:
     """
     Stores user-specific feedback in ChaChaNotes_DB.
@@ -384,7 +389,8 @@ class UserFeedbackStore:
         helpful: Optional[bool] = None,
         issues: Optional[list[str]] = None,
         user_notes: Optional[str] = None,
-        message_id: Optional[str] = None
+        message_id: Optional[str] = None,
+        reservation: tuple[str, str | datetime | None, str] | None = None,
     ) -> str:
         """
         Add feedback for a conversation.
@@ -406,10 +412,22 @@ class UserFeedbackStore:
         if self.db.backend_type == BackendType.SQLITE:
             insert_sql = insert_sql.replace('%s', '?')
 
-        issues_payload = json.dumps(issues or [])
-
         try:
             with self.db.transaction() as conn:
+                if reservation is not None:
+                    key, created_at, owner = reservation
+                    claimed = self._locked_claim(conn, key)
+                    if not claimed or not claimed["pending"] or claimed["created_at"] != created_at:
+                        raise CharactersRAGDBError("Feedback reservation expired")
+                    if not self._live_parent(conn, owner, conversation_id=conversation_id):
+                        raise NotFoundError("Conversation not found")
+                    issues = self._decode_issues(claimed["issues"])
+                    user_notes = claimed["user_notes"]
+                    conn.execute(
+                        "UPDATE feedback_idempotency SET feedback_id = ?, pending = ?, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE dedupe_key = ?",
+                        (feedback_id, False, key),
+                    )
                 conn.execute(
                     insert_sql,
                     (
@@ -421,10 +439,13 @@ class UserFeedbackStore:
                         json.dumps(chunk_ids),
                         relevance_score,
                         helpful_value,
-                        issues_payload,
+                        json.dumps(issues or []),
                         user_notes,
                     ),
                 )
+        except sqlite3.Error as exc:
+            logger.error("Failed to add feedback")
+            raise CharactersRAGDBError("Failed to add feedback") from exc
         except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.error("Failed to add feedback")
             raise
@@ -474,6 +495,7 @@ class UserFeedbackStore:
         user_notes: Optional[str],
         *,
         ttl_seconds: int = 300,
+        owner_id: str | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Atomically claim an idempotency key, returning existing record on conflict."""
         normalized_issues = self._merge_issue_lists([], issues or [])
@@ -491,10 +513,6 @@ class UserFeedbackStore:
                 "(dedupe_key, feedback_id, issues, user_notes, pending, created_at, updated_at) "
                 "VALUES (?, NULL, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
             )
-            select_sql = (
-                "SELECT feedback_id, issues, user_notes, pending, created_at "
-                "FROM feedback_idempotency WHERE dedupe_key = ?"
-            )
         else:
             cleanup_sql = (
                 "DELETE FROM feedback_idempotency "
@@ -507,200 +525,211 @@ class UserFeedbackStore:
                 "VALUES (%s, NULL, %s, %s, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                 "ON CONFLICT (dedupe_key) DO NOTHING"
             )
-            select_sql = (
-                "SELECT feedback_id, issues, user_notes, pending, created_at "
-                "FROM feedback_idempotency WHERE dedupe_key = %s"
-            )
+        try:
+            with self.db.transaction() as conn:
+                conn.execute(cleanup_sql, cleanup_params)
+                cursor = conn.execute(insert_sql, (dedupe_key, issues_payload, user_notes))
+                inserted = bool(getattr(cursor, "rowcount", 0))
 
-        with self.db.transaction() as conn:
-            conn.execute(cleanup_sql, cleanup_params)
-            cursor = conn.execute(insert_sql, (dedupe_key, issues_payload, user_notes))
-            inserted = bool(getattr(cursor, "rowcount", 0))
+                record = self._locked_claim(conn, dedupe_key)
+                if record is None:
+                    raise CharactersRAGDBError("Feedback reservation unavailable")
+                if (
+                    not inserted
+                    and record["feedback_id"]
+                    and not self._live_parent(conn, owner_id, feedback_id=record["feedback_id"])
+                ):
+                    raise NotFoundError("Feedback record not found")
+                if not inserted and (normalized_issues or user_notes is not None):
+                    self._merge_retry(conn, dedupe_key, record, normalized_issues, user_notes)
+                record["issues"] = self._decode_issues(record["issues"])
+                record["pending"] = bool(record["pending"])
+                return inserted, record
+        except sqlite3.Error as exc:
+            logger.error("Failed to claim feedback idempotency")
+            raise CharactersRAGDBError("Failed to claim feedback idempotency") from exc
+        except (BackendDatabaseError, CharactersRAGDBError):
+            logger.error("Failed to claim feedback idempotency")
+            raise
 
-            row_cursor = conn.execute(select_sql, (dedupe_key,))
-            row = row_cursor.fetchone()
+    def _locked_rows(self, conn: Any, select: str, params: tuple) -> list[dict[str, Any]]:
+        """SQLite transactions acquire the writer lock; PostgreSQL locks the selected rows."""
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            select += " FOR UPDATE"
+        cursor = conn.execute(select, params)
+        return [self._idempotency_row_to_dict(row, cursor) for row in cursor.fetchall()]
 
-        if row:
-            record = self._idempotency_row_to_dict(row, row_cursor)
-            return inserted, {
-                "feedback_id": record.get("feedback_id"),
-                "issues": self._decode_issues(record.get("issues")),
-                "user_notes": record.get("user_notes"),
-                "pending": bool(record.get("pending")),
-            }
+    def _locked_claim(self, conn: Any, key: str) -> dict[str, Any] | None:
+        rows = self._locked_rows(
+            conn,
+            "SELECT feedback_id, issues, user_notes, pending, created_at "
+            "FROM feedback_idempotency WHERE dedupe_key = ?",
+            (key,),
+        )
+        return rows[0] if rows else None
 
-        # Fallback for very unusual adapter behavior where SELECT returns no row.
-        return inserted, {
-            "feedback_id": None,
-            "issues": normalized_issues,
-            "user_notes": user_notes,
-            "pending": True,
-        }
-
-    async def update_idempotency(
+    def _live_parent(
         self,
-        dedupe_key: str,
-        issues: list[str],
-        user_notes: Optional[str],
-    ) -> None:
-        normalized_issues = self._merge_issue_lists([], issues)
-        issues_payload = json.dumps(normalized_issues)
-        if self.db.backend_type == BackendType.SQLITE:
-            update_sql = (
-                "UPDATE feedback_idempotency "
-                "SET issues = ?, user_notes = ?, updated_at = CURRENT_TIMESTAMP "
-                "WHERE dedupe_key = ?"
-            )
+        conn: Any,
+        owner_id: str | None,
+        *,
+        feedback_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> bool:
+        """A shared parent lock keeps a concurrent transfer or deletion outside the feedback write."""
+        if owner_id is None:
+            return True
+        if feedback_id is None:
+            sql = "SELECT c.client_id FROM conversations c WHERE c.id = ? AND NOT c.deleted"
+            key = conversation_id
         else:
-            update_sql = (
-                "UPDATE feedback_idempotency "
-                "SET issues = %s, user_notes = %s, updated_at = CURRENT_TIMESTAMP "
-                "WHERE dedupe_key = %s"
+            sql = (
+                "SELECT c.client_id FROM conversations c JOIN conversation_feedback f ON f.conversation_id = c.id "
+                "WHERE f.id = ? AND NOT c.deleted"
             )
+            key = feedback_id
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            sql += " FOR SHARE OF c"
+        cursor = conn.execute(sql, (key,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        if str(self._idempotency_row_to_dict(row, cursor)["client_id"]) != owner_id:
+            raise FeedbackOwnershipError
+        return True
 
+    def _merge_row(self, conn: Any, feedback_id: str, issues: list[str], notes: str | None) -> dict[str, Any] | None:
+        rows = self._locked_rows(
+            conn, "SELECT issues, user_notes FROM conversation_feedback WHERE id = ?", (feedback_id,)
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        existing = self._decode_issues(row["issues"])
+        merged = self._merge_issue_lists(existing, issues)
+        updated_notes = row["user_notes"] if notes is None else notes
+        if merged != existing or updated_notes != row["user_notes"]:
+            conn.execute(
+                "UPDATE conversation_feedback SET issues = ?, user_notes = ? WHERE id = ?",
+                (json.dumps(merged), updated_notes, feedback_id),
+            )
+        return {"issues": merged, "user_notes": updated_notes}
+
+    def _merge_retry(self, conn: Any, key: str, record: dict[str, Any], issues: list[str], notes: str | None) -> None:
+        merged = self._merge_issue_lists(self._decode_issues(record["issues"]), issues)
+        updated_notes = record["user_notes"] if notes is None else notes
+        if record["feedback_id"] and not record["pending"]:
+            feedback = self._merge_row(conn, record["feedback_id"], merged, notes)
+            if feedback is None:
+                raise CharactersRAGDBError("Reserved feedback is unavailable")
+            merged, updated_notes = feedback["issues"], feedback["user_notes"]
+        conn.execute(
+            "UPDATE feedback_idempotency SET issues = ?, user_notes = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE dedupe_key = ?",
+            (json.dumps(merged), updated_notes, key),
+        )
+        record.update(issues=merged, user_notes=updated_notes)
+
+    async def update_idempotency(self, dedupe_key: str, issues: list[str], user_notes: str | None) -> None:
+        """Apply retry deltas against the current reservation, including its linked row."""
         with self.db.transaction() as conn:
-            conn.execute(update_sql, (issues_payload, user_notes, dedupe_key))
+            record = self._locked_claim(conn, dedupe_key)
+            if record:
+                self._merge_retry(conn, dedupe_key, record, issues, user_notes)
 
-    async def clear_idempotency(self, dedupe_key: str) -> None:
-        if self.db.backend_type == BackendType.SQLITE:
-            delete_sql = "DELETE FROM feedback_idempotency WHERE dedupe_key = ?"
-        else:
-            delete_sql = "DELETE FROM feedback_idempotency WHERE dedupe_key = %s"
-
+    async def clear_idempotency(self, dedupe_key: str, *, created_at: Any = None) -> None:
         with self.db.transaction() as conn:
-            conn.execute(delete_sql, (dedupe_key,))
+            record = self._locked_claim(conn, dedupe_key)
+            if record and record["pending"] and (created_at is None or record["created_at"] == created_at):
+                conn.execute("DELETE FROM feedback_idempotency WHERE dedupe_key = ?", (dedupe_key,))
 
     async def finalize_idempotency(
         self,
         dedupe_key: str,
-        feedback_id: Optional[str],
+        feedback_id: str | None,
         fallback_issues: list[str],
-        fallback_user_notes: Optional[str],
-    ) -> tuple[list[str], Optional[str], bool]:
-        """Finalize an idempotency record and return merged payload state."""
-        if self.db.backend_type == BackendType.SQLITE:
-            select_sql = (
-                "SELECT feedback_id, issues, user_notes, pending "
-                "FROM feedback_idempotency WHERE dedupe_key = ?"
-            )
-            update_sql = (
-                "UPDATE feedback_idempotency "
-                "SET feedback_id = ?, issues = ?, user_notes = ?, pending = 0, updated_at = CURRENT_TIMESTAMP "
-                "WHERE dedupe_key = ?"
-            )
-        else:
-            select_sql = (
-                "SELECT feedback_id, issues, user_notes, pending "
-                "FROM feedback_idempotency WHERE dedupe_key = %s FOR UPDATE"
-            )
-            update_sql = (
-                "UPDATE feedback_idempotency "
-                "SET feedback_id = %s, issues = %s, user_notes = %s, pending = FALSE, updated_at = CURRENT_TIMESTAMP "
-                "WHERE dedupe_key = %s"
-            )
-
-        with self.db.transaction() as conn:
-            cursor = conn.execute(select_sql, (dedupe_key,))
-            row = cursor.fetchone()
-            if not row:
-                return fallback_issues, fallback_user_notes, False
-
-            record = self._idempotency_row_to_dict(row, cursor)
-            record_issues = self._decode_issues(record.get("issues"))
-            merged_issues = self._merge_issue_lists(fallback_issues, record_issues)
-            merged_user_notes = (
-                record.get("user_notes")
-                if record.get("user_notes") is not None
-                else fallback_user_notes
-            )
-            has_pending_merge = (
-                merged_issues != fallback_issues or merged_user_notes != fallback_user_notes
-            )
-
-            conn.execute(
-                update_sql,
-                (
-                    feedback_id,
-                    json.dumps(merged_issues),
-                    merged_user_notes,
-                    dedupe_key,
-                ),
-            )
-            return merged_issues, merged_user_notes, has_pending_merge
+        fallback_user_notes: str | None,
+        *,
+        created_at: Any = None,
+    ) -> tuple[list[str], str | None, bool]:
+        """Finalize query-only feedback or bind an existing row under the reservation lock."""
+        try:
+            with self.db.transaction() as conn:
+                record = self._locked_claim(conn, dedupe_key)
+                if not record or (created_at is not None and record["created_at"] != created_at):
+                    raise CharactersRAGDBError("Feedback reservation expired")
+                if not record["pending"]:
+                    return self._decode_issues(record["issues"]), record["user_notes"], False
+                merged = self._merge_issue_lists(fallback_issues, self._decode_issues(record["issues"]))
+                notes = record["user_notes"] if record["user_notes"] is not None else fallback_user_notes
+                if feedback_id:
+                    feedback = self._merge_row(conn, feedback_id, merged, notes)
+                    if feedback is None:
+                        raise CharactersRAGDBError("Cannot finalize missing feedback")
+                    merged, notes = feedback["issues"], feedback["user_notes"]
+                conn.execute(
+                    "UPDATE feedback_idempotency SET feedback_id = ?, issues = ?, user_notes = ?, pending = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = ?",
+                    (feedback_id, json.dumps(merged), notes, False, dedupe_key),
+                )
+                return merged, notes, merged != fallback_issues or notes != fallback_user_notes
+        except sqlite3.Error as exc:
+            logger.error("Failed to finalize feedback idempotency")
+            raise CharactersRAGDBError("Failed to finalize feedback idempotency") from exc
+        except (BackendDatabaseError, CharactersRAGDBError):
+            logger.error("Failed to finalize feedback idempotency")
+            raise
 
     async def merge_feedback_update(
         self,
         feedback_id: str,
-        issues: Optional[list[str]] = None,
-        user_notes: Optional[str] = None,
-    ) -> Optional[dict[str, Any]]:
-        """Merge issues (union) and overwrite user_notes for an existing feedback row."""
-        if issues is None and user_notes is None:
-            return None
-
-        select_sql = "SELECT issues, user_notes FROM conversation_feedback WHERE id = %s"
-        if self.db.backend_type == BackendType.SQLITE:
-            select_sql = select_sql.replace('%s', '?')
-
-        result: Optional[dict[str, Any]] = None
+        issues: list[str] | None = None,
+        user_notes: str | None = None,
+        *,
+        owner_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Lock reservations before the feedback row, including concurrent retries and PATCH."""
         try:
-            cursor = self.db.execute_query(select_sql, (feedback_id,))
-            row = cursor.fetchone()
-            if row:
-                if isinstance(row, dict):
-                    record = dict(row)
-                else:
-                    # Handle sqlite3.Row or tuple-like results
-                    if hasattr(row, "keys"):
-                        record = dict(row)
-                    elif cursor.description:
-                        columns = [col[0] for col in cursor.description]
-                        record = dict(zip(columns, row))
-                    else:
-                        record = {}
-
-                raw_issues = record.get("issues")
-                existing_issues: list[str] = []
-                if raw_issues:
-                    try:
-                        decoded = json.loads(raw_issues)
-                        if isinstance(decoded, list):
-                            existing_issues = [str(item) for item in decoded if str(item).strip()]
-                    except (json.JSONDecodeError, TypeError, ValueError):
-                        existing_issues = []
-
-                def _merge_issues(existing: list[str], incoming: Optional[list[str]]) -> list[str]:
-                    if not incoming:
-                        return list(existing)
-                    merged: list[str] = []
-                    seen = set()
-                    for item in existing + [str(item) for item in incoming if str(item).strip()]:
-                        if item in seen:
-                            continue
-                        seen.add(item)
-                        merged.append(item)
-                    return merged
-
-                updated_issues = _merge_issues(existing_issues, issues)
-                existing_notes = record.get("user_notes")
-                updated_notes = existing_notes if user_notes is None else user_notes
-
-                if updated_issues == existing_issues and updated_notes == existing_notes:
-                    result = {"issues": existing_issues, "user_notes": existing_notes}
-                else:
-                    update_sql = "UPDATE conversation_feedback SET issues = %s, user_notes = %s WHERE id = %s"
-                    if self.db.backend_type == BackendType.SQLITE:
-                        update_sql = update_sql.replace('%s', '?')
-
-                    with self.db.transaction() as conn:
-                        conn.execute(update_sql, (json.dumps(updated_issues), updated_notes, feedback_id))
-
-                    result = {"issues": updated_issues, "user_notes": updated_notes}
-        except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            with self.db.transaction() as conn:
+                reserved = self._locked_rows(
+                    conn,
+                    "SELECT dedupe_key, issues FROM feedback_idempotency WHERE feedback_id = ? ORDER BY dedupe_key",
+                    (feedback_id,),
+                )
+                if not self._live_parent(conn, owner_id, feedback_id=feedback_id):
+                    return None
+                additions = [issue for claim in reserved for issue in self._decode_issues(claim["issues"])]
+                result = self._merge_row(conn, feedback_id, additions + (issues or []), user_notes)
+                if result and reserved:
+                    conn.execute(
+                        "UPDATE feedback_idempotency SET issues = ?, user_notes = ?, updated_at = CURRENT_TIMESTAMP "
+                        "WHERE feedback_id = ?",
+                        (json.dumps(result["issues"]), result["user_notes"], feedback_id),
+                    )
+                return result
+        except (
+            sqlite3.Error,
+            BackendDatabaseError,
+            CharactersRAGDBError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             logger.error("Failed to merge feedback update")
-        else:
-            return result
-        return None
+            raise CharactersRAGDBError("Failed to merge feedback update") from exc
+
+    @staticmethod
+    def _feedback_record(row: Any) -> dict[str, Any]:
+        record = dict(row)
+        for column in ("document_ids", "chunk_ids", "issues"):
+            record[column] = json.loads(record[column]) if record.get(column) else []
+        if record.get("helpful") is not None:
+            record["helpful"] = bool(record["helpful"])
+        if isinstance(record.get("created_at"), datetime):
+            record["created_at"] = record["created_at"].isoformat()
+        return record
 
     async def get_conversation_feedback(
         self,
@@ -718,20 +747,19 @@ class UserFeedbackStore:
 
         try:
             cursor = self.db.execute_query(select_sql, (conversation_id,))
-            feedback: list[dict[str, Any]] = []
-            for row in cursor.fetchall():
-                fb = dict(row)
-                fb["document_ids"] = json.loads(fb["document_ids"]) if fb.get("document_ids") else []
-                fb["chunk_ids"] = json.loads(fb["chunk_ids"]) if fb.get("chunk_ids") else []
-                fb["issues"] = json.loads(fb["issues"]) if fb.get("issues") else []
-                helpful_value = fb.get("helpful")
-                fb["helpful"] = None if helpful_value is None else bool(helpful_value)
-                feedback.append(fb)
-        except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return [self._feedback_record(row) for row in cursor.fetchall()]
+        except (
+            sqlite3.Error,
+            BackendDatabaseError,
+            CharactersRAGDBError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             logger.error("Failed to get conversation feedback")
-        else:
-            return feedback
-        return []
+            raise CharactersRAGDBError("Failed to get conversation feedback") from exc
 
     async def get_feedback_by_id(self, feedback_id: str) -> Optional[dict[str, Any]]:
         """Get a single feedback record by its id."""
@@ -742,20 +770,21 @@ class UserFeedbackStore:
         try:
             cursor = self.db.execute_query(select_sql, (feedback_id,))
             row = cursor.fetchone()
-            if not row:
-                return None
-            fb = dict(row)
-            fb["document_ids"] = json.loads(fb["document_ids"]) if fb.get("document_ids") else []
-            fb["chunk_ids"] = json.loads(fb["chunk_ids"]) if fb.get("chunk_ids") else []
-            fb["issues"] = json.loads(fb["issues"]) if fb.get("issues") else []
-            helpful_value = fb.get("helpful")
-            fb["helpful"] = None if helpful_value is None else bool(helpful_value)
-            return fb
-        except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return self._feedback_record(row) if row else None
+        except (
+            sqlite3.Error,
+            BackendDatabaseError,
+            CharactersRAGDBError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             logger.error("Failed to get feedback by id")
-            return None
+            raise CharactersRAGDBError("Failed to get feedback by id") from exc
 
-    async def delete_feedback(self, feedback_id: str) -> bool:
+    async def delete_feedback(self, feedback_id: str, *, owner_id: str | None = None) -> bool:
         """Delete a feedback record by id. Returns True if a row was deleted."""
         delete_sql = "DELETE FROM conversation_feedback WHERE id = %s"
         if self.db.backend_type == BackendType.SQLITE:
@@ -763,9 +792,20 @@ class UserFeedbackStore:
 
         try:
             with self.db.transaction() as conn:
+                self._locked_rows(
+                    conn,
+                    "SELECT dedupe_key FROM feedback_idempotency WHERE feedback_id = ? ORDER BY dedupe_key",
+                    (feedback_id,),
+                )
+                if not self._live_parent(conn, owner_id, feedback_id=feedback_id):
+                    return False
+                conn.execute("DELETE FROM feedback_idempotency WHERE feedback_id = ?", (feedback_id,))
                 cursor = conn.execute(delete_sql, (feedback_id,))
                 deleted = getattr(cursor, "rowcount", 0) or 0
                 return deleted > 0
+        except sqlite3.Error as exc:
+            logger.error("Failed to delete feedback")
+            raise CharactersRAGDBError("Failed to delete feedback") from exc
         except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
             logger.error("Failed to delete feedback")
             raise
@@ -823,7 +863,8 @@ class UnifiedFeedbackSystem:
         user_notes: Optional[str] = None,
         session_id: Optional[str] = None,
         _user_id: Optional[str] = None,  # Reserved for future use
-        message_id: Optional[str] = None
+        message_id: Optional[str] = None,
+        reservation: tuple[str, str | datetime | None, str] | None = None,
     ) -> dict[str, Any]:
         """
         Submit feedback to both stores.
@@ -845,12 +886,25 @@ class UnifiedFeedbackSystem:
                     helpful=helpful,
                     issues=issues,
                     user_notes=user_notes,
-                    message_id=message_id
+                    message_id=message_id,
+                    **({"reservation": reservation} if reservation is not None else {}),
                 )
                 result["feedback_id"] = feedback_id
                 result["success"] = True
 
-            except (BackendDatabaseError, CharactersRAGDBError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
+            except (
+                sqlite3.Error,
+                BackendDatabaseError,
+                CharactersRAGDBError,
+                AttributeError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as e:
+                if reservation is not None:
+                    logger.error("Failed to record user feedback")
+                    raise CharactersRAGDBError("Failed to record user feedback") from e
                 result["errors"].append(f"User feedback error: {str(e)}")
 
         # Store anonymized metrics in Analytics DB

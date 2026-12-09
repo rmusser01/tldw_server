@@ -674,9 +674,9 @@ class ResearchService:
     def delete_session(self, *, owner_user_id: str, session_id: str) -> bool:
         db = self._db_for_user(owner_user_id)
         session = db.get_session(session_id)
-        if session is None or session.owner_user_id != str(owner_user_id):
+        if session is not None and session.owner_user_id != str(owner_user_id):
             raise KeyError(session_id)
-        numeric_job_id = self._numeric_job_id(session.active_job_id)
+        numeric_job_id = self._numeric_job_id(session.active_job_id) if session is not None else None
         if numeric_job_id is not None and not self._is_terminal(session):
             manager = self._job_manager if self._job_manager is not None else self._job_manager_for_session()
             cancel_job = getattr(manager, "cancel_job", None)
@@ -690,7 +690,15 @@ class ResearchService:
                         session_id,
                         exc,
                     )
-        return db.delete_session_cascade(session_id)
+        if session is None:
+            root = db.pending_cleanup_root(session_id, str(owner_user_id))
+            if root is None:
+                raise KeyError(session_id)
+        else:
+            root = self._outputs_dir_for_user(owner_user_id)
+        store = ResearchArtifactStore(base_dir=root, db=db)
+        store.delete_outputs(str(owner_user_id), session_id)
+        return True
 
     def delete_run(self, *, owner_user_id: str, session_id: str) -> bool:
         return self.delete_session(owner_user_id=owner_user_id, session_id=session_id)

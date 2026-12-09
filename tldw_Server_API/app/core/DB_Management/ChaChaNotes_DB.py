@@ -3103,6 +3103,7 @@ class CharactersRAGDB:
 
     def _initialize_schema(self):
         from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+        from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
 
         if self.backend_type == BackendType.SQLITE:
             if self.is_memory_db:
@@ -3111,15 +3112,14 @@ class CharactersRAGDB:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
             feedback_schema.ensure_sqlite(self)
-            return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
             feedback_schema.ensure_postgres(self.backend)
-            return
         else:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
+        ensure_document_schema(self)
 
     @classmethod
     def _sqlite_schema_init_lock_for_path(cls, db_path_str: str) -> threading.RLock:
@@ -3212,6 +3212,9 @@ class CharactersRAGDB:
         if target_version > 67 and current_db_version < target_version:
             legacy_target = max(67, current_db_version)
         schema_bootstrap._initialize_schema_sqlite_legacy(self.ctx, target_version=legacy_target)
+        from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
+
+        conn.execute(SINK_RECEIPT_DDL)
         self.ensure_message_metadata_table()
         self._ensure_persona_live_voice_session_summaries_table()
         self._ensure_conversation_settings_table()
@@ -3284,37 +3287,14 @@ class CharactersRAGDB:
         if self.backend_type != BackendType.POSTGRESQL:
             return
 
-        backend = self.backend
-        for fts_table, source_table, columns in self._FTS_CONFIG:
-            actual_source = self._map_table_for_backend(source_table)
-            fts_column = f"{fts_table}_tsv"
-            concat_expr = " || ' ' || ".join(
-                f"coalesce({backend.escape_identifier(col)}, '')" for col in columns
+        for alias, table, columns in self._FTS_CONFIG:
+            self.backend.create_fts_table(
+                table_name=alias,
+                source_table=self._map_table_for_backend(table),
+                columns=columns,
+                connection=connection,
+                rebuild=True,
             )
-            if not concat_expr:
-                concat_expr = "''"
-
-            update_sql = (
-                f"UPDATE {backend.escape_identifier(actual_source)} "  # nosec B608
-                f"SET {backend.escape_identifier(fts_column)} = "
-                f"to_tsvector('english', {concat_expr})"
-            )
-            try:
-                backend.execute(update_sql, connection=connection)
-            except BackendDatabaseError as exc:
-                logger.warning(
-                    'Failed to refresh PostgreSQL FTS vector for {}.{}: {}',
-                    actual_source,
-                    fts_column,
-                    exc,
-                )
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-                logger.warning(
-                    'Unexpected error while refreshing PostgreSQL FTS vector for {}.{}: {}',
-                    actual_source,
-                    fts_column,
-                    exc,
-                )
 
     def rebuild_full_text_indexes(self) -> None:
         """Rebuild FTS indexes for the active backend."""
@@ -3324,14 +3304,6 @@ class CharactersRAGDB:
                 with self.transaction() as conn:
                     # The managed transaction supplies this required raw-connection capability.
                     raw_conn: RawBackendConnection = getattr(conn, "_connection")  # noqa: B009
-                    for fts_table, source_table, columns in self._FTS_CONFIG:
-                        actual_source = self._map_table_for_backend(source_table)
-                        self.backend.create_fts_table(
-                            table_name=fts_table,
-                            source_table=actual_source,
-                            columns=columns,
-                            connection=raw_conn,
-                        )
                     self.refresh_postgres_tsvectors(connection=raw_conn)
             except BackendDatabaseError as exc:
                 raise CharactersRAGDBError(f"Failed to rebuild PostgreSQL FTS structures: {exc}") from exc  # noqa: TRY003
