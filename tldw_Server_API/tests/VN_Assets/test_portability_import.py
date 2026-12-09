@@ -736,8 +736,14 @@ async def test_create_new_reuses_interrupted_pack_and_asset_registration(
     assert repo.list_packs(owner_user_id=USER_ID) == []
     pending_item_id = saver.calls[0]["item_id"]
     assert repo.get_item(pending_item_id)["review_status"] == "hidden"
+    now = datetime.now(timezone.utc)
+    with repo.db.transaction() as conn:
+        conn.execute(
+            "UPDATE vn_pack_import_journal SET created_at = ? WHERE id = ?",
+            ((now - timedelta(seconds=10)).isoformat(), 1),
+        )
     repo.update_import_preview(
-        request["preview_id"], {"expires_at": datetime.now(timezone.utc).isoformat()}, owner_user_id=USER_ID,
+        request["preview_id"], {"expires_at": (now - timedelta(seconds=5)).isoformat()}, owner_user_id=USER_ID,
     )
     result = await VNPackImporter(repo=repo, owner_user_id=USER_ID, save_vn_asset_image=saver).import_pack(
         **request, journal_id=1,
@@ -1243,3 +1249,285 @@ async def test_update_existing_refuses_changed_plan_after_preview(
 
     assert saver.calls == []
     assert repo.list_items(int(existing_pack["id"])) == []
+
+
+@pytest.mark.asyncio
+async def test_import_accepts_real_storage_checksum_when_item_omits_asset_sha256(
+    repo: VNAssetPacksRepository,
+    target_character_id: int,
+    tmp_path: Path,
+) -> None:
+    pack = _pack_payload()
+    slots = {
+        "slots": [
+            {
+                "source_slot_id": 300,
+                "asset_type": "sprite",
+                "slot_key": "sprite.primary.neutral",
+                "labels": {"expression": "neutral"},
+                "variant_count": 1,
+            }
+        ]
+    }
+    items = {
+        "items": [
+            {
+                "source_item_id": 400,
+                "source_slot_id": 300,
+                "asset_type": "sprite",
+                "slot_key": "sprite.primary.neutral",
+                "variant_index": 0,
+                "mime_type": "image/png",
+                "width": 128,
+                "height": 256,
+                "bytes": len(PNG_BYTES),
+                "review_status": "approved",
+                "preferred": True,
+                "asset_bytes_status": ASSET_BYTES_STATUS_PRESENT,
+                "asset_path": "assets/items/neutral.png",
+                "asset_size_bytes": len(PNG_BYTES),
+            }
+        ]
+    }
+    archive_path = _write_import_archive_from_payloads(
+        tmp_path / "no-item-sha256.tldw-vnpack",
+        pack=pack,
+        slots=slots,
+        items=items,
+        asset_payloads={"assets/items/neutral.png": PNG_BYTES},
+    )
+    preview = await _create_completed_preview(repo, archive_path)
+    base_saver = FakeGeneratedFileSaver()
+
+    async def saver_with_real_checksum(**kwargs: Any) -> dict[str, Any]:
+        record = await base_saver(**kwargs)
+        record["checksum"] = sha256_bytes(kwargs["image_bytes"])
+        return record
+
+    result = await VNPackImporter(
+        repo=repo,
+        owner_user_id=USER_ID,
+        save_vn_asset_image=saver_with_real_checksum,
+    ).import_pack(
+        preview_id=int(preview["id"]),
+        job_id="job-no-item-sha",
+        trust_mode=TRUST_MODE_TRUSTED_RESTORE,
+        target_mode="create_new",
+        character_action="link_existing_character",
+        target_character_id=target_character_id,
+    )
+
+    assert result["status"] == "imported"
+    created_items = repo.list_items(result["pack_id"])
+    assert len(created_items) == 1
+    assert created_items[0]["generated_file_id"] == base_saver.records[0]["id"]
+
+    # A genuinely wrong storage checksum must still be rejected.
+    bad_preview = await _create_completed_preview(repo, archive_path)
+    bad_base = FakeGeneratedFileSaver()
+
+    async def saver_with_wrong_checksum(**kwargs: Any) -> dict[str, Any]:
+        record = await bad_base(**kwargs)
+        record["checksum"] = "0" * 64
+        return record
+
+    with pytest.raises(ValueError, match="import_storage_binding_mismatch"):
+        await VNPackImporter(
+            repo=repo,
+            owner_user_id=USER_ID,
+            save_vn_asset_image=saver_with_wrong_checksum,
+        ).import_pack(
+            preview_id=int(bad_preview["id"]),
+            job_id="job-wrong-checksum",
+            trust_mode=TRUST_MODE_TRUSTED_RESTORE,
+            target_mode="create_new",
+            character_action="link_existing_character",
+            target_character_id=target_character_id,
+        )
+
+
+@pytest.mark.asyncio
+async def test_retried_import_clears_stale_error_fields_on_completion(
+    repo: VNAssetPacksRepository,
+    target_character_id: int,
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
+
+    archive_path = _write_import_archive(tmp_path / "retry-clear-error.tldw-vnpack")
+    preview = await _create_completed_preview(repo, archive_path)
+    preview_id = int(preview["id"])
+    job_id = "205"
+    journal = repo.create_import_journal(
+        owner_user_id=USER_ID,
+        preview_id=preview_id,
+        job_id=job_id,
+        status="queued",
+        stage="queued",
+        trust_mode=TRUST_MODE_TRUSTED_RESTORE,
+        target_mode="create_new",
+        archive_path=str(archive_path),
+        archive_sha256=preview["archive_sha256"],
+        canonical_payload_fingerprint=preview["canonical_payload_fingerprint"],
+        created_records={"writes_started": False},
+    )
+    import_id = int(journal["id"])
+    repo.create_portability_job(
+        owner_user_id=USER_ID,
+        job_id=job_id,
+        operation="import_commit",
+        status="queued",
+        stage="queued",
+        preview_id=preview_id,
+        import_id=import_id,
+    )
+    job = {
+        "id": int(job_id),
+        "job_type": VN_PACK_IMPORT_COMMIT_JOB_TYPE,
+        "owner_user_id": str(USER_ID),
+        "payload": build_pack_import_commit_payload(
+            import_id=import_id,
+            preview_id=preview_id,
+            request_id="retry-clear-error",
+            user_id=USER_ID,
+            trust_mode=TRUST_MODE_TRUSTED_RESTORE,
+            target_mode="create_new",
+            character_action="link_existing_character",
+            target_character_id=target_character_id,
+        ),
+    }
+    saver = FakeGeneratedFileSaver(fail_on_call=1)
+    worker = VNAssetGenerationWorker(
+        repo=repo,
+        jobs_manager=FakeJobs(),
+        save_vn_asset_image=saver,
+    )
+
+    with pytest.raises(RuntimeError, match="save_failed"):
+        await worker.handle_job_async(job)
+
+    failed_journal = repo.get_import_journal(import_id, owner_user_id=USER_ID)
+    failed_portability = repo.get_portability_job_by_job_id(job_id, owner_user_id=USER_ID)
+    assert failed_journal is not None and failed_journal["error_code"] == "import_failed"
+    assert failed_journal["error_message"] == "save_failed"
+    assert failed_portability is not None and failed_portability["error_code"] == "import_failed"
+    assert failed_portability["error_message"] == "save_failed"
+
+    saver.fail_on_call = None
+    result = await worker.handle_job_async(job)
+
+    assert result["status"] == "imported"
+    completed_journal = repo.get_import_journal(import_id, owner_user_id=USER_ID)
+    completed_portability = repo.get_portability_job_by_job_id(job_id, owner_user_id=USER_ID)
+    assert completed_journal is not None
+    assert (completed_journal["status"], completed_journal["stage"]) == ("completed", "completed")
+    assert completed_journal["error_code"] is None
+    assert completed_journal["error_message"] is None
+    assert completed_portability is not None
+    assert (completed_portability["status"], completed_portability["stage"]) == ("completed", "completed")
+    assert completed_portability["error_code"] is None
+    assert completed_portability["error_message"] is None
+
+
+@pytest.mark.asyncio
+async def test_update_existing_refuses_publishing_into_soft_deleted_pack(
+    repo: VNAssetPacksRepository,
+    target_character_id: int,
+    tmp_path: Path,
+) -> None:
+    existing_pack = repo.create_pack(
+        owner_user_id=USER_ID,
+        primary_character_id=target_character_id,
+        title="Imported Backup",
+    )
+    repo.create_slot(
+        pack_id=int(existing_pack["id"]),
+        asset_type="sprite",
+        slot_key="sprite.primary.neutral",
+        labels={"expression": "neutral"},
+        variant_count=1,
+    )
+    pack = _pack_payload()
+    slots = {
+        "slots": [
+            {
+                "source_slot_id": 300,
+                "asset_type": "sprite",
+                "slot_key": "sprite.primary.neutral",
+                "labels": {"expression": "neutral"},
+                "variant_count": 1,
+            },
+            {
+                "source_slot_id": 301,
+                "asset_type": "sprite",
+                "slot_key": "sprite.primary.smile",
+                "labels": {"expression": "smile"},
+                "variant_count": 1,
+            },
+        ]
+    }
+    items = {
+        "items": [
+            {
+                "source_item_id": 401,
+                "source_slot_id": 301,
+                "asset_type": "sprite",
+                "slot_key": "sprite.primary.smile",
+                "variant_index": 0,
+                "mime_type": "image/png",
+                "width": 128,
+                "height": 256,
+                "bytes": len(PNG_BYTES),
+                "review_status": "approved",
+                "preferred": True,
+                "asset_bytes_status": ASSET_BYTES_STATUS_PRESENT,
+                "asset_path": "assets/items/smile.png",
+                "asset_sha256": sha256_bytes(PNG_BYTES),
+                "asset_size_bytes": len(PNG_BYTES),
+            }
+        ]
+    }
+    archive_path = _write_import_archive_from_payloads(
+        tmp_path / "soft-deleted-target.tldw-vnpack",
+        pack=pack,
+        slots=slots,
+        items=items,
+        asset_payloads={"assets/items/smile.png": PNG_BYTES},
+    )
+    preview = await _create_completed_preview(repo, archive_path)
+    saver = FakeGeneratedFileSaver()
+    unregistered: list[int] = []
+
+    async def unregister(file_id: int, *, hard_delete: bool = False) -> bool:
+        unregistered.append(file_id)
+        return True
+
+    def delete_target_before_completion(stage: str, _details: dict[str, Any]) -> None:
+        if stage == "creating_items":
+            repo.soft_delete_pack(int(existing_pack["id"]))
+
+    importer = VNPackImporter(
+        repo=repo,
+        owner_user_id=USER_ID,
+        save_vn_asset_image=saver,
+        unregister_generated_file=unregister,
+    )
+
+    with pytest.raises(ValueError, match="target_pack_not_found"):
+        await importer.import_pack(
+            preview_id=int(preview["id"]),
+            job_id="job-soft-deleted-target",
+            trust_mode=TRUST_MODE_TRUSTED_RESTORE,
+            target_mode="update_existing",
+            character_action="link_existing_character",
+            target_character_id=target_character_id,
+            target_pack_id=int(existing_pack["id"]),
+            conflict_decisions={"confirm_diff_ids": []},
+            progress=delete_target_before_completion,
+        )
+
+    journal = repo.get_import_journal(1, owner_user_id=USER_ID)
+    assert journal is not None
+    assert journal["status"] == "failed"
+    assert journal["completed_at"] is None
+    assert unregistered == [saver.records[0]["id"]]

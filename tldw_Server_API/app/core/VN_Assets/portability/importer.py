@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import zipfile
 from collections.abc import Awaitable, Callable, Mapping
@@ -638,10 +639,11 @@ class VNPackImporter:
                         check_quota=True,
                     )
                 )
+                expected_checksum = item.get("asset_sha256") or hashlib.sha256(asset_bytes).hexdigest()
                 if (
                     not generated_file_matches_vn_asset(file_record, user_id=self.owner_user_id, item_id=item_id)
                     or int(file_record["file_size_bytes"]) != len(asset_bytes)
-                    or file_record.get("checksum") not in {None, item.get("asset_sha256")}
+                    or file_record.get("checksum") not in {None, expected_checksum}
                 ):
                     raise ValueError("import_storage_binding_mismatch")
                 file_id = int(file_record["id"])
@@ -794,6 +796,7 @@ class VNPackImporter:
         import_id = int(journal["id"])
         with self.repo.db.transaction():
             current = self._require_processing_import(import_id)
+            self._require_owned_pack(pack_id)
             created_records = json.loads(current["created_records_json"])
             owned_item_ids = set(created_records["item_ids"])
             protected_preferences = {
@@ -826,6 +829,8 @@ class VNPackImporter:
                 {
                     "status": "completed",
                     "stage": "completed",
+                    "error_code": None,
+                    "error_message": None,
                     "target_pack_id": pack_id,
                     "id_maps": id_maps,
                     "created_records": created_records,

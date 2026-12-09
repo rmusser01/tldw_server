@@ -50,6 +50,20 @@ from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOver
 STORAGE_QUOTA_KEY = "limits.storage_quota_mb"
 
 
+async def _run_blocking_with_lock(func: Callable[[], None]) -> None:
+    """Drain a blocking filesystem call before cancellation releases the caller's lock."""
+    running = asyncio.create_task(asyncio.to_thread(func))
+    cancelled = False
+    while not running.done():
+        try:
+            await asyncio.shield(running)
+        except asyncio.CancelledError:
+            cancelled = True
+    await running
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 def quota_view(used_mb: float, quota_mb: Optional[int]) -> dict[str, Any]:
     """Quota-derived fields for a usage figure; a None quota means unlimited (spec 2 §5)."""
     if quota_mb is None:
@@ -1078,13 +1092,21 @@ class StorageQuotaService:
             if existing is not None:
                 return existing
             await repo.lock_quota_scopes(user_id=user_id, org_id=file_values["org_id"], team_id=file_values["team_id"])
+            if check_quota:
+                await bound.check_combined_quota(
+                    user_id,
+                    file_values["file_size_bytes"],
+                    org_id=file_values["org_id"],
+                    team_id=file_values["team_id"],
+                    raise_on_exceed=True,
+                )
             if publication_guard is not None:
                 publication_guard()
             if prepare_vn_import_bytes is not None:
                 await prepare_vn_import_bytes()
                 if publication_guard is not None:
                     publication_guard()
-            return await bound._register_and_account_generated_file(file_values, check_quota=check_quota)
+            return await bound._register_and_account_generated_file(file_values, check_quota=False)
 
     async def discard_vn_import_file(
         self, *, user_id: int, source_ref: str, storage_path: str,
@@ -1104,14 +1126,21 @@ class StorageQuotaService:
             if record is not None:
                 if record["storage_path"] != storage_path:
                     raise StorageError("VN import file registration changed")
-                require_owned_file(record)
-                if not await bound._unregister_generated_file_record(repo, record, hard_delete=True):
-                    raise StorageError("VN import file registration could not be removed")
+                locked = await bound._locked_generated_file_records(repo, [record])
+                if locked:
+                    record = locked[0]
+                    if record["storage_path"] != storage_path:
+                        raise StorageError("VN import file registration changed")
+                    require_owned_file(record)
+                    if not await bound._unregister_generated_file_record(repo, record, hard_delete=True):
+                        raise StorageError("VN import file registration could not be removed")
+                else:
+                    record = None
             if await repo.get_live_file_by_storage_path(user_id=user_id, storage_path=storage_path) is not None:
                 raise StorageError("VN import file storage is still referenced")
             if require_delivery is not None:
                 require_delivery()
-            remove_bytes()
+            await _run_blocking_with_lock(remove_bytes)
             return int(record["id"]) if record else None
 
     async def register_generated_file(

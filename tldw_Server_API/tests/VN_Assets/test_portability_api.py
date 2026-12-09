@@ -1156,6 +1156,166 @@ async def test_generic_storage_delete_waits_for_import_publication(
     assert deleted == [51]
 
 
+def test_generic_storage_bulk_move_rejects_staged_vn_import_files(
+    repo: VNAssetPacksRepository, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import storage as storage_endpoints
+
+    preview = repo.create_import_preview(owner_user_id=42, job_id="preview", status="completed", archive_path="backup")
+    journal = repo.create_import_journal(
+        owner_user_id=42, preview_id=preview["id"], job_id="restore", status="processing", stage="creating_items",
+        trust_mode="trusted_restore", target_mode="create_new",
+    )
+    staged_record = {
+        "id": 51,
+        "user_id": 42,
+        "source_feature": "vn_assets",
+        "storage_path": f"vn_assets/imports/{journal['id']}/vn_asset_12.png",
+    }
+    non_ascii_record = {
+        "id": 52,
+        "user_id": 42,
+        "source_feature": "vn_assets",
+        "storage_path": "vn_assets/imports/\u0661/vn_asset_12.png",
+    }
+    records_by_id = {51: staged_record, 52: non_ascii_record}
+    moved: list[tuple[list[int], str | None]] = []
+
+    class Storage:
+        async def get_generated_files_repo(self) -> "Storage":
+            return self
+
+        async def get_files_by_ids(self, file_ids: list[int]) -> list[dict[str, Any]]:
+            return [records_by_id[fid] for fid in file_ids if fid in records_by_id]
+
+        async def bulk_move_to_folder(self, file_ids: list[int], folder_tag: str | None) -> int:
+            moved.append((list(file_ids), folder_tag))
+            return len(file_ids)
+
+    async def get_db(user_id: int) -> CharactersRAGDB:
+        assert user_id == 42
+        return repo.db
+
+    storage_svc = Storage()
+
+    async def get_svc() -> Storage:
+        return storage_svc
+
+    monkeypatch.setattr(storage_user_files, "get_chacha_db_for_user_id", get_db)
+    monkeypatch.setattr(storage_endpoints, "_get_service", get_svc)
+
+    app = FastAPI()
+    app.include_router(storage_endpoints.router, prefix="/api/v1")
+    app.dependency_overrides[storage_endpoints.get_request_user] = lambda: User(id=42, username="owner")
+    app.dependency_overrides[storage_user_files.get_request_user] = lambda: User(id=42, username="owner")
+
+    with TestClient(app) as storage_client:
+        staged_resp = storage_client.post(
+            "/api/v1/storage/files/bulk-move",
+            json={"file_ids": [51], "folder_tag": "archive"},
+        )
+        assert staged_resp.status_code == 409
+        assert staged_resp.json()["detail"] == "vn_import_file_still_staged"
+        assert moved == []
+
+        # Non-ASCII digits (e.g. Arabic-Indic '١') must not be treated as a staged ASCII import ID.
+        non_ascii_resp = storage_client.post(
+            "/api/v1/storage/files/bulk-move",
+            json={"file_ids": [52], "folder_tag": "archive"},
+        )
+        assert non_ascii_resp.status_code == 200
+        assert moved == [([52], "archive")]
+
+        repo.update_import_journal(
+            journal["id"], {"status": "completed", "completed_at": "2026-11-26T10:00:00+00:00"}, owner_user_id=42,
+        )
+        published_resp = storage_client.post(
+            "/api/v1/storage/files/bulk-move",
+            json={"file_ids": [51], "folder_tag": "archive"},
+        )
+        assert published_resp.status_code == 200
+        assert published_resp.json()["moved_count"] == 1
+        assert moved == [([52], "archive"), ([51], "archive")]
+
+
+@pytest.mark.parametrize("terminal_status", ["cancelled", "quarantined"])
+def test_cleanup_import_commit_tolerates_expired_preview_oserror_and_preserves_terminal_status(
+    client: TestClient,
+    fake_jobs: FakeJobManager,
+    repo: VNAssetPacksRepository,
+    pack: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal_status: str,
+) -> None:
+    archive_path = _write_preview_archive(tmp_path / f"terminal-{terminal_status}.tldw-vnpack")
+    monkeypatch.setenv("VN_PACK_IMPORT_PREVIEW_STAGING_ROOT", str(tmp_path / "previews"))
+    with archive_path.open("rb") as archive:
+        started = client.post(
+            "/api/v1/vn/vn-assets/import/previews",
+            data={"idempotency_key": f"preview-{terminal_status}"},
+            files={"archive": (archive_path.name, archive, "application/zip")},
+        ).json()
+    preview_id = started["preview_id"]
+    repo.update_import_preview(preview_id, {"status": "completed"}, owner_user_id=42)
+    fake_jobs.jobs[int(started["job_id"])]["status"] = "completed"
+    admitted = client.post(
+        "/api/v1/vn/vn-assets/import/commit",
+        json={
+            "preview_id": preview_id,
+            "idempotency_key": f"commit-{terminal_status}",
+            "trust_mode": "trusted_restore",
+            "character_action": "import_included_character",
+            "target_pack_id": pack.id,
+            "target_mode": "update_existing",
+        },
+    )
+    assert admitted.status_code == 202
+    import_id = admitted.json()["import_id"]
+    job_id = admitted.json()["job_id"]
+    repo.update_import_journal(
+        import_id,
+        {
+            "status": terminal_status,
+            "created_records": {
+                "checkpoint_version": 1,
+                "pack_id": pack.id,
+                "slot_ids": [],
+                "item_ids": [],
+                "generated_file_ids": [],
+                "asset_formats": {},
+            },
+        },
+        owner_user_id=42,
+    )
+    repo.update_portability_job(job_id, {"status": terminal_status}, owner_user_id=42)
+    fake_jobs.jobs.pop(int(job_id))
+
+    status_resp = client.get(f"/api/v1/vn/vn-assets/portability/imports/{job_id}")
+    assert status_resp.status_code == 200
+    assert status_resp.json()["status"] == terminal_status
+    assert status_resp.json()["error_code"] == "import_interrupted"
+
+    class Storage:
+        async def discard_vn_import_file(self, **_kwargs: Any) -> None:
+            return None
+
+    async def get_storage() -> Storage:
+        return Storage()
+
+    async def failing_expire(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("transient unlink failure")
+
+    monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
+    monkeypatch.setattr(vn_assets, "_expire_import_preview", failing_expire)
+
+    cleanup_resp = client.post(f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup")
+    assert cleanup_resp.status_code == 200
+    body = cleanup_resp.json()
+    assert body["status"] == terminal_status
+    assert body["cleanup_status"]["status"] == "discarded"
+
+
 def _write_preview_archive(archive_path: Path) -> Path:
     pack = {
         "pack": {

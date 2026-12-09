@@ -68,7 +68,7 @@ async def _require_import_files_published(file_records: list[dict[str, Any]], us
         if record.get("source_feature") != SOURCE_FEATURE_VN_ASSETS:
             continue
         parts = str(record.get("storage_path") or "").split("/")
-        if len(parts) == 4 and parts[:2] == ["vn_assets", "imports"] and parts[2].isdecimal():
+        if len(parts) == 4 and parts[:2] == ["vn_assets", "imports"] and parts[2].isascii() and parts[2].isdigit():
             import_ids.add(int(parts[2]))
     if not import_ids:
         return
@@ -208,7 +208,8 @@ async def bulk_move_files(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid folder name") from None
 
-    await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    file_records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    await _require_import_files_published(file_records, user.id)
 
     moved_count = await files_repo.bulk_move_to_folder(request.file_ids, folder_tag)
 

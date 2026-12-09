@@ -1657,9 +1657,14 @@ async def get_pack_import_commit_status(
     job = _job_for_portability(
         jobs_manager, job_id, VN_PACK_IMPORT_COMMIT_JOB_TYPE, int(journal["id"]), owner_user_id=owner_user_id,
     )
-    if job is None and job_id.isdecimal() and not journal.get("completed_at"):
-        if _json_field(journal, "created_records_json", {}).get("checkpoint_version") == 1:
-            job = {"status": "failed"}
+    if (
+        job is None
+        and job_id.isdecimal()
+        and not journal.get("completed_at")
+        and str(portability_job["status"]) not in TERMINAL_JOB_STATUSES
+        and _json_field(journal, "created_records_json", {}).get("checkpoint_version") == 1
+    ):
+        job = {"status": "failed"}
     return _compose_import_commit_response(
         service,
         journal=journal,
@@ -1751,14 +1756,22 @@ async def cleanup_pack_import_commit(
     except ImportCleanupConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     journal = service.repo.get_import_journal(import_id, owner_user_id=owner_user_id) or journal
-    await _expire_import_preview(
-        service, jobs_manager, preview_id=int(journal["preview_id"]), owner_user_id=owner_user_id,
+    try:
+        await _expire_import_preview(
+            service, jobs_manager, preview_id=int(journal["preview_id"]), owner_user_id=owner_user_id,
+        )
+    except OSError as exc:
+        logger.warning("Expired VN preview {} could not be removed ({})", journal["preview_id"], type(exc).__name__)
+    effective_job = (
+        job
+        if job is not None
+        else ({"status": "failed"} if str(portability_job["status"]) not in TERMINAL_JOB_STATUSES else None)
     )
     return _compose_import_commit_response(
         service,
         journal=journal,
         portability_job=portability_job,
-        job=job or {"status": "failed"},
+        job=effective_job,
         owner_user_id=owner_user_id,
     )
 
