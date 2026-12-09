@@ -99,6 +99,16 @@ jobs:
               tldw_Server_API/tests/CI/test_merge_queue_single_gate.py
             )
           fi
+          outbound_changes=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD -- Dockerfiles/Dockerfile.outbound-check Helper_Scripts/ci/outbound_* tldw_Server_API/tests/CI/test_outbound_*.py tldw_Server_API/tests/helpers/offline_network.py .github/actions/outbound-privacy/)
+          if [[ -n "$outbound_changes" ]]; then
+            tests+=(
+              tldw_Server_API/tests/CI/test_outbound_inventory.py
+              tldw_Server_API/tests/CI/test_outbound_check.py
+              tldw_Server_API/tests/CI/test_outbound_isolation.py
+              tldw_Server_API/tests/CI/test_outbound_backend_smoke.py
+              tldw_Server_API/tests/CI/test_outbound_browser_smoke.py
+            )
+          fi
           task_changes=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD -- ':(glob)backlog/tasks/*.md' tools/backlog-py/)
           if [[ -n "$task_changes" ]]; then
             tests+=(tldw_Server_API/tests/CI/test_backlog_task_format_ratchet.py)

@@ -57,8 +57,10 @@ class _TimesUsedOnlyRegistrationCodesPool(_StubPostgresPool):
             raise RuntimeError('column "uses" does not exist')
         await super().execute(query, *args)
 
-    async def fetchval(self, query: str, *args: object) -> bool:
+    async def fetchval(self, query: str, *args: object) -> bool | str:
         del args
+        if "to_regclass" in query:
+            return "idx_users_previous_email_lower"
         assert "information_schema.columns" in query
         return False
 
@@ -312,6 +314,9 @@ def test_packaged_postgres_candidate_hierarchy_is_public_qualified() -> None:
 
 _ADD_PREVIOUS = "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS previous_email VARCHAR(255)"
 _ADD_CHANGED_AT = "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email_changed_at TIMESTAMPTZ"
+_CREATE_PREVIOUS_EMAIL_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON public.users (LOWER(previous_email))"
+)
 
 
 class _ColumnProbeConnection:
@@ -385,3 +390,31 @@ def test_account_lock_columns_are_altered_only_when_missing(existing, expected) 
         ("users", "credentials_valid_after"),
     ]
     assert all("information_schema.columns" in query for query, _table, _column in conn.probes)
+
+
+class _IndexProbeConnection:
+    def __init__(self, existing: str | None) -> None:
+        self.existing = existing
+        self.executed: list[str] = []
+        self.probes: list[str] = []
+
+    async def fetchval(self, query: str) -> str | None:
+        self.probes.append(query)
+        return self.existing
+
+    async def execute(self, query: str) -> None:
+        self.executed.append(query)
+
+
+@pytest.mark.parametrize(
+    ("existing", "expected"),
+    [(None, [_CREATE_PREVIOUS_EMAIL_INDEX]), ("idx_users_previous_email_lower", [])],
+    ids=["fresh", "migrated"],
+)
+def test_users_previous_email_index_is_created_only_when_missing(existing, expected) -> None:
+    from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
+
+    conn = _IndexProbeConnection(existing)
+    asyncio.run(pg_migrations_extra._ensure_users_previous_email_index(conn))
+    assert conn.executed == expected
+    assert len(conn.probes) == 1 and "to_regclass" in conn.probes[0]

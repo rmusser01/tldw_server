@@ -240,10 +240,25 @@ Response:
 }
 ```
 
-Notes:
-- archive upload is only valid for `archive_snapshot` sources
-- the uploaded archive is persisted as a source artifact
-- a failed candidate refresh does not replace the prior successful snapshot
+The upload returns HTTP 202. Each accepted archive has its own staged snapshot
+and queue request. When the queue acknowledgement is unavailable, both
+`status` and `snapshot_status` are `pending_enqueue` and `job_id` is null.
+The ingestion worker retries the handoff using the same request key.
+A completed job reports its `snapshot_id`. If a newer snapshot has already
+published, the older job reports `superseded` and leaves the newer contents
+in place. Manual sync handles staged uploads from earlier server versions.
+
+If Jobs cancels an upload before it publishes, cleanup records the cancellation
+and removes its raw file after the failed-upload retention interval. Unconfirmed
+or active Jobs keep their files. A recorded publication remains available for replay.
+
+The server limits each archive to 10,000 entries, 50 MiB per regular member
+and 250 MiB total expanded member bytes by default. Configure these limits with
+`INGESTION_SOURCES_ARCHIVE_MAX_MEMBERS`, `INGESTION_SOURCES_ARCHIVE_MEMBER_MAX_BYTES`
+and `INGESTION_SOURCES_ARCHIVE_TOTAL_MAX_BYTES`. Unsupported file formats count
+toward the limits. Their contents are skipped for extraction. TAR readers still
+advance through the underlying stream. A rejected refresh preserves the last
+successful snapshot and its bindings.
 
 ## Items
 
