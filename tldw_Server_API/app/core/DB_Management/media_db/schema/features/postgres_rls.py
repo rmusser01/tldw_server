@@ -138,6 +138,14 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
                 f"{ident('sync_log')}.team_id IS NOT NULL AND {ident('sync_log')}.team_id = ANY({team_array})",
             ),
         ],
+        "claim_vector_work": [
+            PostgresPolicy(
+                "claim_vector_media_access",
+                f"({is_admin} OR EXISTS (SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id "  # nosec B608 - static scope predicate
+                "AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) "
+                "= claim_vector_work.owner_user_id)))",
+            ),
+        ],
         "operationownedclonekeywords": [
             PostgresPolicy("owned_clone_pending_keyword_access", pending_keyword_predicate),
         ],
@@ -155,8 +163,9 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     ident = backend.escape_identifier
     policy_sets = postgres_policy_sets(backend)
 
-    # Only the current Media scope owner may read or write these Claims records.
-    for table in POSTGRES_CLAIMS_OWNER_TABLES:
+    # Only the current Media scope owner may read or write these Claims records,
+    # and claim_vector_work stays scoped to its media owner policy.
+    for table in (*POSTGRES_CLAIMS_OWNER_TABLES, "claim_vector_work"):
         present = backend.execute(
             "SELECT to_regclass(%s) IS NOT NULL AS present",
             (table,),
