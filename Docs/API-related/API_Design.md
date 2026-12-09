@@ -122,6 +122,8 @@ This document outlines the current API design for the TL;DW Server (tldw_server)
   - `POST /api/v1/prompts/search`, `GET /api/v1/prompts/export`, `POST /api/v1/prompts/import`
     - Bulk import accepts legacy text prompts. Every item needs a nonblank name and either `details` or `content`. An empty `details` string is valid and takes precedence over `content`. The server checks these fields across the batch before saving any rows. Use `POST /api/v1/prompts` to save a structured definition.
   - `GET /api/v1/prompts/{id}/versions`, `POST /api/v1/prompts/{id}/versions/{version}/restore`
+    - History lists authored snapshots with their native prompt definition and recorded keywords. Usage updates can leave gaps in version numbers. A restore creates a new version and preserves the current usage count and last-used time.
+    - Older snapshots with unknown keyword membership remain readable with `restorable: false`. Restoring one returns HTTP 409. A pruned or usage-only version returns HTTP 404.
   - `POST /api/v1/prompts/collections/create`, `GET /api/v1/prompts/collections/{collection_id}`
   - `POST /api/v1/prompts/templates/variables`, `POST /api/v1/prompts/templates/render`
   - `POST /api/v1/prompts/bulk/delete`, `POST /api/v1/prompts/bulk/keywords`
