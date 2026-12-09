@@ -67,11 +67,19 @@ export const openSearchAndContext = (
 
 export const openModelSettings = (
   options: { returnFocusSelector?: string; settingsScope?: string | null } = {},
-) => {
-  dispatchCockpitEvent<ModelSettingsOpenDetail>(OPEN_MODEL_SETTINGS_EVENT, {
-    returnFocusSelector: options.returnFocusSelector,
-    settingsScope: options.settingsScope,
-  });
+): boolean => {
+  if (typeof window === "undefined") return false;
+  const event = new CustomEvent<ModelSettingsOpenDetail>(
+    OPEN_MODEL_SETTINGS_EVENT,
+    {
+      cancelable: true,
+      detail: {
+        returnFocusSelector: options.returnFocusSelector,
+        settingsScope: options.settingsScope,
+      },
+    },
+  );
+  return !window.dispatchEvent(event);
 };
 
 export const openActorSettings = () => {

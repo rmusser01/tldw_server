@@ -39,4 +39,4 @@ An independent HCI/UX and backend-to-UI audit of `/watchlists` (`TASK-16049`) id
 ## Follow-up
 
 - `TASK-16049` tracks Horizons 0–2 implementation, contract test updates, and Bandit/vitest/pytest verification.
-- Related governing decisions: [ADR-109](109-watchlists-partial-runs.md), [ADR-116](116-watchlists-feed-auto-pause.md), [ADR-097](097-webui-chat-workbench-consolidation-and-offline-shell.md).
+- Related governing decisions: [ADR-109](109-watchlists-partial-runs.md), [ADR-116](116-watchlists-feed-auto-pause.md), [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md).

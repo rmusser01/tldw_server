@@ -1,16 +1,17 @@
 """Test guard: a write on a second connection while this task holds the AuthNZ write lock (TASK-15682).
 
 On SQLite a pool transaction is ``BEGIN IMMEDIATE`` on its own connection, the database's only write lock, and
-every other ``DatabasePool.transaction()``, ``acquire()`` and ``execute()`` opens a new connection. A write there
-waits out the busy timeout and fails, and many callers swallow that failure. The recorder notes three forms while
-the current task holds a pool transaction:
+every other ``DatabasePool.transaction()``, ``acquire()`` and ``execute()`` opens a new connection. A write through
+``execute()`` or an acquired connection waits out the busy timeout and fails; a second ``pool.transaction()`` on the
+same file in the holding task fails at once with ``DatabaseLockError`` (the pool refuses it). Many callers swallow
+that failure. The recorder notes three forms while the current task holds a pool transaction:
 
 1. a write statement on another guarded connection (``pool.execute``, an acquired connection);
-2. a second ``pool.transaction()``: its ``BEGIN IMMEDIATE`` runs on the raw connection and fails before any
-   statement reaches a guarded connection;
+2. a second ``pool.transaction()``: refused before it connects, or (another task, another file) its
+   ``BEGIN IMMEDIATE`` runs on the raw connection, so no statement reaches a guarded connection;
 3. ``connection.transaction()`` on another guarded connection.
 
-Nothing is blocked or changed: the second connection waits and fails as it does without the recorder.
+Nothing is blocked or changed: the second write fails, or waits, as it does without the recorder.
 
 Not covered: code that opens SQLite itself instead of going through the pool; routes that are only tested in
 other directories (the fixtures below are imported by ``tests/AuthNZ_SQLite/conftest.py`` only); a statement that
@@ -75,6 +76,18 @@ def _app_frames(limit: int = 12) -> tuple[str, ...]:
 def _live_holder() -> _Holder | None:
     holder = _HELD.get()
     return holder if holder is not None and holder.live else None
+
+
+def holds_write_transaction() -> bool:
+    """Whether the current task holds a pool write transaction (always False where nothing is recorded).
+
+    For stubs of mail and provider calls, instead of timing them. A commit made inside the transaction is not
+    seen, so there it can only be stricter than the real lock. Blind spot: it knows only holders opened by
+    ``pool.transaction()``. It does not see the implicit transaction a deferred-mode ``pool.acquire()`` connection
+    keeps after a write, nor ``conn.transaction()`` on an acquired connection (the patched ``transaction`` records
+    it as a second-connection write, but sets no holder).
+    """
+    return _live_holder() is not None
 
 
 @contextmanager

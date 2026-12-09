@@ -7,11 +7,101 @@ internal evaluation systems.
 """
 
 import sqlite3
+from contextlib import closing
 
 from loguru import logger
 
+# Earlier v5 installations can contain partial copies. This description is
+# committed only after verifying both legacy sources and all v5 DDL.
+_VERIFIED_V5 = "Unified evaluations with webhooks and per-user rate limiting; legacy backfill verified"
+_V5_MARKER_QUERY = "SELECT 1 FROM schema_version WHERE version=5 AND description=?"
 
-def migrate_to_unified_evaluations(db_path: str) -> bool:
+
+def _backfill_evaluations(conn: sqlite3.Connection, table: str) -> None:
+    """Import missing evaluation identities. Both source names are fixed by the caller."""
+    columns = {row[0].lower() for row in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+    if not columns:
+        return
+
+    def optional(name: str, fallback: str = "NULL") -> str:
+        return f"legacy.{name}" if name in columns else fallback
+
+    if table == "evaluations":
+        identity = "legacy.id"
+        targets = (
+            "id, evaluation_id, name, description, evaluation_type, eval_spec, status, "
+            "created_at, updated_at, created_by, metadata, deleted_at, dataset_id"
+        )
+        values = (
+            identity, identity, "legacy.name", optional("description"), "legacy.eval_type",
+            "legacy.eval_spec", "'completed'", "legacy.created_at", optional("updated_at", "legacy.created_at"),
+            optional("created_by"), optional("metadata"), optional("deleted_at"), optional("dataset_id"),
+        )
+    elif table == "internal_evaluations":
+        identity = "legacy.evaluation_id"
+        targets = (
+            "id, evaluation_id, name, eval_spec, evaluation_type, created_at, input_data, results, "
+            "metadata, user_id, status, error_message, completed_at, embedding_provider, embedding_model"
+        )
+        metadata = optional("metadata")
+        # Migration 002 leaves previously unowned records NULL. Migration 003
+        # assigns completed to records written before status tracking existed.
+        values = (
+            identity, identity, "'Internal ' || legacy.evaluation_type || ' - ' || legacy.evaluation_id",
+            f"coalesce({metadata}, '{{}}')", "legacy.evaluation_type", "legacy.created_at",
+            "legacy.input_data", "legacy.results", metadata, optional("user_id"), optional("status", "'completed'"),
+            optional("error_message"), optional("completed_at"), optional("embedding_provider"), optional("embedding_model"),
+        )
+
+    else:
+        raise ValueError("Unsupported legacy evaluation table")
+
+    # Both identifiers are selected from the fixed projections above.
+    invalid = f"SELECT 1 FROM {table} AS legacy WHERE {identity} IS NULL OR {identity} = '' LIMIT 1"  # nosec B608
+    if conn.execute(invalid).fetchone() is not None:
+        raise sqlite3.IntegrityError(f"Missing evaluation identity in {table}")
+
+    missing = (
+        f"FROM {table} AS legacy WHERE NOT EXISTS "  # nosec B608
+        f"(SELECT 1 FROM evaluations_unified AS current WHERE current.evaluation_id = {identity})"
+    )
+    probe = f"SELECT 1 {missing} LIMIT 1"  # nosec B608
+    if conn.execute(probe).fetchone() is not None:
+        # All interpolated identifiers/expressions come from the two projections
+        # above. Evaluation content remains in SQLite throughout the copy.
+        conn.execute(f"INSERT INTO evaluations_unified ({targets}) SELECT {', '.join(values)} {missing}")  # nosec B608
+        if conn.execute(probe).fetchone() is not None:
+            raise sqlite3.IntegrityError(f"Unified evaluations backfill incomplete for {table}")
+
+
+def _ensure_v5_indexes(conn: sqlite3.Connection) -> None:
+    indexes = (
+        ("evaluations_unified", "idx_unified_eval_id", "evaluation_id"),
+        ("evaluations_unified", "idx_unified_type", "evaluation_type"),
+        ("evaluations_unified", "idx_unified_status", "status"),
+        ("evaluations_unified", "idx_unified_user", "user_id"),
+        ("evaluations_unified", "idx_unified_created", "created_at DESC"),
+        ("evaluations_unified", "idx_unified_completed", "completed_at DESC"),
+        ("evaluations_unified", "idx_unified_model", "target_model"),
+        ("evaluations_unified", "idx_unified_deleted", "deleted_at"),
+        ("evaluations_unified", "idx_unified_tier", "rate_limit_tier"),
+        ("evaluations_unified", "idx_unified_parent", "parent_evaluation_id"),
+        ("webhook_registrations", "idx_webhook_user", "user_id"),
+        ("webhook_registrations", "idx_webhook_active", "active"),
+        ("webhook_deliveries", "idx_delivery_webhook", "webhook_id"),
+        ("webhook_deliveries", "idx_delivery_eval", "evaluation_id"),
+        ("webhook_deliveries", "idx_delivery_status", "delivered"),
+        ("webhook_deliveries", "idx_delivery_retry", "next_retry_at"),
+    )
+    existing = {
+        (table.lower(), name.lower()) for table, name in conn.execute("SELECT tbl_name,name FROM sqlite_schema WHERE type='index'")
+    }
+    for table, name, columns in indexes:
+        if (table, name) not in existing:
+            conn.execute(f"CREATE INDEX {name} ON {table}({columns})")
+
+
+def migrate_to_unified_evaluations(db_path: str, *, verify_existing: bool = True) -> bool:
     """
     Migrate to unified evaluations schema.
 
@@ -23,28 +113,27 @@ def migrate_to_unified_evaluations(db_path: str) -> bool:
 
     Args:
         db_path: Path to the evaluations database
+        verify_existing: Reconcile even a previously verified v5 database.
+            Serving startup can rely on the verified marker to avoid taking a write lock.
 
     Returns:
         True if migration successful, False otherwise
     """
     try:
-        with sqlite3.connect(db_path) as conn:
+        with closing(sqlite3.connect(db_path)) as conn, conn:
             cursor = conn.cursor()
 
-            # Check if migration already applied
-            cursor.execute("""
-                SELECT name FROM sqlite_master
-                WHERE type='table' AND name='evaluations_unified'
-            """)
-            if cursor.fetchone():
-                logger.info("Unified evaluations table already exists, skipping migration")
-                return True
+            if not verify_existing:
+                registry = cursor.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_version'")
+                if registry.fetchone() and cursor.execute(_V5_MARKER_QUERY, (_VERIFIED_V5,)).fetchone():
+                    return True
 
+            cursor.execute("BEGIN IMMEDIATE")
             logger.info("Starting migration to unified evaluations schema...")
 
             # Create the unified evaluations table
             cursor.execute("""
-                CREATE TABLE evaluations_unified (
+                CREATE TABLE IF NOT EXISTS evaluations_unified (
                     -- Core fields
                     id TEXT PRIMARY KEY,
                     evaluation_id TEXT UNIQUE NOT NULL,  -- For backward compatibility
@@ -110,114 +199,6 @@ def migrate_to_unified_evaluations(db_path: str) -> bool:
                     FOREIGN KEY (parent_evaluation_id) REFERENCES evaluations_unified(id)
                 )
             """)
-
-            # Create comprehensive indexes
-            indexes = [
-                "CREATE INDEX idx_unified_eval_id ON evaluations_unified(evaluation_id)",
-                "CREATE INDEX idx_unified_type ON evaluations_unified(evaluation_type)",
-                "CREATE INDEX idx_unified_status ON evaluations_unified(status)",
-                "CREATE INDEX idx_unified_user ON evaluations_unified(user_id)",
-                "CREATE INDEX idx_unified_created ON evaluations_unified(created_at DESC)",
-                "CREATE INDEX idx_unified_completed ON evaluations_unified(completed_at DESC)",
-                "CREATE INDEX idx_unified_model ON evaluations_unified(target_model)",
-                "CREATE INDEX idx_unified_deleted ON evaluations_unified(deleted_at)",
-                "CREATE INDEX idx_unified_tier ON evaluations_unified(rate_limit_tier)",
-                "CREATE INDEX idx_unified_parent ON evaluations_unified(parent_evaluation_id)",
-            ]
-
-            for index_sql in indexes:
-                cursor.execute(index_sql)
-
-            # Migrate data from 'evaluations' table (OpenAI-compatible)
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='evaluations'")
-            if cursor.fetchone():
-                logger.info("Migrating data from 'evaluations' table...")
-                cursor.execute("""
-                    INSERT INTO evaluations_unified (
-                        id, evaluation_id, name, description, evaluation_type,
-                        eval_spec, status, created_at, updated_at, created_by,
-                        metadata, deleted_at, dataset_id
-                    )
-                    SELECT
-                        id, id, name, description, eval_type as evaluation_type,
-                        eval_spec, 'completed', created_at, updated_at, created_by,
-                        metadata, deleted_at, dataset_id
-                    FROM evaluations
-                """)
-                logger.info(f"Migrated {cursor.rowcount} records from 'evaluations' table")
-
-            # Migrate data from 'internal_evaluations' table
-            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='internal_evaluations'")
-            if cursor.fetchone():
-                logger.info("Migrating data from 'internal_evaluations' table...")
-                conn.row_factory = sqlite3.Row
-                legacy_cursor = conn.cursor()
-
-                # Determine which optional columns exist on older installs
-                legacy_cursor.execute("PRAGMA table_info('internal_evaluations')")
-                column_names = {row["name"] for row in legacy_cursor.fetchall()}
-                has_error_message = "error_message" in column_names
-                has_completed_at = "completed_at" in column_names
-                has_embedding_provider = "embedding_provider" in column_names
-                has_embedding_model = "embedding_model" in column_names
-
-                # Cache existing unified evaluation_ids to avoid duplicates
-                cursor.execute("SELECT evaluation_id FROM evaluations_unified")
-                existing_ids = {row[0] for row in cursor.fetchall() if row[0]}
-
-                legacy_cursor.execute("SELECT * FROM internal_evaluations")
-                migrated_count = 0
-                for legacy_row in legacy_cursor.fetchall():
-                    eval_id = legacy_row["evaluation_id"]
-                    if not eval_id or eval_id in existing_ids:
-                        continue
-
-                    evaluation_type = legacy_row["evaluation_type"]
-                    created_at = legacy_row["created_at"]
-                    input_data = legacy_row["input_data"]
-                    results = legacy_row["results"]
-                    metadata = legacy_row["metadata"]
-                    user_id = legacy_row["user_id"]
-                    status = legacy_row["status"]
-
-                    error_message = legacy_row["error_message"] if has_error_message else None
-                    completed_at = legacy_row["completed_at"] if has_completed_at else None
-                    embedding_provider = legacy_row["embedding_provider"] if has_embedding_provider else None
-                    embedding_model = legacy_row["embedding_model"] if has_embedding_model else None
-
-                    eval_spec = metadata if metadata is not None else "{}"
-                    name = f"Internal {evaluation_type} - {eval_id}"
-
-                    cursor.execute(
-                        """
-                        INSERT INTO evaluations_unified (
-                            evaluation_id, name, eval_spec, evaluation_type,
-                            created_at, input_data, results, metadata, user_id, status,
-                            error_message, completed_at, embedding_provider, embedding_model
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            eval_id,
-                            name,
-                            eval_spec,
-                            evaluation_type,
-                            created_at,
-                            input_data,
-                            results,
-                            metadata,
-                            user_id,
-                            status,
-                            error_message,
-                            completed_at,
-                            embedding_provider,
-                            embedding_model
-                        )
-                    )
-                    existing_ids.add(eval_id)
-                    migrated_count += 1
-
-                logger.info(f"Migrated {migrated_count} records from 'internal_evaluations' table")
 
             # Create user rate limits table for per-user rate limiting
             cursor.execute("""
@@ -312,13 +293,11 @@ def migrate_to_unified_evaluations(db_path: str) -> bool:
                 )
             """)
 
-            # Create indexes for webhook tables
-            cursor.execute("CREATE INDEX idx_webhook_user ON webhook_registrations(user_id)")
-            cursor.execute("CREATE INDEX idx_webhook_active ON webhook_registrations(active)")
-            cursor.execute("CREATE INDEX idx_delivery_webhook ON webhook_deliveries(webhook_id)")
-            cursor.execute("CREATE INDEX idx_delivery_eval ON webhook_deliveries(evaluation_id)")
-            cursor.execute("CREATE INDEX idx_delivery_status ON webhook_deliveries(delivered)")
-            cursor.execute("CREATE INDEX idx_delivery_retry ON webhook_deliveries(next_retry_at)")
+            _ensure_v5_indexes(conn)
+            # The historical migration gives OpenAI definitions precedence when
+            # both legacy tables contain the same evaluation identity.
+            _backfill_evaluations(conn, "evaluations")
+            _backfill_evaluations(conn, "internal_evaluations")
 
             # Update schema version
             cursor.execute("""
@@ -330,16 +309,21 @@ def migrate_to_unified_evaluations(db_path: str) -> bool:
             """)
 
             cursor.execute("""
-                INSERT OR REPLACE INTO schema_version (version, description)
-                VALUES (5, 'Unified evaluations with webhooks and per-user rate limiting')
-            """)
+                INSERT INTO schema_version (version, description)
+                VALUES (5, ?)
+                ON CONFLICT (version) DO UPDATE SET description=excluded.description
+                WHERE schema_version.description IS NOT excluded.description
+            """, (_VERIFIED_V5,))
+
+            if cursor.execute(_V5_MARKER_QUERY, (_VERIFIED_V5,)).fetchone() is None:
+                raise sqlite3.IntegrityError("Unified evaluations schema version was not recorded")
 
             conn.commit()
             logger.info("Successfully migrated to unified evaluations schema (v5)")
             return True
 
-    except Exception as e:
-        logger.error(f"Migration failed: {e}")
+    except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+        logger.error("Unified evaluations migration failed: {}", e)
         return False
 
 

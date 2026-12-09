@@ -25,6 +25,7 @@ export interface ResearchWorkspaceServerClient {
 export interface ResearchWorkspaceServerReconcileResult {
   workspaceReady: boolean
   sourceRowsChecked: boolean
+  sourceSelectionChanged: boolean
   addedSourceIds: string[]
   skippedSourceIds: string[]
   errors: string[]
@@ -126,6 +127,7 @@ export const reconcileResearchWorkspaceServerState = async ({
   const result: ResearchWorkspaceServerReconcileResult = {
     workspaceReady: false,
     sourceRowsChecked: false,
+    sourceSelectionChanged: false,
     addedSourceIds: [],
     skippedSourceIds: [],
     errors: []
@@ -193,6 +195,7 @@ export const reconcileResearchWorkspaceServerState = async ({
       const created = await client.addWorkspaceSource(workspaceId, sourceRequest)
       const serverId = created?.id || source.id
       result.addedSourceIds.push(source.id)
+      result.sourceSelectionChanged ||= sourceRequest.selected === true
       serverIdBySourceId.set(source.id, serverId)
       serverIdBySourceId.set(serverId, serverId)
       serverIdByMediaId.set(source.mediaId, serverId)
@@ -223,6 +226,7 @@ export const reconcileResearchWorkspaceServerState = async ({
   if (result.addedSourceIds.length > 0 || selectionChanged) {
     try {
       await client.updateWorkspaceSourceSelection(workspaceId, Array.from(selectedIds))
+      result.sourceSelectionChanged ||= selectionChanged
     } catch (error) {
       appendReconcileError(
         result,

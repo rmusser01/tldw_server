@@ -37,7 +37,7 @@ async def test_abtest_job_retries_then_marks_failed(tmp_path, monkeypatch):
     )
 
     svc = worker.get_unified_evaluation_service_for_user(1)
-    test_id = svc.db.create_abtest(name="retry-test", config=config.model_dump(), created_by="tester")
+    test_id, _ = svc.db.create_or_get_abtest(name="retry-test", config=config, created_by="1")
 
     async def _boom(*args, **kwargs):
         raise worker.EmbeddingsABTestRunError("boom", retryable=True)

@@ -169,8 +169,8 @@ def test_every_former_gate_is_a_lane_called_once_by_the_orchestrator(name):
 
 def test_dev_rollups_run_without_their_full_suite_jobs():
     for workflow, heavy_jobs in (
-        ("backend-required", ("non-utc-tests", "chacha-owner-isolation", "rag-pipeline", "chat-executors")),
-        ("frontend-required", ("frontend-unit-tests", "shared-ui-coverage")),
+        ("backend-required", ("non-utc-tests", "chacha-owner-isolation", "rag-pipeline", "chat-executors", "outbound-backend")),
+        ("frontend-required", ("frontend-unit-tests", "shared-ui-coverage", "outbound-browser")),
     ):
         jobs = _wf(f"{workflow}.yml")["jobs"]
         for job_id in heavy_jobs:

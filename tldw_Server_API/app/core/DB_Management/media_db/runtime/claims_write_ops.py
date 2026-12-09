@@ -10,6 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime import claim_vector_work
 
 
 def upsert_claims(self, claims: list[dict[str, Any]]) -> int:
@@ -71,6 +72,7 @@ def update_claim(
     extractor: str | None = None,
     extractor_version: str | None = None,
     deleted: bool | None = None,
+    reconcile_vectors: bool = False,
 ) -> dict[str, Any] | None:
     """Update a claim row and return the updated record."""
     update_parts: list[str] = []
@@ -111,18 +113,18 @@ def update_claim(
     params.append(int(claim_id))
 
     sql = "UPDATE Claims SET " + ", ".join(update_parts) + " WHERE id = ?"  # nosec B608
-    self.execute_query(sql, tuple(params), commit=True)
-
-    if self.backend_type == BackendType.POSTGRESQL and claim_text is not None:
-        self.execute_query(
-            "UPDATE Claims "
-            "SET claims_fts_tsv = CASE "
-            "WHEN deleted = 0 THEN to_tsvector('english', coalesce(claim_text, '')) "
-            "ELSE NULL END "
-            "WHERE id = ?",
-            (int(claim_id),),
-            commit=True,
-        )
+    with self.transaction() as conn:
+        before = claim_vector_work.locked_claim(self, conn, claim_id) if reconcile_vectors else None
+        if reconcile_vectors and before is None:
+            return None
+        self._execute_with_connection(conn, sql, tuple(params))
+        if self.backend_type == BackendType.POSTGRESQL and claim_text is not None:
+            self._execute_with_connection(
+                conn, "UPDATE Claims SET claims_fts_tsv = CASE WHEN NOT deleted "
+                "THEN to_tsvector('english', coalesce(claim_text, '')) ELSE NULL END WHERE id = ?", (claim_id,),
+            )
+        if reconcile_vectors:
+            claim_vector_work.record_edit(self, conn, before, claim_text, deleted)
 
     return self.get_claim_with_media(int(claim_id), include_deleted=True)
 
@@ -143,9 +145,13 @@ def update_claim_review(
     action_ip: str | None = None,
     action_user_agent: str | None = None,
     actor_user_id: int | None = None,
+    reconcile_vectors: bool = False,
 ) -> dict[str, Any] | None:
     """Update review fields on a claim with optional optimistic locking."""
     with self.transaction() as conn:
+        before = claim_vector_work.locked_claim(self, conn, claim_id) if reconcile_vectors else None
+        if reconcile_vectors and before is None:
+            return None
         row = self._fetchone_with_connection(
             conn,
             "SELECT * FROM Claims WHERE id = ?",
@@ -217,11 +223,14 @@ def update_claim_review(
                 conn,
                 "UPDATE Claims "
                 "SET claims_fts_tsv = CASE "
-                "WHEN deleted = 0 THEN to_tsvector('english', coalesce(claim_text, '')) "
+                "WHEN NOT deleted THEN to_tsvector('english', coalesce(claim_text, '')) "
                 "ELSE NULL END "
                 "WHERE id = ?",
                 (int(claim_id),),
             )
+
+        if reconcile_vectors:
+            claim_vector_work.record_edit(self, conn, before, corrected_text, None)
 
         old_status = row.get("review_status")
         old_text = row.get("claim_text")

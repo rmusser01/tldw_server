@@ -434,14 +434,16 @@ The system comes with several pre-configured templates:
 
 ## Diagnostics Headers
 
-The templates endpoints emit optional diagnostic headers to help operators identify DB capability mismatches. These are present on list/create/apply/update/delete responses.
+The templates endpoints emit optional diagnostic headers to help operators identify DB capability mismatches. List, get, create, apply, update, delete, match, and learn-with-save report which store served the request.
 
 - `X-Template-DB-Class`: Fully-qualified class name of the DB dependency instance used by the endpoint.
 - `X-Template-DB-Capability`: `native` if the DB provides native template methods; `fallback` if the endpoint is using an in-memory fallback store due to missing methods.
 - `X-Template-DB-Missing`: Comma-separated list of missing DB methods (e.g., `create_chunking_template,get_chunking_template`).
 - `X-Template-DB-Hint`: A short suggestion to ensure the correct DB capability is wired: `Use a native media DB session that implements chunking-template methods.`
 
-When you see `fallback`, templates are still functional (created/updated/applied) in-memory for the current process, but will not persist across server restarts. To fix this, ensure the dependency provider returns a native media DB session.
+Fallback stores custom templates per authenticated owner in the current server process. A template created there is available to list, match, apply, update and delete. Saving a learned template with an existing name returns HTTP 409. Updates increment the stored version. Restarting the process clears fallback records.
+
+Adapters with partial database support can still read their native catalog. If an edit requires a missing method, its fallback result takes precedence for that owner while fallback is enabled. With `CHUNKING_TEMPLATES_FALLBACK_ENABLED=0`, operations requiring missing methods return HTTP 500 with `FALLBACK_DISABLED`. Learning with `save=false` requires no template storage.
 
 Example (curl):
 

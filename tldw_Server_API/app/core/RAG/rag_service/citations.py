@@ -19,7 +19,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 
-from .types import Document, EvidenceChain, EvidenceNode
+from .types import Document, EvidenceChain
 
 
 class CitationStyle(Enum):
@@ -466,6 +466,32 @@ class AcademicCitationFormatter:
         return str(date)
 
 
+def evidence_context_by_chunk(chains: list[EvidenceChain]) -> dict[tuple[str, str], str]:
+    """Summarize the distinct facts and claims a source chunk contributes to the answer."""
+    claims: dict[tuple[str, str], set[str]] = defaultdict(set)
+    facts: dict[tuple[str, str], list[str]] = defaultdict(list)
+    hops: dict[tuple[str, str], int] = defaultdict(int)
+    for chain in chains:
+        for node in chain.nodes:
+            key = (node.document_id, node.chunk_id)
+            claims[key].update(node.supports)
+            if len(facts[key]) < 2 and node.fact not in facts[key]:
+                facts[key].append(node.fact)
+            hops[key] = max(hops[key], chain.hop_count)
+
+    contexts = {}
+    for key, chunk_facts in facts.items():
+        parts = []
+        if hops[key] > 1:
+            parts.append(f"Multi-hop evidence ({hops[key]} sources)")
+        if claims[key]:
+            parts.append(f"Supports {len(claims[key])} claim(s)")
+        snippets = [fact[:50] + "..." if len(fact) > 50 else fact for fact in chunk_facts]
+        parts.append(f"Key facts: {'; '.join(snippets)}")
+        contexts[key] = ". ".join(parts)
+    return contexts
+
+
 class CitationGenerator:
     """Generate both academic and chunk-level citations for documents."""
 
@@ -733,63 +759,18 @@ class CitationGenerator:
         citations: DualCitationResult,
         chain: EvidenceChain,
     ) -> DualCitationResult:
-        """
-        Link citations to an evidence chain for multi-hop transparency.
-
-        Args:
-            citations: The citation results
-            chain: Evidence chain to link
-
-        Returns:
-            Updated DualCitationResult with chain information
-        """
-        if not chain or not chain.nodes:
-            return citations
-
-        # Build a mapping of document IDs to chain nodes
-        doc_to_nodes: dict[str, list[EvidenceNode]] = {}
-        for node in chain.nodes:
-            if node.document_id not in doc_to_nodes:
-                doc_to_nodes[node.document_id] = []
-            doc_to_nodes[node.document_id].append(node)
-
-        # Update chunk citations with chain info
-        for chunk_cite in citations.chunk_citations:
-            doc_id = chunk_cite.source_document_id
-            if doc_id in doc_to_nodes:
-                nodes = doc_to_nodes[doc_id]
-                # Add chain metadata to the citation
-                chunk_cite.usage_context = self._enhance_usage_context(
-                    chunk_cite.usage_context,
-                    nodes,
-                    chain,
-                )
-
+        """Annotate citations whose source and chunk occur in the chain."""
+        if chain:
+            self._link_citations_to_chains(citations, [chain])
         return citations
 
-    def _enhance_usage_context(
-        self,
-        current_context: str,
-        nodes: list,
-        chain: EvidenceChain,
-    ) -> str:
-        """Enhance usage context with chain information."""
-        facts = [n.fact[:50] + "..." if len(n.fact) > 50 else n.fact for n in nodes[:2]]
-        claims_supported = set()
-        for n in nodes:
-            claims_supported.update(n.supports)
-
-        chain_info = []
-        if chain.hop_count > 1:
-            chain_info.append(f"Multi-hop evidence ({chain.hop_count} sources)")
-        if claims_supported:
-            chain_info.append(f"Supports {len(claims_supported)} claim(s)")
-        if facts:
-            chain_info.append(f"Key facts: {'; '.join(facts)}")
-
-        if chain_info:
-            return f"{current_context}. {'. '.join(chain_info)}"
-        return current_context
+    @staticmethod
+    def _link_citations_to_chains(citations: DualCitationResult, chains: list[EvidenceChain]) -> None:
+        contexts = evidence_context_by_chunk(chains)
+        for citation in citations.chunk_citations:
+            context = contexts.get((citation.source_document_id, citation.chunk_id))
+            if context:
+                citation.usage_context = f"{citation.usage_context}. {context}"
 
     async def generate_citations_with_chains(
         self,
@@ -852,8 +833,7 @@ class CitationGenerator:
 
             # Link citations to chains
             if chain_result and chain_result.chains:
-                for chain in chain_result.chains:
-                    citations = self.link_citations_to_chain(citations, chain)
+                self._link_citations_to_chains(citations, chain_result.chains)
 
         except ImportError:
             logger.debug("Evidence chains module not available")
