@@ -22,7 +22,7 @@ type Props = {
 }
 
 const buttonBase =
-  "inline-flex h-5 w-5 items-center justify-center rounded-full border text-[10px] transition-colors"
+  "inline-flex h-5 w-5 items-center justify-center rounded-full border transition-colors"
 
 export const SourceFeedback = ({
   source,
@@ -67,7 +67,7 @@ export const SourceFeedback = ({
   const isDisabled = disabled
 
   return (
-    <div data-source-feedback className="flex items-center gap-2">
+    <div data-source-feedback className="flex flex-wrap items-center gap-2">
       <MessageSource
         source={source}
         onSourceClick={handleSourceClick}
@@ -77,7 +77,7 @@ export const SourceFeedback = ({
       />
       {pinnedState && (
         <span
-          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+          className={`rounded-full border px-2 py-0.5 text-caption font-medium ${
             pinnedState === "active"
               ? "border-success/40 bg-success/10 text-success"
               : "border-border bg-surface2 text-text-muted"
@@ -97,7 +97,7 @@ export const SourceFeedback = ({
         <button
           type="button"
           onClick={() => onAskWithSource(source)}
-          className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-subtle transition hover:bg-surface hover:text-text"
+          className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-subtle transition hover:bg-surface hover:text-text"
         >
           {t("sources.askWithSource", "Ask with this source")}
         </button>
