@@ -339,8 +339,6 @@ workflow_step_runs
 workflow_webhook_dlq
 workflows
 workspace_activity_events
-workspace_operations
-workspace_runtime_bindings
 workspace_volumes
 world_books
 writing_wordclouds

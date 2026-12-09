@@ -45,3 +45,20 @@ sync_h4_envelopes: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores 
 sync_h4_manifests: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
 sync_h4_objects: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
 sync_h4_staged_blobs: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+
+# TASK-16125: tables that only ever live in per-user SQLite files. Confirmed by
+# `git grep -w <table> -- tldw_Server_API/app`: every DDL and statement is in the
+# module named, which opens its file with sqlite3 and has no PostgreSQL backend,
+# migration or .sql file. A PostgreSQL backend for any of them must replace the
+# exemption with an RLS policy.
+evaluation_ledger_pending: Not a PostgreSQL table. Evaluations/user_rate_limiter.py creates it (:331) in the user's evaluations SQLite file (DatabasePaths.get_evaluations_db_path) opened with sqlite3.connect (:238); isolation is the per-user file plus user_id predicates.
+evaluation_ledger_history: Not a PostgreSQL table. Evaluations/user_rate_limiter.py creates it (:337) in the user's evaluations SQLite file opened with sqlite3.connect (:238); isolation is the per-user file plus user_id predicates.
+meeting_finalizations: Not a PostgreSQL table. Meetings_DB.py creates it (:199) in a SQLite file at the user's Media DB path (:78) opened with sqlite3.connect (:100), even when Media content runs on PostgreSQL; isolation is the per-user file plus user_id predicates.
+research_run_cleanup: Not a PostgreSQL table. ResearchSessionsDB._ensure_schema creates it (:1028) in the user's ResearchSessions.db, opened with sqlite3.connect (:218) under DatabasePaths.get_research_sessions_db_path, like research_workspace_launches above.
+agent_lesson_proposals: Not a PostgreSQL table. Orchestration_DB.py creates it in the user's orchestration.db (DatabasePaths.get_user_base_directory, :365-373) through open_versioned_sqlite_connection (:388); its services reach it only through OrchestrationDB. Isolation is the per-user file plus user_id predicates.
+fleet_children: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); fleet_supervisor_service reaches it only through OrchestrationDB.
+scratch_workspaces: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); scratch_workspace_service reaches it only through OrchestrationDB.
+subagent_worktrees: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); subagent_worktree_service reaches it only through OrchestrationDB.
+supervisor_mailbox: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); fleet_supervisor_service reaches it only through OrchestrationDB.
+turn_diff_feedback: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.
+turn_diff_snapshots: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.
