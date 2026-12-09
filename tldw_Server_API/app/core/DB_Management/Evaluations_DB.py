@@ -2177,6 +2177,40 @@ class EvaluationsDatabase:
                     result["created_at"] = result["created_at"].isoformat()
         return rows, total
 
+    def iter_abtest_result_metrics(
+        self, test_id: str, batch_size: int, *, result_prefix: str | None = None
+    ) -> Iterator[tuple[str, str, Any]]:
+        """Read only the paired metric inputs for this test, in bounded batches."""
+        if self._abtest_store:
+            yield from self._abtest_store.iter_abtest_result_metrics(
+                test_id, batch_size, result_prefix=result_prefix
+            )
+            return
+        statement = """
+            SELECT r.query_id, r.arm_id, r.metrics_json
+            FROM embedding_abtest_results r
+            JOIN embedding_abtest_queries q ON q.query_id = r.query_id AND q.test_id = r.test_id
+            WHERE r.test_id = ?
+        """
+        params: tuple[Any, ...] = (test_id,)
+        if result_prefix:
+            statement += " AND substr(r.result_id, 1, ?) = ?"
+            params = (test_id, len(result_prefix), result_prefix)
+        statement += " ORDER BY r.query_id, r.created_at ASC NULLS FIRST, r.result_id"
+        with ExitStack() as stack:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The ordinary backend cursor materializes all rows before fetchmany.
+                connection = stack.enter_context(self.backend.transaction())
+                cursor = stack.enter_context(connection.cursor(name="abtest_result_metrics"))
+                statement, params = self._prepare_backend_statement(statement, params)
+            else:
+                connection = stack.enter_context(self.get_connection())
+                cursor = stack.enter_context(closing(connection.cursor()))
+            cursor.execute(statement, params)
+            while rows := cursor.fetchmany(batch_size):
+                for row in rows:
+                    yield row["query_id"], row["arm_id"], row["metrics_json"]
+
     def delete_abtest(self, test_id: str, *, delete_idempotency: bool = True, created_by: Optional[str] = None) -> int:
         """Delete an embeddings A/B test and related rows."""
         test = self._abtest_collection_owner(test_id, created_by)

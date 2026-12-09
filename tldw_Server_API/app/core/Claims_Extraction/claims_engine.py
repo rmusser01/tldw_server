@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim
 from tldw_Server_API.app.core.Claims_Extraction.analyze_types import ClaimsAnalyzeCallable
 from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
+    ClaimsBudgetExhaustedError,
     ClaimsJobBudget,
     ClaimsJobContext,
     estimate_claims_tokens,
@@ -683,6 +684,9 @@ async def _log_claims_llm_usage(
     status: int,
     estimated: bool = True,
 ) -> None:
+    if getattr(job_context, "account_at_provider", False):
+        # The gateway recorder owns the actual result, including a late sync completion.
+        return
     try:
         from tldw_Server_API.app.core.Usage.usage_tracker import log_llm_usage
     except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
@@ -783,19 +787,26 @@ class _ClaimsProviderCall:
             record_claims_throttle(**labels, reason=reason)
             raise _ClaimsAdmissionDenied(reason)
         self.cost = estimate_claims_cost(provider=self.provider, model=self.model, text=self.prompt)
-        if self.budget is not None and not self.budget.reserve(
-            cost_usd=self.cost, tokens=estimate_claims_tokens(self.prompt),
-        ):
-            reason = self.budget.exhausted_reason or "budget"
-            record_claims_budget_exhausted(**labels, reason=reason)
-            raise _ClaimsAdmissionDenied(reason, budget_denied=True)
+        account_at_provider = getattr(self.job_context, "account_at_provider", False)
+        if self.budget is not None:
+            if account_at_provider:
+                if self.budget.exhausted:
+                    reason = self.budget.exhausted_reason or "budget"
+                    record_claims_budget_exhausted(**labels, reason=reason)
+                    raise _ClaimsAdmissionDenied(reason, budget_denied=True)
+            elif not self.budget.reserve(
+                cost_usd=self.cost, tokens=estimate_claims_tokens(self.prompt),
+            ):
+                reason = self.budget.exhausted_reason or "budget"
+                record_claims_budget_exhausted(**labels, reason=reason)
+                raise _ClaimsAdmissionDenied(reason, budget_denied=True)
 
     async def record(self) -> None:
         """Charge the actual completed response once the worker has drained."""
         if self.started is None:
             return
         latency = time.monotonic() - self.started
-        if self.budget is not None:
+        if self.budget is not None and not getattr(self.job_context, "account_at_provider", False):
             self.budget.add_usage(tokens=estimate_claims_tokens(self.response))
         if self.status != 499:
             with contextlib.suppress(_CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS):
@@ -819,6 +830,9 @@ class _ClaimsProviderCall:
             try:
                 raw = call()
                 self.response = coerce_llm_response_text(raw) if raw is not None else ""
+            except ClaimsBudgetExhaustedError:
+                self.started = None
+                raise
             except asyncio.CancelledError:
                 self.status = 499
                 raise
@@ -863,6 +877,32 @@ class LLMBasedClaimExtractor:
 
     def __init__(self, analyze_fn: ClaimsAnalyzeCallable):
         self._analyze = analyze_fn
+
+    @staticmethod
+    async def _handle_budget_exhausted(
+        *,
+        answer: str,
+        max_claims: int,
+        provider: str,
+        model: str,
+        reason: str,
+        strict: bool,
+    ) -> list[Claim]:
+        record_claims_budget_exhausted(
+            provider=provider,
+            model=model,
+            mode="extract",
+            reason=reason,
+        )
+        if strict:
+            return []
+        record_claims_fallback(
+            provider=provider,
+            model=model,
+            mode="extract",
+            reason=reason,
+        )
+        return await HeuristicSentenceExtractor().extract(answer, max_claims)
 
     async def extract(
         self,
@@ -960,6 +1000,15 @@ class LLMBasedClaimExtractor:
                 outcome="success",
             )
             return out
+        except ClaimsBudgetExhaustedError as exc:
+            return await self._handle_budget_exhausted(
+                answer=answer,
+                max_claims=max_claims,
+                provider=provider or "openai",
+                model=model_override or "",
+                reason=exc.reason,
+                strict=exc.strict,
+            )
         except ClaimsOutputParseError as e:
             record_claims_output_parse_event(
                 provider=provider or "openai",
@@ -1069,6 +1118,61 @@ class HybridClaimVerifier:
         best = max(scores, key=lambda entry: entry["score"])
         return cls._NLI_LABELS[best["label"].lower()], float(best["score"])
 
+    @staticmethod
+    def _budget_exhausted_verification(
+        *,
+        claim: Claim,
+        evidence_snips: list[Evidence],
+        provider: str,
+        model: str,
+        reason: str,
+    ) -> ClaimVerification:
+        record_claims_budget_exhausted(
+            provider=provider,
+            model=model,
+            mode="verify",
+            reason=reason,
+        )
+        record_claims_fallback(
+            provider=provider,
+            model=model,
+            mode="verify",
+            reason=reason,
+        )
+        return ClaimVerification(
+            claim=claim,
+            status=VerificationStatus.UNVERIFIED,
+            confidence=0.0,
+            evidence=evidence_snips,
+            citations=[],
+            source_authority=_highest_evidence_authority(evidence_snips),
+            rationale="Budget exhausted",
+        )
+
+    @classmethod
+    def _parse_judge_payload(
+        cls,
+        text: str,
+        *,
+        parse_mode: str,
+    ) -> tuple[str, float, Any, dict[str, list[str]] | None]:
+        data = parse_claims_llm_output(text, parse_mode=parse_mode, strip_think_tags=True)
+        if not isinstance(data, dict):
+            raise ClaimsOutputSchemaError("Verifier response must be a JSON object.")
+        lab = str(data.get("label", "")).lower().strip()
+        raw_confidence = data.get("confidence", 0.5)
+        if lab not in {"supported", "refuted", "nei"}:
+            raise ClaimsOutputSchemaError("Unknown verifier label.")
+        if isinstance(raw_confidence, bool):
+            raise ClaimsOutputSchemaError("Invalid verifier confidence.")
+        try:
+            score = float(raw_confidence)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ClaimsOutputSchemaError("Invalid verifier confidence.") from exc
+        if not 0.0 <= score <= 1.0:
+            raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
+        return lab, score, data.get("rationale"), cls._extract_cited_passages(data)
+
     async def _verify_with_nli(
         self,
         claim: Claim,
@@ -1089,7 +1193,9 @@ class HybridClaimVerifier:
                 decisions = []
                 best_tuple = ("nei", 0.0, -1)
                 for i, ev in enumerate(evidence_snips):
-                    scores = self._nli_score_batch(nli({"text": ev.snippet, "text_pair": claim_text}))
+                    scores = self._nli_score_batch(
+                        await asyncio.to_thread(nli, {"text": ev.snippet, "text_pair": claim_text})
+                    )
                     if scores:
                         lab, sc = self._nli_best_label(scores[0])
                         decisions.append((lab, sc, i))
@@ -1360,30 +1466,27 @@ class HybridClaimVerifier:
                 source_authority=_highest_evidence_authority(evidence_snips),
                 rationale="Throttled by provider health",
             )
+        account_at_provider = getattr(job_context, "account_at_provider", False)
         if budget is not None:
-            prompt_tokens = estimate_claims_tokens(judge_prompt)
-            if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
-                record_claims_budget_exhausted(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="verify",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                record_claims_fallback(
-                    provider=provider or "openai",
-                    model=model_override or "",
-                    mode="verify",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                return ClaimVerification(
-                    claim=claim,
-                    status=VerificationStatus.UNVERIFIED,
-                    confidence=0.0,
-                    evidence=evidence_snips,
-                    citations=[],
-                    source_authority=_highest_evidence_authority(evidence_snips),
-                    rationale="Budget exhausted",
-                )
+            if account_at_provider:
+                if budget.exhausted:
+                    return self._budget_exhausted_verification(
+                        claim=claim,
+                        evidence_snips=evidence_snips,
+                        provider=provider or "openai",
+                        model=model_override or "",
+                        reason=budget.exhausted_reason or "budget",
+                    )
+            else:
+                prompt_tokens = estimate_claims_tokens(judge_prompt)
+                if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
+                    return self._budget_exhausted_verification(
+                        claim=claim,
+                        evidence_snips=evidence_snips,
+                        provider=provider or "openai",
+                        model=model_override or "",
+                        reason=budget.exhausted_reason or "budget",
+                    )
         usage = _ClaimsProviderCall(
             "verify", provider or "openai", model_override or "", judge_prompt, budget, job_context, cost_estimate,
         )
@@ -1397,25 +1500,7 @@ class HybridClaimVerifier:
                 await usage.record()
                 raise
             await usage.record()
-            data = parse_claims_llm_output(
-                text,
-                parse_mode=parse_mode,
-                strip_think_tags=True,
-            )
-            if not isinstance(data, dict):
-                raise ClaimsOutputSchemaError("Verifier response must be a JSON object.")
-            lab = str(data.get("label", "")).lower().strip()
-            raw_confidence = data.get("confidence", 0.5)
-            if lab not in {"supported", "refuted", "nei"}:
-                raise ClaimsOutputSchemaError("Unknown verifier label.")
-            if isinstance(raw_confidence, bool):
-                raise ClaimsOutputSchemaError("Invalid verifier confidence.")
-            try:
-                score = float(raw_confidence)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ClaimsOutputSchemaError("Invalid verifier confidence.") from exc
-            if not 0.0 <= score <= 1.0:
-                raise ClaimsOutputSchemaError("Verifier confidence must be between zero and one.")
+            lab, score, rationale, cited_passages = self._parse_judge_payload(text, parse_mode=parse_mode)
             record_claims_output_parse_event(
                 provider=provider or "openai",
                 model=model_override or "",
@@ -1424,8 +1509,14 @@ class HybridClaimVerifier:
                 outcome="success",
             )
             label, confidence = lab, score
-            rationale = data.get("rationale")
-            cited_passages = self._extract_cited_passages(data)
+        except ClaimsBudgetExhaustedError as exc:
+            return self._budget_exhausted_verification(
+                claim=claim,
+                evidence_snips=evidence_snips,
+                provider=provider or "openai",
+                model=model_override or "",
+                reason=exc.reason,
+            )
         except ClaimsOutputParseError as e:
             label, confidence = None, 0.0
             record_claims_output_parse_event(
@@ -1568,11 +1659,16 @@ async def _verify_claim_batch(
     tasks.extend(asyncio.create_task(bounded(claim)) for claim in claims)
     try:
         return await asyncio.gather(*tasks)
-    except asyncio.CancelledError:
-        # gather can raise as soon as a queued sibling acknowledges cancellation.
-        # Keep ownership until the already running workers have written their usage.
-        with contextlib.suppress(asyncio.CancelledError):
-            await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
+    except BaseException:
+        # Cancel siblings and keep ownership until already running workers drain.
+        stopped = True
+        unfinished = [task for task in tasks if not task.done()]
+        for task in unfinished:
+            if not task.cancelling():
+                task.cancel()
+        if unfinished:
+            with contextlib.suppress(asyncio.CancelledError):
+                await await_owned_worker(asyncio.gather(*unfinished, return_exceptions=True))
         raise
 
 
@@ -1692,9 +1788,13 @@ class ClaimsEngine:
             try:
                 usage = _ClaimsProviderCall("extract", provider, model_override or "", prompt, budget, job_context)
                 text = await usage.extract(partial(strategy.call_llm_window, prompt))
-            except (_ClaimsAdmissionDenied, DaemonCapacityError, TimeoutError) as exc:
+            except (ClaimsBudgetExhaustedError, _ClaimsAdmissionDenied, DaemonCapacityError, TimeoutError) as exc:
                 # Keep completed windows and do not attempt more provider work.
-                reason = str(exc) if isinstance(exc, _ClaimsAdmissionDenied) else type(exc).__name__
+                if isinstance(exc, ClaimsBudgetExhaustedError):
+                    reason = exc.reason
+                    record_claims_budget_exhausted(provider=provider, model=model_override or "", mode="extract", reason=reason)
+                else:
+                    reason = str(exc) if isinstance(exc, _ClaimsAdmissionDenied) else type(exc).__name__
                 record_claims_fallback(provider=provider, model=model_override or "", mode="extract", reason=reason)
                 break
             except Exception as exc:  # noqa: BLE001 - the proposition chunker skips failed adapter windows
@@ -1727,6 +1827,15 @@ class ClaimsEngine:
             return [c.text for c in claim_objs if isinstance(c.text, str) and c.text.strip()]
 
         async def _aps_strategy(text: str, max_items: int, _language: str | None) -> list[str]:
+            if budget is not None and budget.exhausted:
+                provider, model_override, _ = _resolve_claims_llm_config()
+                record_claims_budget_exhausted(
+                    provider=provider or "openai",
+                    model=model_override or "",
+                    mode="extract",
+                    reason=budget.exhausted_reason or "budget",
+                )
+                return []
             return await self._extract_aps_claim_texts(text, max_items, budget=budget, job_context=job_context)
 
         strategy_map = {
@@ -1808,8 +1917,10 @@ class ClaimsEngine:
         if not answer or not isinstance(answer, str):
             return {"claims": [], "summary": {}}
 
+        # Stream adapters admit and account every native prompt, including APS windows.
+        account_at_provider = getattr(job_context, "account_at_provider", False)
         budget = job_budget
-        if budget is None:
+        if budget is None and not account_at_provider:
             try:
                 from tldw_Server_API.app.core.config import settings as _settings  # type: ignore
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:

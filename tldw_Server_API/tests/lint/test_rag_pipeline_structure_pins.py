@@ -627,6 +627,8 @@ PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_respects_query_indices"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_with_generation_refuses_an_over_quota_owner"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py", "test_simple_search_does_not_generate_an_answer"): "simple_search",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_cloud_claims_stream_harness"): "streaming",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_local_claims_stream_harness"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_agentic_path_uses_bundle_contracts_without_re_resolving"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_explicit_clean_empty_completion"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_research_progress_before_generation"): "streaming",
