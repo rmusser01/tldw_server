@@ -1,7 +1,7 @@
 ---
 id: TASK-15685
 title: 'Account lock: minors from the PR 3a review'
-status: In Progress
+status: Done
 labels:
 - authnz
 - security
@@ -18,9 +18,9 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The take-back's credentials_valid_after is past its own final second, so a session-less token minted in that second by a request that passed its check before the forced lock does not survive (ADR 104 known limit removed)
-- [ ] #2 Registration, and magic-link auto-registration, refuse an address another account released in the last 7 days, without telling an anonymous caller why
-- [ ] #3 find_locked_user_by_previous_email no longer scans the users table on every anonymous magic-link request (index on both backends, or a cheaper lookup)
-- [ ] #4 No lock-mail audit event is written when no mail was sent, or the event says so in a way the security page can show
+- [x] #2 Registration, and magic-link auto-registration, refuse an address another account released in the last 7 days, without telling an anonymous caller why
+- [x] #3 find_locked_user_by_previous_email no longer scans the users table on every anonymous magic-link request (index on both backends, or a cheaper lookup)
+- [x] #4 No lock-mail audit event is written when no mail was sent, or the event says so in a way the security page can show
 - [x] #5 An org key and a team key owned by a locked account are each refused, proven by a test per key kind
 - [x] #6 A chat actor id made of non-ASCII digits is not read as a user id (locked_actor_error uses an ASCII check), proven by a test
 - [x] #7 A take-back counts its look-back from the earliest email change inside the window, not the latest, or ADR 104 says why not
@@ -30,8 +30,8 @@ Minor findings of the independent review of PR #3664 (TASK-15679) that were not 
 - [x] #11 A token without a session row (a virtual key or an impersonation token) minted after a take-back completed, by a request that passed its lock check before the take-back wrote its fresh lock, is refused when used, proven by a test
 - [x] #12 An SSO callback that resolved the account before a take-back swept its SSO links cannot write an identity link after that sweep (guard the write with the lock rule, or write the link only after the session insert), proven by a test
 - [x] #13 A test fails when federation_callback takes credential_checked_at after resolve_user_for_login (if not already present)
-- [ ] #14 On PostgreSQL a password-reset token is redeemed at most once: two concurrent redemptions cannot both apply (today used_at is read before the identity-write guard and the update is unconditional)
-- [ ] #15 The serving catalog refuses a password_reset_tokens table whose timestamp columns are not timestamptz
+- [x] #14 On PostgreSQL a password-reset token is redeemed at most once: two concurrent redemptions cannot both apply (today used_at is read before the identity-write guard and the update is unconditional)
+- [x] #15 The serving catalog refuses a password_reset_tokens table whose timestamp columns are not timestamptz
 - [x] #16 A failed session revoke during a lock, unlock or take-back leaves no working session: the operation fails closed, or a session row created before credentials_valid_after is refused when its token is used
 <!-- AC:END -->
 
@@ -67,19 +67,28 @@ Part a (criteria 5, 6, 7, 9, 10, 11, 12, 16), branch feat/account-lock-15685a. P
 Every new test also runs on PostgreSQL by import into tests/AuthNZ/integration/test_account_lock_postgres.py. Runs: whole directories at 205382fb75 (rebased onto dev b2fcc9e867): AuthNZ_SQLite 860 passed 3 failed, AuthNZ_Unit 1788 passed, AuthNZ_Federation 71, AuthNZ 3560 passed 1 failed, Admin 1168 passed 4 failed, Workflows 2202, UserProfile 565, Discord 39, Slack 27, Docs 213 passed 1 failed, lint 608 passed 19 failed; the 28 failing ids give the same 27 failed and 1 passed with this branch's files put back to dev. After the final-review fix wave: schema module 76, enforcement module 30, the PostgreSQL module whole 77 (none skipped), the workflows unit file 4, docs refresh 34.
 Follow-up filed: the API-key half of the in-flight limit (ADR 104 known limit), out of scope by the plan's Bound: TASK-16135.
 Definition of Done: Bandit is not installed locally; ruff's S rules report nothing new on the changed application files, and the security gate runs Bandit. Known skips: none in the changed modules; the whole-directory failures are dev's (same ids at dev).
+2026-12-08, part b (criteria 2, 3, 4, 14, 15), branch feat/account-lock-15685b:
+#14: apply_password_reset spends the token by compare-and-set (UPDATE ... WHERE id = ? AND used_at IS NULL) before the password write and after password validation, and returns whether it claimed the row; the loser answers the existing 400 'This reset token has already been used'. Tests: a SQLite service test (also run on PostgreSQL), a PostgreSQL race of two requests held on the user's row (_until_blocked_by counts waiters in this database), and the fresh-install reset test pins the weak-password answer and a second redemption.
+#15: validate_postgres_startup_core refuses a password_reset_tokens table whose expires_at, used_at or created_at is not timestamptz (AUTHNZ_CORE_SCHEMA_NOT_READY); three drift cases in test_postgres_runtime_schema.py.
+#3: index idx_users_previous_email_lower on LOWER(previous_email): SQLite migration 112; on PostgreSQL ensure_authnz_core_tables_pg builds it only when to_regclass finds none, after the profile-version advisory lock; not in the serving catalog's required set. Both find_locked_user_by_previous_email and email_recently_released_by_another_user use it (EXPLAIN tests on both backends). magic-link/request's first lookup still scans users: TASK-16142.
+Correction to the note above on get_authnz_migrations: it was 439 lines against a 444 ceiling at dev; migration 112 makes it 440, so no baseline raise was needed.
+#2: register_user refuses, when created_by is None, an address another account released within the 7-day window (email_recently_released_by_another_user, the email change's window) with DuplicateUserError('email'): /register answers 409 'Username or email already exists.', magic-link auto-registration 401 'Invalid or inactive user' with the link spent (a second verify answers 400 'Invalid magic link token'), SSO provisioning 409; an administrator's creation still succeeds. Test on both backends. A household invite answers 500 here, as for an address in use (predates this task): TASK-16141.
+#4: lock_account writes auth.account.lock_email_sent only when a mail went out; auth.account.locked and the response's email_sent are unchanged. test_lock_holds_when_mail_fails asserts the events on both backends.
+Runs (head c0efb442eb, rebased onto dev 6147af8570): AuthNZ_SQLite 868 passed, AuthNZ_Unit 1788 passed 1 skipped, AuthNZ_Federation 71, UserProfile 565, AuthNZ 3571 passed 1 failed, Admin 1168 passed 4 failed, Docs 213 passed 1 failed, lint 608 passed 19 failed; every failing id matches the part a pass, which matched dev, except one lint test that passes alone (see the PR). After the fix wave: the edited enforcement test on SQLite and PostgreSQL, docs refresh 34.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Part a (#4419) closed criteria 5, 6, 7, 9, 10, 11, 12 and 16 (1, 8 and 13 by TASK-15681). Part b closed the rest: a password-reset token is spent once by compare-and-set (#14); a PostgreSQL serving start refuses a reset-token table without time zones (#15); the previous-address lookup reads a new index on both backends (#3); self-service account creation refuses an address another account released in the last 7 days, answered as an address in use (#2); no lock-mail audit event without a mail (#4). ADR 104 and the CHANGELOG record both parts. Follow-ups: TASK-16135 (API-key in-flight limit), TASK-16141 (household invite 500), TASK-16142 (magic-link/request's first lookup).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
+- [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

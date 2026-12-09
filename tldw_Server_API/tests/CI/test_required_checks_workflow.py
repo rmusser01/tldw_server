@@ -261,8 +261,10 @@ def _selected(plan):
      {"backend", "security", "pre-commit"}, {"backend", "security", "pre-commit", "container", "e2e-critical"}),
     ({"frontend_changed": True, "tldw_frontend_changed": True, "e2e_changed": True},
      {"frontend", "pre-commit"}, {"frontend", "pre-commit", "container", "e2e", "e2e-critical"}),
+    ({"outbound_browser_changed": True},
+     {"pre-commit"}, {"frontend", "pre-commit", "container"}),
     ({"coverage_required": True}, {"pre-commit"}, {"pre-commit", "container", "coverage"}),
-], ids=["docs", "backend", "frontend", "coverage"])
+], ids=["docs", "backend", "frontend", "outbound-browser", "coverage"])
 def test_the_lane_table_for_pull_requests(flags, dev, main):
     """Design section 2: dev PRs never start coverage, image builds or E2E (ADR-106); main PRs do."""
     assert _selected(_plan(base="dev", **flags)) == dev
