@@ -29,7 +29,7 @@ vi.mock("react-i18next", () => ({
 }))
 
 const detailPath = "/api/v1/ingestion-sources/42"
-const itemsPath = detailPath + "/items"
+const itemsPath = detailPath + "/items?limit=50"
 const source = { id: 42, source_type: "archive_snapshot", sink_type: "notes", enabled: true, config: { label: "Archive notes" } }
 const item = (id: number, sync_status = "synced") => ({
   id, source_id: 42, normalized_relative_path: "path/" + id, sync_status, present_in_source: true,
@@ -146,7 +146,7 @@ describe("Sources detail query recovery", () => {
   it("recovers the Sources index from a denied read and opens the selected detail", async () => {
     let failed = true
     request.mockImplementation(({ path }) => {
-      if (path === "/api/v1/ingestion-sources/") {
+      if (path === "/api/v1/ingestion-sources/?limit=50") {
         if (failed) throw failure(403)
         return [source]
       }
@@ -162,6 +162,64 @@ describe("Sources detail query recovery", () => {
 })
 
 describe("Sources tracked-path pagination", () => {
+  it("requests the next source definitions only when the reader advances", async () => {
+    request.mockImplementation(({ path }) => {
+      const { searchParams } = new URL(path, "http://test")
+      if (searchParams.get("cursor") === "42") {
+        return { sources: [{ ...source, id: 43, config: { label: "Later archive" } }], next_cursor: null }
+      }
+      return { sources: [source], next_cursor: 42 }
+    })
+    openRoute("/sources")
+    expect(await screen.findByText("Archive notes")).toBeVisible()
+    expect(screen.queryByText("Later archive")).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }))
+    expect(await screen.findByText("Later archive")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Previous page" }))
+    expect(await screen.findByText("Archive notes")).toBeVisible()
+  })
+
+  it("loads the next server page on demand and starts filtered browsing from the first path", async () => {
+    request.mockImplementation(({ path }) => {
+      if (path === detailPath) return source
+      const params = new URL(path, "http://test").searchParams
+      if (params.get("sync_status") === "conflict_detached" && !params.has("cursor")) {
+        return { items: [item(3, "conflict_detached")], next_cursor: null }
+      }
+      if (params.get("cursor") === "path/1") return { items: [item(2)], next_cursor: null }
+      return { items: [item(1)], next_cursor: "path/1" }
+    })
+    openRoute()
+    expect(await screen.findByText("path/1")).toBeVisible()
+    expect(screen.queryByText("path/2")).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }))
+    expect(await screen.findByText("path/2")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Previous page" }))
+    expect(await screen.findByText("path/1")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Detached" }))
+    expect(await screen.findByText("path/3")).toBeVisible()
+  })
+
+  it("returns to the previous server page when reattaching the last detached path empties the page", async () => {
+    let detached = true
+    request.mockImplementation(({ path, method }) => {
+      if (path === detailPath) return source
+      if (method === "POST") {
+        detached = false
+        return item(2)
+      }
+      const params = new URL(path, "http://test").searchParams
+      if (params.has("cursor")) return { items: detached ? [item(2, "conflict_detached")] : [], next_cursor: null }
+      return { items: [item(1, "conflict_detached")], next_cursor: detached ? "path/1" : null }
+    })
+    openRoute()
+    await userEvent.click(await screen.findByRole("button", { name: "Detached" }))
+    await userEvent.click(await screen.findByRole("button", { name: "Next page" }))
+    expect(await screen.findByText("path/2")).toBeVisible()
+    await userEvent.click(screen.getByRole("button", { name: "Reattach" }))
+    expect(await screen.findByText("path/1")).toBeVisible()
+  })
+
   it.each([500, 5000])("bounds %i matching paths and reaches the final path by keyboard", async (count) => {
     const rows = Array.from({ length: count }, (_, i) => item(i + 1, i === count - 1 ? "conflict_detached" : "synced"))
     request.mockImplementation(({ path }) => path === detailPath ? source : rows)
@@ -187,7 +245,7 @@ describe("Sources tracked-path pagination", () => {
     const rows = Array.from({ length: 51 }, (_, i) => item(i + 1, "conflict_detached"))
     request.mockImplementation(({ path, method }) => {
       if (path === detailPath) return source
-      if (path === itemsPath + "/51/reattach" && method === "POST") {
+      if (path === detailPath + "/items/51/reattach" && method === "POST") {
         rows[50] = item(51)
         return rows[50]
       }
@@ -203,7 +261,7 @@ describe("Sources tracked-path pagination", () => {
     expect(screen.getByText("path/1")).toBeVisible()
     expect(screen.getAllByText(/^path\//)).toHaveLength(50)
     expect(screen.getByRole("region", { name: "Tracked items" })).toHaveFocus()
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: itemsPath + "/51/reattach", method: "POST" }))
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: detailPath + "/items/51/reattach", method: "POST" }))
   })
 
   it("opens another source on its first unfiltered page when the previous source refresh completes late", async () => {
@@ -213,7 +271,7 @@ describe("Sources tracked-path pagination", () => {
     request.mockImplementation(({ path }) => {
       if (path === detailPath) return source
       if (path === itemsPath) return refreshing ? refresh.promise : firstRows
-      if (path.endsWith("/items")) return [item(701)]
+      if (path.endsWith("/items?limit=50")) return [item(701)]
       return { ...source, id: 43, config: { label: "New archive" } }
     })
     const client = openRoute()

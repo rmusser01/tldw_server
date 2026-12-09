@@ -1,45 +1,48 @@
+"""Binary retrieval metrics at the requested identity and cutoff."""
+
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+
+
+def unique_ranking(ranked_ids: list[str], k: int) -> Iterator[str]:
+    """Yield the first k distinct retrieved identities in original rank order."""
+    seen: set[str] = set()
+    for identity in ranked_ids:
+        if len(seen) >= k:
+            break
+        if identity not in seen:
+            seen.add(identity)
+            yield identity
 
 
 def hit_at_k(ranked_ids: list[str], gt_ids: list[str], k: int) -> float:
-    if not ranked_ids or not gt_ids:
-        return 0.0
-    topk = set(ranked_ids[:k])
-    return 1.0 if any(str(x) in topk for x in gt_ids) else 0.0
+    return float(not set(map(str, gt_ids)).isdisjoint(unique_ranking(ranked_ids, k)))
 
 
 def recall_at_k(ranked_ids: list[str], gt_ids: list[str], k: int) -> float:
-    if not gt_ids:
-        return 0.0
-    topk = set(ranked_ids[:k])
-    hits = sum(1 for x in gt_ids if str(x) in topk)
-    return float(hits) / float(len(gt_ids))
+    relevant = set(map(str, gt_ids))
+    return len(relevant.intersection(unique_ranking(ranked_ids, k))) / len(relevant) if relevant else 0.0
 
 
 def mrr(ranked_ids: list[str], gt_ids: list[str], k: int) -> float:
-    if not ranked_ids or not gt_ids:
-        return 0.0
-    gt = {str(x) for x in gt_ids}
-    for idx, rid in enumerate(ranked_ids[:k]):
-        if rid in gt:
-            return 1.0 / float(idx + 1)
+    relevant = set(map(str, gt_ids))
+    for rank, identity in enumerate(unique_ranking(ranked_ids, k), 1):
+        if identity in relevant:
+            return 1.0 / rank
     return 0.0
 
 
 def ndcg(ranked_ids: list[str], gt_ids: list[str], k: int) -> float:
-    if not ranked_ids or not gt_ids:
+    """Binary NDCG for distinct ranked identities and distinct relevance labels."""
+    relevant = set(map(str, gt_ids))
+    if not relevant or k <= 0:
         return 0.0
-    gt = {str(x) for x in gt_ids}
-    dcg = 0.0
-    for i, rid in enumerate(ranked_ids[:k]):
-        rel = 1.0 if rid in gt else 0.0
-        if rel > 0:
-            dcg += (2.0**rel - 1.0) / math.log2(i + 2.0)
-    # Ideal DCG
-    ideal_hits = min(len(gt_ids), k)
-    idcg = 0.0
-    for i in range(ideal_hits):
-        idcg += (2.0**1.0 - 1.0) / math.log2(i + 2.0)
-    return (dcg / idcg) if idcg > 0 else 0.0
+    dcg = sum(
+        1.0 / math.log2(rank + 1)
+        for rank, identity in enumerate(unique_ranking(ranked_ids, k), 1)
+        if identity in relevant
+    )
+    ideal = sum(1.0 / math.log2(rank + 1) for rank in range(1, min(len(relevant), k) + 1))
+    return dcg / ideal

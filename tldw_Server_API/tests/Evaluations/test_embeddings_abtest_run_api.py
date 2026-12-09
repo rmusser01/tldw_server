@@ -332,3 +332,33 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
     assert "sensitive-test-id" not in logged
     assert "runner leaked" not in logged
     assert "/private/evals-abtest-run.db" not in logged
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("persistence", ["sqlalchemy", "legacy"])
+def test_mounted_chunk_judgment_is_persisted(tmp_path, monkeypatch, evals_client, persistence):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+    from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
+
+    monkeypatch.setenv("EVALS_ABTEST_PERSISTENCE", persistence)
+    db = EvaluationsDatabase(str(tmp_path / "evals.db"))
+    monkeypatch.setattr(
+        unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda _: SimpleNamespace(db=db)
+    )
+    client, headers = evals_client
+    url = "/api/v1/evaluations/embeddings/abtest"
+    cfg = {
+        "arms": [{"provider": "openai", "model": "text-embedding-3-small"}],
+        "retrieval": {"k": 2},
+        "queries": [{"text": "find", "expected_chunk_ids": ["mid1_ch0"]}],
+        "metric_level": "chunk",
+    }
+    created = client.post(url, headers=headers, json={"name": "chunk truth", "config": cfg})
+    assert created.status_code == 200, created.text  # nosec B101
+    tid = created.json()["test_id"]
+    (row,) = db.get_abtest_queries(tid)
+    assert json.loads(row["ground_truth_ids"]) == ["mid1_ch0"]  # nosec B101
+    cfg["queries"] = [{"text": "find", "expected_ids": [1]}]
+    assert client.post(f"{url}/{tid}/run", headers=headers, json={"config": cfg}).status_code == 422  # nosec B101

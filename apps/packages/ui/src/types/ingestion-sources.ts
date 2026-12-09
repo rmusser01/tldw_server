@@ -38,6 +38,7 @@ export interface IngestionSourceSummary {
 export interface IngestionSourceListResponse {
   sources: IngestionSourceSummary[]
   total: number
+  next_cursor?: string | null
 }
 
 export interface IngestionSourceItem {
@@ -55,6 +56,7 @@ export interface IngestionSourceItem {
 export interface IngestionSourceItemsListResponse {
   items: IngestionSourceItem[]
   total: number
+  next_cursor?: string | null
 }
 
 export interface IngestionSourceDirectoryEntry {
@@ -72,6 +74,7 @@ export interface IngestionSourceDirectoryBrowseResponse {
 }
 
 export interface IngestionSourceItemFilters {
+  cursor?: string
   sync_status?: string
   present_in_source?: boolean
 }

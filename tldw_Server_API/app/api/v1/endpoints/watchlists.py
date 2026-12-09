@@ -19,11 +19,12 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -46,7 +47,8 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     rbac_rate_limit,
@@ -82,7 +84,6 @@ from tldw_Server_API.app.core.Scheduler import SchedulerError
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Watchlists import template_store
 from tldw_Server_API.app.core.Watchlists.briefing_contract import (
     BRIEFING_PIPELINE_KEY,
@@ -99,7 +100,7 @@ from tldw_Server_API.app.core.Watchlists.fetchers import (
 )
 from tldw_Server_API.app.core.Watchlists.filters import evaluate_filters as _evaluate_filters
 from tldw_Server_API.app.core.Watchlists.filters import normalize_filters as _normalize_job_filters
-from tldw_Server_API.app.core.Watchlists.opml import generate_opml, parse_opml
+from tldw_Server_API.app.core.Watchlists.opml import iter_opml, parse_opml
 from tldw_Server_API.app.core.Watchlists.pipeline import org_requires_include_default
 from tldw_Server_API.app.core.Watchlists.report_evidence import (
     build_legacy_live_only_readiness,
@@ -2382,6 +2383,25 @@ async def list_sources(
 
 
 # OPML import/export placed before /sources/{source_id} to avoid route conflicts
+class _OPMLResponse(StreamingResponse):
+    """Stream the completed snapshot and close its spool even if sending is interrupted."""
+
+    def __init__(self, document: BinaryIO):
+        self.document = document
+        length = document.tell()
+        document.seek(0)
+        super().__init__(
+            iter(lambda: document.read(64 * 1024), b""),
+            media_type="application/xml", headers={"Content-Length": str(length)},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.document.close()
+
+
 @router.get(
     "/sources/export",
     response_class=Response,
@@ -2399,12 +2419,6 @@ async def export_sources_opml(
     tag: list[str] | None = Query(None, description="Filter by tag(s)"),
     group: list[int] | None = Query(None, description="Filter by group id(s) (OR semantics)"),
     type: str | None = Query(None, description="Filter by source_type (rss/site/forum)"),
-    limit: int = Query(
-        10000,
-        ge=1,
-        le=10000,
-        description="Max sources to export, newest first (bulk export path; per-request listing stays capped).",
-    ),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -2418,36 +2432,20 @@ async def export_sources_opml(
         current_db=db,
         target_user_id=target_user_id,
     )
-    # Base selection
-    if group:
+    def build_document() -> _OPMLResponse:
+        # Finish the database read before sending headers or waiting on a slow client.
+        document = tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+b")
         try:
-            rows = target_db.list_sources_by_group_ids([int(g) for g in group], limit=limit)
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-            rows = []
-        # Apply tag filter manually (AND semantics)
-        if tag:
-            needed = {normalize_keyword_identity(t) for t in tag if t and str(t).strip()}
+            with contextlib.closing(target_db.iter_opml_sources(tag, group)) as feeds:
+                selected = feeds if not type or type.lower() == "rss" else ()
+                for part in iter_opml(selected):
+                    document.write(part.encode("utf-8"))
+            return _OPMLResponse(document)
+        except BaseException:
+            document.close()
+            raise
 
-            def _has_all_tags(src) -> bool:
-                src_tags = {normalize_keyword_identity(str(t)) for t in (getattr(src, "tags", []) or [])}
-                return needed <= src_tags
-
-            rows = [r for r in rows if _has_all_tags(r)]
-        rows = rows[:limit]
-    else:
-        # Bulk export path: the 10000 cap is intentional; per-request listing
-        # stays capped at _SOURCE_SCOPE_MAX so tag enrichment batches cleanly.
-        rows, _ = target_db.list_sources(q=None, tag_names=tag, limit=limit, offset=0)
-    # Build OPML items (rss sources only)
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        if type and str(r.source_type).lower() != type.lower():
-            continue
-        if str(r.source_type).lower() != "rss":
-            continue
-        items.append({"name": r.name, "url": r.url, "html_url": None})
-    xml = generate_opml(items)
-    return Response(content=xml, media_type="application/xml")
+    return await run_in_threadpool(build_document)
 
 
 @router.post("/sources/import", response_model=SourcesImportResponse, summary="Import sources from OPML")
