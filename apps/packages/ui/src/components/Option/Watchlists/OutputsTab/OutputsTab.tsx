@@ -196,12 +196,13 @@ export const OutputsTab: React.FC = () => {
     watchlist_id: selectedWatchlistId ?? undefined,
     job_id: outputsJobFilter || undefined,
     run_id: outputsRunFilter || undefined,
+    delivery_status: normalizedDeliveryStatusFilter || undefined,
     page: outputsPage,
     size: outputsPageSize
   }
   const outputsQuery = useWatchlistsQuery("outputs", outputParams, ({ signal }) => fetchWatchlistOutputs(outputParams, signal))
-  const outputs = outputsQuery.data?.items ?? EMPTY_OUTPUTS
-  const outputsTotal = outputsQuery.data?.total ?? 0
+  const outputs = Array.isArray(outputsQuery.data?.items) ? outputsQuery.data.items : EMPTY_OUTPUTS
+  const outputsTotal = outputsQuery.data?.total ?? outputs.length
   const outputsLoading = outputsQuery.isFetching
   const jobsParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
   const { data: jobsPage } = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal))
@@ -343,23 +344,9 @@ export const OutputsTab: React.FC = () => {
     return parts.join(" • ")
   }, [getJobName, normalizedDeliveryStatusFilter, outputsJobFilter, outputsRunFilter, t])
 
-  const filteredOutputs = useMemo(() => {
-    const outputItems = Array.isArray(outputs) ? outputs : []
-    if (!normalizedDeliveryStatusFilter) return outputItems
-    if (normalizedDeliveryStatusFilter === DELIVERY_ISSUES_FILTER_VALUE) {
-      return outputItems.filter((output) => hasOutputDeliveryIssue(output))
-    }
-    return outputItems.filter((output) =>
-      getOutputDeliveryStatuses(output.metadata).some(
-        (delivery) =>
-          normalizeDeliveryStatusValue(delivery.status) === normalizedDeliveryStatusFilter
-      )
-    )
-  }, [normalizedDeliveryStatusFilter, outputs])
-
   const outputsWithDeliveryIssues = useMemo(
-    () => filteredOutputs.filter((output) => hasOutputDeliveryIssue(output)),
-    [filteredOutputs]
+    () => outputs.filter((output) => hasOutputDeliveryIssue(output)),
+    [outputs]
   )
 
   const openFailedRuns = useCallback((jobId: number | null = null) => {
@@ -796,11 +783,10 @@ export const OutputsTab: React.FC = () => {
     : allColumns.filter((column) => defaultColumnKeys.has(resolveColumnKey(column)))
 
   const renderConstrainedOutputList = () => {
-    const effectiveTotal = normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal
-    const totalPages = Math.max(1, Math.ceil(effectiveTotal / Math.max(1, outputsPageSize)))
+    const totalPages = Math.max(1, Math.ceil(outputsTotal / Math.max(1, outputsPageSize)))
     return (
     <div className="space-y-3" data-testid="watchlists-outputs-constrained-list">
-      {filteredOutputs.map((output) => {
+      {outputs.map((output) => {
         const deliveries = getOutputDeliveryStatuses(output.metadata)
         const deliveryDisclosure = buildDeliveryDisclosureSummary(deliveries, {
           maxVisible: showAdvancedFilters ? deliveries.length : 2
@@ -990,8 +976,8 @@ export const OutputsTab: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <div className="text-xs text-text-subtle">
           {t("watchlists:outputs.totalItems", "{{total}} reports", {
-            total: effectiveTotal,
-            count: effectiveTotal
+            total: outputsTotal,
+            count: outputsTotal
           })}
         </div>
         {totalPages > 1 && (
@@ -1065,6 +1051,7 @@ export const OutputsTab: React.FC = () => {
                   setOutputsJobFilter(null)
                   setOutputsRunFilter(null)
                   setDeliveryStatusFilter(null)
+                  setOutputsPage(1)
                 }}
               >
                 {t("common:clear", "Clear")}
@@ -1188,7 +1175,7 @@ export const OutputsTab: React.FC = () => {
         renderConstrainedOutputList()
       ) : (
         <Table
-          dataSource={filteredOutputs}
+          dataSource={outputs}
           columns={columns}
           rowKey="id"
           aria-label={t("watchlists:outputs.tableAria", "Reports table")}
@@ -1196,7 +1183,7 @@ export const OutputsTab: React.FC = () => {
           pagination={{
             current: outputsPage,
             pageSize: outputsPageSize,
-            total: normalizedDeliveryStatusFilter ? filteredOutputs.length : outputsTotal,
+            total: outputsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
               t("watchlists:outputs.totalItems", "{{total}} reports", { total, count: total }),

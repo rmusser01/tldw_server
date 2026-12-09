@@ -16,6 +16,8 @@ from mcp_unified.lsp import (
 )
 from mcp_unified.lsp.filtering import filter_lsp_result_paths
 
+pytestmark = pytest.mark.unit
+
 
 def _sample_range() -> LspRange:
     return LspRange(start=LspPosition(0, 0), end=LspPosition(0, 4))

@@ -57,6 +57,7 @@ from .prompt_studio_db.session import PromptStudioSessionOps
 
 # Local imports
 from .Prompts_DB import ConflictError, DatabaseError, InputError, PromptsDatabase, SchemaError
+from .sql_utils import execute_sqlite_script
 
 _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -1134,15 +1135,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             conn = self.get_connection()
             cursor = conn.cursor()
 
-            # Check if prompt studio tables exist
-            cursor.execute("""
-                SELECT name FROM sqlite_master
-                WHERE type='table' AND name='prompt_studio_projects'
-            """)
-
-            if not cursor.fetchone():
-                logger.info("Initializing Prompt Studio schema...")
-                self._apply_prompt_studio_migrations(conn, scripts)
+            self._apply_prompt_studio_migrations(conn, scripts)
             tag_column = "SELECT 1 FROM pragma_table_info('prompt_studio_test_cases') WHERE name = 'tag_list_json'"
             if not conn.execute(tag_column).fetchone():
                 # Recheck after obtaining the migration write lock: another opener may have upgraded it.
@@ -1267,14 +1260,32 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return cursor
 
     def _apply_prompt_studio_migrations(self, conn: sqlite3.Connection, scripts: dict[str, str]) -> None:
-        """Apply the validated SQLite scripts in dependency order."""
-        for filename, sql in scripts.items():
-            logger.info("Applying migration: {}", filename)
-            try:
-                conn.executescript(sql)
-                conn.commit()
-            except sqlite3.Error as exc:
-                raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+        """Bootstrap the schema or repair legacy search indexes in one transaction."""
+        fts = "004_prompt_studio_fts.sql"
+
+        def pending() -> dict[str, str]:
+            rows = conn.execute(
+                """SELECT name FROM sqlite_master
+                   WHERE (type='table' AND name='prompt_studio_projects')
+                      OR (type='view' AND name='prompt_studio_test_cases_fts_content')"""
+            )
+            objects = {row[0] for row in rows}
+            if "prompt_studio_projects" not in objects:
+                return scripts
+            if fts in scripts and "prompt_studio_test_cases_fts_content" not in objects:
+                return {fts: scripts[fts]}
+            return {}
+
+        if not pending():
+            return
+        with self.transaction():
+            # Another opener may have upgraded the database while we waited for the write lock.
+            for filename, sql in pending().items():
+                logger.info("Applying migration: {}", filename)
+                try:
+                    execute_sqlite_script(conn, sql)
+                except sqlite3.Error as exc:
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################

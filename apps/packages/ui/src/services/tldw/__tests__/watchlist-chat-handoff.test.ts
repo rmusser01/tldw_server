@@ -52,8 +52,11 @@ describe("normalizeWatchlistChatHandoffPayload", () => {
       ]
     }
     const result = normalizeWatchlistChatHandoffPayload(input)
-    expect(result!.articles).toHaveLength(1)
-    expect(result!.articles[0].title).toBe("Good")
+    if (!result || !("articles" in result)) {
+      throw new Error("Expected articles handoff payload")
+    }
+    expect(result.articles).toHaveLength(1)
+    expect(result.articles[0].title).toBe("Good")
   })
 
   it("keeps articles that have title but no content", () => {
@@ -61,7 +64,10 @@ describe("normalizeWatchlistChatHandoffPayload", () => {
       articles: [{ title: "Title Only", url: "https://example.com" }]
     }
     const result = normalizeWatchlistChatHandoffPayload(input)
-    expect(result!.articles).toHaveLength(1)
+    if (!result || !("articles" in result)) {
+      throw new Error("Expected articles handoff payload")
+    }
+    expect(result.articles).toHaveLength(1)
   })
 
   it("preserves sourceType and mediaId fields", () => {
@@ -69,8 +75,71 @@ describe("normalizeWatchlistChatHandoffPayload", () => {
       articles: [{ title: "X", sourceType: "item", mediaId: 42 }]
     }
     const result = normalizeWatchlistChatHandoffPayload(input)
-    expect(result!.articles[0].sourceType).toBe("item")
-    expect(result!.articles[0].mediaId).toBe(42)
+    if (!result || !("articles" in result)) {
+      throw new Error("Expected articles handoff payload")
+    }
+    expect(result.articles[0].sourceType).toBe("item")
+    expect(result.articles[0].mediaId).toBe(42)
+  })
+
+  it("normalizes a discovery handoff payload with trimmed fields and deduplicated http(s) URLs", () => {
+    const result = normalizeWatchlistChatHandoffPayload({
+      kind: "discovery",
+      customPrompt: "  Track AI safety blogs  ",
+      sessionTitle: "  Safety Discovery  ",
+      watchlistName: "  AI Safety  ",
+      verifiedUrls: [
+        " https://example.com/feed.xml ",
+        "http://blog.example.org/rss",
+        "https://example.com/feed.xml",
+        "javascript:alert(1)",
+        "ftp://files.example.com/feed",
+        "not-a-url",
+        "   ",
+        123
+      ]
+    })
+
+    expect(result).toEqual({
+      kind: "discovery",
+      customPrompt: "Track AI safety blogs",
+      sessionTitle: "Safety Discovery",
+      watchlistName: "AI Safety",
+      verifiedUrls: [
+        "https://example.com/feed.xml",
+        "http://blog.example.org/rss"
+      ]
+    })
+  })
+
+  it("returns undefined for discovery payload with blank or missing customPrompt", () => {
+    expect(
+      normalizeWatchlistChatHandoffPayload({
+        kind: "discovery",
+        customPrompt: "   ",
+        verifiedUrls: ["https://example.com/feed.xml"]
+      })
+    ).toBeUndefined()
+    expect(
+      normalizeWatchlistChatHandoffPayload({
+        kind: "discovery"
+      })
+    ).toBeUndefined()
+  })
+
+  it("omits empty optional discovery fields and empty/invalid verifiedUrls", () => {
+    const result = normalizeWatchlistChatHandoffPayload({
+      kind: "discovery",
+      customPrompt: "Discover sources",
+      sessionTitle: "   ",
+      watchlistName: "",
+      verifiedUrls: ["ftp://example.com", "invalid"]
+    })
+
+    expect(result).toEqual({
+      kind: "discovery",
+      customPrompt: "Discover sources"
+    })
   })
 })
 
@@ -125,6 +194,35 @@ describe("buildWatchlistChatHint", () => {
   it("returns empty string for empty articles", () => {
     expect(buildWatchlistChatHint({ articles: [] })).toBe("")
   })
+
+  it("builds hint for discovery payload with header and deduplicated verifiedUrls", () => {
+    const payload: WatchlistChatHandoffPayload = {
+      kind: "discovery",
+      watchlistName: "AI Safety",
+      sessionTitle: "Policy Feeds",
+      customPrompt: "Review https://example.com/already.xml and suggest additions.",
+      verifiedUrls: [
+        "https://example.com/already.xml",
+        "https://example.com/new.xml"
+      ]
+    }
+    const hint = buildWatchlistChatHint(payload)
+    expect(hint).toContain("Watchlist: AI Safety")
+    expect(hint).toContain("Session: Policy Feeds")
+    expect(hint).toContain("Review https://example.com/already.xml and suggest additions.")
+    expect(hint).toContain("- https://example.com/new.xml")
+    expect(hint).not.toContain("- https://example.com/already.xml")
+  })
+
+  it("builds hint for minimal discovery payload without optional header or URLs", () => {
+    const payload: WatchlistChatHandoffPayload = {
+      kind: "discovery",
+      customPrompt: "Help me expand my robotics watchlist."
+    }
+    expect(buildWatchlistChatHint(payload)).toBe(
+      "Help me expand my robotics watchlist."
+    )
+  })
 })
 
 describe("getWatchlistChatTotalChars", () => {
@@ -143,6 +241,23 @@ describe("getWatchlistChatTotalChars", () => {
       articles: [{ title: "No body" }]
     }
     expect(getWatchlistChatTotalChars(payload)).toBe(0)
+  })
+
+  it("sums customPrompt and verifiedUrls lengths for discovery payloads", () => {
+    const payload: WatchlistChatHandoffPayload = {
+      kind: "discovery",
+      customPrompt: "12345",
+      verifiedUrls: ["https://a.test", "https://b.test"]
+    }
+    expect(getWatchlistChatTotalChars(payload)).toBe(5 + 14 + 14)
+  })
+
+  it("returns customPrompt length when discovery verifiedUrls are omitted", () => {
+    const payload: WatchlistChatHandoffPayload = {
+      kind: "discovery",
+      customPrompt: "12345678"
+    }
+    expect(getWatchlistChatTotalChars(payload)).toBe(8)
   })
 })
 

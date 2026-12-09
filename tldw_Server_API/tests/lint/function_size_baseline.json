@@ -20,9 +20,9 @@
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming:websocket_audio_chat_stream": {
-    "lines": 1699,
+    "lines": 1732,
     "params": 2,
-    "reason": null
+    "reason": "TASK-15477 / PR3437: keep dev's extracted provider dispatch and terminate both WebSocket owners on moderation execution failure before handing off the transcript."
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming:websocket_transcribe": {
     "lines": 685,
@@ -35,9 +35,9 @@
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions:create_transcription": {
-    "lines": 945,
+    "lines": 946,
     "params": 21,
-    "reason": null
+    "reason": "TASK-15477 / PR3437: atomically await independent transcript/segment moderation and return a sanitized 503 on execution failure before response/persistence. Exact security integration size."
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts:create_speech": {
     "lines": 546,
@@ -144,16 +144,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch": {
-    "lines": 430,
-    "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch._process_one": {
-    "lines": 407,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization:_validate_strategy_config": {
     "lines": 370,
     "params": 2,
@@ -204,11 +194,6 @@
     "params": 0,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.utils.embeddings_requests:_create_embedding_legacy": {
-    "lines": 674,
-    "params": 6,
-    "reason": "moved from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced:_create_embedding_legacy (TASK-13950.28 PR E)"
-  },
   "tldw_Server_API.app.core.Admin_Webhooks.delivery:AdminWebhookDeliveryService.redeliver_webhook": {
     "lines": 329,
     "params": 3,
@@ -217,11 +202,6 @@
   "tldw_Server_API.app.core.Admin_Webhooks.worker:AdminWebhookPreparedHandler.__call__": {
     "lines": 308,
     "params": 3,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.export_events": {
-    "lines": 366,
-    "params": 19,
     "reason": null
   },
   "tldw_Server_API.app.core.Audit.unified_audit_service:UnifiedAuditService.replay_fallback_queue": {
@@ -309,19 +289,14 @@
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
-  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
-    "lines": 1531,
+  "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
+    "lines": 1231,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
   "tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables": {
     "lines": 345,
     "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Evaluations_DB:EvaluationsDatabase._initialize_database": {
-    "lines": 328,
-    "params": 1,
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
@@ -348,16 +323,6 @@
     "lines": 575,
     "params": 0,
     "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap:_initialize_schema_postgres": {
-    "lines": 414,
-    "params": 1,
-    "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._initialize_schema_postgres (TASK-13950.22 T9)"
-  },
-  "tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap:_initialize_schema_sqlite_legacy": {
-    "lines": 894,
-    "params": 2,
-    "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._initialize_schema_sqlite_legacy (TASK-13950.22 T9)"
   },
   "tldw_Server_API.app.core.DB_Management.chacha.conversation_store:ConversationStore.search_conversations_page": {
     "lines": 341,
@@ -414,6 +379,16 @@
     "params": 2,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._verify_notes_moodboard_studio_schema_postgres (TASK-13950.22 T7)"
   },
+  "tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap:_initialize_schema_postgres": {
+    "lines": 414,
+    "params": 1,
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._initialize_schema_postgres (TASK-13950.22 T9)"
+  },
+  "tldw_Server_API.app.core.DB_Management.chacha.schema_bootstrap:_initialize_schema_sqlite_legacy": {
+    "lines": 894,
+    "params": 2,
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB:CharactersRAGDB._initialize_schema_sqlite_legacy (TASK-13950.22 T9)"
+  },
   "tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema:_copy_notes_moodboard_studio_graph_v61_sqlite": {
     "lines": 446,
     "params": 2,
@@ -435,9 +410,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository:MediaRepository.add_media_with_keywords": {
-    "lines": 968,
-    "params": 19,
-    "reason": null
+    "lines": 714,
+    "params": 21,
+    "reason": "TASK-15721.2082 adds touch_existing=False to avoid synthetic duplicate-touch writes; TASK-15721.1259 accepts initial_version_uuid for idempotent connector replay"
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
     "lines": 517,
@@ -457,11 +432,6 @@
   "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_collection_structures:ensure_postgres_claims_extensions": {
     "lines": 475,
     "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.migrations_v5_unified_evaluations:migrate_to_unified_evaluations": {
-    "lines": 330,
-    "params": 1,
     "reason": null
   },
   "tldw_Server_API.app.core.Data_Tables.jobs_worker:_handle_job": {
@@ -850,14 +820,19 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Workflows.engine:WorkflowEngine._continue_run_impl": {
-    "lines": 426,
+    "lines": 391,
     "params": 6,
-    "reason": null
+    "reason": "TASK-15477 / PR3437: typed moderation execution failures are terminal and sanitized on resume, without retry, on_failure routing or affected failure webhook. Exact security integration size."
   },
   "tldw_Server_API.app.core.Workflows.engine:WorkflowEngine._start_run_impl": {
-    "lines": 528,
+    "lines": 510,
     "params": 4,
-    "reason": null
+    "reason": "TASK-15477 / PR3437: typed moderation execution failures are terminal and sanitized on start, without retry, on_failure routing or affected failure webhook. Exact security integration size."
+  },
+  "tldw_Server_API.app.core.config:_build_and_log_configs": {
+    "lines": 1981,
+    "params": 1,
+    "reason": "moved from tldw_Server_API.app.core.config:load_and_log_configs (TASK-15185)"
   },
   "tldw_Server_API.app.core.config:load_settings": {
     "lines": 1416,
@@ -943,10 +918,5 @@
     "lines": 367,
     "params": 4,
     "reason": null
-  },
-  "tldw_Server_API.app.core.config:_build_and_log_configs": {
-    "lines": 1981,
-    "params": 1,
-    "reason": "moved from tldw_Server_API.app.core.config:load_and_log_configs (TASK-15185)"
   }
 }

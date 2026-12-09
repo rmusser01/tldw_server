@@ -263,9 +263,14 @@ vi.mock('@/components/Media/ResultsList', () => ({
 }))
 
 vi.mock('@/components/Media/ContentViewer', () => ({
-  ContentViewer: ({ selectedMedia }: any) => (
+  ContentViewer: ({ selectedMedia, onCreateStudyPack }: any) => (
     <div data-testid="mock-content-viewer">
       {selectedMedia?.id != null ? String(selectedMedia.id) : 'none'}
+      {onCreateStudyPack ? (
+        <button type="button" onClick={onCreateStudyPack}>
+          Create study pack
+        </button>
+      ) : null}
     </div>
   )
 }))
@@ -511,10 +516,10 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     fireEvent.change(screen.getByTestId('search-bar'), { target: { value: 'saved query' } })
     screen.getByTestId('result-2').focus()
     fireEvent.click(screen.getByTestId('result-2'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Back to results' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Results' })).toHaveFocus())
     expect(screen.getByTestId('inspector-results-view')).not.toBeVisible()
     expect(screen.getByTestId('inspector-content-view')).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Results' }))
     await waitFor(() => expect(screen.getByTestId('result-2')).toHaveFocus())
     expect(screen.getByTestId('inspector-results-view')).toBeVisible()
     expect(screen.getByTestId('search-bar')).toHaveValue('saved query')
@@ -524,7 +529,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     expect(toolbar).toHaveTextContent('2 selected')
     expect(screen.getByTestId('inspector-filter-controls').contains(toolbar)).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Content' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Results' }))
     expect(toolbar).toHaveTextContent('2 selected')
     expect(screen.getByText('Review a batch')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))

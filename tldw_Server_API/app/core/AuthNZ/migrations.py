@@ -6590,7 +6590,17 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
+        Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
     ]
+
+
+def migration_112_add_users_previous_email_index(conn: sqlite3.Connection) -> None:
+    """Index ``LOWER(users.previous_email)``, so the previous-address lookups do not scan ``users`` (TASK-15685)."""
+    if not _sqlite_table_exists(conn, "users"):
+        logger.info("Migration 112: users table not present; skipping")
+        return
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON users(LOWER(previous_email))")
+    logger.info("Migration 112: Added idx_users_previous_email_lower")
 
 
 def migration_111_create_share_library_links(conn: sqlite3.Connection) -> None:

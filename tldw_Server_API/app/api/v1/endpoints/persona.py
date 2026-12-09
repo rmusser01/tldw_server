@@ -1281,25 +1281,26 @@ def _persist_persona_session_preferences(
     base_preferences: Any = None,
     patch_preferences: Any = None,
 ) -> dict[str, Any]:
-    merged_preferences = _merge_private_persona_session_preferences(
-        base_preferences,
-        _normalize_persisted_persona_session_preferences(patch_preferences),
-    )
+    patch = _normalize_persisted_persona_session_preferences(patch_preferences)
+    merged_preferences = _merge_private_persona_session_preferences(base_preferences, patch)
     sid = str(session_id or "").strip()
     uid = str(user_id or "").strip()
-    if db is None or not sid or not uid:
-        return merged_preferences
-
-    current_preferences = _merge_private_persona_session_preferences(base_preferences)
-    if current_preferences == merged_preferences:
+    if db is None or not sid or not uid or not patch:
         return merged_preferences
 
     try:
-        _ = db.update_persona_session(
-            session_id=session_id,
-            user_id=user_id,
-            update_data={"preferences_json": merged_preferences},
-        )
+        store = db.persona_state_store
+        with store.live_control_transaction(uid):
+            row = store.get_persona_session(sid, user_id=uid)
+            if row is None:
+                return merged_preferences
+            current = row.get("preferences") or {}
+            merged_preferences = _merge_private_persona_session_preferences(current, patch)
+            if merged_preferences != current:
+                store.update_persona_session(
+                    session_id=sid, user_id=uid, update_data={"preferences_json": merged_preferences},
+                    expected_version=row["version"],
+                )
     except (OSError, RuntimeError, ValueError, CharactersRAGDBError) as exc:
         logger.debug(
             "persona session preference persistence skipped for session_hash {}: {}",
@@ -5229,36 +5230,24 @@ async def import_persona_exemplars(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        await _get_persona_profile_or_404(
-            db,
-            persona_id=persona_id,
-            user_id=user_id,
-            include_deleted=False,
-        )
         candidate_rows = build_transcript_exemplar_candidates(
             transcript=payload.transcript,
             source_ref=payload.source_ref,
             notes=payload.notes,
             max_candidates=payload.max_candidates,
         )
-        created: list[PersonaExemplarResponse] = []
-        for candidate in candidate_rows:
-            create_data = dict(candidate)
-            create_data["persona_id"] = persona_id
-            create_data["user_id"] = user_id
-            exemplar_id = await _run_persona_db_call(db.create_persona_exemplar, create_data)
-            exemplar = await _run_persona_db_call(
-                db.get_persona_exemplar,
-                exemplar_id=exemplar_id,
-                persona_id=persona_id,
-                user_id=user_id,
-                include_disabled=True,
-                include_deleted=False,
-            )
-            if exemplar is None:
-                raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar")
-            created.append(_persona_exemplar_to_response(exemplar))
-        return created
+        exemplars = await _run_persona_db_call(
+            db.persona_state_store.import_persona_exemplars,
+            persona_id=persona_id,
+            user_id=user_id,
+            candidates=candidate_rows,
+            project=_persona_exemplar_to_response,
+        )
+        if exemplars is None:
+            raise HTTPException(status_code=404, detail="Persona profile not found")
+        return exemplars
+    except NotFoundError as exc:
+        raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar") from exc
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError, ValueError) as exc:

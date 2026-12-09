@@ -138,6 +138,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
 
             class _C:
                 lastrowid = 1
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
 
                 async def fetchone(self):
                     # Simulate existing reset token record
