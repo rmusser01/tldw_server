@@ -202,9 +202,11 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
         type_="presentation_render", title="Private title", format_="webm", job_id=7,
         storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, metadata_json='{"caption":"private"}',
     )
-    assert db.delete_output_artifact(artifact.id, hard=True)
-    assert db.get_removed_presentation_render_token(key) == token
-    assert other.get_removed_presentation_render_token(key) is None
+    with scoped_context(user_id=1):
+        assert db.delete_output_artifact(artifact.id, hard=True)
+        assert db.get_removed_presentation_render_token(key) == token
+    with scoped_context(user_id=2):
+        assert other.get_removed_presentation_render_token(key) is None
     assert owner.execute("SELECT * FROM removed_presentation_renders").rows == [
         {"user_id": "1", "render_key": key, "file_token": token}
     ]
@@ -569,3 +571,57 @@ def test_file_export_readiness_refuses_drift(migrated_collections_serving, drift
     owner.execute(drift)
     with pytest.raises(DatabaseError, match="owner migration"):
         CollectionsDatabase.from_backend(1, serving)
+
+
+COLLECTIONS_OWNER_LEDGERS = ["file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders"]
+
+
+def _create_ledger_row(db: CollectionsDatabase, table: str, user_id: int) -> None:
+    """Create one row in the named ledger through the public path, under the caller's scope."""
+    if table == "file_artifact_export_cleanup":
+        from tldw_Server_API.app.core.DB_Management.Collections_DB import FileExportRef
+
+        with db.transaction() as conn:
+            db._queue_export_file(conn, FileExportRef(1, f"export-{user_id}.bin", "gen-1"), "2030-01-01T00:00:00+00:00")
+    elif table == "reading_import_receipts":
+        db.apply_reading_import_once("shared-job", lambda _conn: {"imported": 0})
+    else:
+        artifact = db.create_output_artifact(
+            type_="presentation_render", title="t", format_="webm", job_id=7,
+            storage_path=f"deck-v1-{'b' * 32}.webm", idempotency_key="presentation-render:j:d:1:webm",
+        )
+        assert db.delete_output_artifact(artifact.id, hard=True)  # nosec B101 -- fires the removal trigger.
+
+
+@pytest.mark.parametrize("table", COLLECTIONS_OWNER_LEDGERS)
+def test_cleanup_ledgers_isolate_serving_role_reads_and_writes(migrated_collections_serving, table):
+    """Even an unfiltered statement sees only the authenticated owner's ledger rows."""
+    from psycopg import errors, sql
+
+    _, backend, _ = migrated_collections_serving
+    select_owners = sql.SQL("SELECT user_id FROM {}").format(sql.Identifier(table))
+    insert_foreign = sql.SQL("INSERT INTO {} (user_id) VALUES (%s)").format(sql.Identifier(table))
+    for user_id in (1, 2):
+        with scoped_context(user_id=user_id):
+            _create_ledger_row(CollectionsDatabase.from_backend(user_id, backend), table, user_id)
+    for user_id in (1, 2):
+        with scoped_context(user_id=user_id), backend.transaction() as conn:
+            assert [row["user_id"] for row in conn.execute(select_owners)] == [str(user_id)]  # nosec B101
+    with scoped_context(user_id=1):
+        with pytest.raises(errors.InsufficientPrivilege), backend.transaction() as conn:
+            conn.execute(insert_foreign, ("2",))
+    with scoped_context(user_id=None), backend.transaction() as conn:
+        assert conn.execute(select_owners).fetchall() == []  # nosec B101
+
+
+@pytest.mark.parametrize("ddl", [
+    "ALTER TABLE reading_import_receipts NO FORCE ROW LEVEL SECURITY",
+    "ALTER POLICY collections_owner ON file_artifact_export_cleanup WITH CHECK (true)",
+    "ALTER POLICY collections_owner ON removed_presentation_renders USING (true)",
+    "CREATE POLICY unscoped_read ON file_artifact_export_cleanup FOR SELECT USING (true)",
+])
+def test_cleanup_ledger_policy_drift_refuses_startup(migrated_collections_serving, ddl):
+    owner, backend, _ = migrated_collections_serving
+    owner.execute(ddl)
+    with pytest.raises(DatabaseError, match="owner migration"):
+        CollectionsDatabase.from_backend(1, backend)

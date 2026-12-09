@@ -79,7 +79,9 @@ from .backends.factory import (
 )
 from .backends.pg_rls_policies import (
     COLLECTIONS_LEDGER_OWNER,
+    COLLECTIONS_OWNER_TABLES,
     QUICK_INGEST_PLAN_TABLES,
+    build_collections_owner_rls_sql,
     build_quick_ingest_plan_rls_sql,
 )
 from .backends.query_utils import prepare_backend_statement
@@ -1025,27 +1027,28 @@ def _postgres_predicate_matches(actual: str | None, expected: str | None) -> boo
 
 def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any = None) -> None:
     """Require one enforced owner policy per ledger, including its write predicate."""
-    rows = backend.execute(
-        """
-        SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity AS enforced,
-               p.polname, p.polcmd, p.polpermissive, p.polroles = ARRAY[0::oid] AS public_role,
-               pg_get_expr(p.polqual, c.oid) AS read_predicate,
-               pg_get_expr(p.polwithcheck, c.oid) AS write_predicate
-        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid
-        WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN (?, ?, ?)
-        """,
-        QUICK_INGEST_PLAN_TABLES,
-        connection=connection,
-    ).rows
-    protected = {
-        row["relname"] for row in rows
-        if row["enforced"] and row["polname"] == "quick_ingest_owner" and row["polcmd"] == "*"
-        and row["polpermissive"] and row["public_role"]
-        and _postgres_predicate_matches(row["read_predicate"], COLLECTIONS_LEDGER_OWNER)
-        and _postgres_predicate_matches(row["write_predicate"], COLLECTIONS_LEDGER_OWNER)
-    }
-    if len(rows) != len(QUICK_INGEST_PLAN_TABLES) or protected != set(QUICK_INGEST_PLAN_TABLES):
-        raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+    for tables, policy in ((QUICK_INGEST_PLAN_TABLES, "quick_ingest_owner"), (COLLECTIONS_OWNER_TABLES, "collections_owner")):
+        rows = backend.execute(
+            f"""
+            SELECT c.relname, c.relrowsecurity AND c.relforcerowsecurity AS enforced,
+                   p.polname, p.polcmd, p.polpermissive, p.polroles = ARRAY[0::oid] AS public_role,
+                   pg_get_expr(p.polqual, c.oid) AS read_predicate,
+                   pg_get_expr(p.polwithcheck, c.oid) AS write_predicate
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid
+            WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ({",".join("?" * len(tables))})
+            """,  # nosec B608 -- placeholders only.
+            tables,
+            connection=connection,
+        ).rows
+        protected = {
+            row["relname"] for row in rows
+            if row["enforced"] and row["polname"] == policy and row["polcmd"] == "*"
+            and row["polpermissive"] and row["public_role"]
+            and _postgres_predicate_matches(row["read_predicate"], COLLECTIONS_LEDGER_OWNER)
+            and _postgres_predicate_matches(row["write_predicate"], COLLECTIONS_LEDGER_OWNER)
+        }
+        if len(rows) != len(tables) or protected != set(tables):
+            raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
 
 
 def _validate_file_export_access(backend: DatabaseBackend, connection: Any = None) -> None:
@@ -1431,7 +1434,9 @@ SQLITE_CONTENT_DDL = """
 def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
-        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(build_quick_ingest_plan_rls_sql())
+        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(
+            build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
+        )
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)

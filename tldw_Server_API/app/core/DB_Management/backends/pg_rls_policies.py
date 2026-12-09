@@ -52,6 +52,23 @@ def build_owned_ephemeral_collections_rls_sql() -> list[str]:
     ]
 
 
+COLLECTIONS_OWNER_TABLES = ("file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders")
+
+
+def build_collections_owner_rls_sql() -> list[str]:
+    """Bind the cleanup, import-receipt and render-removal ledgers to their owner in the Collections migration."""
+    statements: list[str] = []
+    for table in COLLECTIONS_OWNER_TABLES:
+        statements.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
+            f"DROP POLICY IF EXISTS collections_owner ON {table};",
+            f"CREATE POLICY collections_owner ON {table} "
+            f"USING ({QUICK_INGEST_PLAN_OWNER}) WITH CHECK ({QUICK_INGEST_PLAN_OWNER});",
+        ))
+    return statements
+
+
 def build_prompt_studio_rls_sql() -> list[str]:
     stmts: list[str] = []
 
