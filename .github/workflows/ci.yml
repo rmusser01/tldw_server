@@ -1134,6 +1134,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates_validate_schema.py
               tldw_Server_API/tests/Chunking/test_template_*.py
               tldw_Server_API/tests/Chunking/test_chunking_named_template_owner_access.py
+              tldw_Server_API/tests/Chunking/test_chunking_template_storage_contract.py
           - name: ai-chunking-templates-api
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestAPIEndpoints
@@ -2966,6 +2967,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_template_*.py
               tldw_Server_API/tests/Chunking/test_chunking_templates_owner_scope.py
               tldw_Server_API/tests/Chunking/test_chunking_named_template_owner_access.py
+              tldw_Server_API/tests/Chunking/test_chunking_template_storage_contract.py
           - name: ai-chunking-templates-api
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestAPIEndpoints
@@ -4606,6 +4608,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_template_*.py
               tldw_Server_API/tests/Chunking/test_chunking_templates_owner_scope.py
               tldw_Server_API/tests/Chunking/test_chunking_named_template_owner_access.py
+              tldw_Server_API/tests/Chunking/test_chunking_template_storage_contract.py
           - name: ai-chunking-templates-api
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestAPIEndpoints
@@ -6150,6 +6153,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_template_*.py
               tldw_Server_API/tests/Chunking/test_chunking_templates_owner_scope.py
               tldw_Server_API/tests/Chunking/test_chunking_named_template_owner_access.py
+              tldw_Server_API/tests/Chunking/test_chunking_template_storage_contract.py
           - name: ai-chunking-templates-api
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestAPIEndpoints
@@ -7685,6 +7689,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_template_*.py
               tldw_Server_API/tests/Chunking/test_chunking_templates_owner_scope.py
               tldw_Server_API/tests/Chunking/test_chunking_named_template_owner_access.py
+              tldw_Server_API/tests/Chunking/test_chunking_template_storage_contract.py
           - name: ai-chunking-templates-api
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestAPIEndpoints

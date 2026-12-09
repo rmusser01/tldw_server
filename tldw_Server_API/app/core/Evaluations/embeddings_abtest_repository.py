@@ -497,6 +497,25 @@ class EmbeddingABTestRepository:
                 session.expunge(row)
             return rows, total
 
+    def iter_result_metrics(
+        self, test_id: str, batch_size: int, *, result_prefix: str | None = None
+    ) -> Iterator[tuple[str, str, Any]]:
+        """Stream metrics in query order, with repeated observations oldest first."""
+        result = EmbeddingABTestResult
+        query = EmbeddingABTestQuery
+        statement = (
+            select(result.query_id, result.arm_id, result.metrics_json)
+            .join(query, query.query_id == result.query_id)
+            .where(result.test_id == test_id, query.test_id == test_id)
+        )
+        if result_prefix:
+            statement = statement.where(result.result_id.startswith(result_prefix, autoescape=True))
+        statement = statement.order_by(
+            result.query_id, result.created_at.asc().nulls_first(), result.result_id
+        ).execution_options(yield_per=batch_size)
+        with self._session_factory() as session:
+            yield from session.execute(statement).tuples()
+
     def run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
         """Read only the measurements used to resume and summarize this execution."""
         row = EmbeddingABTestResult
@@ -757,6 +776,11 @@ class EmbeddingsABTestStore:
             return [], 0
         rows, total = self._repo.list_results(test_id, limit, offset)
         return [serialize_result(r) for r in rows], total
+
+    def iter_abtest_result_metrics(
+        self, test_id: str, batch_size: int, *, result_prefix: str | None = None
+    ) -> Iterator[tuple[str, str, Any]]:
+        return self._repo.iter_result_metrics(test_id, batch_size, result_prefix=result_prefix)
 
     def delete_abtest(self, test_id: str, *, created_by: str | None = None) -> int:
         if not self._authorized(test_id, created_by):
