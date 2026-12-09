@@ -6803,10 +6803,10 @@ class CharactersRAGDB:
                     "new",
                     (
                         f"SELECT uuid FROM flashcards f{visibility_join} "  # nosec B608
-                        f"WHERE f.deleted = ? AND f.queue_state = 'new'{visibility_suffix} "
+                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND (f.due_at IS NULL OR f.due_at <= ?){visibility_suffix} "
                         "ORDER BY f.created_at ASC, f.id ASC LIMIT 1"
                     ),
-                    (deleted_value, *visibility_params),
+                    (deleted_value, now_iso, *visibility_params),
                 ),
             )
         else:
@@ -6835,10 +6835,10 @@ class CharactersRAGDB:
                     "new",
                     (
                         "SELECT uuid FROM flashcards f "
-                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND f.deck_id = ?{owner_filter} "
+                        f"WHERE f.deleted = ? AND f.queue_state = 'new' AND (f.due_at IS NULL OR f.due_at <= ?) AND f.deck_id = ?{owner_filter} "
                         "ORDER BY f.created_at ASC, f.id ASC LIMIT 1"  # nosec B608 -- Fixed owner clause; all data values are bound.
                     ),
-                    (deleted_value, deck_id, *owner_params),
+                    (deleted_value, now_iso, deck_id, *owner_params),
                 ),
             )
         try:
