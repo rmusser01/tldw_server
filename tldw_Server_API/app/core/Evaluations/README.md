@@ -44,6 +44,9 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Execution ownership: [ADR-135](../../../../Docs/ADR/135-evaluations-execution-ownership.md) covers in-process core API runs and Jobs-backed recipe execution. Evaluations owns the recipe run record and report.
   - Evaluation types map to dedicated evaluators (e.g., `rag_evaluator.py`, `response_quality_evaluator.py`, `ocr_evaluator.py`)
   - Persona dialogue-tree robustness runs through `recipes/persona_dialogue_tree_robustness.py` and `PersonaRobustnessEval`. It is defensive only: it tests persona drift, prompt injection, unsafe tool plans, privacy/redaction, and grounded refusal behavior.
+    - Version 2 caps `targets × sum(1 + candidate count for each scenario)` at 4,096 work units by default. Set `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` to a positive integer to adjust the limit. Validation and launch check raw submitted or stored row counts before filtering and expansion. The worker also checks pending runs.
+    - Each target ID and each case ID must be unique after normalization. Percent and colon in case IDs are escaped when building trace artifact IDs.
+    - To score candidate selection, give every candidate a unique string `candidate_id` or `id` and set the row’s `expected_candidate_id`. Each case records its selected ID and match status, including missed labels when all candidates were pruned. The report aggregates matches across targets and scenarios. Rows with only `expected`, `expected_behavior` or `reference` use manual review. A single dataset must use one labeling mode.
   - Recipe execution must use Evaluations run records and the existing Jobs worker path. Persona modules may expose thin convenience wrappers later, but must not create a parallel eval/run/status system.
 
 - Key Components
