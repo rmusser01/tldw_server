@@ -24,7 +24,11 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config_sections.auth import single_user_api_key_env
-from tldw_Server_API.app.core.exceptions import InactiveUserError, RecipeLaunchConfigError
+from tldw_Server_API.app.core.exceptions import (
+    InactiveUserError,
+    RecipeLaunchConfigError,
+    RecipeScoringConfigError,
+)
 from tldw_Server_API.app.core.Evaluations.identity import (
     EvaluationIdentity,
     evaluations_identity_from_user,
@@ -52,6 +56,8 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
     """Return a safe error string while logging details."""
     with contextlib.suppress(Exception):
         logger.error("Error in {}: {}", context, type(error).__name__)
+    if isinstance(error, RecipeScoringConfigError):
+        return str(error)
     mapping = {
         "FileNotFoundError": "The requested resource was not found",
         "PermissionError": "Permission denied for this operation",

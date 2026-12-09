@@ -1,5 +1,5 @@
 import React from "react"
-import type { Message } from "@/store/option"
+import { useStoreMessageOption, type Message } from "@/store/option"
 import {
   formatDynamicUIActionUserMessage,
   normalizeDynamicUIActionPayload,
@@ -17,6 +17,8 @@ export const useDynamicUIActionBridge = ({
 }) =>
   React.useCallback(
     async (rawPayload: unknown) => {
+      const capturedDraftRevision =
+        useStoreMessageOption.getState().chatDraftRevision
       const currentMessageIds = new Set(
         messages
           .map((message) => message.id)
@@ -30,6 +32,15 @@ export const useDynamicUIActionBridge = ({
       if (shouldBlockDynamicUIActionValues(normalized.values)) {
         const confirmed = await confirmSensitiveValues(normalized)
         if (!confirmed) return
+      }
+
+      // R09 action fencing: abort if the user switched chats or started a new draft
+      // while the action confirmation was pending.
+      if (
+        useStoreMessageOption.getState().chatDraftRevision !==
+        capturedDraftRevision
+      ) {
+        return
       }
 
       const metadata = {

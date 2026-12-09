@@ -62,9 +62,30 @@ class ReadingProgressNotFound(BaseModel):
     has_progress: bool = Field(default=False, description="Whether progress exists")
 
 
+class BatchReadingProgressRequest(BaseModel):
+    """Request body for batch reading progress lookup."""
+
+    media_ids: list[int] = Field(
+        ...,
+        max_length=200,
+        description="List of media IDs to retrieve reading progress for (max 200)",
+    )
+
+
+class BatchReadingProgressResponse(BaseModel):
+    """Response mapping media_id to saved reading progress (omits items without progress)."""
+
+    progress: dict[int, ReadingProgressResponse] = Field(
+        default_factory=dict,
+        description="Map of media_id to reading progress",
+    )
+
+
 __all__ = [
     "ViewMode",
     "ReadingProgressUpdate",
     "ReadingProgressResponse",
     "ReadingProgressNotFound",
+    "BatchReadingProgressRequest",
+    "BatchReadingProgressResponse",
 ]

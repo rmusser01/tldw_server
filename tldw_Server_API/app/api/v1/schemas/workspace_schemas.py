@@ -16,6 +16,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
+    TypeAdapter,
     field_validator,
     model_validator,
 )
@@ -1543,11 +1544,25 @@ class WorkspaceNoteCreateRequest(BaseModel):
     keywords: list[str] = Field(default_factory=list)
 
 
-class WorkspaceNoteUpdateRequest(BaseModel):
-    title: str | None = None
-    content: str | None = None
-    keywords_json: str | None = None
+_WORKSPACE_NOTE_KEYWORDS = TypeAdapter(list[str])
+
+
+class WorkspaceNoteUpdateRequest(WorkspaceNoteCreateRequest):
+    """Edit the supplied fields at the given version. Omitted fields retain their values."""
+
+    keywords_json: str = Field(
+        default="[]",
+        description="Legacy JSON-encoded string list. If keywords is also supplied, both lists must match.",
+    )
     version: int = Field(..., description="Current version for optimistic locking")
+
+    @model_validator(mode="after")
+    def validate_keyword_representations(self) -> WorkspaceNoteUpdateRequest:
+        if "keywords_json" in self.model_fields_set:
+            legacy_keywords = _WORKSPACE_NOTE_KEYWORDS.validate_json(self.keywords_json)
+            if "keywords" in self.model_fields_set and self.keywords != legacy_keywords:
+                raise ValueError("keywords and keywords_json must contain the same list")
+        return self
 
 
 class WorkspaceNoteResponse(BaseModel):

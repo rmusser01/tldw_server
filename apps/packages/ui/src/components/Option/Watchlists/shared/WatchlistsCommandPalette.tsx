@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { Input, Modal } from "antd"
 import {
   BellRing,
+  BookOpen,
   CalendarClock,
   Columns3,
   Download,
@@ -85,6 +86,11 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
   )
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      onClose()
+      return
+    }
     if (event.key === "Enter") {
       event.preventDefault()
       execute(active)
@@ -184,6 +190,8 @@ export const useWatchlistsCommands = (actions: {
   onSelectWatchlist?: (choice: number | "all") => void
   toggleShowAllViews?: () => void
   openBriefingSetup?: () => void
+  openDiscoveryChat?: () => void
+  openStarterLists?: () => void
 }): CommandPaletteCommand[] => {
   const { t } = useTranslation(["watchlists"])
 
@@ -277,6 +285,30 @@ export const useWatchlistsCommands = (actions: {
           actions.openJobForm()
         }
       },
+      ...(actions.openDiscoveryChat
+        ? [
+            {
+              id: "action-discover-feeds",
+              label: t("watchlists:commandPalette.commands.discoverFeeds", "Discover feeds with AI"),
+              icon: <Sparkles className="h-4 w-4" />,
+              category: "action" as const,
+              keywords: ["ai", "discover", "find", "rss", "feeds", "chat", "assistant"],
+              onExecute: actions.openDiscoveryChat
+            }
+          ]
+        : []),
+      ...(actions.openStarterLists
+        ? [
+            {
+              id: "action-browse-starter-lists",
+              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter feed lists"),
+              icon: <BookOpen className="h-4 w-4" />,
+              category: "action" as const,
+              keywords: ["starter", "curated", "packs", "news", "rss", "feeds", "onboarding"],
+              onExecute: actions.openStarterLists
+            }
+          ]
+        : []),
       {
         id: "action-refresh",
         label: t("watchlists:commandPalette.commands.refresh", "Refresh current view"),

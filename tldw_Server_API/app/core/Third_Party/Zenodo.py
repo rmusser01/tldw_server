@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.exceptions import (
     ThirdPartyHTTPStatusError,
 )
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.Research.discovery.identity import normalize_doi
 from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 RECORDS_URL = "https://zenodo.org/api/records"
@@ -69,9 +70,22 @@ def _pick_pdf_url(rec: dict[str, Any]) -> str | None:
         return None
 
 
+def _record_dois(record: dict[str, Any]) -> list[str]:
+    """Collect version and concept identifiers from the supported Zenodo envelopes."""
+    meta = record.get("metadata") or {}
+    values = [meta.get("doi"), record.get("doi")]
+    for node in (record, record.get("parent")):
+        pids = node.get("pids") if isinstance(node, dict) else None
+        pid = pids.get("doi") if isinstance(pids, dict) else None
+        if isinstance(pid, dict):
+            values.append(pid.get("identifier"))
+    values.extend((record.get("conceptdoi"), meta.get("conceptdoi")))
+    return [value for value in values if isinstance(value, str) and value.strip()]
+
+
 def _normalize_record(rec: dict[str, Any]) -> dict[str, Any]:
     meta = rec.get("metadata") or {}
-    doi = meta.get("doi") or None
+    doi = next(iter(_record_dois(rec)), None)
     title = meta.get("title") or rec.get("title") or ""
     url = (rec.get("links") or {}).get("html") or (f"https://doi.org/{doi}" if doi else None)
     pdf_url = _pick_pdf_url(rec)
@@ -154,11 +168,15 @@ def get_record_by_id(record_id: str) -> tuple[dict[str, Any] | None, str | None]
 
 def get_record_by_doi(doi: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        # Search by DOI string
-        params = {"q": doi, "size": 1}
-        data = fetch_json_checked(method="GET", url=RECORDS_URL, params=params, timeout=20)
+        target = normalize_doi(doi)
+        if not target:
+            return None, None
+        data = fetch_json_checked(method="GET", url=RECORDS_URL, params={"q": target, "size": 25}, timeout=20)
         items, _ = _unpack_hits(data)
-        return (_normalize_record(items[0]) if items else None), None
+        for record in items:
+            if any(normalize_doi(value) == target for value in _record_dois(record)):
+                return _normalize_record(record), None
+        return None, None
     except ThirdPartyHTTPStatusError as exc:
         return None, f"Zenodo HTTP Error: {exc.status_code}"
     except TimeoutError:
