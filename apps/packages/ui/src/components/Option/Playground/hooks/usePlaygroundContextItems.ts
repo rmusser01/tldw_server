@@ -176,7 +176,17 @@ export function usePlaygroundContextItems(
         label: toText(t(identityLabelKey, identityLabelFallback)),
         value: identityValue,
         tone: characterPendingApply ? "warning" : "neutral",
-        onClick: onClearRolePlayIdentity ?? (() => setOpenActorSettings(true)),
+        onClick: onOpenRolePlaySetup ?? (() => setOpenActorSettings(true)),
+        ...(onClearRolePlayIdentity
+          ? {
+              onDismiss: onClearRolePlayIdentity,
+              dismissLabel: toText(
+                t("playground:composer.clearIdentity", "Clear {{label}}", {
+                  label: toText(t(identityLabelKey, identityLabelFallback)),
+                } as any),
+              ),
+            }
+          : {}),
       });
     }
 
@@ -279,8 +289,17 @@ export function usePlaygroundContextItems(
         ),
         value: behaviorValue,
         tone: "neutral",
+        onClick: onOpenRolePlaySetup ?? (() => setOpenModelSettings(true)),
         ...(onClearRolePlayBehavior
-          ? { onClick: onClearRolePlayBehavior }
+          ? {
+              onDismiss: onClearRolePlayBehavior,
+              dismissLabel: toText(
+                t(
+                  "playground:composer.clearBehavior",
+                  "Clear behavior prompt",
+                ),
+              ),
+            }
           : {}),
       });
     }
@@ -309,8 +328,17 @@ export function usePlaygroundContextItems(
         ),
         value: rolePlayState.generationStyle.label,
         tone: "active",
+        onClick: onOpenRolePlaySetup ?? (() => setOpenModelSettings(true)),
         ...(onResetRolePlayGenerationStyle
-          ? { onClick: onResetRolePlayGenerationStyle }
+          ? {
+              onDismiss: onResetRolePlayGenerationStyle,
+              dismissLabel: toText(
+                t(
+                  "playground:composer.resetGenerationStyle",
+                  "Reset generation style",
+                ),
+              ),
+            }
           : {}),
       });
     }
@@ -412,7 +440,11 @@ export function usePlaygroundContextItems(
         label: toText(t("playground:composer.context.webSearch", "Web search")),
         value: toText(t("common:on", "On")),
         tone: "active",
-        onClick: handleToggleWebSearch,
+        onClick: () => openKnowledgePanel("search"),
+        onDismiss: handleToggleWebSearch,
+        dismissLabel: toText(
+          t("playground:cockpit.disableWebSearch", "Disable web search"),
+        ),
       });
     }
     if (sessionUsageTotalTokens > 0) {
@@ -468,7 +500,11 @@ export function usePlaygroundContextItems(
           t("playground:composer.context.jsonShort", "Object responses"),
         ),
         tone: "active",
-        onClick: () => updateChatModelSetting("jsonMode", undefined),
+        onClick: () => setOpenModelSettings(true),
+        onDismiss: () => updateChatModelSetting("jsonMode", undefined),
+        dismissLabel: toText(
+          t("playground:composer.disableJsonMode", "Disable JSON mode"),
+        ),
       });
     }
 

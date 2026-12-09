@@ -1,4 +1,8 @@
 import type { ChatCompletionRequest } from "./TldwApiClient"
+import {
+  getSemanticTraceMode,
+  recordSemanticTrace
+} from "./semantic-trace-store"
 import type {
   ChatToolFilterCounts,
   EffectiveChatToolRequestChoice,
@@ -51,17 +55,52 @@ type PendingChatRequestDebugSnapshot = {
   cloned: boolean
 }
 
-let pendingSnapshot: PendingChatRequestDebugSnapshot | null = null
+const MAX_CHAT_REQUEST_DEBUG_HISTORY = 25
 
-// WP-22: the debug pipeline is opt-in. The only production consumer is the
-// Playground raw-request preview; everything else is tests. While disabled,
-// capture is a no-op — chat requests pay nothing (not even the pending
-// snapshot allocation or its reference retention of the conversation payload).
+let pendingSnapshot: PendingChatRequestDebugSnapshot | null = null
+let snapshotHistory: PendingChatRequestDebugSnapshot[] = []
+const historyListeners = new Set<() => void>()
+
+const notifyHistoryListeners = () => {
+  for (const listener of historyListeners) {
+    try {
+      listener()
+    } catch {
+      // Ignore subscriber errors so debug instrumentation never disrupts chat sends.
+    }
+  }
+}
+
+// WP-22: the debug pipeline is opt-in. Production consumers are the Playground
+// raw-request preview and the Conversation Inspector's Exchange History view.
+// While disabled, capture is a no-op — chat requests pay nothing (not even
+// pending snapshot allocation or reference retention of the conversation payload).
 let chatRequestDebugEnabled = false
 
 export const setChatRequestDebugEnabled = (enabled: boolean): void => {
   chatRequestDebugEnabled = enabled
-  if (!enabled) pendingSnapshot = null
+  if (!enabled) {
+    pendingSnapshot = null
+    snapshotHistory = []
+    notifyHistoryListeners()
+  }
+}
+
+export const isChatRequestDebugEnabled = (): boolean => chatRequestDebugEnabled
+
+export const clearChatRequestDebugHistory = (): void => {
+  pendingSnapshot = null
+  snapshotHistory = []
+  notifyHistoryListeners()
+}
+
+export const subscribeChatRequestDebugHistory = (
+  listener: () => void
+): (() => void) => {
+  historyListeners.add(listener)
+  return () => {
+    historyListeners.delete(listener)
+  }
 }
 
 const clonePayload = (body: unknown): unknown => {
@@ -72,8 +111,9 @@ const clonePayload = (body: unknown): unknown => {
   }
 }
 
-const resolveSnapshot = (): ChatRequestDebugSnapshot | null => {
-  const pending = pendingSnapshot
+const resolvePendingSnapshot = (
+  pending: PendingChatRequestDebugSnapshot | null
+): ChatRequestDebugSnapshot | null => {
   if (!pending) return null
   if (!pending.cloned) {
     pending.clonedBody = clonePayload(pending.rawBody)
@@ -99,8 +139,16 @@ export const captureChatRequestDebugSnapshot = ({
   body,
   metadata
 }: CaptureChatRequestDebugSnapshotInput) => {
+  if (getSemanticTraceMode() !== "off") {
+    recordSemanticTrace({
+      endpoint,
+      method,
+      transitionKind: mode === "stream" ? "stream_request" : "send",
+      requestBody: body
+    })
+  }
   if (!chatRequestDebugEnabled) return
-  pendingSnapshot = {
+  const nextSnapshot: PendingChatRequestDebugSnapshot = {
     endpoint,
     method,
     mode,
@@ -109,9 +157,21 @@ export const captureChatRequestDebugSnapshot = ({
     rawMetadata: metadata,
     cloned: false
   }
+  pendingSnapshot = nextSnapshot
+  snapshotHistory = [
+    nextSnapshot,
+    ...snapshotHistory.slice(0, MAX_CHAT_REQUEST_DEBUG_HISTORY - 1)
+  ]
+  notifyHistoryListeners()
 }
 
-export const getLastChatRequestDebugSnapshot = () => resolveSnapshot()
+export const getLastChatRequestDebugSnapshot = () =>
+  resolvePendingSnapshot(pendingSnapshot)
+
+export const getChatRequestDebugHistory = (): ChatRequestDebugSnapshot[] =>
+  snapshotHistory
+    .map((entry) => resolvePendingSnapshot(entry))
+    .filter((entry): entry is ChatRequestDebugSnapshot => entry !== null)
 
 // Backward-compatible helper for prior /chat/completions-only consumers.
 export type ChatCompletionDebugSnapshot = {
@@ -124,7 +184,7 @@ export type ChatCompletionDebugSnapshot = {
 
 export const getLastChatCompletionDebugSnapshot =
   (): ChatCompletionDebugSnapshot | null => {
-    const snapshot = resolveSnapshot()
+    const snapshot = resolvePendingSnapshot(pendingSnapshot)
     if (!snapshot || snapshot.endpoint !== "/api/v1/chat/completions") {
       return null
     }

@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 16
+_SCHEMA_VERSION = 17
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -699,21 +699,55 @@ class ACPSessionsDB:
                     "runtime_backend TEXT NOT NULL DEFAULT 'acp_downstream'",
                 )
             if current_version < 16:
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_session_id",
-                    "sandbox_session_id TEXT",
-                )
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_run_id",
-                    "sandbox_run_id TEXT",
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)"
-                )
+                ACPSessionsDB._upgrade_schema_v16(conn)
+            if current_version < 17:
+                ACPSessionsDB._upgrade_schema_v17(conn)
+
+    @staticmethod
+    def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
+        _ensure_column(conn, "sessions", "sandbox_session_id", "sandbox_session_id TEXT")
+        _ensure_column(conn, "sessions", "sandbox_run_id", "sandbox_run_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)")
+
+    @staticmethod
+    def _upgrade_schema_v17(conn: sqlite3.Connection) -> None:
+        execute_sqlite_schema(
+            conn,
+            """
+            CREATE TABLE IF NOT EXISTS session_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                command_id TEXT,
+                status TEXT NOT NULL DEFAULT 'running',
+                stop_reason TEXT,
+                started_at TEXT NOT NULL,
+                settled_at TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_attempts_session_gen
+                ON session_attempts(session_id, generation DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_session_command
+                ON session_attempts(session_id, command_id)
+                WHERE command_id IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS session_pending_decisions (
+                request_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                attempt_id TEXT,
+                generation INTEGER NOT NULL DEFAULT 0,
+                decision_kind TEXT NOT NULL DEFAULT 'permission',
+                tool_name TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
+                ON session_pending_decisions(session_id, status);
+            """,
+        )
 
     # ------------------------------------------------------------------
     # Row conversion
@@ -2287,6 +2321,175 @@ class ACPSessionsDB:
         )
         conn.commit()
         return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Durable Attempts & Pending Decisions (D5 / Horizon 3)
+    # ------------------------------------------------------------------
+
+    def record_session_attempt(
+        self,
+        *,
+        attempt_id: str,
+        session_id: str,
+        generation: int,
+        command_id: str | None = None,
+        status: str = "running",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist an accepted ACP prompt attempt before downstream dispatch."""
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        if command_id:
+            existing = conn.execute(
+                "SELECT * FROM session_attempts WHERE session_id = ? AND command_id = ?",
+                (session_id, command_id),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+        conn.execute(
+            """
+            INSERT INTO session_attempts (
+                attempt_id, session_id, generation, command_id, status,
+                started_at, metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                attempt_id,
+                session_id,
+                int(generation),
+                command_id,
+                status,
+                now,
+                json.dumps(metadata or {}, ensure_ascii=True),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE attempt_id = ?",
+            (attempt_id,),
+        ).fetchone()
+        return dict(row) if row is not None else {
+            "attempt_id": attempt_id,
+            "session_id": session_id,
+            "generation": int(generation),
+            "command_id": command_id,
+            "status": status,
+            "started_at": now,
+        }
+
+    def settle_session_attempt(
+        self,
+        attempt_id: str,
+        *,
+        status: str,
+        stop_reason: str | None = None,
+    ) -> bool:
+        """Record terminal settlement for a previously accepted attempt."""
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        cursor = conn.execute(
+            """
+            UPDATE session_attempts
+               SET status = ?, stop_reason = ?, settled_at = ?
+             WHERE attempt_id = ?
+            """,
+            (status, stop_reason, now, attempt_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def get_attempt_by_command_id(self, session_id: str, command_id: str) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? AND command_id = ?",
+            (session_id, command_id),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_latest_attempt(self, session_id: str) -> dict[str, Any] | None:
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? ORDER BY generation DESC, started_at DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_session_attempts(self, session_id: str, limit: int = 25) -> list[dict[str, Any]]:
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT * FROM session_attempts WHERE session_id = ? ORDER BY generation DESC, started_at DESC LIMIT ?",
+            (session_id, max(1, int(limit))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_pending_decision(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        attempt_id: str | None,
+        generation: int,
+        decision_kind: str = "permission",
+        tool_name: str | None = None,
+        payload: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+    ) -> None:
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        conn.execute(
+            """
+            INSERT INTO session_pending_decisions (
+                request_id, session_id, attempt_id, generation, decision_kind,
+                tool_name, payload_json, status, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            ON CONFLICT(request_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                expires_at = excluded.expires_at,
+                status = 'pending'
+            """,
+            (
+                request_id,
+                session_id,
+                attempt_id,
+                int(generation),
+                decision_kind,
+                tool_name,
+                json.dumps(payload or {}, ensure_ascii=True, default=str),
+                expires_at,
+                now,
+            ),
+        )
+        conn.commit()
+
+    def resolve_pending_decision(self, request_id: str, *, status: str) -> bool:
+        now = _utcnow_iso()
+        conn = self._get_conn()
+        cursor = conn.execute(
+            """
+            UPDATE session_pending_decisions
+               SET status = ?, resolved_at = ?
+             WHERE request_id = ?
+            """,
+            (status, now, request_id),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def list_pending_decisions(self, session_id: str) -> list[dict[str, Any]]:
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT * FROM session_pending_decisions WHERE session_id = ? AND status = 'pending' ORDER BY created_at ASC",
+            (session_id,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["payload"] = json.loads(item.get("payload_json") or "{}")
+            except json.JSONDecodeError:
+                item["payload"] = {}
+            out.append(item)
+        return out
 
     # ------------------------------------------------------------------
     # Lifecycle

@@ -132,7 +132,7 @@ export const SessionInsightsPanel: React.FC<Props> = ({ t, insights }) => {
                         prev === row.key ? null : row.key
                       )
                     }
-                    className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface-hover hover:text-text"
+                    className="rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {expandedModelKey === row.key
                       ? t("common:hideDetails", "Hide details")
