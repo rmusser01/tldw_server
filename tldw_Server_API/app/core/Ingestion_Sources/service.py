@@ -697,6 +697,13 @@ async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, An
 @_with_service_connection
 async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, Any]:
     """Serialize archive publication/replays through the transaction's source-state row."""
+    if db.backend == "postgres":
+        await db.execute(
+            "SELECT source_id FROM ingestion_source_state WHERE source_id = ? "
+            "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?) FOR UPDATE",
+            (source_id, source_id, user_id),
+        )
+        return await get_source_by_id(db, source_id=source_id, user_id=user_id)
     await db.execute(
         "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
         "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
@@ -1316,3 +1323,69 @@ async def finish_source_sync_job(
         (int(source_id),),
     )
     return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def lock_source_state(db, source_id: int) -> dict[str, Any]:
+    """Serialize only this source on PostgreSQL. SQLite takes its catalog writer lock."""
+    if db.backend == "postgres":
+        cursor = await db.execute(
+            "SELECT active_job_id FROM ingestion_source_state WHERE source_id = ? FOR UPDATE",
+            (source_id,),
+        )
+        return _row_to_dict(await cursor.fetchone())
+    await db.execute("UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ?", (source_id,))
+    cursor = await db.execute("SELECT active_job_id FROM ingestion_source_state WHERE source_id = ?", (source_id,))
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def source_attempt(db, source_id: int, job_uuid: str) -> dict[str, Any]:
+    """Load the exact job incarnation and its durable publication result."""
+    cursor = await db.execute(
+        "SELECT lease_id, result_json FROM ingestion_source_attempts WHERE source_id = ? AND job_uuid = ?",
+        (source_id, job_uuid),
+    )
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def set_source_attempt(db, source_id: int, job_uuid: str, lease_id: str) -> None:
+    """Transfer an unpublished source job to its currently admitted Jobs delivery."""
+    await db.execute(
+        """INSERT INTO ingestion_source_attempts(source_id, job_uuid, lease_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, job_uuid) DO UPDATE SET lease_id = excluded.lease_id
+        WHERE ingestion_source_attempts.result_json IS NULL""",
+        (source_id, job_uuid, lease_id),
+    )
+
+
+@_with_service_connection
+async def record_source_result(db, source_id: int, job_uuid: str, lease_id: str, result: dict) -> None:
+    """Record the acknowledgement payload atomically with source state and snapshot."""
+    cursor = await db.execute(
+        """UPDATE ingestion_source_attempts SET result_json = ?
+        WHERE source_id = ? AND job_uuid = ? AND lease_id = ? AND result_json IS NULL""",
+        (_json_dumps(result), source_id, job_uuid, lease_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("Source publication attempt changed")
+
+
+@_with_service_connection
+async def source_sink_acks(db, source_id: int) -> dict[str, str]:
+    """Read the last sink receipt incorporated into each source item."""
+    cursor = await db.execute(
+        "SELECT item_path, receipt_id FROM ingestion_source_sink_acks WHERE source_id = ?", (source_id,)
+    )
+    return {row["item_path"]: row["receipt_id"] for row in await cursor.fetchall()}
+
+
+@_with_service_connection
+async def acknowledge_sink_receipt(db, source_id: int, path: str, receipt_id: str) -> None:
+    """Advance the path receipt in the same transaction as its binding and event."""
+    await db.execute(
+        """INSERT INTO ingestion_source_sink_acks(source_id, item_path, receipt_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, item_path) DO UPDATE SET receipt_id = excluded.receipt_id""",
+        (source_id, path, receipt_id),
+    )

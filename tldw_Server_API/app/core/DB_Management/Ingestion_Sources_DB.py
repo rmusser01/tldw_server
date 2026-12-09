@@ -33,6 +33,19 @@ def ingestion_source_schema_statements(*, postgres: bool) -> tuple[str, ...]:
             last_error TEXT,
             FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
         )""",
+        """CREATE TABLE IF NOT EXISTS ingestion_source_attempts (
+            source_id BIGINT NOT NULL REFERENCES ingestion_sources(id) ON DELETE CASCADE,
+            job_uuid TEXT NOT NULL,
+            lease_id TEXT NOT NULL,
+            result_json TEXT,
+            PRIMARY KEY (source_id, job_uuid)
+        )""",
+        """CREATE TABLE IF NOT EXISTS ingestion_source_sink_acks (
+            source_id BIGINT NOT NULL REFERENCES ingestion_sources(id) ON DELETE CASCADE,
+            item_path TEXT NOT NULL,
+            receipt_id TEXT NOT NULL,
+            PRIMARY KEY (source_id, item_path)
+        )""",
         f"""CREATE TABLE IF NOT EXISTS ingestion_source_snapshots (
             id {identity},
             source_id INTEGER NOT NULL,
@@ -123,6 +136,8 @@ async def postgres_source_schema_is_ready(db: Any) -> bool:
         FROM (VALUES
             ('ingestion_sources', 'r', NULL::text),
             ('ingestion_source_state', 'r', NULL),
+            ('ingestion_source_attempts', 'r', NULL),
+            ('ingestion_source_sink_acks', 'r', NULL),
             ('ingestion_source_snapshots', 'r', NULL),
             ('ingestion_source_items', 'r', NULL),
             ('ingestion_item_events', 'r', NULL),
