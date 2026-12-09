@@ -1270,6 +1270,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
@@ -1349,6 +1350,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_store.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
@@ -3097,6 +3099,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
@@ -3176,6 +3179,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_store.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
@@ -4732,6 +4736,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
@@ -4811,6 +4816,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_store.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
@@ -6271,6 +6277,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
@@ -6350,6 +6357,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_store.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
@@ -7801,6 +7809,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
@@ -7880,6 +7889,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
               tldw_Server_API/tests/RAG_NEW/unit/test_payload_exemplars*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_security_audit_store.py
               tldw_Server_API/tests/RAG_NEW/unit/test_security_filters_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py
               tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_sql_interpolation.py
