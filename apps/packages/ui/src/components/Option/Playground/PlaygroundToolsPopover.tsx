@@ -1,14 +1,12 @@
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
-import { Popover, Radio, Switch, Tooltip } from "antd"
+import { Popover, Switch, Tooltip } from "antd"
 import {
   ArrowRight,
-  ChevronDown,
   ChevronRight,
   EraserIcon,
   FileText,
   GitBranch,
   Headphones,
-  ImageIcon,
   SlidersHorizontal,
   WandSparkles
 } from "lucide-react"
@@ -66,7 +64,7 @@ export interface PlaygroundToolsPopoverProps {
   historyLength: number
   onClearContext: () => void
 
-  t: (key: string, defaultValue?: string, options?: any) => any
+  t: (key: string, defaultValue?: string) => string
 }
 
 // ---------------------------------------------------------------------------
@@ -126,10 +124,12 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
     }
 
     const content = (
-      <div onKeyDown={handleEscape} className="flex w-72 flex-col gap-2 p-1">
+      <div
+        onKeyDown={handleEscape}
+        className="flex w-72 max-w-[calc(100vw-32px)] flex-col gap-2 break-words p-1 text-body">
         {/* IMAGES Section. Search & Context has its own homes (CC-08). */}
         <div className="flex flex-col gap-2">
-          <span className="text-[10px] font-semibold uppercase text-text-muted tracking-wider px-2">
+          <span className="px-2 text-label font-semibold uppercase text-text-muted">
             {t("playground:tools.images", "Images")}
           </span>
           <button
@@ -138,17 +138,18 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               onToolsPopoverChange(false)
               onOpenImageGenerate()
             }}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-            <span>
+            className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+            <span className="min-w-0">
               {t("playground:imageGeneration.modalTitle", "Generate image")}
             </span>
-            <WandSparkles className="h-4 w-4" />
+            <WandSparkles className="h-4 w-4 shrink-0" />
           </button>
-          <div className="flex items-center justify-between px-2">
-            <span className="text-sm text-text">
+          <div className="flex items-center justify-between gap-2 px-2">
+            <span className="min-w-0 text-text">
               {t("playground:tools.useOCR", "Use OCR")}
             </span>
             <Switch
+              className="shrink-0"
               size="small"
               checked={useOCR}
               onChange={(value) => onUseOCRChange(value)}
@@ -160,32 +161,34 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
 
         {/* WEB SEARCH Section */}
         <div className="flex flex-col gap-2">
-          <span className="px-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+          <span className="px-2 text-label font-semibold uppercase text-text-muted">
             {t("playground:tools.webSearch", "Web search")}
           </span>
           {hasWebSearch ? (
             <>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
+                <span className="min-w-0 text-text">
                   {t(
                     "playground:tools.webSearchSimpleMode",
                     "Simple search mode"
                   )}
                 </span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={simpleInternetSearch}
                   onChange={(checked) => onSimpleInternetSearchChange(checked)}
                 />
               </div>
               <div className="flex items-center justify-between gap-2 px-2">
-                <span className="text-sm text-text">
+                <span className="min-w-0 text-text">
                   {t(
                     "playground:tools.webSearchDefaultOn",
                     "Default on for new chats"
                   )}
                 </span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={defaultInternetSearchOn}
                   onChange={(checked) =>
@@ -199,18 +202,18 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                   onToolsPopoverChange(false)
                   onNavigateWebSearchSettings()
                 }}
-                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-                <span>
+                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+                <span className="min-w-0">
                   {t(
                     "playground:tools.webSearchOpenSettings",
                     "Open web search settings"
                   )}
                 </span>
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4 shrink-0" />
               </button>
             </>
           ) : (
-            <p className="px-2 text-xs text-text-muted">
+            <p className="px-2 text-caption text-text-muted">
               {t(
                 "playground:tools.webSearchUnavailable",
                 "Web search is unavailable on this server."
@@ -225,10 +228,10 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
         <button
           type="button"
           onClick={() => onAdvancedToolsExpandedChange(!advancedToolsExpanded)}
-          className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase text-text-muted tracking-wider hover:text-text transition">
-          <span>{t("playground:tools.advanced", "Advanced")}</span>
+          className="flex items-center justify-between gap-2 px-2 py-1 text-left text-label font-semibold uppercase text-text-muted transition hover:text-text">
+          <span className="min-w-0">{t("playground:tools.advanced", "Advanced")}</span>
           <ChevronRight
-            className={`h-3 w-3 transition-transform ${advancedToolsExpanded ? "rotate-90" : ""}`}
+            className={`h-3 w-3 shrink-0 transition-transform ${advancedToolsExpanded ? "rotate-90" : ""}`}
           />
         </button>
 
@@ -236,19 +239,20 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           <div className="flex flex-col gap-2">
             <div className="flex flex-col gap-1.5 px-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm text-text">
+                <span className="min-w-0 text-text">
                   {t(
                     "playground:tools.allowExternalImages",
                     "Load external images in chat"
                   )}
                 </span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={allowExternalImages}
                   onChange={(checked) => onAllowExternalImagesChange(checked)}
                 />
               </div>
-              <p className="text-[11px] text-text-muted">
+              <p className="text-caption text-text-muted">
                 {t(
                   "playground:tools.allowExternalImagesHelp",
                   "When off, external image URLs are blocked and shown as links."
@@ -260,19 +264,20 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
 
             <div className="flex flex-col gap-1.5 px-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm text-text">
+                <span className="min-w-0 text-text">
                   {t(
                     "playground:tools.showMoodBadge",
                     "Show mood badge in chat"
                   )}
                 </span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={showMoodBadge}
                   onChange={(checked) => onShowMoodBadgeChange(checked)}
                 />
               </div>
-              <p className="text-[11px] text-text-muted">
+              <p className="text-caption text-text-muted">
                 {t(
                   "playground:tools.showMoodBadgeHelp",
                   'Shows labels like "Mood: neutral" on assistant messages.'
@@ -280,20 +285,21 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               </p>
 
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm text-text">
+                <span className="min-w-0 text-text">
                   {t(
                     "playground:tools.showMoodConfidence",
                     "Show mood confidence (%)"
                   )}
                 </span>
                 <Switch
+                  className="shrink-0"
                   size="small"
                   checked={showMoodConfidence}
                   disabled={!showMoodBadge}
                   onChange={(checked) => onShowMoodConfidenceChange(checked)}
                 />
               </div>
-              <p className="text-[11px] text-text-muted">
+              <p className="text-caption text-text-muted">
                 {t(
                   "playground:tools.showMoodConfidenceHelp",
                   "Adds confidence percentage when available."
@@ -307,13 +313,13 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
               <button
                 type="button"
                 onClick={onOpenRawRequest}
-                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-                <span>
+                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+                <span className="min-w-0">
                   {t("playground:tools.rawChatRequest", "View raw chat JSON")}
                 </span>
-                <FileText className="h-4 w-4" />
+                <FileText className="h-4 w-4 shrink-0" />
               </button>
-              <p className="text-[11px] text-text-muted">
+              <p className="text-caption text-text-muted">
                 {t(
                   "playground:tools.rawChatRequestHelp",
                   "Shows the chat request payload preview generated from your current composer input."
@@ -340,22 +346,22 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
                     type="button"
                     onClick={onVoiceChatToggle}
                     disabled={!voiceChatAvailable || isSending}
-                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       voiceChatState === "error"
                         ? "text-danger"
                         : voiceChatEnabled && voiceChatState !== "idle"
                           ? "bg-surface2 text-primaryStrong"
                           : "text-text hover:bg-surface2"
                     }`}>
-                    <span>
+                    <span className="min-w-0">
                       {t("playground:tools.voiceSettings", "Voice settings")}
                     </span>
-                    <Headphones className="h-4 w-4" />
+                    <Headphones className="h-4 w-4 shrink-0" />
                   </button>
                 </span>
               </Tooltip>
               <div
-                className={`flex flex-col gap-2 text-xs ${
+                className={`flex flex-col gap-2 text-caption ${
                   !voiceChatAvailable ? "pointer-events-none opacity-50" : ""
                 }`}>
                 {voiceChatSettingsFields}
@@ -375,22 +381,24 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
             t(
               "playground:actions.workspacePlayground",
               "Compare models"
-            ) as string
+            )
           }
-          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
-          <span>{t("playground:actions.compareModels", "Compare models")}</span>
-          <GitBranch className="h-4 w-4" />
+          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-text transition hover:bg-surface2">
+          <span className="min-w-0">
+            {t("playground:actions.compareModels", "Compare models")}
+          </span>
+          <GitBranch className="h-4 w-4 shrink-0" />
         </Link>
         <button
           type="button"
           onClick={onClearContext}
           disabled={historyLength === 0}
-          title={t("tooltip.clearContext") as string}
-          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-text-muted disabled:hover:bg-transparent">
-          <span>
+          title={t("tooltip.clearContext")}
+          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-danger transition hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-40 disabled:text-text-muted disabled:hover:bg-transparent">
+          <span className="min-w-0">
             {t("playground:actions.clearConversation", "Clear conversation")}
           </span>
-          <EraserIcon className="h-4 w-4" />
+          <EraserIcon className="h-4 w-4 shrink-0" />
         </button>
       </div>
     )
@@ -408,8 +416,8 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           ref={triggerRef}
           type="button"
           onKeyDown={toolsPopoverOpen ? handleEscape : undefined}
-          aria-label={t("playground:composer.moreTools", "More tools") as string}
-          title={t("playground:composer.moreTools", "More tools") as string}
+          aria-label={t("playground:composer.moreTools", "More tools")}
+          title={t("playground:composer.moreTools", "More tools")}
           data-testid="tools-button"
           className={`${isProMode ? COMPOSER_TOOLBAR_TOKENS.textControl : COMPOSER_TOOLBAR_TOKENS.iconButton} border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
           {isProMode ? (
