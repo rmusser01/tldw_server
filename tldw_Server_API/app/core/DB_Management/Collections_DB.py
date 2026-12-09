@@ -1048,7 +1048,7 @@ def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any =
             and _postgres_predicate_matches(row["write_predicate"], COLLECTIONS_LEDGER_OWNER)
         }
         if len(rows) != len(tables) or protected != set(tables):
-            raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+            raise DatabaseError(f"Collections PostgreSQL {policy} policies require owner migration")
 
 
 def _validate_file_export_access(backend: DatabaseBackend, connection: Any = None) -> None:

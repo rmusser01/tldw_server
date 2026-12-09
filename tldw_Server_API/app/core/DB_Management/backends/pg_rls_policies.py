@@ -64,7 +64,7 @@ def build_collections_owner_rls_sql() -> list[str]:
             f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
             f"DROP POLICY IF EXISTS collections_owner ON {table};",
             f"CREATE POLICY collections_owner ON {table} "
-            f"USING ({QUICK_INGEST_PLAN_OWNER}) WITH CHECK ({QUICK_INGEST_PLAN_OWNER});",
+            f"USING ({COLLECTIONS_LEDGER_OWNER}) WITH CHECK ({COLLECTIONS_LEDGER_OWNER});",
         ))
     return statements
 
