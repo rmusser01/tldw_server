@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 import tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs_worker as worker
@@ -18,7 +20,10 @@ async def test_handle_abtest_job_invokes_runner(monkeypatch):
 
     class _Svc:
         def __init__(self):
-            self.db = object()
+            self.db = SimpleNamespace(
+                get_abtest=lambda test_id, created_by: {"test_id": test_id, "created_by": created_by},
+                resolve_abtest_run_config=lambda row, requested: requested.with_default_chunking(),
+            )
 
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda uid: _Svc())
     monkeypatch.setattr(worker, "_build_media_db", lambda user_id: object())
@@ -61,7 +66,10 @@ async def test_handle_abtest_job_preserves_string_owner_scope_for_bindings(monke
 
     class _Svc:
         def __init__(self):
-            self.db = object()
+            self.db = SimpleNamespace(
+                get_abtest=lambda test_id, created_by: {"test_id": test_id, "created_by": created_by},
+                resolve_abtest_run_config=lambda row, requested: requested.with_default_chunking(),
+            )
 
     def _service_for_user(user_id):
         captured["service_user_id"] = user_id

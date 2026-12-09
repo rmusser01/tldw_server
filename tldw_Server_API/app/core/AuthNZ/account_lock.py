@@ -680,12 +680,13 @@ async def lock_account(
         ip_address=ip_address,
         user_agent=user_agent,
     )
-    await write_account_audit(
-        AuditEventType.AUTH_ACCOUNT_LOCK_EMAIL_SENT,
-        user_id=user_id,
-        session_id=acting_session_id,
-        ip_address=ip_address,
-        user_agent=user_agent,
-        metadata={"recipient_count": len(sent_to)},
-    )
+    if sent_to:
+        await write_account_audit(
+            AuditEventType.AUTH_ACCOUNT_LOCK_EMAIL_SENT,
+            user_id=user_id,
+            session_id=acting_session_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            metadata={"recipient_count": len(sent_to)},
+        )
     return LockResult(locked_at=locked_at, email_sent=bool(sent_to), sent_to=sent_to)

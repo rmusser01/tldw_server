@@ -41,6 +41,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 - Architecture & Flow
   - Unified router aggregates CRUD, run management, evaluator-specific routes, webhooks, rate limits, admin ops
   - Service layer: `unified_evaluation_service.py` orchestrates evaluators, DB adapters, and async work
+  - Execution ownership: [ADR-135](../../../../Docs/ADR/135-evaluations-execution-ownership.md) covers in-process core API runs and Jobs-backed recipe execution. Evaluations owns the recipe run record and report.
   - Evaluation types map to dedicated evaluators (e.g., `rag_evaluator.py`, `response_quality_evaluator.py`, `ocr_evaluator.py`)
   - Persona dialogue-tree robustness runs through `recipes/persona_dialogue_tree_robustness.py` and `PersonaRobustnessEval`. It is defensive only: it tests persona drift, prompt injection, unsafe tool plans, privacy/redaction, and grounded refusal behavior.
   - Recipe execution must use Evaluations run records and the existing Jobs worker path. Persona modules may expose thin convenience wrappers later, but must not create a parallel eval/run/status system.
@@ -74,7 +75,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
 
 - Concurrency & Performance
   - Async evaluators; background tasks for long-running processes (A/B runs)
-  - User-visible persona dialogue-tree recipe runs should use Jobs for status, cancellation, retries, and run history rather than ad-hoc background tasks
+  - Queued recipe runs use Jobs for execution and retry scheduling. Read recipe status and reports through the Evaluations API; core run cancellation applies to core runs.
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
