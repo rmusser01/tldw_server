@@ -5,6 +5,7 @@ import tempfile
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
+    _SCHEMA_VERSION,
     CanonicalWorkspaceBridgeConflictError,
     OrchestrationDB,
     OrchestrationNotFoundError,
@@ -37,7 +38,7 @@ class TestSchemaMigration:
         assert "canonical_workspace_id" in workspace_cols
         # Check user_version
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 4
+        assert version == _SCHEMA_VERSION
         indexes = {r[1] for r in conn.execute("PRAGMA index_list(runs)").fetchall()}
         assert "idx_runs_one_running_per_task" in indexes
 
@@ -99,7 +100,7 @@ class TestSchemaMigration:
             assert "canonical_workspace_id" in workspace_cols
 
             version = c.execute("PRAGMA user_version").fetchone()[0]
-            assert version == 4
+            assert version == _SCHEMA_VERSION
             db.close()
 
     def test_v2_to_v3_migration_backfills_canonical_workspace_id(self):

@@ -23,8 +23,12 @@ import type {
   SourcesCheckNowResponse,
   SourcesBulkCreateResponse,
   SourcesImportResponse,
+  StarterListApplyRequest,
+  StarterListApplyResponse,
+  StarterListsResponse,
   WatchlistClusterSubscription,
   WatchlistDeleteResponse,
+  WatchlistDomain,
   WatchlistFilter,
   WatchlistFiltersPayload,
   WatchlistGroup,
@@ -214,6 +218,43 @@ export const restoreWatchlist = async (
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Curated Starter Lists API
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface FetchStarterListsParams {
+  domain?: WatchlistDomain
+  q?: string
+  watchlist_id?: number
+}
+
+export const fetchWatchlistStarterLists = async (
+  params?: FetchStarterListsParams,
+  signal?: AbortSignal
+): Promise<StarterListsResponse> => {
+  const qs = buildQuery(params || {})
+  const path: ClientPathRuntimeWithQuery = qs
+    ? `/api/v1/watchlists/starter-lists?${qs.slice(1)}`
+    : "/api/v1/watchlists/starter-lists"
+  return bgRequest<StarterListsResponse>({
+    path,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const applyWatchlistStarterList = async (
+  packId: string,
+  payload: StarterListApplyRequest
+): Promise<StarterListApplyResponse> => {
+  const path: ClientPathRuntimeWithQuery = `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply`
+  return bgRequest<StarterListApplyResponse>({
+    path,
+    method: "POST",
+    body: payload
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Content Alerts API
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -228,6 +269,7 @@ export interface FetchContentAlertsParams {
   severity?: WatchlistContentAlertSeverity
   rule_id?: number
   source_id?: number
+  item_id?: number
   q?: string
   page?: number
   size?: number
@@ -556,6 +598,7 @@ export const fetchWatchlistTags = async (
 export interface FetchJobsParams {
   q?: string
   watchlist_id?: number
+  active?: boolean
   page?: number
   size?: number
 }
@@ -1104,6 +1147,7 @@ export interface FetchOutputsParams {
   job_id?: number
   run_id?: number
   watchlist_id?: number
+  delivery_status?: string
   page?: number
   size?: number
 }

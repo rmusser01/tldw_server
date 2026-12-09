@@ -532,7 +532,7 @@ def test_delete_feedback_returns_500_for_db_error(feedback_setup, monkeypatch):
         async def get_feedback_by_id(self, _feedback_id: str):
             return {"conversation_id": conversation_id}
 
-        async def delete_feedback(self, _feedback_id: str):
+        async def delete_feedback(self, _feedback_id: str, *, owner_id=None):
             raise CharactersRAGDBError("delete feedback failed")
 
     class _FailingFeedbackSystem:
@@ -604,7 +604,7 @@ def test_patch_feedback_returns_500_for_db_error(feedback_setup, monkeypatch):
         async def get_feedback_by_id(self, _feedback_id: str):
             return {"conversation_id": conversation_id}
 
-        async def merge_feedback_update(self, _feedback_id: str, *, issues=None, user_notes=None):
+        async def merge_feedback_update(self, _feedback_id: str, *, issues=None, user_notes=None, owner_id=None):
             raise CharactersRAGDBError("update feedback failed")
 
     class _FailingFeedbackSystem:
@@ -629,8 +629,8 @@ def test_explicit_feedback_finalizes_pending_idempotency_merges(feedback_setup, 
     captured_dedupe_key: dict[str, str] = {}
     original_reserve = feedback_endpoint._reserve_idempotency_record
 
-    async def _capture_reserve(db, key: str, issues: list[str], user_notes: str | None):
-        reserved, record = await original_reserve(db, key, issues, user_notes)
+    async def _capture_reserve(db, key: str, issues: list[str], user_notes: str | None, **kwargs):
+        reserved, record = await original_reserve(db, key, issues, user_notes, **kwargs)
         if reserved:
             captured_dedupe_key["value"] = key
         return reserved, record

@@ -27,7 +27,15 @@ vi.mock("antd", () => {
   return { Input, Modal }
 })
 
-const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteCommand[]) => void }) => {
+const HookProbe = ({
+  onCommands,
+  openDiscoveryChat,
+  openStarterLists
+}: {
+  onCommands: (commands: CommandPaletteCommand[]) => void
+  openDiscoveryChat?: () => void
+  openStarterLists?: () => void
+}) => {
   const commands = useWatchlistsCommands({
     setActiveTab: vi.fn(),
     openSourceForm: vi.fn(),
@@ -37,7 +45,9 @@ const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteComman
     startTour: vi.fn(),
     createWatchlist: vi.fn(),
     exportSources: vi.fn(),
-    exportRuns: vi.fn()
+    exportRuns: vi.fn(),
+    ...(openDiscoveryChat ? { openDiscoveryChat } : {}),
+    ...(openStarterLists ? { openStarterLists } : {})
   })
   React.useEffect(() => {
     onCommands(commands)
@@ -69,6 +79,78 @@ describe("WatchlistsCommandPalette command coverage", () => {
       "action-tour"
     ])
     expect(commands.find((command) => command.id === "create-watchlist")?.label).toBe("Create Watchlist")
+  })
+
+  it("registers action-discover-feeds when openDiscoveryChat is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openDiscoveryChat = vi.fn()
+    render(
+      <HookProbe
+        openDiscoveryChat={openDiscoveryChat}
+        onCommands={(value) => {
+          commands = value
+        }}
+      />
+    )
+
+    const discoverCmd = commands.find((command) => command.id === "action-discover-feeds")
+    expect(discoverCmd).toBeDefined()
+    expect(discoverCmd?.label).toBe("Discover feeds with AI")
+    expect(discoverCmd?.category).toBe("action")
+    expect(discoverCmd?.keywords).toEqual(
+      expect.arrayContaining(["ai", "discover", "find", "rss", "feeds"])
+    )
+
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={commands} />)
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "discover" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openDiscoveryChat).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("registers action-browse-starter-lists when openStarterLists is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openStarterLists = vi.fn()
+    render(
+      <HookProbe
+        openStarterLists={openStarterLists}
+        onCommands={(value) => {
+          commands = value
+        }}
+      />
+    )
+
+    const starterListsCmd = commands.find(
+      (command) => command.id === "action-browse-starter-lists"
+    )
+    expect(starterListsCmd).toBeDefined()
+    expect(starterListsCmd?.label).toBe("Browse starter feed lists")
+    expect(starterListsCmd?.category).toBe("action")
+    expect(starterListsCmd?.keywords).toEqual(
+      expect.arrayContaining([
+        "starter",
+        "curated",
+        "packs",
+        "news",
+        "rss",
+        "feeds",
+        "onboarding"
+      ])
+    )
+
+    const onClose = vi.fn()
+    render(
+      <WatchlistsCommandPalette open onClose={onClose} commands={commands} />
+    )
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "starter" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openStarterLists).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   const command = (id: string, label: string): CommandPaletteCommand => ({
@@ -117,6 +199,15 @@ describe("WatchlistsCommandPalette command coverage", () => {
     fireEvent.keyDown(input, { key: "Enter" })
     expect(screen.getByText("No matching commands")).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("closes the palette when pressing Escape inside the search input", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it("exposes aria-autocomplete and dynamic watchlist switch, flat-tab, and setup commands", () => {

@@ -354,16 +354,19 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
             tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
             tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
@@ -421,16 +424,19 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
             tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
             tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
@@ -667,11 +673,28 @@ jobs:
               sys.exit(1)
           PY
 
+  outbound-backend:
+    name: Backend outbound privacy
+    runs-on: ubuntu-latest
+    if: >-
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true'
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/outbound-privacy
+        with:
+          profile: backend
+
   backend-required:
     name: backend-required
     runs-on: ubuntu-latest
-    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors]
-    # always(): it judges its four main-only test jobs below, so it must run when one failed.
+    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors, outbound-backend]
+    # always(): it judges its five main-only test jobs below, so it must run when one failed.
     if: always() && !cancelled()
     # A passing run took 28 minutes on 2026-11-03, and #3412 hit 30 twice at the non-UTC step.
     timeout-minutes: 45
@@ -701,6 +724,21 @@ jobs:
             true:success|false:skipped) ;;
             *)
               echo "::error::Non-UTC timestamp tests ended as '$TIMEZONE_RESULT' for backend_changed='$BACKEND_CHANGED'."
+              exit 1
+              ;;
+          esac
+
+      - name: Require outbound privacy to have passed
+        if: github.base_ref != 'dev'
+        shell: bash
+        env:
+          OUTBOUND_DUE: ${{ inputs.backend_changed }}
+          OUTBOUND_RESULT: ${{ needs.outbound-backend.result }}
+        run: |
+          case "$OUTBOUND_DUE:$OUTBOUND_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "::error::Backend outbound privacy ended as '$OUTBOUND_RESULT' with backend_changed='$OUTBOUND_DUE'."
               exit 1
               ;;
           esac
@@ -971,6 +1009,11 @@ jobs:
             tldw_Server_API/tests/lint/test_no_import_time_env_writes.py \
             tldw_Server_API/tests/DB_Management/test_owner_isolation_skip_fails.py \
             tldw_Server_API/tests/CI/test_path_classifier.py \
+            tldw_Server_API/tests/CI/test_outbound_inventory.py \
+            tldw_Server_API/tests/CI/test_outbound_check.py \
+            tldw_Server_API/tests/CI/test_outbound_isolation.py \
+            tldw_Server_API/tests/CI/test_outbound_backend_smoke.py \
+            tldw_Server_API/tests/CI/test_outbound_browser_smoke.py \
             tldw_Server_API/tests/lint/test_env_vars_docs_ratchet.py \
             tldw_Server_API/tests/Config/test_config_precedence_contract.py \
             tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py \
@@ -992,6 +1035,18 @@ jobs:
             -p pytest_timeout -o timeout_method=signal \
             tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py \
             tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
+
+      # TASK-13950.85: keep the required Workspaces suite on full backend runs.
+      - name: Workspaces API tests
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        env:
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          TEST_MODE: "true"
+          DISABLE_HEAVY_STARTUP: "1"
+        run: |
+          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            tldw_Server_API/tests/Workspaces/test_workspaces_api.py
 
       - name: Backend unit smoke
         if: github.base_ref != 'dev' && inputs.backend_changed == 'true'

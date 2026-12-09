@@ -73,6 +73,9 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     verify_jwt_and_fetch_user,
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    credential_checked_at as credential_checked_at,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
     resolve_user_id_for_request as resolve_user_id_for_request,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
@@ -284,6 +287,8 @@ async def get_login_db_connection() -> AsyncGenerator[Any, None]:
     connection could retain a rehash write lock. SQLite therefore uses a true
     autocommit connection; asyncpg statements are already autocommit outside an
     explicit transaction.
+
+    Also taken by routes that only read or whose services commit each write (ADR 104, "one writer per request").
     """
     connection_entered = False
     try:
@@ -1355,7 +1360,10 @@ async def _load_org_policy(db: Any, org_id: int) -> dict[str, Any]:
 
 
 async def get_org_policy_from_principal(
-    db: Any = Depends(get_db_transaction),  # noqa: B008
+    # pattern 1: the policy read (its table check commits per statement). No transaction is open while
+    # get_auth_principal writes: the API key's use (written there whether or not the RG ingress deferred it),
+    # and in single-user mode a cookie session's last activity (validate_session).
+    db: Any = Depends(get_login_db_connection),  # noqa: B008
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:
     """

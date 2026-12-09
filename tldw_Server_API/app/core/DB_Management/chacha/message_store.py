@@ -3617,7 +3617,9 @@ class MessageStore:
         self,
         message_id: str,
         rag_context: dict[str, Any],
-        merge: bool = True
+        merge: bool = True,
+        *,
+        conn: Any | None = None,
     ) -> bool:
         """
         Store RAG context (citations, retrieved documents, search settings) with a message.
@@ -3638,6 +3640,7 @@ class MessageStore:
                 - timestamp: ISO timestamp
                 - feedback_id: Analytics ID
             merge: If True, merge with existing extra data; if False, replace entire extra
+            conn: Optional active transaction connection to reuse
 
         Returns:
             bool: True if successful, False otherwise
@@ -3646,6 +3649,7 @@ class MessageStore:
             message_id,
             {"rag_context": rag_context},
             merge=merge,
+            conn=conn,
         )
 
     def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None:

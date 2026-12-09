@@ -23,8 +23,9 @@ from typing import Any, Callable, Literal
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.LLM_Calls.provider_results import is_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.provider_results import is_content_filtered, provider_result_contains_error
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputOptions,
     StructuredOutputParseError,
@@ -749,7 +750,9 @@ def _create_reasoning_preamble_action(
     )
 
 
-def _create_image_search_action(credential_runtime: Any = None) -> ResearchAction:
+def _create_image_search_action(
+    credential_runtime: Any = None, *, llm_provider: str = "openai", llm_model: str | None = None,
+) -> ResearchAction:
     """Create the 'image_search' action for finding relevant images."""
 
     async def _execute(params: dict[str, Any]) -> ActionOutput:
@@ -759,8 +762,6 @@ def _create_image_search_action(credential_runtime: Any = None) -> ResearchActio
 
         max_results = int(params.get("max_results", 10))
         search_engine = params.get("search_engine", "duckduckgo")
-        llm_provider = params.get("llm_provider", "openai")
-        llm_model = params.get("llm_model")
 
         try:
             from .media_search import search_images
@@ -807,7 +808,9 @@ def _create_image_search_action(credential_runtime: Any = None) -> ResearchActio
     )
 
 
-def _create_video_search_action(credential_runtime: Any = None) -> ResearchAction:
+def _create_video_search_action(
+    credential_runtime: Any = None, *, llm_provider: str = "openai", llm_model: str | None = None,
+) -> ResearchAction:
     """Create the 'video_search' action for finding relevant videos."""
 
     async def _execute(params: dict[str, Any]) -> ActionOutput:
@@ -817,8 +820,6 @@ def _create_video_search_action(credential_runtime: Any = None) -> ResearchActio
 
         max_results = int(params.get("max_results", 10))
         search_engine = params.get("search_engine", "duckduckgo")
-        llm_provider = params.get("llm_provider", "openai")
-        llm_model = params.get("llm_model")
 
         try:
             from .media_search import search_videos
@@ -902,6 +903,8 @@ def create_default_registry(
     enable_url_scraping: bool = True,
     enable_image_search: bool = False,
     enable_video_search: bool = False,
+    llm_provider: str = "openai",
+    llm_model: str | None = None,
     on_progress: Callable[[ResearchProgressEvent], Any] | None = None,
     credential_runtime: Any = None,
 ) -> ActionRegistry:
@@ -916,6 +919,8 @@ def create_default_registry(
         enable_url_scraping=enable_url_scraping,
         enable_image_search=enable_image_search,
         enable_video_search=enable_video_search,
+        llm_provider=llm_provider,
+        llm_model=llm_model,
         on_progress=on_progress,
         **runtime_kwargs,
     )
@@ -927,6 +932,8 @@ def create_configured_registry(
     enable_url_scraping: bool = True,
     enable_image_search: bool = False,
     enable_video_search: bool = False,
+    llm_provider: str = "openai",
+    llm_model: str | None = None,
     on_progress: Callable[[ResearchProgressEvent], Any] | None = None,
     credential_runtime: Any = None,
 ) -> ActionRegistry:
@@ -938,6 +945,8 @@ def create_configured_registry(
         enable_url_scraping: Whether to register scrape_url action.
         enable_image_search: Whether to register image_search action.
         enable_video_search: Whether to register video_search action.
+        llm_provider: Planner provider for image and video query reformulation.
+        llm_model: Optional planner model for media query reformulation.
         on_progress: Optional progress callback for reasoning preamble events.
         credential_runtime: Optional request-scoped provider credential runtime.
     """
@@ -950,9 +959,9 @@ def create_configured_registry(
         registry.register(_create_scrape_url_action())
     registry.register(_create_reasoning_preamble_action(on_progress=on_progress))
     if enable_image_search:
-        registry.register(_create_image_search_action(credential_runtime))
+        registry.register(_create_image_search_action(credential_runtime, llm_provider=llm_provider, llm_model=llm_model))
     if enable_video_search:
-        registry.register(_create_video_search_action(credential_runtime))
+        registry.register(_create_video_search_action(credential_runtime, llm_provider=llm_provider, llm_model=llm_model))
     registry.register(_create_done_action())
     return registry
 
@@ -1149,6 +1158,35 @@ def _parse_research_action(raw: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse research action JSON: {text[:200]}")
 
 
+def _planner_decision(response: Any) -> tuple[dict[str, Any], str | None]:
+    """Read the first planner reply and return a bounded reason when it is unusable."""
+    if is_content_filtered(response):
+        return {}, "llm_policy_refused"
+    try:
+        if provider_result_contains_error(response, legacy_error_prefix=True):
+            return {}, "provider_unavailable"
+        if isinstance(response, dict):
+            content = response.get("content") or response.get("text")
+            choices = response.get("choices", [])
+            if not isinstance(choices, list):
+                return {}, "invalid_response"
+            if choices:
+                message = choices[0].get("message")
+                if not isinstance(message, dict):
+                    return {}, "invalid_response"
+                content = message.get("content") or content
+        else:
+            content = getattr(response, "content", response)
+        if content is not None and not isinstance(content, (str, list, dict)):
+            return {}, "invalid_response"
+        text = extract_text_from_content(content)
+        if not text.strip():
+            return {}, "empty_response"
+        return _parse_research_action(text), None
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return {}, "invalid_response"
+
+
 # ---------------------------------------------------------------------------
 # Progress callback types
 # ---------------------------------------------------------------------------
@@ -1229,6 +1267,8 @@ async def research_loop(
             enable_url_scraping=enable_url_scraping,
             enable_image_search=enable_image_search,
             enable_video_search=enable_video_search,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
             on_progress=on_progress,
             **registry_kwargs,
         )
@@ -1345,6 +1385,7 @@ async def research_loop(
                     error_type=type(progress_error).__name__,
                 )
 
+    terminal_reason = "iteration_limit"
     for iteration in range(1, max_iterations + 1):
         logger.debug(f"Research loop iteration {iteration}/{max_iterations}")
 
@@ -1392,44 +1433,27 @@ async def research_loop(
                 timeout=30.0,
             )
 
-            # Extract text
-            response_text = ""
-            if isinstance(raw_response, str):
-                response_text = raw_response
-            elif isinstance(raw_response, dict):
-                choices = raw_response.get("choices", [])
-                if choices:
-                    msg = choices[0].get("message", {})
-                    response_text = msg.get("content", "")
-                if not response_text:
-                    response_text = raw_response.get("content", "") or raw_response.get("text", "")
-            elif hasattr(raw_response, "content"):
-                response_text = str(raw_response.content)
-            else:
-                response_text = str(raw_response)
+        except LLMPolicyRefusal:
+            terminal_reason = "llm_policy_refused"
+            break
+        except TimeoutError:
+            terminal_reason = "planner_timeout"
+            break
+        except Exception:
+            terminal_reason = "provider_unavailable"
+            break
 
-            if is_content_filtered(raw_response) or not response_text.strip():
-                logger.warning("Empty or moderated LLM response in research loop, stopping")
-                break
-
-            action_dict = _parse_research_action(response_text)
-
-        except Exception as exc:  # incl. a policy refusal: the loop is optional, the answer stays moderated
-            refused = isinstance(exc, LLMPolicyRefusal)
-            if refused or credential_runtime is not None:
-                logger.warning("Research loop was refused by moderation" if refused else "Research loop provider unavailable")
-                code = "llm_policy_refused" if refused else "provider_unavailable"
-                output.metadata["provider_stage"] = {"failure_code": code, "verification_available": False}
-            else:
-                logger.warning(f"Research loop LLM call failed at iteration {iteration}: {exc!r}")
+        action_dict, failure = _planner_decision(raw_response)
+        if failure:
+            terminal_reason = failure
             break
 
         raw_action_name = action_dict.get("action")
         action_name = raw_action_name.strip().lower() if isinstance(raw_action_name, str) else ""
         raw_action_params = action_dict.get("params")
         if not action_name or (action_name != "done" and registry.get(action_name) is None):
-            action_name = "done"
-            raw_action_params = {}
+            terminal_reason = "invalid_response"
+            break
         action_params = dict(raw_action_params) if isinstance(raw_action_params, dict) else {}
         raw_reasoning = action_dict.get("reasoning")
         reasoning = raw_reasoning[:4000] if isinstance(raw_reasoning, str) else ""
@@ -1508,12 +1532,9 @@ async def research_loop(
                 action_params=action_params,
             )
             steps.append(step)
-            output.final_reasoning = action_params.get("reason", reasoning)
-            output.completed = True
-            await _emit("research_complete", {
-                "total_iterations": iteration,
-                "reason": output.final_reasoning,
-            })
+            terminal_reason = "done"
+            reason = action_params.get("reason")
+            output.final_reasoning = reason[:4000] if isinstance(reason, str) else reasoning
             break
 
         # Balanced/quality enforcement: run reasoning preamble before first tool call.
@@ -1704,13 +1725,25 @@ async def research_loop(
     output.total_results = len(output.all_results)
     output.total_duration_sec = time.time() - start_time
 
-    if not output.completed:
+    output.completed = terminal_reason in {"done", "iteration_limit"}
+    output.metadata["terminal_reason"] = terminal_reason
+    if terminal_reason == "iteration_limit":
         output.final_reasoning = "Iteration limit reached"
-        output.completed = True
-        await _emit("research_complete", {
-            "total_iterations": output.total_iterations,
-            "reason": "iteration_limit",
-        })
+    elif not output.completed:
+        output.final_reasoning = terminal_reason
+        # The provider-stage signal is consumed by existing retrieval fallback logic.
+        code = "llm_policy_refused" if terminal_reason == "llm_policy_refused" else "provider_unavailable"
+        output.metadata["provider_stage"] = {"failure_code": code, "verification_available": False}
+        if terminal_reason == "provider_unavailable":
+            logger.warning("Research loop provider unavailable")
+        else:
+            logger.warning("Research planner stopped: {}", terminal_reason)
+    await _emit("research_complete", {
+        "total_iterations": output.total_iterations,
+        "reason": output.final_reasoning if terminal_reason == "done" else terminal_reason,
+        "terminal_reason": terminal_reason,
+        "completed": output.completed,
+    })
 
     # Add preamble and dedup stats to output metadata
     output.metadata["reasoning_preamble"] = {
