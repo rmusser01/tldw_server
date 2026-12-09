@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 AnchorStrategy = Literal["fuzzy_quote", "exact_offset"]
 HighlightState = Literal["active", "stale"]
@@ -12,17 +12,26 @@ HighlightState = Literal["active", "stale"]
 class HighlightCreateRequest(BaseModel):
     """Create a highlight anchored to a content item.
 
-    Offsets are advisory; `fuzzy_quote` anchoring is preferred and will attempt
-    to re-anchor on content changes using the stored quote and context.
+    Fuzzy anchors can relocate using the stored quote and context. Exact
+    anchors require the original start and never relocate.
     """
 
-    item_id: int
+    item_id: int | None = Field(None, description="When supplied, must match the reading item in the path.")
     quote: str = Field(..., min_length=1)
     start_offset: int | None = Field(None, ge=0)
     end_offset: int | None = Field(None, ge=0)
     color: str | None = Field(None, max_length=32)
     note: str | None = Field(None, max_length=2000)
     anchor_strategy: AnchorStrategy = "fuzzy_quote"
+
+    @model_validator(mode="after")
+    def validate_exact_offsets(self) -> HighlightCreateRequest:
+        if self.anchor_strategy == "exact_offset":
+            if self.start_offset is None:
+                raise ValueError("exact_offset requires start_offset")
+            if self.end_offset is not None and self.end_offset != self.start_offset + len(self.quote):
+                raise ValueError("exact_offset span must have the same length as the quote")
+        return self
 
 
 class HighlightUpdateRequest(BaseModel):

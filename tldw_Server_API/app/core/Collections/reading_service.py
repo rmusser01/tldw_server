@@ -6,7 +6,7 @@ import json
 import os
 import re
 from html.parser import HTMLParser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -711,6 +711,7 @@ class ReadingService:
             preserve_existing_on_null=True,
         )
 
+        saved_content_hash = item_row.content_hash
         archive_output_id: int | None = None
         archive_error: str | None = None
         if archive_requested:
@@ -737,7 +738,8 @@ class ReadingService:
             elif archive_error:
                 meta_patch["archive_error"] = archive_error
             try:
-                item_row = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                archived_item = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                item_row = replace(archived_item, is_new=item_row.is_new, content_changed=item_row.content_changed)
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 update_error = f"archive_metadata_update_failed:{exc}"
                 logger.warning(f"reading_archive_metadata_update_failed item_id={item_row.id}: {exc}")
@@ -766,7 +768,7 @@ class ReadingService:
                 self.collections.reanchor_highlights_for_item(
                     item_row.id,
                     content_text=content,
-                    content_hash=item_row.content_hash,
+                    content_hash=saved_content_hash,
                 )
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"Highlight re-anchoring failed for item {item_row.id}: {exc}")
