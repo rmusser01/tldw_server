@@ -248,6 +248,34 @@ class FileSystemStorage(StorageBackend):
             logger.error(f"Failed to stream file {path}: {e}")
             raise StorageError(f"Failed to stream file: {e}", path=path) from e
 
+    async def retrieve_range_stream(
+        self, path: str, start: int, end: int, chunk_size: int = 65536
+    ) -> AsyncIterator[bytes]:
+        """Stream an inclusive [start, end] byte range by seeking directly on disk."""
+        full_path = self._validate_path(self.base_path / path)
+
+        if not full_path.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+
+        remaining = max(0, int(end) - int(start) + 1)
+        if remaining == 0:
+            return
+
+        try:
+            async with aiofiles.open(full_path, "rb") as f:
+                await f.seek(int(start))
+                while remaining > 0:
+                    chunk = await f.read(min(chunk_size, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+        except FileNotFoundError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to stream range for file {path}: {e}")
+            raise StorageError(f"Failed to stream range for file: {e}", path=path) from e
+
     async def delete(self, path: str) -> bool:
         """
         Delete a file from the filesystem.

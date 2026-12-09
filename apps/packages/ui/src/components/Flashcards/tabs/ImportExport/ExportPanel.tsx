@@ -22,21 +22,35 @@ const toJsonExportText = (payload: unknown): string => {
 type ExportPanelProps = TransferActionReporterProps & {
   initialDeckId?: number | null
   initialDeckHandoffKey?: string | null
+  includeWorkspaceItems?: boolean
+  workspaceId?: string | null
 }
+
+const slugifyExportName = (name: string): string =>
+  name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
 
 export const ExportPanel: React.FC<ExportPanelProps> = ({
   onTransferAction,
   initialDeckId = null,
-  initialDeckHandoffKey = null
+  initialDeckHandoffKey = null,
+  includeWorkspaceItems = true,
+  workspaceId = null
 }) => {
   const { t } = useTranslation(["option", "common"])
   const message = useAntdMessage()
-  const decksQuery = useDecksQuery()
+  const decksQuery = useDecksQuery({ includeWorkspaceItems, workspaceId })
   const [exportDeckId, setExportDeckId] = React.useState<number | null>(null)
   const appliedDeckHandoffKeyRef = React.useRef<string | null>(null)
   const [exportFormat, setExportFormat] = React.useState<"csv" | "apkg" | "json">("csv")
   const [exportTag, setExportTag] = React.useState("")
   const [exportQueryText, setExportQueryText] = React.useState("")
+  const [debouncedTag, setDebouncedTag] = React.useState("")
+  const [debouncedQuery, setDebouncedQuery] = React.useState("")
   const [exportIncludeReverse, setExportIncludeReverse] = React.useState(false)
   const [exportDelimiter, setExportDelimiter] = React.useState<string>("\t")
   const [exportIncludeHeader, setExportIncludeHeader] = React.useState(false)
@@ -46,6 +60,14 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
   const normalizedExportTag = exportTag.trim()
   const normalizedExportTagLower = normalizedExportTag.toLowerCase()
   const normalizedExportQuery = exportQueryText.trim()
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedTag(normalizedExportTagLower)
+      setDebouncedQuery(normalizedExportQuery)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [normalizedExportQuery, normalizedExportTagLower])
 
   React.useEffect(() => {
     if (
@@ -63,14 +85,18 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
     queryKey: [
       "flashcards:export-preview-count",
       exportDeckId ?? null,
-      normalizedExportTagLower,
-      normalizedExportQuery
+      debouncedTag,
+      debouncedQuery,
+      workspaceId ?? null,
+      includeWorkspaceItems
     ],
     queryFn: async () => {
       const response = await listFlashcards({
         deck_id: exportDeckId ?? undefined,
-        tag: normalizedExportTagLower || undefined,
-        q: normalizedExportQuery || undefined,
+        workspace_id: workspaceId ?? undefined,
+        include_workspace_items: includeWorkspaceItems,
+        tag: debouncedTag || undefined,
+        q: debouncedQuery || undefined,
         due_status: "all",
         limit: 1,
         offset: 0
@@ -96,6 +122,8 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
     try {
       const exportParams = {
         deck_id: exportDeckId ?? undefined,
+        workspace_id: workspaceId ?? undefined,
+        include_workspace_items: includeWorkspaceItems,
         tag: normalizedExportTagLower || undefined,
         q: normalizedExportQuery || undefined,
         include_reverse: exportIncludeReverse || undefined
@@ -121,7 +149,7 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
           format: "csv",
           delimiter: exportDelimiter,
           include_header: exportIncludeHeader,
-          extended_header: exportExtendedHeader
+          extended_header: exportIncludeHeader && exportExtendedHeader
         })
         blob = new Blob([text], {
           type:
@@ -133,27 +161,27 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
       const url = URL.createObjectURL(blob)
       const a = document.createElement("a")
       a.href = url
-      if (exportFormat === "apkg") {
-        a.download = "flashcards.apkg"
-      } else if (exportFormat === "json") {
-        a.download = "flashcards.json"
-      } else {
-        a.download = exportDelimiter === "\t" ? "flashcards.tsv" : "flashcards.csv"
-      }
+      const ext =
+        exportFormat === "apkg"
+          ? "apkg"
+          : exportFormat === "json"
+            ? "json"
+            : exportDelimiter === "\t"
+              ? "tsv"
+              : "csv"
+      const deckSlug =
+        exportDeckId != null ? slugifyExportName(selectedDeckLabel) : ""
+      const downloadName = deckSlug
+        ? `${deckSlug}-${new Date().toISOString().slice(0, 10)}.${ext}`
+        : `flashcards.${ext}`
+      a.download = downloadName
       document.body.appendChild(a)
       a.click()
       a.remove()
       URL.revokeObjectURL(url)
       const successCopy = t("option:flashcards.exportSuccess", {
         defaultValue: "Export ready: {{fileName}}",
-        fileName:
-          exportFormat === "apkg"
-            ? "flashcards.apkg"
-            : exportFormat === "json"
-              ? "flashcards.json"
-              : exportDelimiter === "\t"
-                ? "flashcards.tsv"
-                : "flashcards.csv"
+        fileName: downloadName
       })
       message.success(successCopy)
       onTransferAction?.({
@@ -303,9 +331,14 @@ export const ExportPanel: React.FC<ExportPanelProps> = ({
             />
           </div>
           <div className="flex items-center justify-between gap-3">
-            <Text>{t("option:flashcards.exportExtendedHeader", { defaultValue: "Use extended header columns" })}</Text>
+            <Text type={exportIncludeHeader ? undefined : "secondary"}>
+              {t("option:flashcards.exportExtendedHeader", {
+                defaultValue: "Use extended header columns"
+              })}
+            </Text>
             <Switch
-              checked={exportExtendedHeader}
+              checked={exportIncludeHeader && exportExtendedHeader}
+              disabled={!exportIncludeHeader}
               onChange={setExportExtendedHeader}
               data-testid="flashcards-export-extended-header"
             />

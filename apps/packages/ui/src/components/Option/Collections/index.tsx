@@ -30,19 +30,31 @@ export const CollectionsPlaygroundPage: React.FC = () => {
   const openItemDetail = useCollectionsStore((s) => s.openItemDetail)
   const resetStore = useCollectionsStore((s) => s.resetStore)
 
-  // Deep-link support: /collections?item=<id> opens that reading item directly.
+  // Support deep links such as /collections?tab=highlights (ADR-146)
+  // and /collections?item=<id> (opens that reading item directly).
   const handledDeepLinkItemRef = React.useRef<string | null>(null)
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const itemId = params.get("item")?.trim()
-    if (!itemId) {
-      handledDeepLinkItemRef.current = null
+    if (itemId) {
+      if (handledDeepLinkItemRef.current === itemId) return
+      handledDeepLinkItemRef.current = itemId
+      setActiveTab("reading")
+      openItemDetail(itemId)
       return
     }
-    if (handledDeepLinkItemRef.current === itemId) return
-    handledDeepLinkItemRef.current = itemId
-    setActiveTab("reading")
-    openItemDetail(itemId)
+    handledDeepLinkItemRef.current = null
+    const tabParam = params.get("tab")
+    const validTabs: CollectionsTab[] = [
+      "reading",
+      "highlights",
+      "templates",
+      "digests",
+      "import-export"
+    ]
+    if (tabParam && validTabs.includes(tabParam as CollectionsTab)) {
+      setActiveTab(tabParam as CollectionsTab)
+    }
   }, [location.search, openItemDetail, setActiveTab])
 
   // Reset store on unmount — use ref to avoid re-firing if selector returns new reference

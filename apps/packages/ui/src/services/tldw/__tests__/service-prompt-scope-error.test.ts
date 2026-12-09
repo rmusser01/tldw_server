@@ -401,6 +401,10 @@ it.each([
   ['/api/v1/notes/7', 'DELETE', true],
   ['/api/v1/notes/a9b7-uuid', 'DELETE', true],
   ['/api/v1/notes/a9b7-uuid/restore?expected_version=8', 'POST', true],
+  ['/api/v1/notes/a9b7-uuid/purge', 'DELETE', true],
+  ['/api/v1/notes/trash/empty', 'POST', true],
+  ['/api/v1/notes/trash/purge', 'DELETE', false],
+  ['/api/v1/notes/trash/empty', 'GET', false],
   ['/api/v1/media/7/restore', 'POST', true],
   ['/api/v1/notes/tasks', 'DELETE', false],
   ['/api/v1/notes/collections', 'DELETE', false],
@@ -604,6 +608,19 @@ describe("ACP history scoped reads", () => {
     ["/api/v1/agent-orchestration/projects/a/tasks", "GET", false],
     ["/api/v1/agent-orchestration/projects/0/tasks", "GET", false],
     ["/api/v1/agent-orchestration/tasks/12%2fother", "GET", false]
+  ])("bounds %s %s", (path, method, allowed) =>
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed))
+})
+
+describe("ADR-146 document annotations and stream-token scoped routes", () => {
+  it.each([
+    ["/api/v1/media/annotations?limit=50&offset=0", "GET", true],
+    ["/api/v1/media/annotations", "POST", false],
+    ["/api/v1/media/annotations/extra", "GET", false],
+    ["/api/v1/media/12/file-token?file_type=original", "POST", true],
+    ["/api/v1/media/12/file-token", "GET", false],
+    ["/api/v1/media/0/file-token", "POST", false],
+    ["/api/v1/media/12%2fother/file-token", "POST", false]
   ])("bounds %s %s", (path, method, allowed) =>
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
 })

@@ -336,6 +336,148 @@ export async function updatePromptCollectionServer(
   return response.data
 }
 
+export async function deletePromptCollectionServer(
+  collectionId: number
+): Promise<{ deleted: boolean; collection_id: number }> {
+  const response = await apiSend<{ deleted: boolean; collection_id: number }>({
+    path: toAllowedPath(`/api/v1/prompts/collections/${collectionId}`),
+    method: "DELETE"
+  })
+
+  if (!response.ok) {
+    throw new Error(response.error || "Failed to delete prompt collection")
+  }
+
+  return response.data ?? { deleted: true, collection_id: collectionId }
+}
+
+export type ServerPromptVersion = {
+  version: number
+  name?: string | null
+  author?: string | null
+  details?: string | null
+  system_prompt?: string | null
+  user_prompt?: string | null
+  prompt_format?: string | null
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
+  comment?: string | null
+  created_at?: string | null
+}
+
+export async function listPromptVersionsServer(
+  promptIdentifier: number | string
+): Promise<ServerPromptVersion[]> {
+  const response = await apiSend<
+    ServerPromptVersion[] | { versions?: ServerPromptVersion[] }
+  >({
+    path: toAllowedPath(
+      `/api/v1/prompts/${encodeURIComponent(String(promptIdentifier))}/versions`
+    ),
+    method: "GET"
+  })
+
+  if (!response.ok) {
+    throw new Error(response.error || "Failed to load prompt versions")
+  }
+
+  if (Array.isArray(response.data)) {
+    return response.data
+  }
+  return response.data?.versions ?? []
+}
+
+export async function restorePromptVersionServer(
+  promptIdentifier: number | string,
+  version: number
+): Promise<Record<string, unknown>> {
+  const response = await apiSend<Record<string, unknown>>({
+    path: toAllowedPath(
+      `/api/v1/prompts/${encodeURIComponent(
+        String(promptIdentifier)
+      )}/versions/${encodeURIComponent(String(version))}/restore`
+    ),
+    method: "POST"
+  })
+
+  if (!response.ok) {
+    throw new Error(response.error || "Failed to restore prompt version")
+  }
+
+  return response.data ?? {}
+}
+
+export async function recordPromptUseServer(
+  promptIdentifier: number | string
+): Promise<boolean> {
+  try {
+    const response = await apiSend<unknown>({
+      path: toAllowedPath(
+        `/api/v1/prompts/${encodeURIComponent(String(promptIdentifier))}/use`
+      ),
+      method: "POST"
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+export type LibraryPromptWritePayload = {
+  name: string
+  author?: string | null
+  details?: string | null
+  system_prompt?: string | null
+  user_prompt?: string | null
+  keywords?: string[]
+  prompt_format?: "legacy" | "structured"
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
+}
+
+export type LibraryPromptServerRecord = {
+  id: number
+  uuid: string
+  name: string
+  author?: string | null
+  details?: string | null
+  system_prompt?: string | null
+  user_prompt?: string | null
+  keywords?: string[]
+  version?: number
+}
+
+export async function createLibraryPromptServer(
+  payload: LibraryPromptWritePayload
+): Promise<LibraryPromptServerRecord> {
+  const response = await apiSend<LibraryPromptServerRecord>({
+    path: toAllowedPath("/api/v1/prompts/"),
+    method: "POST",
+    body: payload
+  })
+  if (!response.ok || !response.data) {
+    throw new Error(response.error || "Failed to save prompt to server library")
+  }
+  return response.data
+}
+
+export async function updateLibraryPromptServer(
+  promptIdentifier: number | string,
+  payload: LibraryPromptWritePayload
+): Promise<LibraryPromptServerRecord> {
+  const response = await apiSend<LibraryPromptServerRecord>({
+    path: toAllowedPath(
+      `/api/v1/prompts/${encodeURIComponent(String(promptIdentifier))}`
+    ),
+    method: "PUT",
+    body: payload
+  })
+  if (!response.ok || !response.data) {
+    throw new Error(response.error || "Failed to update prompt in server library")
+  }
+  return response.data
+}
+
 export async function previewStructuredPromptServer(
   payload: StructuredPromptPreviewRequest
 ): Promise<StructuredPromptPreviewResponse> {

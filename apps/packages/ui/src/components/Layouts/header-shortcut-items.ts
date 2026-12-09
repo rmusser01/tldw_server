@@ -133,7 +133,10 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: "/prompts",
         icon: NotebookPen,
         labelKey: "option:header.modePromptsPlayground",
-        labelDefault: "Prompts"
+        labelDefault: "Prompts",
+        shortcutIndex: 3,
+        descriptionKey: "option:header.modePromptsPlaygroundDesc",
+        descriptionDefault: "Manage reusable prompts, recipes, and Prompt Studio"
       },
       {
         id: "characters",
@@ -190,16 +193,6 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
     titleDefault: "Research",
     items: [
       {
-        id: "prompt-studio",
-        to: "/prompt-studio",
-        icon: NotebookPen,
-        labelKey: "option:header.modePromptStudio",
-        labelDefault: "Prompt Studio",
-        shortcutIndex: 3,
-        descriptionKey: "option:header.modePromptStudioDesc",
-        descriptionDefault: "Design, test, and optimize prompts across models"
-      },
-      {
         id: "deep-research",
         to: "/research",
         icon: BrainCircuit,
@@ -242,7 +235,9 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: DOCUMENT_WORKSPACE_PATH,
         icon: FileSearch,
         labelKey: "option:header.documentWorkspace",
-        labelDefault: "Document Workspace"
+        labelDefault: "Document Workspace",
+        descriptionKey: "option:header.documentWorkspaceDesc",
+        descriptionDefault: "Deep PDF & EPUB reader with highlights, annotations, narration, and document chat"
       },
       {
         id: "repo2txt",

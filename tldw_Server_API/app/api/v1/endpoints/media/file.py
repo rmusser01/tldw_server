@@ -24,44 +24,75 @@ import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
 
 _STREAM_TOKEN_TTL_SECONDS = 300
+_INSECURE_SECRET_PLACEHOLDERS = frozenset(
+    {
+        "a_very_insecure_default_secret_key_for_dev_only",
+        "your-secret-key-change-in-production",
+        "change-me-in-production",
+        "changeme",
+        "secret",
+    }
+)
 
 
-def _resolve_user_id_int(current_user: User) -> int:
-    user_id = getattr(current_user, "id_int", None)
-    if user_id is None:
-        user_id = int(getattr(current_user, "id", 0))
-    return int(user_id)
+def _resolve_authenticated_user_id(current_user: User) -> int:
+    """Resolve a strictly positive integer user ID from the authenticated principal."""
+    raw_id = getattr(current_user, "id_int", None)
+    if raw_id is None:
+        raw_id = getattr(current_user, "id", None)
+    if isinstance(raw_id, bool):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        )
+    try:
+        user_id = int(raw_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        ) from exc
+    if user_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        )
+    return user_id
+
+
+_resolve_user_id_int = _resolve_authenticated_user_id
 
 
 def _get_stream_token_secret() -> bytes:
-    candidates: list[Any] = [
-        settings.get("JWT_SECRET_KEY"),
-        os.getenv("JWT_SECRET_KEY"),
-        os.getenv("SINGLE_USER_API_KEY"),
-    ]
+    """Derive a multi-worker consistent HMAC key or fail closed with 503."""
+    auth_settings = None
     try:
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
+
         auth_settings = get_auth_settings()
-        candidates.extend(
-            [
-                getattr(auth_settings, "JWT_SECRET_KEY", None),
-                getattr(auth_settings, "SINGLE_USER_API_KEY", None),
-            ]
-        )
     except Exception as exc:
         logger.debug("Auth settings unavailable when resolving stream token secret: {}", type(exc).__name__)
+        auth_settings = None
+
+    candidates: tuple[Any, ...] = (
+        getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
+        os.getenv("JWT_SECRET_KEY"),
+        getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
+        os.getenv("SINGLE_USER_API_KEY"),
+    )
     for configured in candidates:
-        if isinstance(configured, str) and configured.strip():
-            return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
+        if isinstance(configured, str):
+            stripped = configured.strip()
+            if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
+                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Media stream token signing secret is not configured",
+        detail="Media stream signing secret is not configured",
     )
 
 
@@ -407,7 +438,8 @@ async def create_media_file_stream_token(
     db: Any = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
-    """Issue a short-lived HMAC-signed stream token for <audio>/<video> Range streaming."""
+    """Issue a short-lived HMAC-signed stream token for Range streaming."""
+    user_id = _resolve_authenticated_user_id(current_user)
     media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         raise HTTPException(
@@ -420,7 +452,6 @@ async def create_media_file_stream_token(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No {file_type} file available for this media item",
         )
-    user_id = _resolve_user_id_int(current_user)
     token = _create_stream_token(user_id=user_id, media_id=media_id, file_type=file_type)
     stream_url = f"/api/v1/media/{media_id}/stream?token={quote(token, safe='')}&file_type={quote(file_type, safe='')}"
     response.headers["Cache-Control"] = "no-store"
@@ -448,7 +479,7 @@ async def stream_media_file_with_token(
     current_user: User = Depends(get_request_user),
 ) -> Response:
     """Stream media bytes with HTTP Range support using a verified single-resource token."""
-    current_user_id = _resolve_user_id_int(current_user)
+    current_user_id = _resolve_authenticated_user_id(current_user)
     _verify_stream_token(
         token,
         expected_media_id=media_id,

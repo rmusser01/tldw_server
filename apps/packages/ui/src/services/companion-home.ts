@@ -155,7 +155,7 @@ const normalizeInboxEntityType = (
 const routeForEntityType = (
   surface: CompanionHomeSurface,
   entityType: CompanionHomeEntityType,
-  entityId?: string,
+  entityId?: string | null,
   options?: { linkType?: string | null; notificationId?: number }
 ): string | undefined => {
   if (surface === "sidepanel") {
@@ -165,7 +165,8 @@ const routeForEntityType = (
     return "/companion"
   }
 
-  const encodedId = entityId ? encodeURIComponent(entityId) : ""
+  const normalizedId = typeof entityId === "string" ? entityId.trim() : ""
+  const encodedId = normalizedId ? encodeURIComponent(normalizedId) : ""
   if (entityType === "reading_item") {
     return encodedId ? `/collections?item=${encodedId}` : "/collections"
   }

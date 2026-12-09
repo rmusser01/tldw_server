@@ -1325,7 +1325,7 @@ async def evaluate_rag(
                 evaluation_id=result["evaluation_id"],
                 data={
                     "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score", 0.0),
+                    "overall_score": result["results"].get("overall_score"),
                     "processing_time": result.get("evaluation_time", 0.0)
                 }
             )
@@ -1336,18 +1336,25 @@ async def evaluate_rag(
                 evaluation_id=result["evaluation_id"],
                 data={
                     "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score", 0.0),
+                    "overall_score": result["results"].get("overall_score"),
                     "processing_time": result.get("evaluation_time", 0.0)
                 }
             ))
 
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
-            overall_score=result["results"].get("overall_score", 0.0),
+            overall_score=result["results"].get("overall_score"),
             retrieval_quality=result["results"].get("retrieval_quality", 0.0),
             generation_quality=result["results"].get("generation_quality", 0.0),
             suggestions=result["results"].get("suggestions", []),
-            metadata={"evaluation_id": result["evaluation_id"]}
+            metadata={
+                "evaluation_id": result["evaluation_id"],
+                **{
+                    key: result["results"][key]
+                    for key in ("partial_results", "failed_metrics", "failed_metric_details")
+                    if key in result["results"]
+                },
+            },
         )
         try:
             if response is not None:

@@ -1,4 +1,7 @@
 import type { NotesGraphEdge } from "@/services/note-graph-suggestions"
+import { fetchGraphOrphanNoteIds } from "@/services/notes-workspace"
+import { useDebounce } from "@/hooks/useDebounce"
+import { useQuery } from "@tanstack/react-query"
 import { Tooltip } from "antd"
 import { PanelLeftOpen } from "lucide-react"
 import React from "react"
@@ -30,6 +33,15 @@ import {
   normalizeGraphNoteId
 } from "./notes-manager-utils"
 
+export type NotesGraphPersistedState = {
+  radius: 1 | 2
+  maxNodesInput: number
+  showProvisional: boolean
+  linkedOnly: boolean
+  orphansOnly: boolean
+  viewMode: "canvas" | "relationships"
+}
+
 type NotesGraphWorkspaceProps = {
   authorityScope: string | null
   isOnline: boolean
@@ -47,6 +59,9 @@ type NotesGraphWorkspaceProps = {
   onOpenInEditor?: (noteId: string) => void
   /** Tags offered by the graph's tag filter. */
   tagOptions?: string[]
+  /** Optional state preserved across editor ↔ graph round-trips. */
+  persistedState?: Partial<NotesGraphPersistedState> | null
+  onPersistState?: (state: NotesGraphPersistedState) => void
 }
 
 const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
@@ -61,7 +76,9 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   onOpenSidebar,
   notePreview = null,
   onOpenInEditor,
-  tagOptions
+  tagOptions,
+  persistedState,
+  onPersistState
 }) => {
   const { t } = useTranslation(["option", "common"])
   const rootRef = React.useRef<HTMLElement | null>(null)
@@ -87,8 +104,9 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     mountedFocusRef.current.noteId = initialFocusNoteId
   }
   const mountedFocusNoteId = mountedFocusRef.current.noteId
-  const [radius, setRadius] = React.useState<1 | 2>(1)
-  const [maxNodesInput, setMaxNodesInput] = React.useState(120)
+  const [radius, setRadius] = React.useState<1 | 2>(persistedState?.radius ?? 1)
+  const [maxNodesInput, setMaxNodesInput] = React.useState(persistedState?.maxNodesInput ?? 120)
+  const debouncedMaxNodesInput = useDebounce(maxNodesInput, 250)
   const normalizedSelectedId = React.useMemo(() => {
     const normalized = normalizeGraphNoteId(selectedNoteId)
     return normalized ? `note:${normalized}` : null
@@ -114,8 +132,9 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     }
     setStoredSelection(selection)
   }
-  const [showProvisional, setShowProvisional] = React.useState(true)
-  const [linkedOnly, setLinkedOnly] = React.useState(false)
+  const [showProvisional, setShowProvisional] = React.useState(persistedState?.showProvisional ?? true)
+  const [linkedOnly, setLinkedOnly] = React.useState(persistedState?.linkedOnly ?? false)
+  const [orphansOnly, setOrphansOnly] = React.useState(persistedState?.orphansOnly ?? false)
   // Tree is the default; only a reader's own choice of it is explained when a
   // large graph falls back to Rings (NL-11 review).
   const [layoutChosen, setLayoutChosen] = React.useState(false)
@@ -136,18 +155,42 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     noteId: normalizeGraphNoteId(selectedNoteId) || null
   })
   const [viewMode, setViewMode] = React.useState<"canvas" | "relationships">(
-    "canvas"
+    persistedState?.viewMode ?? "canvas"
   )
+  React.useEffect(() => {
+    onPersistState?.({
+      radius,
+      maxNodesInput,
+      showProvisional,
+      linkedOnly,
+      orphansOnly,
+      viewMode
+    })
+  }, [linkedOnly, maxNodesInput, onPersistState, orphansOnly, radius, showProvisional, viewMode])
   const [selectedEdgeId, setSelectedEdgeId] = React.useState<string | null>(
     null
   )
   const [announcements, announce] = useLiveAnnouncement()
+  const [actionError, setActionError] = React.useState<string | null>(null)
+  const [requestedInspectorTab, setRequestedInspectorTab] = React.useState<{
+    tab: "details" | "semantic" | "suggestions"
+    nonce: number
+  } | null>(null)
   const maxNodeCap = radius === 2 ? 200 : 300
   const maxNodes = Math.min(
-    Math.max(20, Number(maxNodesInput) || 120),
+    Math.max(20, Number(debouncedMaxNodesInput) || 120),
     maxNodeCap
   )
   const maxEdges = Math.min(radius === 2 ? 800 : 1200, maxNodes * 4)
+
+  const { data: serverOrphanIds } = useQuery({
+    queryKey: ["notes-graph-orphans", authorityScope],
+    enabled: Boolean(orphansOnly && isOnline && authorityScope && hasActiveNotes),
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+    queryFn: () => fetchGraphOrphanNoteIds(200)
+  })
 
   React.useEffect(() => {
     // preventScroll: focusing the region must not scroll the page (NO-01).
@@ -187,7 +230,36 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       ? selectedNodeCandidate
       : null
   const displayGraph = React.useMemo(() => {
-    if (!workspace.graph || !linkedOnly) return workspace.graph
+    if (!workspace.graph) return workspace.graph
+    if (orphansOnly) {
+      const linkedNoteIds = new Set<string>()
+      for (const edge of workspace.graph.edges) {
+        if (
+          edge.type === "manual" ||
+          edge.type === "wikilink" ||
+          edge.type === "backlink"
+        ) {
+          linkedNoteIds.add(edge.source)
+          linkedNoteIds.add(edge.target)
+        }
+      }
+      const orphanNodes = workspace.graph.nodes.filter((node) => {
+        if (node.type !== "note") return false
+        if (serverOrphanIds != null) {
+          return serverOrphanIds.has(node.id)
+        }
+        return !linkedNoteIds.has(node.id)
+      })
+      const keptIds = new Set(orphanNodes.map((node) => node.id))
+      return {
+        ...workspace.graph,
+        nodes: orphanNodes,
+        edges: workspace.graph.edges.filter(
+          (edge) => keptIds.has(edge.source) && keptIds.has(edge.target)
+        )
+      }
+    }
+    if (!linkedOnly) return workspace.graph
     const focusNodeId =
       workspace.scope === "focused" && workspace.focusNoteId
         ? `note:${workspace.focusNoteId}`
@@ -199,6 +271,8 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   }, [
     currentSelectedNodeId,
     linkedOnly,
+    orphansOnly,
+    serverOrphanIds,
     workspace.focusNoteId,
     workspace.graph,
     workspace.scope,
@@ -309,6 +383,8 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   const handleSelectNode = React.useCallback(
     (nodeId: string) => {
       setSelectedEdgeId(null)
+      setActionError(null)
+      const previousSelection = selection
       setStoredSelection({
         authorityScope,
         controlledNodeId: normalizedSelectedId,
@@ -317,16 +393,22 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       if (nodeId.startsWith("note:")) {
         const noteId = normalizeGraphNoteId(nodeId)
         graphPickRef.current = noteId
-        // A cancelled pick never changes the selection, so forget it: a later
-        // list pick of the same note must still re-centre (NL-11 review).
+        // A cancelled pick never changes the selection, so forget it and revert
+        // the optimistic graph highlight (NL-11 review).
         void Promise.resolve(onSelectNote(noteId)).then((opened) => {
           if (opened === false && graphPickRef.current === noteId) {
             graphPickRef.current = null
+            setStoredSelection((current) =>
+              current.nodeId === nodeId &&
+              current.authorityScope === previousSelection.authorityScope
+                ? previousSelection
+                : current
+            )
           }
         })
       }
     },
-    [authorityScope, normalizedSelectedId, onSelectNote]
+    [authorityScope, normalizedSelectedId, onSelectNote, selection]
   )
   const displayedNodeIds = React.useMemo(
     () => new Set(displayGraph?.nodes.map((node) => node.id) ?? []),
@@ -369,9 +451,12 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         (entry) => entry.id === suggestionId
       )
       if (!item) {
-        announce(t("option:notesSearch.graphSuggestionDecisionFailed"))
+        const errText = t("option:notesSearch.graphSuggestionDecisionFailed")
+        setActionError(errText)
+        announce(errText)
         return false
       }
+      setActionError(null)
       try {
         if (action === "accept") await suggestions.accept(item)
         else await suggestions.reject(item)
@@ -384,7 +469,9 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         )
         return true
       } catch {
-        announce(t("option:notesSearch.graphSuggestionDecisionFailed"))
+        const errText = t("option:notesSearch.graphSuggestionDecisionFailed")
+        setActionError(errText)
+        announce(errText)
         return false
       }
     },
@@ -392,13 +479,16 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   )
   const handleCreateManualLink = React.useCallback(
     async (edge: NotesGraphEdge) => {
+      setActionError(null)
       try {
         const succeeded = await workspace.createManualLink(edge)
         if (!succeeded) throw new Error("manual link conversion unavailable")
         announce(t("option:notesSearch.graphManualLinkCreated"))
         return true
       } catch {
-        announce(t("option:notesSearch.graphManualLinkFailed"))
+        const errText = t("option:notesSearch.graphManualLinkFailed")
+        setActionError(errText)
+        announce(errText)
         return false
       }
     },
@@ -491,7 +581,10 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     </p>
   ) : null
   const selectedNoteKey = normalizeGraphNoteId(selectedNoteId) || null
+  const isNonNoteNodeSelected =
+    Boolean(currentSelectedNodeId) && !currentSelectedNodeId!.startsWith("note:")
   const preview =
+    !isNonNoteNodeSelected &&
     notePreview &&
     selectedNoteKey &&
     normalizeGraphNoteId(notePreview.noteId) === selectedNoteKey
@@ -526,20 +619,38 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       id={NOTES_EDITOR_REGION_ID}
       tabIndex={-1}
       role="region"
-      aria-label="Notes graph"
+      aria-label={t("option:notesSearch.graphRegionAria", {
+        defaultValue: "Notes graph"
+      })}
       data-testid="notes-graph-workspace"
-      className={`${isMobileViewport ? "ml-0" : "ml-4"} flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-bg focus:outline-none focus:ring-2 focus:ring-focus`}>
+      className={`${isMobileViewport ? "ml-0" : "ml-4"} flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-bg focus:outline-none focus-visible:ring-2 focus-visible:ring-focus`}>
       {isMobileViewport ? (
-        <div className="flex h-11 flex-none items-center border-b border-border bg-surface px-3">
-          <Tooltip title="Open notes list">
+        <div className="flex min-h-12 flex-none items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1">
+          <Tooltip
+            title={t("option:notesSearch.openMobileSidebar", {
+              defaultValue: "Open notes list"
+            })}>
             <button
               type="button"
-              className="inline-flex h-9 w-9 items-center justify-center border border-border bg-surface text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              aria-label="Open notes list"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              aria-label={t("option:notesSearch.openMobileSidebar", {
+                defaultValue: "Open notes list"
+              })}
               onClick={onOpenSidebar}>
               <PanelLeftOpen size={16} aria-hidden="true" />
             </button>
           </Tooltip>
+          {onOpenInEditor ? (
+            <button
+              type="button"
+              className="inline-flex min-h-11 items-center rounded-md border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              onClick={() => onOpenInEditor(selectedNoteKey || "")}
+              data-testid="notes-graph-mobile-back-to-editor">
+              {t("option:notesSearch.graphBackToEditor", {
+                defaultValue: "Back to notes"
+              })}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {workspace.isPermissionDenied ? (
@@ -589,8 +700,10 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
               tagOptions={tagOptions ?? []}
               tag={tagFilter}
               linkedOnly={linkedOnly}
+              orphansOnly={orphansOnly}
               onTagChange={(tag) => workspace.filterByTag?.(tag)}
               onLinkedOnlyChange={setLinkedOnly}
+              onOrphansOnlyChange={setOrphansOnly}
             />
           }
           onSearchChange={workspace.setSearch}
@@ -620,8 +733,25 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           onZoomIn={() => canvasRef.current?.zoomIn()}
           onZoomOut={() => canvasRef.current?.zoomOut()}
           onFit={() => canvasRef.current?.fit()}
+          onBackToEditor={
+            onOpenInEditor ? () => onOpenInEditor(selectedNoteKey || "") : undefined
+          }
         />
       )}
+      {actionError ? (
+        <div
+          className="flex items-center justify-between gap-2 border-b border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+          data-testid="notes-graph-action-error"
+          role="alert">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            className="underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            onClick={() => setActionError(null)}>
+            {t("common:dismiss", { defaultValue: "Dismiss" })}
+          </button>
+        </div>
+      ) : null}
       {disabledReason}
       {focusFallbackHint}
       {pickOutsideViewNotice}
@@ -638,7 +768,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       ) : null}
       {workspace.error && workspace.graph ? (
         <p
-          className="border-b border-border bg-surface px-3 py-2 text-xs text-error"
+          className="border-b border-border bg-surface px-3 py-2 text-xs text-danger"
           data-testid="notes-graph-degraded-state"
           role="status">
           {t("option:notesSearch.graphDegraded", {
@@ -665,7 +795,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         </div>
       ) : workspace.error && !workspace.graph ? (
         <div
-          className="flex flex-1 items-center justify-center px-6 text-sm text-error"
+          className="flex flex-1 items-center justify-center px-6 text-sm text-danger"
           role="alert">
           {t("option:notesSearch.graphLoadFailed", {
             defaultValue: "Could not load the notes graph."
@@ -691,6 +821,14 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
                   showProvisional={suggestionsAuthorized && showProvisional}
                   onSelectNode={handleSelectNode}
                   onSelectEdge={setSelectedEdgeId}
+                  onSelectProvisional={() => {
+                    if (suggestionsAuthorized) {
+                      setRequestedInspectorTab((current) => ({
+                        tab: "suggestions",
+                        nonce: (current?.nonce ?? 0) + 1
+                      }))
+                    }
+                  }}
                 />
               </div>
             ) : (
@@ -736,9 +874,11 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
               />
             ) : null}
             <NotesGraphInspector
-              graph={workspace.graph}
+              graph={displayGraph}
+              visibleEdgeTypes={workspace.visibleEdgeTypes}
               selectedNodeId={currentSelectedNodeId}
               selectedEdgeId={selectedEdgeId}
+              requestedTab={requestedInspectorTab}
               suggestionsAuthorized={suggestionsAuthorized}
               manualLinkAuthorized={
                 workspace.graph.manual_link_authorized === true

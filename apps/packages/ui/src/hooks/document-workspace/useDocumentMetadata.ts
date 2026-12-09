@@ -241,6 +241,30 @@ export function useDocumentMetadata(mediaId: number | null, operation?: QuickIng
             "modified",
           ])
       )
+      const metadataDoi = normalizeString(
+        getMetadataValue(metadataSources, ["doi", "DOI", "prism:doi"])
+      )
+      const metadataVenue = normalizeString(
+        getMetadataValue(metadataSources, [
+          "venue",
+          "journal",
+          "Journal",
+          "publication",
+          "container_title",
+          "prism:publicationName"
+        ])
+      )
+      const metadataPublisher = normalizeString(
+        getMetadataValue(metadataSources, [
+          "publisher",
+          "Publisher",
+          "dc:publisher"
+        ])
+      )
+      const metadataUrl = normalizeString(
+        response.source?.url ??
+          getMetadataValue(metadataSources, ["url", "URL", "source_url"])
+      )
       const parsedAuthors = parseAuthors(response.author)
       const authors =
         parsedAuthors && parsedAuthors.length > 0 ? parsedAuthors : metadataAuthor
@@ -263,6 +287,10 @@ export function useDocumentMetadata(mediaId: number | null, operation?: QuickIng
         createdDate,
         modifiedDate,
         fileSize: response.file_size ?? metadataFileSize,
+        url: metadataUrl,
+        doi: metadataDoi,
+        venue: metadataVenue,
+        publisher: metadataPublisher,
         type: inferDocumentType(response.source?.type || response.type)
       }
     },
