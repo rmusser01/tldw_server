@@ -7342,6 +7342,8 @@ class JobManager:
 
     def renew_live_lease(self, job_id: int, lease_id: str, *, seconds: int) -> bool:
         """Extend only an unexpired, uncancelled delivery, atomically on database time."""
+        if not lease_id:
+            return False
         seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"

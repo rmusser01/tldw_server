@@ -170,20 +170,28 @@ async def test_lease_renewal_keeps_long_scan_alive(runtime, monkeypatch):
     # Compress wall time while retaining the 120-second production lease duration.
     elapsed = 0
     expiry = 120
+    renewals = 0
+    loop = asyncio.get_running_loop()
+    renewed = asyncio.Event()
     scan = worker._load_current_source_snapshot
     real_renew = jm.renew_live_lease
 
     def renew(*args, **kwargs):
-        nonlocal expiry
+        nonlocal expiry, renewals
         assert elapsed < expiry
         expiry = elapsed + kwargs["seconds"]
-        return real_renew(*args, **kwargs)
+        renewals += 1
+        result = real_renew(*args, **kwargs)
+        loop.call_soon_threadsafe(renewed.set)
+        return result
 
     async def long_scan(**kwargs):
         nonlocal elapsed
         for _ in range(5):
-            await asyncio.sleep(0.02)
+            renewed.clear()
+            await asyncio.wait_for(renewed.wait(), timeout=5.0)
             elapsed += 35
+        assert renewals >= 5
         assert expiry > elapsed
         return await scan(**kwargs)
 
@@ -470,3 +478,75 @@ async def test_notes_receipt_runtime_requires_one_forced_owner_policy(drift):
             _verify_ingestion_receipt_owner_policy(ctx, object())
     else:
         _verify_ingestion_receipt_owner_policy(ctx, object())
+
+
+@pytest.mark.parametrize("sink", ["media", "notes"])
+async def test_postgres_ingestion_sink_receipts_bootstrap_rls_and_crud(pg_restricted_backend, tmp_path, sink):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
+    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    def _open_product(user_id: int):
+        if sink == "media":
+            return create_media_database(
+                client_id=str(user_id),
+                db_path=tmp_path / f"media_{user_id}.db",
+                backend=pg_restricted_backend,
+            )
+        return CharactersRAGDB(":memory:", client_id=str(user_id), backend=pg_restricted_backend)
+
+    with scoped_context(user_id=1, is_admin=False):
+        owner_db = _open_product(1)
+    with scoped_context(user_id=2, is_admin=False):
+        other_db = _open_product(2)
+
+    try:
+        owner_receipts = IngestionSinkReceipts(owner_db, sink, source_id=42)
+        other_receipts = IngestionSinkReceipts(other_db, sink, source_id=42)
+
+        first = {"path": "docs/a.md", "receipt_id": "rec-1", "status": "ok"}
+        second = {"path": "docs/a.md", "receipt_id": "rec-2", "status": "updated", "prior": first}
+
+        with scoped_context(user_id=1, is_admin=False):
+            with owner_db.transaction() as conn:
+                owner_receipts.save(conn, first)
+            assert owner_receipts.identities() == [("docs/a.md", "rec-1")]
+            assert owner_receipts.load("docs/a.md") == first
+
+            with owner_db.transaction() as conn:
+                assert owner_receipts.previous(conn, "docs/a.md") == first
+                owner_receipts.save(conn, second)
+            assert owner_receipts.identities() == [("docs/a.md", "rec-2")]
+            assert owner_receipts.load("docs/a.md") == second
+
+        # Cross-user RLS isolation under forced owner policy (including no admin widening).
+        for is_admin in (False, True):
+            with scoped_context(user_id=2, is_admin=is_admin):
+                assert other_receipts.identities() == []
+                with other_db.transaction() as conn:
+                    rows = (
+                        other_db._fetchall_with_connection(
+                            conn,
+                            "SELECT owner_user_id, item_path, receipt_id FROM ingestion_sink_receipts WHERE owner_user_id = ?",
+                            ("1",),
+                        )
+                        if sink == "media"
+                        else conn.execute(
+                            "SELECT owner_user_id, item_path, receipt_id FROM ingestion_sink_receipts WHERE owner_user_id = ?",
+                            ("1",),
+                        ).fetchall()
+                    )
+                    assert rows == []
+
+        if sink == "notes":
+            with scoped_context(user_id=1, is_admin=False):
+                with owner_db.transaction() as conn:
+                    owner_receipts.discard_pending(conn, second)
+                assert owner_receipts.identities() == [("docs/a.md", "rec-1")]
+                with owner_db.transaction() as conn:
+                    owner_receipts.discard_pending(conn, first)
+                assert owner_receipts.identities() == []
+    finally:
+        owner_db.close_connection()
+        other_db.close_connection()

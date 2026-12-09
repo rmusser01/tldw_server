@@ -697,6 +697,13 @@ async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, An
 @_with_service_connection
 async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, Any]:
     """Serialize archive publication/replays through the transaction's source-state row."""
+    if db.backend == "postgres":
+        await db.execute(
+            "SELECT source_id FROM ingestion_source_state WHERE source_id = ? "
+            "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?) FOR UPDATE",
+            (source_id, source_id, user_id),
+        )
+        return await get_source_by_id(db, source_id=source_id, user_id=user_id)
     await db.execute(
         "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
         "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
@@ -1321,6 +1328,12 @@ async def finish_source_sync_job(
 @_with_service_connection
 async def lock_source_state(db, source_id: int) -> dict[str, Any]:
     """Serialize only this source on PostgreSQL. SQLite takes its catalog writer lock."""
+    if db.backend == "postgres":
+        cursor = await db.execute(
+            "SELECT active_job_id FROM ingestion_source_state WHERE source_id = ? FOR UPDATE",
+            (source_id,),
+        )
+        return _row_to_dict(await cursor.fetchone())
     await db.execute("UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ?", (source_id,))
     cursor = await db.execute("SELECT active_job_id FROM ingestion_source_state WHERE source_id = ?", (source_id,))
     return _row_to_dict(await cursor.fetchone())

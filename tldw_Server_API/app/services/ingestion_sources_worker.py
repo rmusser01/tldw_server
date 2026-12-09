@@ -735,7 +735,9 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
         if current and current.get("cancel_requested_at"):
             await asyncio.to_thread(jm.finalize_cancelled, jid, expected_uuid=attempt.job_uuid, worker_id=worker_id, lease_id=lease_id)
     except asyncio.CancelledError:
-        await asyncio.to_thread(jm.release_job, jid, worker_id=worker_id, lease_id=lease_id, enforce=True, reason="worker stopped")
+        await await_cancellation_safe_cleanup(
+            asyncio.to_thread(jm.release_job, jid, worker_id=worker_id, lease_id=lease_id, enforce=True, reason="worker stopped")
+        )
         raise
 
 
