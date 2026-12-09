@@ -11,7 +11,11 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.exceptions import (
+    JSONDecodeError as CoreJSONDecodeError,
+    NetworkError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.outbound_policy import (
@@ -19,6 +23,11 @@ from tldw_Server_API.app.core.Web_Scraping.outbound_policy import (
     decide_web_outbound_policy_sync,
 )
 from tldw_Server_API.app.core.Web_Scraping.ua_profiles import build_browser_headers, pick_ua_profile
+
+
+class WebSearchValidationError(ValueError):
+    """Safe caller-facing validation failure for web search parameters."""
+
 
 _WEBSEARCH_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -38,6 +47,7 @@ _WEBSEARCH_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     UnicodeDecodeError,
     json.JSONDecodeError,
+    CoreJSONDecodeError,
     ChatConfigurationError,
     NetworkError,
     RetryExhaustedError,
@@ -120,6 +130,8 @@ _WEBSEARCH_SENSITIVE_LOG_KEYS = {
     "api_key",
     "apikey",
     "authorization",
+    "deepseek_api_key",
+    "deepseek_search_api_key",
     "firecrawl_api_key",
     "google_search_api_key",
     "key",
