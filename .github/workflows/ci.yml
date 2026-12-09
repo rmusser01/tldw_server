@@ -604,6 +604,7 @@ jobs:
               tldw_Server_API/tests/Image_Generation
           - name: gap-verified-2
             paths: >-
+              tldw_Server_API/tests/Calendar
               tldw_Server_API/tests/Claims_Extraction
               tldw_Server_API/tests/Discord
               tldw_Server_API/tests/Files
@@ -869,6 +870,12 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_backup_schedules
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_monitoring_authority_state
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_run_due_backup_schedules_processes_scheduled_run
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_on_mode
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_valid_key_ring
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_completes_fresh_state_idempotently
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_completed_key_mismatch
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_unrelated_completed_state
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_g*.py
@@ -900,7 +907,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
           - name: admin-ops-webhooks-orgs
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_ops_webhooks_reports.py
+              tldw_Server_API/tests/Admin/test_admin_ops_reports.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -957,6 +964,7 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -2419,6 +2427,7 @@ jobs:
               tldw_Server_API/tests/Image_Generation
           - name: gap-verified-2
             paths: >-
+              tldw_Server_API/tests/Calendar
               tldw_Server_API/tests/Claims_Extraction
               tldw_Server_API/tests/Discord
               tldw_Server_API/tests/Files
@@ -2678,6 +2687,12 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_backup_schedules
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_monitoring_authority_state
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_run_due_backup_schedules_processes_scheduled_run
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_on_mode
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_valid_key_ring
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_completes_fresh_state_idempotently
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_completed_key_mismatch
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_unrelated_completed_state
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_g*.py
@@ -2709,7 +2724,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
           - name: admin-ops-webhooks-orgs
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_ops_webhooks_reports.py
+              tldw_Server_API/tests/Admin/test_admin_ops_reports.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -2766,6 +2781,7 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -4298,6 +4314,12 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_backup_schedules
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_monitoring_authority_state
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_run_due_backup_schedules_processes_scheduled_run
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_on_mode
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_valid_key_ring
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_completes_fresh_state_idempotently
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_completed_key_mismatch
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_unrelated_completed_state
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_g*.py
@@ -4329,7 +4351,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
           - name: admin-ops-webhooks-orgs
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_ops_webhooks_reports.py
+              tldw_Server_API/tests/Admin/test_admin_ops_reports.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -4386,6 +4408,7 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -5606,7 +5629,7 @@ jobs:
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
           # TEST_PATHS is a matrix-provided list of pytest path arguments.
           # shellcheck disable=SC2086
-          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -p pytest_timeout -o timeout_method=signal \
             -m "not jobs and not e2e" \
             $TEST_PATHS \
@@ -5620,7 +5643,7 @@ jobs:
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
-          TLDW_DISABLE_LEGACY_MEDIA=1 pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -m "not jobs and not e2e" \
             tldw_Server_API/tests/Media \
             tldw_Server_API/tests/MediaIngestion_NEW \
@@ -5822,6 +5845,12 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_backup_schedules
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_monitoring_authority_state
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_run_due_backup_schedules_processes_scheduled_run
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_on_mode
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_valid_key_ring
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_completes_fresh_state_idempotently
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_completed_key_mismatch
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_unrelated_completed_state
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_g*.py
@@ -5853,7 +5882,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
           - name: admin-ops-webhooks-orgs
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_ops_webhooks_reports.py
+              tldw_Server_API/tests/Admin/test_admin_ops_reports.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -5910,6 +5939,7 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -7125,7 +7155,7 @@ jobs:
           fi
           # TEST_PATHS is a matrix-provided list of pytest path arguments.
           # shellcheck disable=SC2086
-          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             "${EXTRA_PYTEST_ARGS[@]}" \
             -m "not jobs and not e2e" \
             $TEST_PATHS \
@@ -7139,7 +7169,7 @@ jobs:
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
-          TLDW_DISABLE_LEGACY_MEDIA=1 pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -m "not jobs and not e2e" \
             tldw_Server_API/tests/Media \
             tldw_Server_API/tests/MediaIngestion_NEW \
@@ -7337,6 +7367,12 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_backup_schedules
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_reset_clears_monitoring_authority_state
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_run_due_backup_schedules_processes_scheduled_run
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_on_mode
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_requires_valid_key_ring
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_completes_fresh_state_idempotently
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_completed_key_mismatch
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_admin_webhooks_rejects_unrelated_completed_state
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_g*.py
@@ -7368,7 +7404,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
           - name: admin-ops-webhooks-orgs
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_ops_webhooks_reports.py
+              tldw_Server_API/tests/Admin/test_admin_ops_reports.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -7425,6 +7461,7 @@ jobs:
               tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -8550,6 +8587,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest pytest-asyncio
 
+      - name: Install Docker Compose CLI for monitoring render contract
+        if: runner.os == 'macOS' && matrix.shard.name == 'core-utils-tooling'
+        shell: bash
+        run: |
+          brew install docker docker-compose
+          mkdir -p "$HOME/.docker/cli-plugins"
+          ln -s "$(brew --prefix)/lib/docker/cli-plugins/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
+          docker compose version
+
       - name: Smoke start server (single-user)
         if: matrix.shard.name == 'core-server-smoke'
         env:
@@ -8636,7 +8682,7 @@ jobs:
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
           # TEST_PATHS is a matrix-provided list of pytest path arguments.
           # shellcheck disable=SC2086
-          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -p pytest_timeout -o timeout_method=${{ runner.os == 'Windows' && 'thread' || 'signal' }} \
             -m "not jobs and not e2e" \
             $TEST_PATHS \
@@ -8650,7 +8696,7 @@ jobs:
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
-          TLDW_DISABLE_LEGACY_MEDIA=1 pytest -q --disable-warnings -p pytest_asyncio.plugin \
+          TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -m "not jobs and not e2e" \
             tldw_Server_API/tests/Media \
             tldw_Server_API/tests/MediaIngestion_NEW \
