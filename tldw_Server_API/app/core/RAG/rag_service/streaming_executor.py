@@ -706,9 +706,13 @@ async def _stream_generation_events(
     request_defaults: dict[str, Any],
     generation_streamer: GenerationCallable,
     credential_runtime: Any = None,
+    claims_tasks: set[asyncio.Task] | None = None,
 ) -> AsyncIterator[RAGStreamEvent]:
     context = types.SimpleNamespace()
     context.documents = docs
+    context.user_id = resolved_request.user_id
+    context.trace_id = payload.get("trace_id")
+    context.claims_tasks = claims_tasks
     context.query = resolved_request.query
     context.config = {
         "generation": _generation_config(payload=payload, request_defaults=request_defaults)
@@ -719,6 +723,13 @@ async def _stream_generation_events(
     await generation_streamer(
         context,
         enable_claims=bool(_value(payload, request_defaults, "enable_claims", False)),
+        claim_extractor=_value(payload, request_defaults, "claim_extractor", "auto"),
+        claim_verifier=_value(payload, request_defaults, "claim_verifier", "hybrid"),
+        claims_conf_threshold=_value(payload, request_defaults, "claims_conf_threshold", 0.7),
+        nli_model=_value(payload, request_defaults, "nli_model"),
+        claims_budget_usd=_value(payload, request_defaults, "claims_budget_usd"),
+        claims_budget_tokens=_value(payload, request_defaults, "claims_budget_tokens"),
+        claims_budget_strict=_value(payload, request_defaults, "claims_budget_strict"),
         claims_top_k=_value(payload, request_defaults, "claims_top_k"),
         claims_max=_value(payload, request_defaults, "claims_max"),
         claims_concurrency=_value(payload, request_defaults, "claims_concurrency"),
@@ -738,6 +749,8 @@ async def _stream_generation_events(
 
     final_overlay = context.metadata.get("claims_overlay")
     if final_overlay:
+        if final_overlay != last_overlay:
+            yield {"type": "claims_overlay", **final_overlay}
         yield {"type": "final_claims", **final_overlay}
 
 
@@ -750,6 +763,7 @@ async def stream_rag_events(
     extra_context: dict[str, Any] | None = None,
 ) -> AsyncGenerator[RAGStreamEvent | RAGTerminalEvent, None]:
     context = dict(extra_context or {})
+    claims_tasks = context.setdefault("claims_tasks", set())
     payload = dict(resolved_request.payload or {})
     request_defaults = dict(context.get("request_defaults") or {})
     pipeline_kwargs = _pipeline_context(context)
@@ -852,6 +866,7 @@ async def stream_rag_events(
             payload=payload,
             request_defaults=request_defaults,
             generation_streamer=generation_streamer,
+            claims_tasks=claims_tasks,
             credential_runtime=context.get("credential_runtime"),
         )
         try:
@@ -881,3 +896,8 @@ async def stream_rag_events(
                 upstream_dispatched=True,
                 output_emitted=output_emitted,
             )
+    finally:
+        if claims_tasks:
+            from .stream_claims import drain_stream_claims
+
+            await drain_stream_claims(claims_tasks)

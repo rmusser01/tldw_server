@@ -18,9 +18,16 @@ except ImportError:  # pragma: no cover - defensive fallback
     logger = logging.getLogger("media_db_postgres_rls")
 
 
-POSTGRES_CLAIMS_PUBLICATION_TABLES = (
+POSTGRES_OWNER_PUBLICATION_TABLES = (
     "claims_cluster_publication_heads",
     "claims_cluster_publication_receipts",
+    "ingestion_sink_receipts",
+)
+
+
+POSTGRES_OWNER_SCOPED_TABLES = (
+    *POSTGRES_OWNER_PUBLICATION_TABLES,
+    "claims_verification_counts",
 )
 
 
@@ -135,15 +142,22 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
                 f"{ident('sync_log')}.team_id IS NOT NULL AND {ident('sync_log')}.team_id = ANY({team_array})",
             ),
         ],
+        "claim_vector_work": [
+            PostgresPolicy(
+                "claim_vector_media_access",
+                f"({is_admin} OR EXISTS (SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id "  # nosec B608 - static scope predicate
+                "AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) "
+                "= claim_vector_work.owner_user_id)))",
+            ),
+        ],
         "operationownedclonekeywords": [
             PostgresPolicy("owned_clone_pending_keyword_access", pending_keyword_predicate),
         ],
         **{
             table: [PostgresPolicy(f"{table}_owner", "owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")]
-            for table in POSTGRES_CLAIMS_PUBLICATION_TABLES
+            for table in POSTGRES_OWNER_SCOPED_TABLES
         },
     }
-
 
 
 def _ensure_postgres_rls(db: Any, conn: Any) -> None:
@@ -152,15 +166,17 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     ident = backend.escape_identifier
     policy_sets = postgres_policy_sets(backend)
 
-    # These tables hold domain output metadata, not lifecycle. No admin/team
-    # widening: only the actual Media scope owner may read or write a receipt.
-    for table in POSTGRES_CLAIMS_PUBLICATION_TABLES:
+    # These tables hold owner-scoped domain metadata and counters, not shared
+    # lifecycle records. No admin/team widening: only the actual Media scope
+    # owner may read or write them, while claim_vector_work stays scoped to its
+    # media owner policy.
+    for table in (*POSTGRES_OWNER_SCOPED_TABLES, "claim_vector_work"):
         present = backend.execute(
             "SELECT to_regclass(%s) IS NOT NULL AS present",
             (table,),
             connection=conn,
         )
-        # Older migration steps refresh RLS before v27 creates these tables.
+        # Older migration steps may refresh RLS before these tables exist.
         if not present.rows or not present.rows[0].get("present"):
             continue
         quoted = ident(table)

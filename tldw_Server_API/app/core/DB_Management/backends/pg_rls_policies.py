@@ -19,7 +19,8 @@ except Exception:  # pragma: no cover
 
 
 QUICK_INGEST_PLAN_TABLES = ("quick_ingest_plans", "quick_ingest_plan_sources", "quick_ingest_plan_attempts")
-QUICK_INGEST_PLAN_OWNER = "user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+COLLECTIONS_LEDGER_OWNER = "user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+QUICK_INGEST_PLAN_OWNER = COLLECTIONS_LEDGER_OWNER
 
 
 def build_quick_ingest_plan_rls_sql() -> list[str]:
@@ -31,7 +32,7 @@ def build_quick_ingest_plan_rls_sql() -> list[str]:
             f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;",
             f"DROP POLICY IF EXISTS quick_ingest_owner ON {table};",
             f"CREATE POLICY quick_ingest_owner ON {table} "
-            f"USING ({QUICK_INGEST_PLAN_OWNER}) WITH CHECK ({QUICK_INGEST_PLAN_OWNER});",
+            f"USING ({COLLECTIONS_LEDGER_OWNER}) WITH CHECK ({COLLECTIONS_LEDGER_OWNER});",
         ))
     return statements
 
@@ -266,6 +267,154 @@ def build_source_review_rls_sql() -> list[str]:
           $occurrence_policy$;
         END
         $source_review_occurrences_rls$;
+        """.strip(),
+    ]
+
+
+def build_workspace_execution_rls_sql() -> list[str]:
+    """Build explicit forced PostgreSQL RLS policies for workspace root, op, runtime, and inventory tables.
+
+    Written out per table (never via loop variable) so static RLS coverage ratchets see every table.
+    """
+    return [
+        """
+        DO $workspace_project_roots_rls$
+        BEGIN
+          IF to_regclass('workspace_project_roots') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_project_roots ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_project_roots FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS workspace_project_roots_tenant_isolation ON workspace_project_roots';
+          EXECUTE $policy$
+            CREATE POLICY workspace_project_roots_tenant_isolation ON workspace_project_roots
+              USING (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_project_roots.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+              WITH CHECK (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_project_roots.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+          $policy$;
+        END
+        $workspace_project_roots_rls$;
+        """.strip(),
+        """
+        DO $workspace_operations_rls$
+        BEGIN
+          IF to_regclass('workspace_operations') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_operations ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_operations FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS workspace_operations_tenant_isolation ON workspace_operations';
+          EXECUTE $policy$
+            CREATE POLICY workspace_operations_tenant_isolation ON workspace_operations
+              USING (
+                workspace_operations.user_id = current_setting('app.current_user_id', true)
+                AND EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_operations.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+              WITH CHECK (
+                workspace_operations.user_id = current_setting('app.current_user_id', true)
+                AND EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_operations.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+          $policy$;
+        END
+        $workspace_operations_rls$;
+        """.strip(),
+        """
+        DO $workspace_runtime_bindings_rls$
+        BEGIN
+          IF to_regclass('workspace_runtime_bindings') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_runtime_bindings ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_runtime_bindings FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS workspace_runtime_bindings_tenant_isolation ON workspace_runtime_bindings';
+          EXECUTE $policy$
+            CREATE POLICY workspace_runtime_bindings_tenant_isolation ON workspace_runtime_bindings
+              USING (
+                workspace_runtime_bindings.client_id = current_setting('app.current_user_id', true)
+                AND EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_runtime_bindings.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+              WITH CHECK (
+                workspace_runtime_bindings.client_id = current_setting('app.current_user_id', true)
+                AND EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_runtime_bindings.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+          $policy$;
+        END
+        $workspace_runtime_bindings_rls$;
+        """.strip(),
+        """
+        DO $workspace_file_inventory_scans_rls$
+        BEGIN
+          IF to_regclass('workspace_file_inventory_scans') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_file_inventory_scans ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_file_inventory_scans FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS workspace_file_inventory_scans_tenant_isolation ON workspace_file_inventory_scans';
+          EXECUTE $policy$
+            CREATE POLICY workspace_file_inventory_scans_tenant_isolation ON workspace_file_inventory_scans
+              USING (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_file_inventory_scans.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+              WITH CHECK (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_file_inventory_scans.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+          $policy$;
+        END
+        $workspace_file_inventory_scans_rls$;
+        """.strip(),
+        """
+        DO $workspace_file_inventory_items_rls$
+        BEGIN
+          IF to_regclass('workspace_file_inventory_items') IS NULL THEN RETURN; END IF;
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_file_inventory_items ENABLE ROW LEVEL SECURITY';
+          EXECUTE 'ALTER TABLE IF EXISTS workspace_file_inventory_items FORCE ROW LEVEL SECURITY';
+          EXECUTE 'DROP POLICY IF EXISTS workspace_file_inventory_items_tenant_isolation ON workspace_file_inventory_items';
+          EXECUTE $policy$
+            CREATE POLICY workspace_file_inventory_items_tenant_isolation ON workspace_file_inventory_items
+              USING (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_file_inventory_items.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+              WITH CHECK (
+                EXISTS (
+                  SELECT 1 FROM workspaces AS workspace
+                  WHERE workspace.id = workspace_file_inventory_items.workspace_id
+                    AND workspace.client_id = current_setting('app.current_user_id', true)
+                )
+              )
+          $policy$;
+        END
+        $workspace_file_inventory_items_rls$;
         """.strip(),
     ]
 
@@ -625,6 +774,40 @@ def build_dictionary_rls_sql() -> list[str]:
 def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     """Build owner policies safe to replay before study and Media tables exist."""
     stmts: list[str] = []
+
+    # Workspace verification counts stay owner-only, even for app admins.
+    stmts.append("""
+        DO $claims_verification_counts_rls$
+        BEGIN
+          IF to_regclass('claims_verification_counts') IS NULL THEN RETURN; END IF;
+          ALTER TABLE claims_verification_counts ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE claims_verification_counts FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS claims_verification_counts_owner ON claims_verification_counts;
+          CREATE POLICY claims_verification_counts_owner ON claims_verification_counts FOR ALL
+            USING (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''))
+            WITH CHECK (owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''));
+        END
+        $claims_verification_counts_rls$;
+    """.strip())
+    stmts.append("""
+        DO $claim_vector_work_rls$
+        BEGIN
+          IF to_regclass('claim_vector_work') IS NULL THEN RETURN; END IF;
+          ALTER TABLE claim_vector_work ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE claim_vector_work FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS claim_vector_media_access ON claim_vector_work;
+          CREATE POLICY claim_vector_media_access ON claim_vector_work FOR ALL
+            USING (COALESCE((SELECT current_setting('app.is_admin', true)), '0') = '1' OR EXISTS (
+              SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id
+              AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) = claim_vector_work.owner_user_id)
+            ))
+            WITH CHECK (COALESCE((SELECT current_setting('app.is_admin', true)), '0') = '1' OR EXISTS (
+              SELECT 1 FROM media vm WHERE vm.id = claim_vector_work.media_id
+              AND (claim_vector_work.owner_user_id = '' OR COALESCE(vm.owner_user_id::TEXT, vm.client_id) = claim_vector_work.owner_user_id)
+            ));
+        END
+        $claim_vector_work_rls$;
+    """.strip())
 
     # Version migrations replay this set before post-migration study tables exist.
     study_owner = "client_id = current_setting('app.current_user_id', true)"
@@ -1080,6 +1263,7 @@ def build_chacha_rls_sql() -> list[str]:
         """.strip(),
     )
     stmts.extend(build_source_review_rls_sql())
+    stmts.extend(build_workspace_execution_rls_sql())
     stmts.extend(build_workspace_source_saved_view_rls_sql())
     stmts.extend(build_shared_workspace_chat_rls_sql())
     stmts.extend(build_workspace_chat_startup_rls_sql())

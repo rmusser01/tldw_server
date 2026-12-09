@@ -33,6 +33,7 @@ const FOCUS_OUTLINE_COMPONENTS = [
   "Pagination",
   "Radio",
   "Segmented",
+  "Select",
   "Switch",
   "Tabs",
   "Tour",
@@ -205,6 +206,14 @@ export function buildAntdThemeConfig(
         darkDangerItemSelectedColor: onDanger,
       },
       Tree: { ...focusOutline, directoryNodeSelectedColor: onPrimary },
+      Select: {
+        ...focusOutline,
+        optionSelectedBg: rgbTripleToHex(tokens.surface2),
+        optionActiveBg: rgbTripleToHex(tokens.surface2),
+        optionSelectedColor: rgbTripleToHex(tokens.text),
+        selectorBg: rgbTripleToHex(tokens.surface2),
+        multipleItemBg: rgbTripleToHex(tokens.surface),
+      },
       Avatar: {
         colorTextPlaceholder: rgbTripleToHex(avatarFill),
         colorTextLightSolid: rgbTripleToHex(avatarIcon),

@@ -23,6 +23,8 @@ from mcp_unified.lsp import (
     redact_lsp_detail,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def test_lsp_position_is_zero_based_utf16_contract():
     position = LspPosition(line=0, character=4)

@@ -76,6 +76,8 @@ class LspPosition:
 
 @dataclass(frozen=True, slots=True)
 class LspRange:
+    """Half-open span between a start and end LSP document position."""
+
     start: LspPosition
     end: LspPosition
 
@@ -85,6 +87,8 @@ class LspRange:
 
 @dataclass(frozen=True, slots=True)
 class LspLocation:
+    """Workspace-relative file path paired with an LSP range."""
+
     path: str
     range: LspRange
 
@@ -94,6 +98,8 @@ class LspLocation:
 
 @dataclass(frozen=True, slots=True)
 class LspDiagnostic:
+    """Single lint or language-server diagnostic entry for a workspace file."""
+
     path: str
     range: LspRange
     message: str
@@ -114,6 +120,8 @@ class LspDiagnostic:
 
 @dataclass(frozen=True, slots=True)
 class LspSymbol:
+    """Named code symbol with its kind, location, and optional container."""
+
     name: str
     kind: str
     location: LspLocation
@@ -130,6 +138,8 @@ class LspSymbol:
 
 @dataclass(frozen=True, slots=True)
 class LspHover:
+    """Hover documentation text and optional source range."""
+
     contents: str
     range: LspRange | None = None
     truncated: bool = False
@@ -144,6 +154,8 @@ class LspHover:
 
 @dataclass(frozen=True, slots=True)
 class LspSignatureHelp:
+    """Callable signature help returned at a cursor position."""
+
     signatures: Sequence[str]
     active_signature: int | None = None
     active_parameter: int | None = None
@@ -158,6 +170,8 @@ class LspSignatureHelp:
 
 @dataclass(frozen=True, slots=True)
 class LspBackendStatus:
+    """Health and capability summary for one configured LSP backend."""
+
     name: str
     healthy: bool
     capabilities: Sequence[str] = field(default_factory=tuple)
@@ -176,6 +190,8 @@ class LspBackendStatus:
 
 @dataclass(frozen=True, slots=True)
 class LspTextEdit:
+    """Single range replacement suggested by an LSP backend."""
+
     range: LspRange
     new_text: str
 
@@ -185,6 +201,8 @@ class LspTextEdit:
 
 @dataclass(frozen=True, slots=True)
 class LspPreview:
+    """Non-mutating preview of proposed text edits for a single file."""
+
     path: str
     text_edits: Sequence[LspTextEdit] = field(default_factory=tuple)
     preview: str | None = None
@@ -201,6 +219,8 @@ class LspPreview:
 
 @dataclass(frozen=True, slots=True)
 class LspCodeAction:
+    """Proposed code action with associated diagnostics and text edits."""
+
     title: str
     kind: str | None = None
     diagnostics: Sequence[LspDiagnostic] = field(default_factory=tuple)
@@ -219,6 +239,8 @@ class LspCodeAction:
 
 @dataclass(frozen=True, slots=True)
 class LspDiagnosticsResult:
+    """Paginated or bounded collection of diagnostics with filter metadata."""
+
     diagnostics: Sequence[LspDiagnostic]
     truncated: bool = False
     filtered_count: int = 0
@@ -233,6 +255,8 @@ class LspDiagnosticsResult:
 
 @dataclass(frozen=True, slots=True)
 class LspSymbolsResult:
+    """Bounded collection of symbols with truncation and filter counts."""
+
     symbols: Sequence[LspSymbol]
     truncated: bool = False
     filtered_count: int = 0
@@ -247,6 +271,8 @@ class LspSymbolsResult:
 
 @dataclass(frozen=True, slots=True)
 class LspLocationsResult:
+    """Bounded collection of reference or definition locations."""
+
     locations: Sequence[LspLocation]
     truncated: bool = False
     filtered_count: int = 0
@@ -261,6 +287,8 @@ class LspLocationsResult:
 
 @dataclass(frozen=True, slots=True)
 class LspCodeActionsResult:
+    """Bounded list of code actions available for a target file or range."""
+
     actions: Sequence[LspCodeAction]
     truncated: bool = False
     path: str | None = None

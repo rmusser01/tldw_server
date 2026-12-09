@@ -41,9 +41,11 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
     User,
+    credential_checked_at,
     get_request_user,
     require_expected_user,
 )
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.pagination import (
     build_cursor_pagination_meta,
     build_offset_pagination_meta,
@@ -1610,6 +1612,7 @@ class VirtualKeyRequest(BaseModel):
 )
 async def workflows_virtual_key(
     body: VirtualKeyRequest,
+    request: Request,
     current_user: User = Depends(get_request_user),
 ):
     # Admin-only in multi-user; not applicable in single-user
@@ -1636,10 +1639,12 @@ async def workflows_virtual_key(
 
     # Build a minimal access token with custom TTL and scope claims
     try:
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, timezone
         svc = JWTService(settings)
         role_claims = _normalize_claim_values(getattr(current_user, "roles", []))
         token_role = role_claims[0] if role_claims else ("admin" if _is_workflows_admin_user(current_user) else "user")
+        # iat is when this request's credential was checked: a take-back completed since refuses the token.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=str(getattr(current_user, "username", "user")),
@@ -1647,8 +1652,9 @@ async def workflows_virtual_key(
             scope=str(body.scope or "workflows"),
             ttl_minutes=int(body.ttl_minutes),
             schedule_id=(str(body.schedule_id) if body.schedule_id else None),
+            issued_at=issued_at,
         )
-        exp = datetime.utcnow() + timedelta(minutes=int(body.ttl_minutes))
+        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.exception("Failed to mint workflows virtual key")
         raise HTTPException(status_code=500, detail="Failed to mint token") from e
@@ -3048,17 +3054,7 @@ async def download_artifact(
         range_header = request.headers.get("range") if request else None
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
         range_header = None
-    # Build a safe Content-Disposition filename to avoid non-ASCII header issues under fuzzing
-    def _safe_disp_parts(name: str) -> tuple[str, Optional[str]]:
-        try:
-            name.encode("ascii")
-            return name, None
-        except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-            try:
-                import urllib.parse as _u
-                return "download", _u.quote(name)
-            except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                return "download", None
+    disposition = content_disposition("attachment", p.name, unicode_fallback="download")
 
     if range_header and range_header.lower().startswith("bytes="):
         try:
@@ -3076,16 +3072,12 @@ async def download_artifact(
             if start < 0 or end < start or end >= total:
                 raise ValueError("invalid_range")
             length = end - start + 1
-            ascii_name, encoded_name = _safe_disp_parts(p.name)
             headers = {
                 "Content-Range": f"bytes {start}-{end}/{total}",
                 "Accept-Ranges": "bytes",
                 "Content-Length": str(length),
                 "Content-Type": mime,
-                "Content-Disposition": (
-                    f"attachment; filename={ascii_name}"
-                    + (f"; filename*=UTF-8''{encoded_name}" if encoded_name else "")
-                ),
+                "Content-Disposition": disposition,
             }
             def _iter():
                 with p.open("rb") as f:
@@ -3103,12 +3095,9 @@ async def download_artifact(
             # 416 Range Not Satisfiable
             raise HTTPException(status_code=416, detail="Invalid Range header") from None
     # Full response
-    ascii_name, encoded_name = _safe_disp_parts(p.name)
     headers = {
         "Accept-Ranges": "bytes",
-        "Content-Disposition": (
-            f"attachment; filename={ascii_name}" + (f"; filename*=UTF-8''{encoded_name}" if encoded_name else "")
-        ),
+        "Content-Disposition": disposition,
     }
     return FileResponse(str(p), media_type=mime, headers=headers)
 
