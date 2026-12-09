@@ -625,3 +625,158 @@ def test_cleanup_ledger_policy_drift_refuses_startup(migrated_collections_servin
     owner.execute(ddl)
     with pytest.raises(DatabaseError, match="owner migration"):
         CollectionsDatabase.from_backend(1, backend)
+
+
+@pytest.fixture
+def owner_background_env(migrated_collections_serving, monkeypatch, tmp_path):
+    """Route every background path's database handle to the serving role, with no outer scope.
+
+    Closing a ``from_backend`` instance never closes the shared backend (it owns nothing),
+    so the plain factory is safe to hand out.
+    """
+    owner, serving, _ = migrated_collections_serving
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setattr(
+        CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: cls.from_backend(user_id, serving))
+    )
+    return owner, serving
+
+
+def _owner_rows(table: str, user_id: int, backend) -> list:
+    """Read a ledger table as its owner through the serving role."""
+    with scoped_context(user_id=user_id):
+        return backend.execute(f"SELECT * FROM {table}").rows  # nosec B608 -- fixed test table names.
+
+
+@pytest.mark.asyncio
+async def test_export_gc_purges_an_owners_expired_export_under_rls(owner_background_env):
+    """The GC sweep runs as the row's owner, so it can queue and clear the cleanup row."""
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services.file_artifacts_export_gc_service import _purge_expired_exports_for_user
+
+    _, serving = owner_background_env
+    outputs = DatabasePaths.get_user_temp_outputs_dir(2)
+    path = outputs / "file_1.csv"
+    path.write_text("old", encoding="utf-8")
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+    with scoped_context(user_id=2):
+        row = CollectionsDatabase.from_backend(2, serving).create_file_artifact(
+            file_type="data_table", title="Roster", structured_json="{}", validation_json="{}",
+            export_status="ready", export_format="csv", export_storage_path="file_1.csv",
+            export_content_type="text/csv", export_bytes=3, export_expires_at=past, retention_until=past,
+        )
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    assert await _purge_expired_exports_for_user(2, now_iso) == (1, 1)  # nosec B101
+    assert not path.exists()  # nosec B101
+    assert _owner_rows("file_artifact_export_cleanup", 2, serving) == []  # nosec B101
+    with scoped_context(user_id=2):
+        assert CollectionsDatabase.from_backend(2, serving).get_file_artifact(row.id).export_storage_path is None  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_outputs_purge_records_render_removal_under_rls(owner_background_env):
+    """The retention purge deletes a render as its owner, so the removal trigger's receipt lands."""
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services.outputs_purge_scheduler import _purge_for_user
+
+    owner, serving = owner_background_env
+    key, token = "presentation-render:job-uuid:deck-uuid:1:webm", "c" * 32
+    outputs = DatabasePaths.get_user_outputs_dir(2)
+    (outputs / f"deck-uuid-v1-{token}.webm").write_bytes(b"video")
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    with scoped_context(user_id=2):
+        artifact = CollectionsDatabase.from_backend(2, serving).create_output_artifact(
+            type_="presentation_render", title="Render", format_="webm", job_id=7,
+            storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, retention_until=past,
+        )
+    removed, _ = await _purge_for_user(2, True, 30)
+    assert removed == 1  # nosec B101
+    with scoped_context(user_id=2):
+        assert [r["render_key"] for r in serving.execute("SELECT render_key FROM removed_presentation_renders").rows] == [key]  # nosec B101
+        assert serving.execute("SELECT id FROM outputs WHERE id = ?", (artifact.id,)).rows == []  # nosec B101
+
+
+def test_render_worker_finds_removal_receipt_under_rls(owner_background_env):
+    """After the owner deletes a render, the worker sees the receipt and registers nothing."""
+    from tldw_Server_API.app.services.presentation_render_jobs_worker import (
+        PresentationRenderJobError,
+        _resolve_render_output,
+    )
+
+    owner, serving = owner_background_env
+    key, token = "presentation-render:job-uuid:deck-uuid:1:webm", "d" * 32
+    with scoped_context(user_id=2):
+        db = CollectionsDatabase.from_backend(2, serving)
+        artifact = db.create_output_artifact(
+            type_="presentation_render", title="Render", format_="webm", job_id=7,
+            storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key,
+        )
+        assert db.delete_output_artifact(artifact.id, hard=True)  # nosec B101
+    registered: list = []
+    with pytest.raises(PresentationRenderJobError, match="presentation_render_output_removed"):
+        _resolve_render_output(
+            2, 7, "job-uuid", key, "deck-uuid", 1, "webm", check_legacy=False,
+            register=lambda db: registered.append(db),
+        )
+    assert registered == []  # nosec B101
+    assert owner.execute("SELECT count(*) AS n FROM outputs WHERE user_id = '2'").first["n"] == 0  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_reading_import_job_records_and_replays_its_receipt_under_rls(owner_background_env):
+    """The import job writes its receipt as the owner and replays it instead of importing twice."""
+    import json
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.Collections.reading_import_jobs import (
+        handle_reading_import_job,
+        stage_reading_import_file,
+    )
+
+    owner, serving = owner_background_env
+    job_uuid = uuid4()
+    export = {"list": {"1": {"resolved_url": "https://example.com/a", "resolved_title": "A", "status": "0"}}}
+    stage_reading_import_file(user_id=2, filename=None, raw_bytes=json.dumps(export).encode(), job_uuid=job_uuid)
+    job = {
+        "uuid": str(job_uuid), "owner_user_id": "2",
+        "payload": {"user_id": 2, "file_token": f"reading_job_{job_uuid.hex}", "source": "pocket"},
+    }
+    first = await handle_reading_import_job(job)
+    assert first["imported"] == 1  # nosec B101
+    count = "SELECT count(*) AS n FROM content_items WHERE user_id = '2'"
+    assert owner.execute(count).first["n"] == 1  # nosec B101
+    with scoped_context(user_id=2):
+        assert len(serving.execute("SELECT job_uuid FROM reading_import_receipts").rows) == 1  # nosec B101
+    with scoped_context(user_id=1):
+        assert serving.execute("SELECT job_uuid FROM reading_import_receipts").rows == []  # nosec B101
+    assert await handle_reading_import_job(job) == first  # nosec B101
+    assert owner.execute(count).first["n"] == 1  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, monkeypatch):
+    """A lost export race removes the temp file and leaves no cleanup row behind."""
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import FileExportChanged
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.File_Artifacts.jobs_worker import _handle_export_job
+
+    _, serving = owner_background_env
+    with scoped_context(user_id=2):
+        row = CollectionsDatabase.from_backend(2, serving).create_file_artifact(
+            file_type="data_table", title="Roster", validation_json="{}", export_status="pending",
+            structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
+        )
+
+    def lose_race(self, *args, **kwargs):
+        raise FileExportChanged("lost")
+
+    monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
+    job = {"job_type": "file_artifact_export", "payload": {"file_id": row.id, "user_id": "2", "export_format": "csv"}}
+    result = await _handle_export_job(job)
+    assert result["skipped"] is True  # nosec B101
+    assert list(DatabasePaths.get_user_temp_outputs_dir(2).glob("file_*")) == []  # nosec B101
+    assert _owner_rows("file_artifact_export_cleanup", 2, serving) == []  # nosec B101

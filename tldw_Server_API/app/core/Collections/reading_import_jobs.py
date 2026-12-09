@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
 )
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -195,24 +196,26 @@ async def handle_reading_import_job(job: dict[str, Any]) -> dict[str, Any]:
         raise ReadingImportJobError(f"reading_import_invalid:{exc}") from exc
 
     def persist() -> dict[str, Any]:
-        service = ReadingService(user_id)
+        # Entered on the worker thread that checks out the connection; the receipt is owner-only.
+        with scoped_context(user_id=int(user_id), is_admin=False):
+            service = ReadingService(user_id)
 
-        def apply(connection: Any) -> dict[str, Any]:
-            result = service.import_items(
-                items=items, merge_tags=merge_tags, origin_type=source, connection=connection,
-            )
-            return {
-                "source": source,
-                "imported": result.imported,
-                "updated": result.updated,
-                "skipped": result.skipped,
-                "errors": result.errors,
-            }
+            def apply(connection: Any) -> dict[str, Any]:
+                result = service.import_items(
+                    items=items, merge_tags=merge_tags, origin_type=source, connection=connection,
+                )
+                return {
+                    "source": source,
+                    "imported": result.imported,
+                    "updated": result.updated,
+                    "skipped": result.skipped,
+                    "errors": result.errors,
+                }
 
-        try:
-            return service.collections.apply_reading_import_once(job_uuid, apply)
-        finally:
-            service.collections.close()
+            try:
+                return service.collections.apply_reading_import_once(job_uuid, apply)
+            finally:
+                service.collections.close()
 
     # Storage and other operational failures use the worker's configured retries.
     return await asyncio.to_thread(persist)

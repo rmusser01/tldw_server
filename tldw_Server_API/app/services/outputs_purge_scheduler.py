@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
@@ -103,7 +104,7 @@ def _enumerate_user_ids() -> list[int]:
 async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
     """Return (removed, files_deleted)."""
     def run() -> tuple[int, int]:
-        with CollectionsDatabase.for_user(user_id) as cdb:
+        with scoped_context(user_id=int(user_id), is_admin=False), CollectionsDatabase.for_user(user_id) as cdb:
             return _purge_outputs(cdb, user_id, delete_files, grace_days)
 
     return await run_in_threadpool(run)

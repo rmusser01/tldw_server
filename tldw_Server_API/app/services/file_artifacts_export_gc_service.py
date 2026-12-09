@@ -18,6 +18,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -64,7 +65,7 @@ def _enumerate_user_ids() -> list[int]:
 
 async def _purge_expired_exports_for_user(user_id: int, now_iso: str) -> tuple[int, int]:
     """Return (cleared_exports, files_deleted)."""
-    with CollectionsDatabase.for_user(user_id=user_id) as cdb:
+    with scoped_context(user_id=int(user_id), is_admin=False), CollectionsDatabase.for_user(user_id=user_id) as cdb:
         cleared = files_deleted = 0
         pending = set(cdb.list_pending_export_cleanup(now_iso))
         for row in cdb.list_file_artifacts_expired_exports(now_iso=now_iso):
