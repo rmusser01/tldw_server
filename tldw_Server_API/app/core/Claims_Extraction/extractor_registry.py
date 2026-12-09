@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -119,7 +120,10 @@ async def _execute_async_strategy(
     max_claims: int,
     language: str | None,
 ) -> list[str]:
-    value = strategy(text, max_claims, language)
+    if strategy in (extract_heuristic_claims_texts, extract_ner_claims_texts):
+        value = await asyncio.to_thread(strategy, text, max_claims, language)
+    else:
+        value = strategy(text, max_claims, language)
     if inspect.isawaitable(value):
         value = await value  # type: ignore[assignment]
     return _coerce_claim_texts(value, max_claims)
@@ -178,8 +182,9 @@ async def run_async_claims_strategy(
     provider_modes: set[str] | None = None,
     catch_exceptions: tuple[type[BaseException], ...] = (Exception,),
 ) -> ClaimsExtractionDispatch:
-    mode, lang = resolve_claims_strategy_mode(
-        requested_mode,
+    # Automatic language/model selection can load a local NLP pipeline.
+    mode, lang = await asyncio.to_thread(
+        resolve_claims_strategy_mode, requested_mode,
         text=text,
         strategy_map=strategy_map,
         language=language,

@@ -2400,6 +2400,7 @@ async def unified_search_stream_endpoint(
 
     async def event_generator():
         credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+        claims_tasks: set[asyncio.Task] = set()
         rag_stream: Any = None
         output_emitted = False
         try:
@@ -2411,6 +2412,7 @@ async def unified_search_stream_endpoint(
                 agentic_pipeline=_agentic_chunker.agentic_rag_pipeline,
                 extra_context={
                     **base_stream_context,
+                    "claims_tasks": claims_tasks,
                     "credential_runtime": credential_runtime,
                 },
             )
@@ -2443,8 +2445,14 @@ async def unified_search_stream_endpoint(
                 if rag_stream is not None:
                     await close_provider_stream(rag_stream)
             finally:
-                if credential_runtime is not None:
-                    await credential_runtime.close()
+                try:
+                    if claims_tasks:
+                        from tldw_Server_API.app.core.RAG.rag_service.stream_claims import drain_stream_claims
+
+                        await drain_stream_claims(claims_tasks)
+                finally:
+                    if credential_runtime is not None:
+                        await credential_runtime.close()
 
     # lgtm[py/stack-trace-exposure]: stream events are sanitized before serialization.
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
