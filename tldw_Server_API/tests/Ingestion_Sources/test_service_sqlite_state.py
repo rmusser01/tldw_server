@@ -105,19 +105,20 @@ async def test_create_source_works_through_guarded_authnz_transaction(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_ensure_sqlite_column_rejects_unsafe_identifiers(tmp_path):
-    from tldw_Server_API.app.core.exceptions import IngestionSourceValidationError
-    from tldw_Server_API.app.core.Ingestion_Sources.service import _ensure_sqlite_column
+@pytest.mark.parametrize("dict_rows", [False, True], ids=["tuple", "mapping"])
+async def test_explicit_sqlite_bootstrap_accepts_tuple_and_mapping_rows(tmp_path, dict_rows):
+    from tldw_Server_API.app.core.Ingestion_Sources.service import ensure_ingestion_sources_schema
 
-    db_path = tmp_path / "ingestion_sources.sqlite3"
-    async with aiosqlite.connect(str(db_path)) as db:
-        with pytest.raises(IngestionSourceValidationError, match="unsafe SQL identifier"):
-            await _ensure_sqlite_column(
-                db,
-                table_name="ingestion_source_items; DROP TABLE users;--",
-                column_name="present_in_source",
-                column_sql="INTEGER NOT NULL DEFAULT 1",
-            )
+    async with aiosqlite.connect(tmp_path / "legacy.sqlite") as db:
+        if dict_rows:
+            db.row_factory = lambda cursor, row: dict(zip((col[0] for col in cursor.description), row, strict=True))
+        await ensure_ingestion_sources_schema(db)
+        await db.execute("ALTER TABLE ingestion_source_items DROP COLUMN present_in_source")
+        await ensure_ingestion_sources_schema(db)
+        present = await db.execute_fetchall(
+            "SELECT name FROM pragma_table_info('ingestion_source_items') WHERE name = 'present_in_source'"
+        )
+    assert len(present) == 1  # nosec B101 -- Check the upgraded table.
 
 
 @pytest.mark.asyncio
@@ -410,3 +411,27 @@ async def test_sqlite_source_schema_and_generated_id_lifecycle_are_idempotent(tm
         assert len(items) == 1
         assert items[0]["binding"] == {"media_id": 2}
         assert items[0]["present_in_source"] is False
+
+
+@pytest.mark.asyncio
+async def test_archive_cursor_includes_largest_sqlite_snapshot_id(tmp_path: Path) -> None:
+    """First and subsequent pages cover the full positive SQLite ROWID range."""
+    from tldw_Server_API.app.core.Ingestion_Sources import service
+
+    async with aiosqlite.connect(str(tmp_path / "catalog.db")) as db:
+        db.row_factory = aiosqlite.Row
+        await service.ensure_ingestion_sources_schema(db)
+        source = await service.create_source(
+            db, user_id=7, payload={"source_type": "archive_snapshot", "sink_type": "notes", "config": {}}
+        )
+        stage = {"source_id": source["id"], "snapshot_kind": "archive_snapshot", "status": "staged"}
+        first = await service.create_source_snapshot(db, **stage)
+        last = await service.create_source_snapshot(db, **stage)
+        largest = 2**63 - 1
+        await db.execute("UPDATE ingestion_source_snapshots SET id = ? WHERE id = ?", (largest, last["id"]))
+        legacy = await service.get_latest_legacy_archive_stage(db, source_id=source["id"])
+        assert legacy["id"] == largest
+        newest = await service.archive_uploads_for_reconciliation(db, before_id=None, limit=1)
+        assert [row["snapshot_id"] for row in newest] == [largest]
+        older = await service.archive_uploads_for_reconciliation(db, before_id=largest, limit=1)
+        assert [row["snapshot_id"] for row in older] == [first["id"]]

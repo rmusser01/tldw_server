@@ -1,8 +1,10 @@
 """Unit tests for StdioAdapter wrapping ACPStdioClient."""
+
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+import sys
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,8 +34,8 @@ def test_stdio_adapter_supports_streaming():
 
 @pytest.mark.asyncio
 async def test_stdio_adapter_connect_sets_connected():
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = True
@@ -52,8 +54,8 @@ async def test_stdio_adapter_connect_sets_connected():
 @pytest.mark.asyncio
 async def test_stdio_adapter_connect_rejects_unstarted_client():
     """connect() should raise RuntimeError if the client process is not running."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = False  # process not started
@@ -72,8 +74,8 @@ async def test_stdio_adapter_connect_rejects_unstarted_client():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_completion_notification():
     """Simulate a result notification with type=text and verify COMPLETION event."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -114,8 +116,8 @@ async def test_stdio_adapter_translates_completion_notification():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_tool_use_notification():
     """Simulate an update notification with type=tool_use and verify TOOL_CALL event."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -160,8 +162,8 @@ async def test_stdio_adapter_translates_tool_use_notification():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_thinking_notification():
     """Simulate an update notification with type=thinking."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -197,8 +199,8 @@ async def test_stdio_adapter_translates_thinking_notification():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_error_notification():
     """Simulate an error notification."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -235,8 +237,8 @@ async def test_stdio_adapter_translates_error_notification():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_tool_result_from_update():
     """Simulate an update notification with type=tool_result."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -272,8 +274,8 @@ async def test_stdio_adapter_translates_tool_result_from_update():
 @pytest.mark.asyncio
 async def test_stdio_adapter_translates_permission_request():
     """Simulate an update notification with type=permission_request."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEventKind
     from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
 
@@ -309,8 +311,8 @@ async def test_stdio_adapter_translates_permission_request():
 @pytest.mark.asyncio
 async def test_stdio_adapter_disconnect():
     """Verify disconnect calls client.close()."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = True
@@ -332,8 +334,8 @@ async def test_stdio_adapter_disconnect():
 @pytest.mark.asyncio
 async def test_stdio_adapter_send_prompt():
     """Verify send_prompt calls client.call with correct args."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = True
@@ -355,8 +357,8 @@ async def test_stdio_adapter_send_prompt():
 @pytest.mark.asyncio
 async def test_stdio_adapter_send_tool_result():
     """Verify send_tool_result calls client.call with correct args."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = True
@@ -380,8 +382,8 @@ async def test_stdio_adapter_send_tool_result():
 @pytest.mark.asyncio
 async def test_stdio_adapter_cancel():
     """Verify cancel calls client.notify."""
-    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
     from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.base import AdapterConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.adapters.stdio_adapter import StdioAdapter
 
     mock_client = AsyncMock()
     mock_client.is_running = True
@@ -397,3 +399,52 @@ async def test_stdio_adapter_cancel():
     await adapter.cancel()
 
     mock_client.notify.assert_awaited_once_with("cancel", {})
+
+
+@pytest.mark.asyncio
+async def test_acp_stdio_client_set_stderr_handler_delivers_clears_and_survives_errors():
+    """Verify set_stderr_handler receives decoded lines, survives errors, and stops on None."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPStdioClient
+
+    child_script = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req['method'] == 'step1':\n"
+        "        sys.stderr.buffer.write(b'line-one\\r\\n')\n"
+        "        sys.stderr.buffer.write(b'trigger-error\\n')\n"
+        "        sys.stderr.buffer.write(b'bad-\\xff-bytes\\n')\n"
+        "        sys.stderr.buffer.flush()\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'step': 1}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        "    elif req['method'] == 'step2':\n"
+        "        sys.stderr.buffer.write(b'ignored-after-clear\\n')\n"
+        "        sys.stderr.buffer.flush()\n"
+        "        sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'step': 2}}) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+    )
+    client = ACPStdioClient(sys.executable, ["-u", "-c", child_script], rpc_timeout_sec=5.0)
+    seen: list[str] = []
+    third_seen = asyncio.Event()
+
+    def on_stderr(text: str) -> None:
+        seen.append(text)
+        if text == "trigger-error":
+            raise RuntimeError("boom")
+        if text.startswith("bad-"):
+            third_seen.set()
+
+    client.set_stderr_handler(on_stderr)
+    await client.start()
+    try:
+        res1 = await client.call("step1", {})
+        assert res1.result == {"step": 1}
+        await asyncio.wait_for(third_seen.wait(), timeout=2.0)
+
+        client.set_stderr_handler(None)
+        res2 = await client.call("step2", {})
+        assert res2.result == {"step": 2}
+    finally:
+        await client.close()
+
+    assert seen == ["line-one", "trigger-error", "bad-\ufffd-bytes"]

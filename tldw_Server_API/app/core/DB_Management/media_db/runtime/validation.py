@@ -54,6 +54,8 @@ class MediaDbLike(Protocol):
         action: str,
         version: int,
         payload: Any = None,
+        *,
+        timestamp: str | None = None,
     ) -> None:
         """Record a sync event for replication-aware mutations."""
 

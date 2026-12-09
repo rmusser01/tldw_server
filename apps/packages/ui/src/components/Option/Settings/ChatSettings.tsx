@@ -5,6 +5,7 @@ import { useStorage } from "@plasmohq/storage/hook"
 import { useTranslation } from "react-i18next"
 import {
   DEFAULT_CHAT_SETTINGS,
+  normalizeMaxToolCallsPerTurn,
   SIDEPANEL_STICKY_CHAT_INPUT_DEFAULT,
   SIDEPANEL_STICKY_CHAT_INPUT_KEY,
   type ChatRichTextColorOption,
@@ -24,6 +25,7 @@ import {
   CHAT_BACKGROUND_IMAGE_MAX_SIZE_MB,
   CHAT_BACKGROUND_IMAGE_SETTING,
   CHAT_CHARACTER_IMAGE_OPACITY_SETTING,
+  CHAT_DEVELOPER_TOOLS_SETTING,
   CHAT_MESSAGE_OPACITY_SETTING,
   CHAT_MESSAGE_VIEW_SETTING,
   CHAT_WINDOW_OPACITY_SETTING
@@ -47,6 +49,9 @@ const SELECT_CLASSNAME = "w-[200px]"
 const OPACITY_RANGE_CLASSNAME = "w-40 accent-primary"
 export const ChatSettings = () => {
   const [messageView, setMessageView] = useSetting(CHAT_MESSAGE_VIEW_SETTING)
+  const [developerToolsEnabled, setDeveloperToolsEnabled] = useSetting(
+    CHAT_DEVELOPER_TOOLS_SETTING
+  )
   const { t } = useTranslation("settings")
   const notification = useAntdNotification()
   const [chatBackgroundImage, setChatBackgroundImage] = useSetting(
@@ -170,7 +175,9 @@ export const ChatSettings = () => {
     userTextSize,
     setUserTextSize,
     assistantTextSize,
-    setAssistantTextSize
+    setAssistantTextSize,
+    maxToolCallsPerTurn,
+    setMaxToolCallsPerTurn
   } = useChatSettings()
 
   const colorOptions = useMemo(
@@ -554,6 +561,40 @@ export const ChatSettings = () => {
             checked={copilotResumeLastChat}
             onChange={setCopilotResumeLastChat}
             aria-label={t("generalSettings.settings.copilotResumeLastChat.label")}
+          />
+        }
+      />
+      <SettingRow
+        label={t(
+          "generalSettings.settings.maxToolCallsPerTurn.label",
+          "Max tool calls per turn"
+        )}
+        description={t(
+          "generalSettings.settings.maxToolCallsPerTurn.description",
+          "Maximum server-executed tool calls allowed per assistant turn (clamped to the server cap)."
+        )}
+        {...getResetProps(
+          maxToolCallsPerTurn,
+          DEFAULT_CHAT_SETTINGS.maxToolCallsPerTurn,
+          setMaxToolCallsPerTurn
+        )}
+        control={
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            value={maxToolCallsPerTurn}
+            onChange={(event) => {
+              const parsed = normalizeMaxToolCallsPerTurn(event.target.value)
+              if (parsed !== undefined) {
+                void setMaxToolCallsPerTurn(parsed)
+              }
+            }}
+            className="w-28"
+            aria-label={t(
+              "generalSettings.settings.maxToolCallsPerTurn.label",
+              "Max tool calls per turn"
+            )}
           />
         }
       />
@@ -1380,6 +1421,29 @@ export const ChatSettings = () => {
         description={t("playground:messageViews.preferenceHelp", "Choose a reading layout for this device.")}
         {...getResetProps(messageView, CHAT_MESSAGE_VIEW_SETTING.defaultValue, setMessageView)}
         control={<MessageViewSelect value={messageView} onChange={setMessageView} />}
+      />
+
+      <SettingRow
+        label={t("chatAppearance.developerTools.label", "Chat developer tools")}
+        description={t(
+          "chatAppearance.developerTools.description",
+          "Show developer controls on /chat such as cost estimation, parameter presets, startup templates, and auto-opened code artifacts."
+        )}
+        {...getResetProps(
+          developerToolsEnabled,
+          CHAT_DEVELOPER_TOOLS_SETTING.defaultValue,
+          setDeveloperToolsEnabled
+        )}
+        control={
+          <Switch
+            checked={developerToolsEnabled}
+            onChange={(checked) => void setDeveloperToolsEnabled(checked)}
+            aria-label={t(
+              "chatAppearance.developerTools.label",
+              "Chat developer tools"
+            )}
+          />
+        }
       />
 
       <SettingRow

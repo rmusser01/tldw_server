@@ -74,9 +74,16 @@ describe("schema version 17 (fresh install declaration)", () => {
 })
 
 describe("schema version 18 (fresh install declaration, WP-26/WP-27)", () => {
-  it("declares version 18 as the newest version", () => {
-    const { versionCalls } = constructCapturing()
-    expect(Math.max(...versionCalls)).toBe(18)
+  it("declares version 18 and additive newer versions", () => {
+    const { versionCalls, records } = constructCapturing()
+    expect(versionCalls).toContain(18)
+    expect(Math.max(...versionCalls)).toBe(20)
+    // Verify v20 Sync v2 tables include scopeKey for cross-account isolation
+    const version20 = records[20]
+    expect(version20?.stores?.syncConsentState).toContain("scopeKey")
+    expect(version20?.stores?.syncOutbox).toContain("scopeKey")
+    expect(version20?.stores?.syncConflicts).toContain("scopeKey")
+    expect(version20?.stores?.syncAttachmentManifests).toContain("scopeKey")
   })
 
   it("extends only messages and chatHistories with additive compound indexes and no upgrade rewrite", () => {

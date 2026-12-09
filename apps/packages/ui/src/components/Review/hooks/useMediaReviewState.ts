@@ -7,12 +7,14 @@ import { DEFAULT_SORT_BY,
   MOBILE_REVIEW_MEDIA_QUERY,
   type MediaDetail,
   type MediaItem,
+  type MediaReviewInitialFilters,
   type MediaReviewState,
   RESULTS_ROW_ESTIMATE_SIZE,
   SELECTION_WARNING_THRESHOLD,
   getContent,
   getIsMobileReviewViewport
 } from "@/components/Review/media-review-types"
+import { parseMediaFilterParams } from "@/components/Review/mediaFilterParams"
 import type { MediaDateRange, MediaSortBy } from "@/components/Review/mediaSearchRequest"
 import {
   STACK_VIRTUAL_ESTIMATE_SIZE,
@@ -46,11 +48,40 @@ import { useLocation, useNavigate } from "react-router-dom"
 import { useStorage } from "@plasmohq/storage/hook"
 
 export function useMediaReviewState(
-  fetchListFn: React.MutableRefObject<(() => Promise<MediaItem[]>) | null>
+  fetchListFn: React.MutableRefObject<(() => Promise<MediaItem[]>) | null>,
+  initialFilters?: MediaReviewInitialFilters
 ): MediaReviewState {
   const { t } = useTranslation(['review'])
   const navigate = useNavigate()
   const location = useLocation()
+  const hydratedFilters = React.useMemo(() => {
+    const urlFilters = parseMediaFilterParams(location.search)
+    const parsedUrlCollectionId = (() => {
+      if (!urlFilters.collection) return null
+      const num = Number(urlFilters.collection)
+      return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null
+    })()
+    return {
+      query: initialFilters?.query ?? urlFilters.q ?? "",
+      types: initialFilters?.types ?? urlFilters.types ?? [],
+      keywordTokens: initialFilters?.keywordTokens ?? urlFilters.keywords ?? [],
+      excludeKeywordTokens: initialFilters?.excludeKeywordTokens ?? urlFilters.excludeKeywords ?? [],
+      sortBy: initialFilters?.sortBy ?? urlFilters.sort ?? DEFAULT_SORT_BY,
+      dateRange: initialFilters?.dateRange ?? {
+        startDate: urlFilters.dateStart ?? null,
+        endDate: urlFilters.dateEnd ?? null
+      },
+      collectionId:
+        initialFilters?.collectionId !== undefined
+          ? initialFilters.collectionId
+          : parsedUrlCollectionId,
+      favoritesOnly: initialFilters?.favoritesOnly ?? Boolean(urlFilters.favoritesOnly),
+      favoriteIds: initialFilters?.favoriteIds ?? [],
+      page: initialFilters?.page ?? urlFilters.page ?? 1,
+      pageSize: initialFilters?.pageSize ?? urlFilters.pageSize ?? 20
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const authorityKey = useQuickIngestAuthority()
   const [queryAuthorityKey, setQueryAuthorityKey] = React.useState<
     string | null
@@ -76,10 +107,10 @@ export function useMediaReviewState(
   selectionError.current = {message, t}
   const { setChatMode, setSelectedKnowledge, setRagMediaIds } = useMessageOption()
   const [helpDismissed, setHelpDismissed, { isLoading: helpDismissedLoading }] = useStorage<boolean>('mediaReviewHelpDismissed', false)
-  const [query, setQuery] = React.useState("")
+  const [query, setQuery] = React.useState(() => hydratedFilters.query)
   const searchInputRef = React.useRef<HTMLInputElement | null>(null)
-  const [page, setPage] = React.useState(1)
-  const [pageSize, setPageSize] = React.useState(20)
+  const [page, setPage] = React.useState(() => hydratedFilters.page)
+  const [pageSize, setPageSize] = React.useState(() => hydratedFilters.pageSize)
   const [total, setTotal] = React.useState(0)
   const [orientation, setOrientation] = useSetting(MEDIA_REVIEW_ORIENTATION_SETTING)
   const [hideTranscriptTimings, setHideTranscriptTimings] = useSetting(MEDIA_HIDE_TRANSCRIPT_TIMINGS_SETTING)
@@ -96,15 +127,16 @@ export function useMediaReviewState(
   const [batchTrashHandoffIds, setBatchTrashHandoffIds] = React.useState<Array<string | number>>([])
   const [details, setDetails] = React.useState<Record<string | number, MediaDetail>>({})
   const [availableTypes, setAvailableTypes] = React.useState<string[]>([])
-  const [types, setTypes] = React.useState<string[]>([])
-  const [keywordTokens, setKeywordTokens] = React.useState<string[]>([])
+  const [types, setTypes] = React.useState<string[]>(() => hydratedFilters.types)
+  const [keywordTokens, setKeywordTokens] = React.useState<string[]>(() => hydratedFilters.keywordTokens)
+  const [excludeKeywordTokens, setExcludeKeywordTokens] = React.useState<string[]>(() => hydratedFilters.excludeKeywordTokens)
   const [keywordOptions, setKeywordOptions] = React.useState<string[]>([])
   const [includeContent, setIncludeContent] = React.useState<boolean>(false)
-  const [sortBy, setSortBy] = React.useState<MediaSortBy>(DEFAULT_SORT_BY)
-  const [dateRange, setDateRange] = React.useState<MediaDateRange>({
-    startDate: null,
-    endDate: null
-  })
+  const [sortBy, setSortBy] = React.useState<MediaSortBy>(() => hydratedFilters.sortBy)
+  const [dateRange, setDateRange] = React.useState<MediaDateRange>(() => hydratedFilters.dateRange)
+  const [collectionId, setCollectionId] = React.useState<number | null>(() => hydratedFilters.collectionId)
+  const [favoritesOnly, setFavoritesOnly] = React.useState<boolean>(() => hydratedFilters.favoritesOnly)
+  const favoriteIds = initialFilters?.favoriteIds ?? hydratedFilters.favoriteIds
   const [isMobileViewport, setIsMobileViewport] = React.useState<boolean>(() =>
     getIsMobileReviewViewport()
   )
@@ -260,10 +292,13 @@ export function useMediaReviewState(
       pageSize,
       types.join(","),
       keywordTokens.join(","),
+      excludeKeywordTokens.join(","),
       includeContent,
       sortBy,
       dateRange.startDate ?? "",
-      dateRange.endDate ?? ""
+      dateRange.endDate ?? "",
+      collectionId ?? "",
+      favoritesOnly
     ],
     queryFn: () => {
       if (fetchListFn.current) return fetchListFn.current()
@@ -394,8 +429,9 @@ export function useMediaReviewState(
   return {
     t, navigate, message, authorityKey, readingActive, setReadingActive, readingWindowStart: boundedWindowStart, setReadingWindowStart, readingIds, selectedMetadata, mobileTab, setMobileTab, navigationTotal,
     query, setQuery, page, setPage, pageSize, setPageSize, total, setTotal,
-    types, setTypes, keywordTokens, setKeywordTokens, keywordOptions, setKeywordOptions,
+    types, setTypes, keywordTokens, setKeywordTokens, excludeKeywordTokens, setExcludeKeywordTokens, keywordOptions, setKeywordOptions,
     includeContent, setIncludeContent, sortBy, setSortBy, dateRange, setDateRange,
+    collectionId, setCollectionId, favoritesOnly, setFavoritesOnly, favoriteIds,
     availableTypes, setAvailableTypes,
     selectedIds, setSelectedIds, focusedId, setFocusedId, previewedId, setPreviewedId, previewNavigationIds, setPreviewNavigationIds, selectionRestored, setSelectionRestored,
     details, setDetails, contentLoading, setContentLoading,

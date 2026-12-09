@@ -422,6 +422,74 @@ async def _verify_message_send_access(
     return conversation
 
 
+def _decode_message_images(message_data: MessageCreate) -> list[tuple[bytes, str]]:
+    """Decode and validate single or multiple base64 images attached to a chat message."""
+    raw_image_inputs: list[str] = []
+    if message_data.images_base64:
+        raw_image_inputs.extend(
+            item for item in message_data.images_base64 if isinstance(item, str) and item.strip()
+        )
+    if message_data.image_base64 and message_data.image_base64.strip():
+        if not raw_image_inputs or raw_image_inputs[0] != message_data.image_base64:
+            raw_image_inputs.insert(0, message_data.image_base64)
+    if len(raw_image_inputs) > 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At most 8 images may be attached to a single message.",
+        )
+    if not raw_image_inputs:
+        return []
+
+    import base64
+
+    try:
+        _max_img_bytes = int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
+    except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS:
+        _max_img_bytes = 5 * 1024 * 1024
+    max_b64_len = ((_max_img_bytes + 2) // 3) * 4
+
+    decoded_images: list[tuple[bytes, str]] = []
+    for raw_b64 in raw_image_inputs:
+        try:
+            cleaned_b64 = raw_b64
+            if cleaned_b64.startswith("data:") and "base64," in cleaned_b64:
+                cleaned_b64 = cleaned_b64.split("base64,", 1)[1]
+            cleaned_b64 = "".join(cleaned_b64.split())
+            if not cleaned_b64:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid image data. Empty base64 payload.",
+                )
+            cleaned_b64 = cleaned_b64 + ("=" * (-len(cleaned_b64) % 4))
+            if len(cleaned_b64) > max_b64_len:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"Image too large. Max {_max_img_bytes} bytes allowed.",
+                )
+            img_data = base64.b64decode(cleaned_b64, validate=True)
+            if isinstance(img_data, (bytes, bytearray)) and len(img_data) > _max_img_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"Image too large. Max {_max_img_bytes} bytes allowed.",
+                )
+            detected_mime = _detect_image_mime_type(img_data)
+            if detected_mime is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid image data. Supported formats: PNG, JPEG, GIF, WebP, BMP, ICO.",
+                )
+            decoded_images.append((bytes(img_data), detected_mime))
+        except HTTPException:
+            raise
+        except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
+            logger.warning(f"Failed to decode image data: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Failed to decode image data. Please provide valid base64-encoded image.",
+            ) from e
+    return decoded_images
+
+
 @router.post("/chats/{chat_id}/messages", response_model=MessageResponse,
              status_code=status.HTTP_201_CREATED,
              summary="Send a message in a chat", tags=["Messages"])
@@ -494,60 +562,11 @@ async def send_message(
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
 
-        # Handle image if provided
-        image_data = None
-        image_mime_type = None
-        if message_data.image_base64:
-            try:
-                import base64
-                raw_b64 = message_data.image_base64
-                if isinstance(raw_b64, str) and raw_b64.startswith("data:") and "base64," in raw_b64:
-                    raw_b64 = raw_b64.split("base64,", 1)[1]
-                if isinstance(raw_b64, str):
-                    raw_b64 = "".join(raw_b64.split())
-                    if not raw_b64:
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Invalid image data. Empty base64 payload."
-                        )
-                    raw_b64 = raw_b64 + ("=" * (-len(raw_b64) % 4))
-                # Preflight size check before decoding/DB layer
-                try:
-                    _max_img_bytes = int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
-                except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS:
-                    _max_img_bytes = 5 * 1024 * 1024
-                if isinstance(raw_b64, (str, bytes, bytearray)):
-                    max_b64_len = ((_max_img_bytes + 2) // 3) * 4
-                    if len(raw_b64) > max_b64_len:
-                        raise HTTPException(
-                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                            detail=f"Image too large. Max {_max_img_bytes} bytes allowed."
-                        )
-                img_data = base64.b64decode(raw_b64, validate=True)
-                if isinstance(img_data, (bytes, bytearray)) and len(img_data) > _max_img_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail=f"Image too large. Max {_max_img_bytes} bytes allowed."
-                    )
-
-                # Validate image by detecting MIME type from magic bytes
-                detected_mime = _detect_image_mime_type(img_data)
-                if detected_mime is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Invalid image data. Supported formats: PNG, JPEG, GIF, WebP, BMP, ICO."
-                    )
-
-                image_data = img_data
-                image_mime_type = detected_mime
-            except HTTPException:
-                raise
-            except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to decode image data: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Failed to decode image data. Please provide valid base64-encoded image."
-                ) from e
+        # Handle single or multiple base64 images if provided
+        decoded_images = _decode_message_images(message_data)
+        image_data = decoded_images[0][0] if decoded_images else None
+        image_mime_type = decoded_images[0][1] if decoded_images else None
+        extra_decoded_images = decoded_images[1:] if len(decoded_images) > 1 else []
 
         history_admission = None
         versioned = any(value is not None for value in (
@@ -683,6 +702,12 @@ async def send_message(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to create message"
                 )
+
+        if extra_decoded_images and created_id:
+            existing_imgs = db.get_message_images(created_id)
+            images_to_append = decoded_images if not existing_imgs else extra_decoded_images
+            for extra_bytes, extra_mime in images_to_append:
+                db.append_message_image(created_id, extra_bytes, extra_mime)
 
         # Retrieve created message with placeholder parameters
         created_msg = retrieve_message_details(db, created_id, character_name, user_name)

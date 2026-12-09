@@ -42,6 +42,7 @@ from .base import (
     UniqueConstraintError,
 )
 from .fts_translator import FTSQueryTranslator
+from .postgres_fts import postgres_fts_catalog_is_current, postgres_fts_trigger_body
 from .query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -1174,83 +1175,57 @@ class PostgreSQLBackend(DatabaseBackend):
         table_name: str,
         source_table: str,
         columns: list[str],
-        connection: Optional[Any] = None
+        connection: Optional[Any] = None,
+        *,
+        rebuild: bool = False,
     ) -> None:
-        """
-        Create PostgreSQL full-text search setup.
-
-        Instead of a virtual table, PostgreSQL uses tsvector columns
-        and GIN indexes.
-        """
+        """Provision or repair a PostgreSQL FTS mapping. An explicit rebuild refreshes every row once."""
         self.features.require("full_text_search")
 
         conn, pool = self._borrow_connection(connection)
 
         try:
-            cursor = conn.cursor()
+            ident = self.escape_identifier
+            field = f"{table_name}_tsv"
+            table = ident(source_table)
+            vector = ident(field)
+            joined = " || ' ' || ".join(f"coalesce({ident(column)}, '')" for column in columns)
+            expected = f"to_tsvector('english', {joined})"
+            differs = f"{vector} IS DISTINCT FROM {expected}"
+            with conn.cursor() as cursor:
+                if rebuild:
+                    # Pin the trigger for this refresh while allowing ordinary inserts and updates.
+                    cursor.execute(f"LOCK TABLE {table} IN SHARE UPDATE EXCLUSIVE MODE")
+                current = postgres_fts_catalog_is_current(self, conn, table_name, source_table, columns)
+                if not current:
+                    # Serialize concurrent repairs and recheck under the lock before changing the catalog.
+                    cursor.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+                    current = postgres_fts_catalog_is_current(self, conn, table_name, source_table, columns)
+                if not current:
+                    cursor.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {vector} tsvector")
+                    index = ident(f"idx_{source_table}_{field}")
+                    cursor.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table} USING gin({vector})")
+                    function = ident(f"update_{field}_function")
+                    trigger = ident(f"update_{field}_trigger")
+                    body = postgres_fts_trigger_body(self, field, columns)
+                    cursor.execute(
+                        psycopg.sql.SQL("CREATE OR REPLACE FUNCTION {}() RETURNS trigger AS {} LANGUAGE plpgsql")
+                        .format(psycopg.sql.Identifier(f"update_{field}_function"), psycopg.sql.Literal(body))
+                    )
+                    cursor.execute(f"DROP TRIGGER IF EXISTS {trigger} ON {table}")
+                    cursor.execute(f"CREATE TRIGGER {trigger} BEFORE INSERT OR UPDATE ON {table} "
+                                   f"FOR EACH ROW EXECUTE FUNCTION {function}()")
+                    if not postgres_fts_catalog_is_current(self, conn, table_name, source_table, columns):
+                        raise DatabaseError("PostgreSQL FTS column, index or trigger requires schema-owner repair")
 
-            # Add tsvector column to source table if not exists
-            fts_column = f"{table_name}_tsv"
-            cursor.execute(f"""
-                ALTER TABLE {self.escape_identifier(source_table)}
-                ADD COLUMN IF NOT EXISTS {self.escape_identifier(fts_column)} tsvector
-            """)
-
-            # Create update function for tsvector
-            # Build columns concat for both contexts
-            columns_concat_set = " || ' ' || ".join([
-                f"coalesce({self.escape_identifier(col)}, '')"
-                for col in columns
-            ])
-            columns_concat_new = " || ' ' || ".join([
-                f"coalesce(NEW.{self.escape_identifier(col)}, '')"
-                for col in columns
-            ])
-
-            source_table_ident = self.escape_identifier(source_table)
-            fts_column_ident = self.escape_identifier(fts_column)
-            refresh_tsv_sql = f"""
-                UPDATE {source_table_ident}
-                SET {fts_column_ident} =
-                    to_tsvector('english', {columns_concat_set})
-                WHERE {fts_column_ident} IS DISTINCT FROM
-                    to_tsvector('english', {columns_concat_set})
-            """  # nosec B608
-            cursor.execute(refresh_tsv_sql)
-
-            # Create GIN index for fast searching
-            index_name = f"idx_{source_table}_{fts_column}"
-            cursor.execute(f"""
-                CREATE INDEX IF NOT EXISTS {self.escape_identifier(index_name)}
-                ON {self.escape_identifier(source_table)}
-                USING gin({self.escape_identifier(fts_column)})
-            """)
-
-            # Create trigger to keep tsvector updated
-            trigger_name = f"update_{fts_column}_trigger"
-            function_name = f"update_{fts_column}_function"
-
-            cursor.execute(f"""
-                CREATE OR REPLACE FUNCTION {self.escape_identifier(function_name)}()
-                RETURNS trigger AS $$
-                BEGIN
-                    NEW.{self.escape_identifier(fts_column)} :=
-                        to_tsvector('english', {columns_concat_new});
-                    RETURN NEW;
-                END;
-                $$ LANGUAGE plpgsql
-            """)
-
-            cursor.execute(f"""
-                DROP TRIGGER IF EXISTS {self.escape_identifier(trigger_name)}
-                ON {self.escape_identifier(source_table)}
-            """)
-
-            cursor.execute(f"""
-                CREATE TRIGGER {self.escape_identifier(trigger_name)}
-                BEFORE INSERT OR UPDATE ON {self.escape_identifier(source_table)}
-                FOR EACH ROW EXECUTE FUNCTION {self.escape_identifier(function_name)}()
-            """)
+                # Install the new trigger first: the old BEFORE UPDATE trigger would overwrite the new vector.
+                if rebuild:
+                    # The validated BEFORE UPDATE trigger performs the single materialization.
+                    cursor.execute(f"UPDATE {table} SET {vector} = {vector}")  # nosec B608
+                elif not current or self.execute(
+                    f"SELECT EXISTS(SELECT 1 FROM {table} WHERE {differs})", connection=conn  # nosec B608
+                ).scalar:
+                    cursor.execute(f"UPDATE {table} SET {vector} = {expected} WHERE {differs}")  # nosec B608
 
             # Record the mapping for fts_search when table_name != source_table.
             self.register_fts_table(table_name, source_table)
