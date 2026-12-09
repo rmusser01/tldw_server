@@ -22,6 +22,10 @@ from tldw_Server_API.app.core.Evaluations.recipes.rag_answer_scoring import (
     normalize_weights,
     weighted_quality_score,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.reporting import (
+    candidates_with_judgments,
+    record_unavailable_judgments,
+)
 
 from .rag_answer_candidates import normalize_rag_answer_candidates
 
@@ -41,7 +45,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="rag_answer_quality",
-        recipe_version="1",
+        recipe_version="2",
         name="RAG Answer Quality",
         description=(
             "Compare answer-generation candidates with fixed-context and live end-to-end supervision."
@@ -258,9 +262,12 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
         normalized_weights = normalize_weights(weights)
         threshold = normalize_grounding_threshold(grounding_threshold)
 
+        eligible, unavailable = candidates_with_judgments(
+            candidate_results, reference_comparison=supervision_mode in {"reference_answer", "mixed"},
+        )
         candidate_summaries = [
             self._summarize_candidate(candidate_result, normalized_weights, threshold)
-            for candidate_result in candidate_results
+            for candidate_result in eligible
         ]
         candidate_summaries = [summary for summary in candidate_summaries if summary is not None]
         candidate_summaries.sort(
@@ -332,7 +339,9 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             )
         failure_examples = self._collect_report_failure_examples(candidate_summaries)
 
+        record_unavailable_judgments(unavailable, confidence_summary, recommendation_slots)
         return {
+            "unavailable_judgments": unavailable,
             "dataset_mode": dataset_mode,
             "review_sample": review_sample,
             "evaluation_mode": evaluation_mode or "fixed_context",
