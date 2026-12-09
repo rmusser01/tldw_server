@@ -199,8 +199,11 @@ async def test_rag_pipeline_extracts_metric_scores(monkeypatch, tmp_path):
     }
     samples = [{"input": {"question": "q"}, "expected": {"answer": "a"}}]
 
+    evaluation = runner.db.create_evaluation("rag metrics", "model_graded", eval_spec)
+    run_id = runner.db.create_run(evaluation)
+    runner.db.update_run_status(run_id, "running")
     results, usage = await runner._execute_rag_pipeline_run(
-        run_id="run_000001",
+        run_id=run_id,
         samples=samples,
         eval_spec=eval_spec,
         eval_config={},
@@ -569,7 +572,11 @@ async def test_every_judge_evaluator_of_a_run_gets_the_users_handle(monkeypatch,
                 seen.append(kwargs["provider_credentials"])
             return {"metrics": {"relevance": {"score": 0.5}}}
 
-    monkeypatch.setattr(eval_runner, "run_geval", lambda **kwargs: seen.append(kwargs["provider_credentials"]) or {})
+    def judge(**kwargs):
+        seen.append(kwargs["provider_credentials"])
+        return {"metrics": {"coherence": 2}}
+
+    monkeypatch.setattr(eval_runner, "run_geval", judge)
     monkeypatch.setattr(eval_runner, "RAGEvaluator", _Evaluator)
     monkeypatch.setattr(eval_runner, "ResponseQualityEvaluator", _Evaluator)
     fn = {"summarization": runner._eval_summarization, "rag": runner._eval_rag,
@@ -697,6 +704,73 @@ def test_an_all_unscored_run_reports_every_sample_failed(tmp_path):
         ("mean_score", "std_dev", "min_score", "max_score", "pass_rate")
     )
     assert (aggregate["total_samples"], aggregate["failed_samples"]) == (2, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sub_type", "replies", "status"),
+    [
+        ("summarization", ["unreadable", "unreadable"], "failed"),
+        (None, ["unreadable"], "failed"),
+        ("summarization", ["unreadable", "1"], "completed"),
+        (None, ["1"], "completed"),
+    ],
+    ids=["all-unavailable", "default-unavailable", "partial", "measured-minimum"],
+)
+async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, monkeypatch, sub_type, replies, status):
+    from tldw_Server_API.app.core.Evaluations import ms_g_eval
+
+    runner = EvaluationRunner(str(tmp_path / "dataset-geval.db"))
+    samples = [{"input": {"source_text": f"Source {index}", "summary": "Summary."}} for index in range(len(replies))]
+    dataset_id = runner.db.create_dataset(name="Summaries", samples=samples, created_by="owner")
+    spec = {"metrics": ["coherence"], "evaluator_model": "ollama", "model": "judge"}
+    if sub_type is not None:
+        spec["sub_type"] = sub_type
+    evaluation_id = runner.db.create_evaluation(
+        name="Summary quality", eval_type="model_graded", dataset_id=dataset_id, created_by="owner", eval_spec=spec
+    )
+    run_id = runner.db.create_run(evaluation_id, target_model="judge")
+    pending_replies = iter(replies)
+    provider_calls = 0
+
+    def record_provider(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return next(pending_replies)
+
+    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", record_provider)
+    webhook_calls = []
+
+    async def record_webhook(*args):
+        webhook_calls.append(args)
+
+    monkeypatch.setattr(runner, "_send_webhook", record_webhook)
+    url = "https://receiver.invalid/eval"
+    execution = runner.run_evaluation(
+        run_id, evaluation_id, {"created_by": "owner", "config": {"batch_size": 1}, "webhook_url": url},
+        background=False,
+    )
+
+    if status == "failed":
+        with pytest.raises(RuntimeError, match="G-Eval"):
+            await execution
+    else:
+        await execution
+
+    saved = runner.db.get_run(run_id, created_by="owner")
+    results = saved["results"]
+    assert saved["status"] == status
+    assert provider_calls == len(samples)
+    assert results["aggregate"]["failed_samples"] == replies.count("unreadable")
+    assert results["aggregate"]["mean_score"] == (None if status == "failed" else 0.0)
+    assert results["failed_samples"] == [row for row in results["sample_results"] if row.get("error")]
+    for row, reply in zip(results["sample_results"], replies, strict=True):
+        if reply == "unreadable":
+            assert "error" in row and "scores" not in row and "avg_score" not in row
+        else:
+            assert row["scores"] == {"coherence": 0.0} and row["passed"] is False
+    event_data = {"error": saved["error_message"]} if status == "failed" else results
+    assert webhook_calls == [(url, run_id, evaluation_id, status, event_data)]
 
 
 @pytest.mark.parametrize("spec,want", [

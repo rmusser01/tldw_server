@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "レポート目標から始める",
         "description": "最初にブリーフィングの目標を定義し、フィードとテンプレートを接続します。"
-      }
+      },
+      "custom": "カスタム ウォッチリスト",
+      "starterPack": "スターターパックから始める"
     },
     "boundaries": {
       "alerts": "コンテンツ一致アラートは後で設定します。この設定ではウォッチリストと初期収集範囲を定義します。"
@@ -1013,7 +1015,9 @@
       "openOverview": "概要を開く",
       "openAlerts": "アラートを開く",
       "exportRuns": "アクティビティを CSV でエクスポート",
-      "exportSources": "フィードを OPML でエクスポート"
+      "exportSources": "フィードを OPML でエクスポート",
+      "discoverFeeds": "AI でフィードを探す",
+      "browseStarterLists": "スターターフィードリストを参照"
     },
     "keyHint": "このページで . を押すとコマンドが開きます。",
     "categories": {
@@ -3094,5 +3098,122 @@
     "pageOf": "{{pages}} ページ中 {{page}} ページ",
     "workspacePages": "ウォッチリストのページ",
     "rulePages": "ルールのページ"
+  },
+  "discoveryChat": {
+    "title": "フィードを探す",
+    "findFeedsButton": "フィードを探す",
+    "discoverWithAi": "AI で探す",
+    "targetWatchlistLabel": "対象のウォッチリスト",
+    "defaultWatchlistBadge": "デフォルトのウォッチリスト",
+    "watchlistFallbackName": "ウォッチリスト #{{id}}",
+    "clearChat": "チャットをクリア",
+    "openInChat": "チャットで開く",
+    "offlineTitle": "サーバーがオフラインです",
+    "offlineDescription": "フィードを探す前に、設定から tldw サーバーに接続してください。",
+    "noModelTitle": "AI モデルが設定されていません",
+    "noModelDescription": "フィード探索を始めるには、設定 -> プロバイダーで AI モデルを設定または選択してください。",
+    "unreachableModelTitle": "選択したモデルに接続できません",
+    "unreachableModelDescription": "設定 -> プロバイダーでモデルプロバイダーの接続を確認するか、別のモデルを選択してください。",
+    "openProviderSettings": "設定 -> プロバイダー",
+    "noToolsTitle": "選択したモデルはライブツール呼び出しに対応していません",
+    "noToolsDescription": "フィードの提案を尋ねたり、インラインの「URL をテスト」チップでフィードをリアルタイムに検証したりできます。",
+    "capabilityWebSearchOff": "Web 検索オフ",
+    "capabilityWebSearchOffHint": "Web 検索はオフです。URL を貼り付けるか、おすすめのフィードを尋ねてライブ検証してください。",
+    "capabilityPreviewOff": "ライブフィードプレビュー無効",
+    "capabilityPreviewOffHint": "サーバーポリシーにより、ライブフィードプレビューは無効になっています。",
+    "emptyTitle": "ウォッチリスト向けの信頼できるフィードを探す",
+    "emptyDescription": "RSS フィード、ブログ、ニュースレター、監視対象サイトを尋ねてみましょう。見つかったフィードは追加前にライブで検証されます。",
+    "starterAiTech": "AI・テクノロジーニュースの主要 RSS フィードを探す",
+    "starterReliableNews": "このウォッチリスト向けの信頼できるニュースフィードを提案して",
+    "starterCybersecurity": "サイバーセキュリティに関するブログやニュースレターを探す",
+    "starterReleaseNotes": "公式リリースノートやエンジニアリングブログを探す",
+    "thinking": "フィードを検索して検証中...",
+    "toolActivity": {
+      "webSearch": "Web 検索",
+      "verifyFeed": "フィード検証",
+      "addFeed": "フィード追加",
+      "readWatchlists": "ウォッチリスト確認"
+    },
+    "untestedUrlsLabel": "言及された未検証 URL",
+    "testUrl": "URL をテスト",
+    "inputLabel": "探索プロンプト",
+    "inputPlaceholder": "RSS フィードやブログを探す質問、またはサイト URL を入力...",
+    "send": "送信",
+    "stop": "停止",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "サイト",
+      "forum": "フォーラム"
+    },
+    "added": "追加済み",
+    "alreadyInWatchlist": "すでにウォッチリストに追加済み",
+    "itemCount_one": "{{count}} 件の最近の更新",
+    "itemCount_other": "{{count}} 件の最近の更新",
+    "feedNameLabel": "フィード名",
+    "openFeedUrl": "フィード URL を開く: {{url}}",
+    "headlinesHeading": "更新サンプル",
+    "addToWatchlist": "ウォッチリストに追加",
+    "addedToWatchlist": "ウォッチリストに追加済み",
+    "addAllVerified": "検証済みをすべて追加 ({{count}})",
+    "discoveredFeedsLabel": "テスト対象の検出されたフィード",
+    "testAndAdd": "テストして追加"
+  },
+  "starterLists": {
+    "toolbarButton": "スターターリスト",
+    "emptyStateButton": "スターターリストを参照",
+    "modalTitle": "スターターフィードリスト",
+    "loading": "スターターフィードリストを読み込み中...",
+    "errorContext": "スターターフィードリスト",
+    "emptyCatalog": "利用可能なスターターフィードリストはありません。",
+    "noMatchingPacks": "フィルターに一致するスターターリストがありません。",
+    "resetFilters": "フィルターをリセット",
+    "searchPlaceholder": "スターターリストまたはフィードを検索...",
+    "searchLabel": "スターターリストを検索",
+    "domains": {
+      "filterLabel": "ドメインで絞り込む",
+      "all": "すべて",
+      "news": "ニュース",
+      "general": "一般",
+      "ctiOsint": "CTI / OSINT（脅威情報）"
+    },
+    "feedCount_one": "{{count}} 件のフィード",
+    "feedCount_other": "{{count}} 件のフィード",
+    "alreadyAddedCount": "{{count}} 件追加済み",
+    "backToLists": "スターターリストに戻る",
+    "targetMode": {
+      "label": "追加先",
+      "createNew": "新しいウォッチリストを作成",
+      "addToCurrent": "現在のウォッチリストに追加 ({{name}})"
+    },
+    "watchlistNameLabel": "ウォッチリスト名",
+    "watchlistNamePlaceholder": "ウォッチリスト名を入力",
+    "scheduleStarterMonitor": "スターターモニターをスケジュール",
+    "schedulePresetLabel": "モニターのスケジュール",
+    "schedule": {
+      "daily": "毎日 (08:00)",
+      "weekdays": "平日 (月〜金 08:00)",
+      "hourly": "1 時間ごと",
+      "none": "手動のみ（スケジュールなし）"
+    },
+    "timezoneLabel": "タイムゾーン",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "このパック内のフィード",
+    "selectAll": "すべて選択",
+    "deselectAll": "すべて解除",
+    "selectedCount": "{{total}} 件中 {{selected}} 件を選択",
+    "inThisWatchlist": "このウォッチリストに登録済み",
+    "inAnotherWatchlist": "別のウォッチリストに登録済み",
+    "paywallFree": "無料（ペイウォールなし）",
+    "allFeedsAlreadyAdded": "このパックのすべてのフィードは既にこのウォッチリストに追加されています",
+    "applyCreate": "ウォッチリストを作成してフィードを追加",
+    "applyAddToCurrent": "現在のウォッチリストに追加",
+    "applyOperation": "スターターリストを適用",
+    "appliedCreatedTitle": "{{name}} を作成しました",
+    "appliedUpdatedTitle": "{{name}} を更新しました",
+    "appliedSummary_one": "{{count}} 件のフィードを {{name}} に追加しました。",
+    "appliedSummary_other": "{{count}} 件のフィードを {{name}} に追加しました。",
+    "appliedSummaryWithExisting_one": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
+    "appliedSummaryWithExisting_other": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
+    "discoverMoreWithAi": "AI でさらに探す"
   }
 }

@@ -464,6 +464,11 @@ describe("Playground cockpit shell", () => {
     });
     window.history.replaceState({}, "", "/chat");
     storageState.values.clear();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
     storageState.values.set("playgroundChatContextRailVisible", true);
     storageState.values.set("playgroundChatRuntimeRailVisible", true);
     messageOptionState.value.messages = [];
@@ -565,6 +570,21 @@ describe("Playground cockpit shell", () => {
       expect(tldwServerState.fetchChatModels).toHaveBeenCalledWith({
         requireFresh: true,
       });
+    });
+  });
+
+  it("enforces mutual exclusion between Context and Runtime rails at 1024px compact desktop width", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    render(<Playground />);
+
+    const shell = await screen.findByTestId("playground-cockpit-shell");
+    await waitFor(() => {
+      expect(shell).toHaveAttribute("data-left-rail", "visible");
+      expect(shell).toHaveAttribute("data-right-rail", "hidden");
     });
   });
 

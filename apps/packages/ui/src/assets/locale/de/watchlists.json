@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Mit Berichtsziel beginnen",
         "description": "Definieren Sie zuerst das Briefing-Ziel und verbinden Sie dann Feeds und Vorlagen."
-      }
+      },
+      "custom": "Benutzerdefinierte Watchlist",
+      "starterPack": "Mit einem Starterpaket beginnen"
     },
     "boundaries": {
       "alerts": "Inhaltsbezogene Warnungen folgen später. Diese Einrichtung definiert die Watchlist und ihren anfänglichen Sammelumfang."
@@ -1013,7 +1015,9 @@
       "openOverview": "Übersicht öffnen",
       "openAlerts": "Warnungen öffnen",
       "exportRuns": "Aktivität als CSV exportieren",
-      "exportSources": "Feeds als OPML exportieren"
+      "exportSources": "Feeds als OPML exportieren",
+      "discoverFeeds": "Feeds mit KI entdecken",
+      "browseStarterLists": "Starter-Feedlisten durchsuchen"
     },
     "keyHint": "Drücken Sie . auf dieser Seite, um die Befehle zu öffnen.",
     "categories": {
@@ -3094,5 +3098,122 @@
     "pageOf": "Seite {{page}} von {{pages}}",
     "workspacePages": "Watchlist-Seiten",
     "rulePages": "Regelseiten"
+  },
+  "discoveryChat": {
+    "title": "Feeds entdecken",
+    "findFeedsButton": "Feeds finden",
+    "discoverWithAi": "Mit KI entdecken",
+    "targetWatchlistLabel": "Ziel-Watchlist",
+    "defaultWatchlistBadge": "Standard-Watchlist",
+    "watchlistFallbackName": "Watchlist #{{id}}",
+    "clearChat": "Chat leeren",
+    "openInChat": "Im Chat öffnen",
+    "offlineTitle": "Server ist offline",
+    "offlineDescription": "Verbinden Sie sich in den Einstellungen mit Ihrem tldw-Server, bevor Sie Feeds entdecken.",
+    "noModelTitle": "Kein KI-Modell konfiguriert",
+    "noModelDescription": "Konfigurieren oder wählen Sie ein KI-Modell unter Einstellungen -> Anbieter, um Feeds zu entdecken.",
+    "unreachableModelTitle": "Ausgewähltes Modell ist nicht erreichbar",
+    "unreachableModelDescription": "Prüfen Sie Ihre Modellanbieter-Verbindung unter Einstellungen -> Anbieter oder wählen Sie ein anderes Modell.",
+    "openProviderSettings": "Einstellungen -> Anbieter",
+    "noToolsTitle": "Ausgewähltes Modell unterstützt keine Live-Tool-Aufrufe",
+    "noToolsDescription": "Sie können weiterhin nach Feed-Vorschlägen fragen und die Inline-Chips „URL testen“ verwenden, um Feeds live zu prüfen.",
+    "capabilityWebSearchOff": "Websuche aus",
+    "capabilityWebSearchOffHint": "Websuche ist aus. Fügen Sie URLs ein oder fragen Sie nach Empfehlungen zur Live-Prüfung.",
+    "capabilityPreviewOff": "Live-Feed-Vorschau deaktiviert",
+    "capabilityPreviewOffHint": "Die Live-Feed-Vorschau ist durch die Serverrichtlinie deaktiviert.",
+    "emptyTitle": "Zuverlässige Feeds für Ihre Watchlist finden",
+    "emptyDescription": "Fragen Sie nach RSS-Feeds, Blogs, Newslettern oder überwachten Websites. Gefundene Feeds werden live geprüft, bevor Sie sie hinzufügen.",
+    "starterAiTech": "Top-RSS-Feeds für KI- und Tech-News finden",
+    "starterReliableNews": "Zuverlässige Nachrichten-Feeds für diese Watchlist vorschlagen",
+    "starterCybersecurity": "Blogs und Newsletter über Cybersicherheit entdecken",
+    "starterReleaseNotes": "Offizielle Release Notes und Engineering-Blogs finden",
+    "thinking": "Feeds werden gesucht und geprüft...",
+    "toolActivity": {
+      "webSearch": "Websuche",
+      "verifyFeed": "Feed prüfen",
+      "addFeed": "Feed hinzufügen",
+      "readWatchlists": "Watchlists prüfen"
+    },
+    "untestedUrlsLabel": "Erwähnte ungeprüfte URLs",
+    "testUrl": "URL testen",
+    "inputLabel": "Entdeckungs-Prompt",
+    "inputPlaceholder": "Nach RSS-Feeds oder Blogs fragen oder Website-URL einfügen...",
+    "send": "Senden",
+    "stop": "Stopp",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Website",
+      "forum": "Forum"
+    },
+    "added": "Hinzugefügt",
+    "alreadyInWatchlist": "Bereits in Watchlist",
+    "itemCount_one": "{{count}} aktuelle Aktualisierung",
+    "itemCount_other": "{{count}} aktuelle Aktualisierungen",
+    "feedNameLabel": "Feed-Name",
+    "openFeedUrl": "Feed-URL öffnen: {{url}}",
+    "headlinesHeading": "Beispiel-Aktualisierungen",
+    "addToWatchlist": "Zur Watchlist hinzufügen",
+    "addedToWatchlist": "Zur Watchlist hinzugefügt",
+    "addAllVerified": "Alle geprüften hinzufügen ({{count}})",
+    "discoveredFeedsLabel": "Gefundene Feeds zum Testen",
+    "testAndAdd": "Testen & hinzufügen"
+  },
+  "starterLists": {
+    "toolbarButton": "Starterlisten",
+    "emptyStateButton": "Starterlisten durchsuchen",
+    "modalTitle": "Starter-Feedlisten",
+    "loading": "Starter-Feedlisten werden geladen...",
+    "errorContext": "Starter-Feedlisten",
+    "emptyCatalog": "Keine Starter-Feedlisten verfügbar.",
+    "noMatchingPacks": "Keine Starterlisten entsprechen Ihrem Filter.",
+    "resetFilters": "Filter zurücksetzen",
+    "searchPlaceholder": "Starterlisten oder Feeds suchen...",
+    "searchLabel": "Starterlisten suchen",
+    "domains": {
+      "filterLabel": "Nach Bereich filtern",
+      "all": "Alle",
+      "news": "Nachrichten",
+      "general": "Allgemein",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} Feed",
+    "feedCount_other": "{{count}} Feeds",
+    "alreadyAddedCount": "{{count}} bereits hinzugefügt",
+    "backToLists": "Zurück zu den Starterlisten",
+    "targetMode": {
+      "label": "Ziel",
+      "createNew": "Neue Watchlist erstellen",
+      "addToCurrent": "Zur aktuellen Watchlist hinzufügen ({{name}})"
+    },
+    "watchlistNameLabel": "Watchlist-Name",
+    "watchlistNamePlaceholder": "Watchlist-Namen eingeben",
+    "scheduleStarterMonitor": "Starter-Monitor planen",
+    "schedulePresetLabel": "Monitor-Zeitplan",
+    "schedule": {
+      "daily": "Täglich (08:00)",
+      "weekdays": "Werktags (Mo–Fr 08:00)",
+      "hourly": "Stündlich",
+      "none": "Nur manuell (kein Zeitplan)"
+    },
+    "timezoneLabel": "Zeitzone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds in diesem Paket",
+    "selectAll": "Alle auswählen",
+    "deselectAll": "Auswahl aufheben",
+    "selectedCount": "{{selected}} von {{total}} ausgewählt",
+    "inThisWatchlist": "In dieser Watchlist",
+    "inAnotherWatchlist": "In einer anderen Watchlist",
+    "paywallFree": "Ohne Paywall",
+    "allFeedsAlreadyAdded": "Alle Feeds in diesem Paket sind bereits in dieser Watchlist",
+    "applyCreate": "Watchlist erstellen & Feeds hinzufügen",
+    "applyAddToCurrent": "Zur aktuellen Watchlist hinzufügen",
+    "applyOperation": "Starterliste anwenden",
+    "appliedCreatedTitle": "{{name}} erstellt",
+    "appliedUpdatedTitle": "{{name}} aktualisiert",
+    "appliedSummary_one": "{{count}} Feed zu {{name}} hinzugefügt.",
+    "appliedSummary_other": "{{count}} Feeds zu {{name}} hinzugefügt.",
+    "appliedSummaryWithExisting_one": "{{count}} neuen Feed ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
+    "appliedSummaryWithExisting_other": "{{count}} neue Feeds ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
+    "discoverMoreWithAi": "Mehr mit KI entdecken"
   }
 }

@@ -189,13 +189,16 @@ class MediaRepository:
         visibility: str | None = None,
         owner_user_id: int | None = None,
         deduplicate_content: bool = True,
+        initial_version_uuid: str | None = None,
+        touch_existing: bool = True,
     ) -> tuple[int | None, str | None, str]:
         """Add or update media while the legacy API migrates behind repository seams.
 
         This intentionally centralizes the transitional compatibility logic in one
         place while callers migrate off the legacy shim and onto repository
         helpers. Callers with distinct URL identities can disable content
-        deduplication without disabling URL matching.
+        deduplication without disabling URL matching. Replayable importers can
+        decline the timestamp-only touch when overwrite is disabled.
         """
         db = self.session
         (
@@ -754,6 +757,9 @@ class MediaRepository:
                         )
                         return media_id, media_uuid, f"Media '{title}' URL canonicalized."
 
+                    if not touch_existing:
+                        return media_id, media_uuid, f"Media '{title}' already exists. Overwrite not enabled."
+
                     try:
                         new_ver = current_ver + 1
                         touch_cursor = _exec(
@@ -864,6 +870,7 @@ class MediaRepository:
                     prompt=prompt,
                     analysis_content=analysis_content,
                     safe_metadata=safe_metadata,
+                    **({"version_uuid": initial_version_uuid} if initial_version_uuid is not None else {}),
                 )
                 _persist_chunks(conn, media_id)
 

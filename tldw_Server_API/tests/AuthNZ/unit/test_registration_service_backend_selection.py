@@ -88,7 +88,7 @@ class _SQLiteRegisterConn:
         )
         lowered = concrete.lower()
         self.execute_calls.append((lowered, params))
-        if "select username, email" in lowered:
+        if "select username, email" in lowered or "lower(previous_email)" in lowered:
             return _CursorStub(row=None)
         if "insert into main.users" in lowered:
             return _CursorStub(lastrowid=29)
@@ -161,6 +161,8 @@ class _PostgresRegisterConn:
         )
         lowered = concrete.lower()
         self.fetchval_calls.append((lowered, tuple(params)))
+        if "lower(previous_email)" in lowered:
+            return None
         if "insert into public.users" in lowered:
             return 31
         if "select id from roles where name" in lowered:
@@ -292,6 +294,7 @@ async def test_register_user_system_provisioning_bypasses_disabled_registration_
     assert conn.committed is False
     assert conn.membership_inserted is True
     assert not any("from registration_codes" in query for query, _ in conn.execute_calls)
+    assert any("lower(previous_email)" in q for q, _ in conn.execute_calls)
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ try:
 except ImportError:
     aiohttp = None
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
 from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
@@ -323,6 +323,11 @@ class EvaluationRunner:
             # Run synchronously (for testing)
             return await self._execute_evaluation(run_id, eval_id, eval_config)
 
+    def _update_active_progress(self, run_id: str, progress: dict[str, Any], **checkpoint: Any) -> None:
+        """Stop this worker when another transaction has retired the run."""
+        if not self.db.update_run_progress(run_id, progress, **checkpoint):
+            raise asyncio.CancelledError("Run retired before progress checkpoint")
+
     async def _execute_evaluation(
         self,
         run_id: str,
@@ -332,7 +337,8 @@ class EvaluationRunner:
         """Execute the evaluation"""
         try:
             # Update status to running
-            self.db.update_run_status(run_id, "running")
+            if not self.db.update_run_status(run_id, "running"):
+                raise asyncio.CancelledError("Run retired before start")
             start_time = time.time()
 
             # Get evaluation details
@@ -366,7 +372,7 @@ class EvaluationRunner:
                 "failed_samples": 0,
                 "current_batch": 0
             }
-            self.db.update_run_progress(run_id, progress)
+            self._update_active_progress(run_id, progress)
 
             # Special-case: rag_pipeline orchestrates across configs and samples
             sub_type = None
@@ -382,7 +388,7 @@ class EvaluationRunner:
                     "failed_samples": 0,
                     "current_batch": 0
                 }
-                self.db.update_run_progress(run_id, progress)
+                self._update_active_progress(run_id, progress)
 
                 # Execute rag_pipeline evaluation end-to-end
                 # This branch bypasses per-example processing; retain its former service deadline.
@@ -402,7 +408,8 @@ class EvaluationRunner:
 
                 # Store results and webhook
                 results["provenance"] = provenance
-                self.db.store_run_results(run_id, results, usage)
+                if not self.db.store_run_results(run_id, results, usage):
+                    raise asyncio.CancelledError("Run retired before completion")
                 webhook_url = eval_config.get("webhook_url")
                 if webhook_url:
                     await self._send_webhook(webhook_url, run_id, eval_id, "completed", results)
@@ -470,7 +477,7 @@ class EvaluationRunner:
 
                 # A later cancellation must preserve completed batches and their inputs.
                 metrics = self._normalize_metrics(eval_spec.get("metrics"), default=[])
-                checkpoint_saved = self.db.update_run_progress(
+                self._update_active_progress(
                     run_id, progress,
                     results={
                         "aggregate": self._calculate_aggregate_results(
@@ -483,8 +490,6 @@ class EvaluationRunner:
                     },
                     usage=self._calculate_usage(sample_results),
                 )
-                if not checkpoint_saved:
-                    raise asyncio.CancelledError("Run retired before batch checkpoint")
 
                 provider_error = next(
                     (row["error"] for row in batch_results if row.get("provider_error")), None
@@ -501,6 +506,8 @@ class EvaluationRunner:
                 eval_metrics,
                 eval_spec.get("threshold", 0.7)
             )
+            if aggregate["mean_score"] is None and eval_fn == self._eval_summarization:
+                raise RuntimeError("G-Eval could not score any dataset sample.")
 
             # Calculate token usage
             usage = self._calculate_usage(sample_results)
@@ -516,7 +523,8 @@ class EvaluationRunner:
             }
 
             # Store results
-            self.db.store_run_results(run_id, results, usage)
+            if not self.db.store_run_results(run_id, results, usage):
+                raise asyncio.CancelledError("Run retired before completion")
 
             # Send webhook if configured
             webhook_url = eval_config.get("webhook_url")
@@ -528,7 +536,8 @@ class EvaluationRunner:
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Evaluation run {run_id} failed: {e}")
-            self.db.update_run_status(run_id, "failed", error_message=str(e))
+            if not self.db.update_run_status(run_id, "failed", error_message=str(e)):
+                raise asyncio.CancelledError("Run retired before failure") from e
 
             # Send failure webhook
             webhook_url = eval_config.get("webhook_url")
@@ -697,7 +706,7 @@ class EvaluationRunner:
 
         # Initialize progress for total work units
         with suppress(_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS):
-            self.db.update_run_progress(
+            self._update_active_progress(
                 run_id,
                 {
                     "total_samples": total_work,
@@ -822,7 +831,7 @@ class EvaluationRunner:
                     per_sample.append({"sample_index": s_idx, "error": str(e)})
                     completed += 1
                     failed += 1
-                    self.db.update_run_progress(
+                    self._update_active_progress(
                         run_id,
                         {
                             "completed_samples": completed,
@@ -990,7 +999,7 @@ class EvaluationRunner:
 
                 completed += 1
                 # Lightweight progress update
-                self.db.update_run_progress(
+                self._update_active_progress(
                     run_id,
                     {
                         "completed_samples": completed,
@@ -1581,6 +1590,9 @@ class EvaluationRunner:
             # Run G-Eval with controlled thread pool usage
             loop = asyncio.get_event_loop()
             from functools import partial
+            metrics_list = self._normalize_metrics(
+                eval_spec.get("metrics"), default=["fluency", "consistency", "relevance", "coherence"],
+            )
             call_geval = partial(
                 run_geval,
                 transcript=source_text,
@@ -1589,25 +1601,26 @@ class EvaluationRunner:
                 api_name=api_name,
                 model=model_override,
                 save=False,
+                metrics=metrics_list,
                 provider_credentials=config.get("provider_credentials"),
             )
             result = await loop.run_in_executor(None, call_geval)
 
             # Parse results
             scores: dict[str, float] = {}
-            metrics_list = self._normalize_metrics(
-                eval_spec.get("metrics"),
-                default=["fluency", "consistency", "relevance", "coherence"],
-            )
-
             if isinstance(result, dict):
+                if result.get("status") == "error":
+                    return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
                 metric_blob = result.get("metrics") or result.get("scores") or {}
                 for metric in metrics_list:
                     raw_val = metric_blob.get(metric)
                     if raw_val is None:
                         continue
                     if isinstance(raw_val, dict):
-                        raw_val = raw_val.get("score") or raw_val.get("raw_score")
+                        structured = raw_val
+                        raw_val = structured.get("score")
+                        if raw_val is None:
+                            raw_val = structured.get("raw_score")
                     try:
                         raw = float(raw_val)
                     except (TypeError, ValueError):
@@ -1622,8 +1635,10 @@ class EvaluationRunner:
                     if match:
                         scores[metric] = normalize_geval_metric(metric, float(match.group(1)))
 
+            if not scores:
+                return {"sample_id": sample_id, "error": "G-Eval returned no scores."}
             # Calculate pass/fail
-            avg_score = statistics.mean(scores.values()) if scores else 0
+            avg_score = statistics.mean(scores.values())
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1633,6 +1648,8 @@ class EvaluationRunner:
                 "avg_score": avg_score
             }
 
+        except ChatAPIError:
+            return {"sample_id": sample_id, "error": "G-Eval could not score this input."}
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Summarization eval failed for {sample_id}: {e}")
             return {"sample_id": sample_id, "error": str(e)}
@@ -2604,9 +2621,9 @@ class EvaluationRunner:
             self.running_tasks.pop(run_id, None)
             return False
 
-        self.db.update_run_status(run_id, "cancelled")
+        changed = self.db.update_run_status(run_id, "cancelled")
         self.running_tasks.pop(run_id, None)
-        return True
+        return changed
 
     def get_run_status(self, run_id: str) -> Optional[str]:
         """Get the status of a run"""

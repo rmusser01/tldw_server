@@ -465,7 +465,8 @@ async def test_unbound_change_server_error_fails_job_without_crashing_worker(cat
     source = await c.create(recursive=True)
     assert (await c.run(source))["status"] == "completed"
     job = await c.run(source)
-    assert job["status"] == "failed"
+    assert job["status"] in {"pending", "queued", "scheduled"}
+    assert job["error_message"]
     state = await c.state(source)
     assert state["cursor"] == ("1" if c.provider == "drive" else GRAPH_END)
     assert state["last_error"]

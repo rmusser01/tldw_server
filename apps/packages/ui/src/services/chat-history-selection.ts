@@ -1630,3 +1630,14 @@ export const updateNativeForkSettings = async (
   assertOwnerLease(owner, { signal })
   return normalizeChatSettingsRecord(response.settings)
 }
+
+export {
+  buildSignedNativeForkRequest,
+  captureAtomicNativeFork,
+  computeNativeForkRequestDigest,
+  executeAtomicNativeFork,
+  fetchNativeForkCapabilities,
+  promoteTemporaryForkToRoot,
+  resolveAtomicNativeFork,
+  updateNativeForkAssetContext
+} from "@/services/native-fork-client"

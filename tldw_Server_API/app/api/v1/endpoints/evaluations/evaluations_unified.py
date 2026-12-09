@@ -11,10 +11,12 @@ import os
 import sqlite3
 import time
 from collections.abc import Awaitable
+from statistics import fmean
 from types import SimpleNamespace
 from typing import Annotated, Any, Optional, Union
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
@@ -796,7 +798,8 @@ async def export_embeddings_abtest(
         headers = {}
         if idempotency_key:
             headers = {"Idempotency-Key": idempotency_key}
-        return Response(content=json.dumps({"test_id": test_id, "total": total, "results": normalized_rows}), media_type='application/json', headers=headers)
+        payload = {"test_id": test_id, "total": total, "results": normalized_rows}
+        return Response(content=json.dumps(payload, default=jsonable_encoder), media_type='application/json', headers=headers)
     # CSV
     import csv
     import io
@@ -1135,17 +1138,9 @@ async def evaluate_geval(
                 }
             ))
 
-        # Normalize average score to 0-1 if provided on 1-5 scale
-        _avg_raw = result["results"].get("average_score", 0.0)
-        try:
-            _avg_val = float(_avg_raw)
-        except (TypeError, ValueError):
-            _avg_val = 0.0
-        _avg_norm = (_avg_val / 5.0) if _avg_val >= 1.0 else _avg_val
-
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
-            average_score=_avg_norm,
+            average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
             summary_assessment=result["results"].get("assessment", "Evaluation complete"),
             evaluation_time=result["evaluation_time"],
             metadata={"evaluation_id": result["evaluation_id"]}
@@ -1986,7 +1981,7 @@ async def batch_evaluate(
                                     "error": cancel_reason,
                                 }
                                 failed_count += 1
-                        except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                        except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                             logger.error(
                                 "Batch evaluation item failed error_type={}",
                                 type(e).__name__,
@@ -2183,7 +2178,7 @@ async def batch_evaluate(
 
                 except asyncio.CancelledError:
                     raise
-                except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                     logger.error(
                         "Batch evaluation item failed error_type={}",
                         type(e).__name__,

@@ -7,6 +7,11 @@ from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
 
 
+class _StoredDefinition:
+    def resolve_abtest_run_config(self, row, requested):
+        return requested.with_default_chunking()
+
+
 @pytest.fixture()
 def evals_client() -> Tuple[TestClient, dict]:
     """Provide a minimal FastAPI app mounting the evaluations router directly.
@@ -35,7 +40,7 @@ def test_run_embeddings_abtest_synchronous_success(evals_client, monkeypatch):
     client, headers = evals_client
 
     # Patch evaluation service and runner to no-op
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tester"}
         def lookup_idempotency(self, *a, **kw):
@@ -52,7 +57,8 @@ def test_run_embeddings_abtest_synchronous_success(evals_client, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_embeddings_abtest as ab
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda uid: _SvcStub())
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         return None
 
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _fake_run_abtest_full)
@@ -83,7 +89,7 @@ def test_run_embeddings_abtest_treats_testing_y_as_synchronous(evals_client, mon
     client, headers = evals_client
     monkeypatch.setenv("TESTING", "y")
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tester"}
         def lookup_idempotency(self, *a, **kw):
@@ -108,7 +114,8 @@ def test_run_embeddings_abtest_treats_testing_y_as_synchronous(evals_client, mon
 
     calls = {"run": 0}
 
-    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, cfg, test_id, user_id, media_db, *, execution_id):
+        assert execution_id.startswith("sync:")
         calls["run"] += 1
         return None
 
@@ -135,7 +142,7 @@ async def test_run_embeddings_abtest_idempotent_replay_uses_stored_normalized_st
     from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import EmbeddingsABTestRunRequest
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {
                 "test_id": test_id,
@@ -195,7 +202,7 @@ async def test_run_embeddings_abtest_sanitizes_enqueue_failure_log(monkeypatch):
         def info(self, *args, **kwargs):
             pass
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def get_abtest(self, test_id, created_by=None):
             return {"test_id": test_id, "created_by": created_by or "tenant-user"}
 
@@ -266,7 +273,7 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
         def warning(self, message, *args, **kwargs):
             self.warnings.append((message, args, kwargs))
 
-    class _DBStub:
+    class _DBStub(_StoredDefinition):
         def __init__(self):
             self.status_updates = []
 

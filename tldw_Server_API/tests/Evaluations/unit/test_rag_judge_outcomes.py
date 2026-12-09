@@ -205,10 +205,14 @@ async def test_pipeline_mean_uses_only_judged_samples(evaluator, monkeypatch, tm
     monkeypatch.setattr(rag, "analyze", lambda _provider, text, *_a, **_kw: {"good": "5", "poor": "1"}.get(text))
     runner = eval_runner.EvaluationRunner(db_path=str(tmp_path / "eval.db"))
     runner._rag_evaluator = evaluator
+    eval_spec = {"metrics": ["context_precision"], "rag_pipeline": {"custom_metrics": False}}
+    evaluation = runner.db.create_evaluation("rag judged samples", "rag_pipeline", eval_spec)
+    run_id = runner.db.create_run(evaluation)
+    runner.db.update_run_status(run_id, "running")
     results, _usage = await runner._execute_rag_pipeline_run(
-        run_id="run",
+        run_id=run_id,
         samples=[{"input": {"question": text}} for text in contexts],
-        eval_spec={"metrics": ["context_precision"], "rag_pipeline": {"custom_metrics": False}},
+        eval_spec=eval_spec,
         eval_config={},
     )
     config = results["by_config"][0]
