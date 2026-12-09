@@ -1370,7 +1370,9 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_batch*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_clarification_gate.py
               tldw_Server_API/tests/RAG_NEW/unit/test_corpus_synonyms_expansion.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_citation_chain_identities.py
               tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_evidence_prompt_and_chain_contract.py
               tldw_Server_API/tests/RAG_NEW/unit/test_feedback_learning.py
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
@@ -3194,7 +3196,9 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_batch*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_clarification_gate.py
               tldw_Server_API/tests/RAG_NEW/unit/test_corpus_synonyms_expansion.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_citation_chain_identities.py
               tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_evidence_prompt_and_chain_contract.py
               tldw_Server_API/tests/RAG_NEW/unit/test_feedback_learning.py
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
@@ -4826,7 +4830,9 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_batch*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_clarification_gate.py
               tldw_Server_API/tests/RAG_NEW/unit/test_corpus_synonyms_expansion.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_citation_chain_identities.py
               tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_evidence_prompt_and_chain_contract.py
               tldw_Server_API/tests/RAG_NEW/unit/test_feedback_learning.py
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
@@ -6362,7 +6368,9 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_batch*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_clarification_gate.py
               tldw_Server_API/tests/RAG_NEW/unit/test_corpus_synonyms_expansion.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_citation_chain_identities.py
               tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_evidence_prompt_and_chain_contract.py
               tldw_Server_API/tests/RAG_NEW/unit/test_feedback_learning.py
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
@@ -7889,7 +7897,9 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_batch*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_clarification_gate.py
               tldw_Server_API/tests/RAG_NEW/unit/test_corpus_synonyms_expansion.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_citation_chain_identities.py
               tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_evidence_prompt_and_chain_contract.py
               tldw_Server_API/tests/RAG_NEW/unit/test_feedback_learning.py
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
