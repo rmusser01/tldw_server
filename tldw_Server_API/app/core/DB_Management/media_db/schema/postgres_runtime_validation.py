@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
     ensure_postgres_sync_log_contract,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
-    POSTGRES_CLAIMS_PUBLICATION_TABLES,
+    POSTGRES_OWNER_PUBLICATION_TABLES,
     PostgresPolicy,
     postgres_policy_sets,
 )
@@ -53,7 +53,7 @@ _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "claim_clusters",
     "claim_cluster_membership",
     "claim_cluster_links",
-    *POSTGRES_CLAIMS_PUBLICATION_TABLES,
+    *POSTGRES_OWNER_PUBLICATION_TABLES,
     "email_sources",
     "email_messages",
     "email_attachments",
@@ -79,7 +79,8 @@ _ADDITIVE_COLUMNS = {
         "review_reason_code",
         "claim_cluster_id",
     },
-    "claims_monitoring_events": {"delivered_at"},
+    "claims_monitoring_events": {"delivered_at", "delivery_receipts"},
+    "claims_notifications": {"delivery_receipts"},
     "claims_analytics_exports": {"job_id", "error_code", "snapshot_at", "snapshot_event_id"},
     "data_tables": {
         "workspace_tag",

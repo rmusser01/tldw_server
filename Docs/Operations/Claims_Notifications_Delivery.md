@@ -6,7 +6,7 @@ This guide documents alert email digests and review-event delivery for the Claim
 - **Alert digests**: periodic summaries of `unsupported_ratio` events sent via email (optional).
 - **Review notifications**: delivery of review assignment/update events via webhook/Slack/email.
 - **Channels**: configured per alert (`/api/v1/claims/alerts`) and/or globally in monitoring settings (`/api/v1/claims/monitoring/config`).
-- **Delivery behavior**: best-effort, background threads, short timeouts, with backoff for webhooks. Email delivery uses the configured email provider without additional retries.
+- Jobs workers or the bounded background dispatcher send review notifications. The scheduler sends alert email digests. Webhooks use bounded backoff.
 
 ## Quick Start (No SMTP Available)
 By default the email provider is `mock`, which logs to console or writes JSON/HTML files locally.
@@ -102,7 +102,13 @@ Review assignments and review status updates emit `claims_notifications` records
 - **Email recipients**: `email_recipients` from `/api/v1/claims/monitoring/config`.
 - **Webhooks/Slack**: `webhook_url` and `slack_webhook_url` from the same config.
 
-Notifications are marked delivered when any channel succeeds.
+A review notification completes when every configured Slack URL, webhook URL and distinct email address has accepted it. A scheduled alert digest completes each event when every email recipient configured for that event has accepted it. Alert webhooks have their own delivery records and run independently of the email digest.
+
+The Media database records each successful destination per event. Retries use the current configuration and send only the pending events for each destination. A changed URL or address counts as a new destination for pending events. Existing completed events retain their delivery timestamp on upgrade. Existing pending events start with empty receipts because their previous individual outcomes are unknown.
+
+Concurrent workers reserve a destination for up to 15 minutes. A failed send releases the reservation immediately. If the process stops after provider acceptance and before it saves the receipt, a later attempt can send that message again.
+
+Ingestion records review assignments together before submitting notification IDs to Jobs or the background dispatcher. A failed notification batch rolls back in full. The ingested claims remain available.
 
 ## Observability
 - Alert delivery metrics: `claims_alert_email_*`, `claims_alert_webhook_*`.
