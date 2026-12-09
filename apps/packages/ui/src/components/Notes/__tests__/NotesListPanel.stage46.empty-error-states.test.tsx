@@ -67,6 +67,7 @@ describe("NotesListPanel empty and error states", () => {
     )
 
     expect(await screen.findByText("No notes match your filters")).toBeInTheDocument()
+    expect(screen.getByText("No results")).toHaveClass("text-caption")
     expect(screen.queryByText("No notes yet")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Clear search & filters" }))
