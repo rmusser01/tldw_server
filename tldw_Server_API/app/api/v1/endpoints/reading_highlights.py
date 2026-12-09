@@ -14,7 +14,7 @@ DB access must be implemented via app.core.DB_Management (no raw SQL here).
 """
 
 import json
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loguru import logger
@@ -33,7 +33,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     find_highlight_span,
     hash_text_sha256,
 )
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_highlight_created,
     record_reading_highlight_deleted,
@@ -43,15 +43,7 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
 router = APIRouter(tags=["reading-highlights"])  # no prefix; use absolute paths below
 
 
-pass
-
-
-def _extract_item_text_and_hash(db, item_id: int) -> tuple[Optional[str], Optional[str]]:
-    try:
-        item = db.get_content_item(item_id)
-    except KeyError:
-        return None, None
-
+def _extract_item_text_and_hash(item: ContentItemRow) -> tuple[str | None, str | None]:
     metadata = {}
     if getattr(item, "metadata_json", None):
         try:
@@ -83,11 +75,20 @@ async def create_highlight(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> Highlight:
-    content_text, content_hash = _extract_item_text_and_hash(db, item_id)
+    if payload.item_id is not None and payload.item_id != item_id:
+        raise HTTPException(status_code=422, detail="item_id_mismatch")
+    try:
+        item = db.get_content_item(item_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="content_item_not_found") from None
+    if item.origin != "reading":
+        raise HTTPException(status_code=404, detail="content_item_not_found")
+    content_text, content_hash = _extract_item_text_and_hash(item)
     start_offset = payload.start_offset
     end_offset = payload.end_offset
     context_before = None
     context_after = None
+    state = "active"
     if content_text and payload.quote:
         span = find_highlight_span(
             content_text,
@@ -99,6 +100,11 @@ async def create_highlight(
         if span is not None:
             start_offset, end_offset = span
             context_before, context_after = build_highlight_context(content_text, start_offset, end_offset)
+        elif payload.anchor_strategy == "exact_offset":
+            raise HTTPException(status_code=422, detail="highlight_span_mismatch")
+        else:
+            start_offset = end_offset = None
+            state = "stale"
     try:
         row = db.create_highlight(
             item_id=item_id,
@@ -111,15 +117,17 @@ async def create_highlight(
             content_hash_ref=content_hash,
             context_before=context_before,
             context_after=context_after,
+            state=state,
         )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="content_item_not_found") from None
     except Exception as e:
         logger.error("create_highlight failed")
         raise HTTPException(status_code=500, detail="highlight_create_failed") from e
-    item_title = _item_title_or_none(db, item_id)
     record_reading_highlight_created(
         user_id=current_user.id,
         highlight=row,
-        item_title=item_title,
+        item_title=item.title,
     )
     return Highlight(
         id=row.id,
