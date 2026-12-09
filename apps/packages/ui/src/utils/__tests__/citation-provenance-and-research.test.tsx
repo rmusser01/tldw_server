@@ -100,6 +100,9 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
         run_id: `run-${i}`,
         query: `Question ${i} (tick ${tick})`,
         status: "completed" as const,
+        phase: "completed",
+        control_state: "completed",
+        latest_checkpoint_id: null,
         created_at: new Date(1700000000000 + i * 1000).toISOString(),
         updated_at: new Date(1700000000000 + i * 1000 + tick).toISOString()
       }))

@@ -51,10 +51,8 @@ describe("ADR-050 H2 native-fork-client (B01-B03)", () => {
       operationId: "11111111-1111-4111-8111-111111111111"
     })
     expect(req.request_digest).toMatch(/^[0-9a-f]{64}$/)
-    const recomputed = await computeNativeForkRequestDigest({
-      ...req,
-      request_digest: undefined as never
-    })
+    const { request_digest: _ignoredDigest, ...unsignedReq } = req
+    const recomputed = await computeNativeForkRequestDigest(unsignedReq)
     expect(recomputed).toBe(req.request_digest)
   })
 
@@ -79,8 +77,8 @@ describe("ADR-050 H2 native-fork-client (B01-B03)", () => {
       owner_key: "owner-abc",
       conversation_id: "conv-1",
       interpretation: { kind: "parent_graph_v1" },
-      cursor: { kind: "message", message_id: "m2" },
-      selection_revision: "1"
+      cursor: { kind: "after_message", message_id: "m2" },
+      selection_revision: 1
     })
     expect(captured.source_conversation_id).toBe("conv-1")
 

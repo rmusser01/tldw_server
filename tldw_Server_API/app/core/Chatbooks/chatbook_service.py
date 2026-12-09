@@ -6883,14 +6883,23 @@ class ChatbookService:
                     conv_name, messages
                 )
                 canonical_id = str(conv_data.get("id") or conv_id or "").strip()
+                manifest_version = getattr(manifest, "version", None)
+                use_canonical_id_conflict = manifest_version in (
+                    ChatbookVersion.V1_1,
+                    ChatbookVersion.V2,
+                    ChatbookVersion.V1_1.value,
+                    ChatbookVersion.V2.value,
+                )
                 existing_by_id = None
-                if canonical_id:
+                if canonical_id and use_canonical_id_conflict:
                     try:
-                        existing_by_id = self.db.get_conversation_by_id(canonical_id)
+                        candidate = self.db.get_conversation_by_id(canonical_id)
+                        if isinstance(candidate, dict):
+                            existing_by_id = candidate
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                         existing_by_id = None
 
-                if existing_by_id:
+                if existing_by_id is not None:
                     existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
                     enriched_existing_msgs: list[dict[str, Any]] = []
                     for em in (existing_msgs or []):
@@ -6948,7 +6957,11 @@ class ChatbookService:
                 raw_char_id = conv_data.get('character_id')
                 is_neutral_chat = (
                     conv_data.get("neutral_chat") is True
-                    or ("character_id" in conv_data and raw_char_id is None)
+                    or (
+                        use_canonical_id_conflict
+                        and "character_id" in conv_data
+                        and raw_char_id is None
+                    )
                 )
                 if is_neutral_chat:
                     resolved_char_id = None
