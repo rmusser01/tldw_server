@@ -31,6 +31,7 @@ and this project adheres to Some kind of Versioning
 - **Turning two-factor authentication on needs your current password (multi-user mode).** `POST /api/v1/auth/mfa/verify` takes `current_password` and answers 403 `current_password_required` or `current_password_invalid` without the right one; API clients that enrol MFA must send it. An account that signs in only by emailed link or SSO sets a password through forgot-password first (TASK-15680).
 - **The background pause reaches more work of a locked or deactivated account.** A WebSub hub's push is answered 503 with `Retry-After` and not stored, WebSub subscriptions are not renewed until the unlock, and claims-alert evaluation and email are skipped. A skipped audio briefing shows as failed with reason `owner_blocked` on its run, and a skipped scheduled-task automation leaves a run of status `skipped`. Reads of the blocked accounts no longer run on the caller's thread (TASK-15852).
 - **Session and API-key times end in `Z`.** `GET /api/v1/auth/sessions`, `/users/sessions`, `/users/api-keys`, the admin routes that share their schemas and the admin key audit log send UTC times with a zone designator; before, they were sent without one and had to be read as UTC (TASK-15700).
+- **`mlx` is served on `POST /api/v1/embeddings` and `/api/v1/embeddings/batch`.** The request was refused with 400 "Provider 'mlx' not implemented" although the other embeddings paths served it; it now runs on the MLX adapter (200, or the adapter's mapped 400/429/502/503) (TASK-13950.228).
 
 ### Security
 
@@ -57,6 +58,8 @@ and this project adheres to Some kind of Versioning
 - **Account-lock fixes in the WebUI.** A locked account's browser is signed out also when the lock is noticed right after a token refresh. Refusals on the emailed-link page take the keyboard focus. The reset page clears the password fields, lets a password manager save the new password under the account's address, and ties its errors to their fields. Active sessions no longer shows an empty "Suspended API keys" heading (TASK-15700).
 
 ### Removed
+
+- **`LLM_EMBEDDINGS_ADAPTERS_ENABLED` and `LLM_EMBEDDINGS_L2_NORMALIZE` are retired and ignored** (TASK-13950.228). The first sent `POST /api/v1/embeddings` through each adapter's synchronous `embed`; the second made those vectors L2-normalized. **Before upgrading:** a deployment that set `LLM_EMBEDDINGS_ADAPTERS_ENABLED` now gets the endpoint's TTL cache, the circuit breaker, L2-normalized vectors (adapter vectors kept their own scale before) and the default path's error mapping; it can drop both variables. Notes semantic indexing still uses the adapters' synchronous `embed`.
 
 ## [0.1.47] - 2026-11-12
 
