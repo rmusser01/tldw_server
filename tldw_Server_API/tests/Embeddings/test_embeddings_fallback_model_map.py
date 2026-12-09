@@ -158,7 +158,6 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
             return {f"huggingface:{source_model}": {"openai": fallback_model}}
         return default
 
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(emb_policy, "_embedding_policy_setting", policy_setting)
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
     monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
@@ -216,7 +215,6 @@ def test_concurrent_fallback_mapping_policy_change_fails_closed_before_dispatch(
             raise HTTPException(status_code=503, detail="openai unavailable")
         return [[0.4, 0.6] for _ in texts]
 
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
         emb_policy,
