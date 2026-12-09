@@ -67,6 +67,8 @@ and configuration choices override analyzer advice. Cancellation propagates.
 `WebSearch_APIs.py` remains the compatibility import path for existing callers.
 It re-exports the existing callables from their implementation modules:
 
+- `search/registry.py` owns the canonical backend search-engine capability
+  catalog, aliases, and per-surface allowlists.
 - `search/dispatch.py` owns provider selection, result normalization, per-query
   limits, and the existing provider stubs. `perform_websearch` returns normalized
   results; `process_web_search_results` takes provider-shaped input.
@@ -179,8 +181,8 @@ also deferred until inventory-backed migration and deprecation gates are met.
 
 For a web-search provider, add its `[Search-Engines]` loader entries when needed,
 implement `search_web_<provider>` and `parse_<provider>_results` in
-`search_providers/`, and update `search/dispatch.py` and
-`SUPPORTED_WEBSEARCH_ENGINES`.
+`search_providers/`, register the engine in `search/registry.py` and update
+`search/dispatch.py`.
 Immediately before every provider request, call
 `_enforce_provider_outbound_policy(url, source="websearch_<provider>")`; provider
 APIs use the shared raw-egress decision with `respect_robots=False`. Add focused
