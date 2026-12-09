@@ -170,6 +170,64 @@ def test_interrupted_historical_collections_bootstrap_retries(historical_backend
     assert recovered.get_file_artifact(71).structured_json == "[[1]]"  # nosec B101
 
 
+@pytest.mark.asyncio
+async def test_reminder_delivery_locks_edits_and_rolls_back_on_each_backend(historical_backend, monkeypatch):
+    """A concurrent edit cannot commit between delivery's precheck and parent write."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
+
+    db = CollectionsDatabase.from_backend("1", historical_backend)
+    slot = "2026-02-01T12:00:00+00:00"
+    replacement = "2026-02-02T12:00:00+00:00"
+    task_id = db.create_reminder_task(title="Review", body=None, schedule_kind="one_time",
+                                      run_at=slot, cron=None, timezone="UTC")
+    db.update_reminder_task(task_id, {"last_status": "queued", "last_run_at": slot})
+    job = {"id": 4, "owner_user_id": 1, "payload": {"task_id": task_id, "scheduled_for": slot}}
+    inserting = Event()
+    interrupted = Event()
+    publish = db.create_user_notification
+
+    def pause_after_insert(**kwargs):
+        publish(**kwargs)
+        inserting.set()
+        assert interrupted.wait(10)
+        raise RuntimeError("crash after insertion")
+
+    def deliver():
+        return asyncio.run(handle_reminder_job(job, collections_db=db))
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(db, "create_user_notification", pause_after_insert)
+        delivery = pool.submit(deliver)
+        try:
+            assert inserting.wait(10)
+            with pytest.raises(DatabaseError):
+                if historical_backend.backend_type == BackendType.POSTGRESQL:
+                    with db.transaction() as conn:
+                        historical_backend.execute("SET LOCAL lock_timeout = '100ms'", connection=conn)
+                        historical_backend.execute(
+                            "UPDATE reminder_tasks SET run_at = ? WHERE id = ?", (replacement, task_id),
+                            connection=conn,
+                        )
+                else:
+                    historical_backend.execute("PRAGMA busy_timeout = 100")
+                    db.update_reminder_task(task_id, {"run_at": replacement})
+        finally:
+            interrupted.set()
+        with pytest.raises(RuntimeError, match="crash after insertion"):
+            delivery.result(timeout=10)
+    assert db.list_user_notifications() == []
+    assert db.get_reminder_task(task_id).last_status == "queued"
+    db.update_reminder_task(task_id, {"run_at": replacement, "next_run_at": replacement})
+    assert (await handle_reminder_job(job, collections_db=db))["status"] == "skipped"
+    assert db.get_reminder_task(task_id).enabled
+    assert db.get_reminder_task(task_id).next_run_at == replacement
+
+
 def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeypatch, tmp_path):
     _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
     monkeypatch.setenv("USER_DB_BASE_DIR", str((tmp_path / "user_dbs").resolve()))

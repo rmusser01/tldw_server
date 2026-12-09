@@ -364,7 +364,8 @@ describe("Playground cockpit accessibility", () => {
     expect(mobileRails).toHaveAttribute("data-mobile-panel", "context");
 
     const contextPanel = screen.getByRole("region", { name: "Context" });
-    expect(contextPanel.className).toContain("max-h-[30vh]");
+    expect(contextPanel.className).toContain("absolute");
+    expect(contextPanel.className).toContain("max-h-[65dvh]");
     expect(contextPanel.className).not.toContain("max-h-[42vh]");
 
     const summary = screen.getByTestId(

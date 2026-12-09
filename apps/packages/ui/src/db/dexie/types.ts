@@ -704,3 +704,68 @@ export type ForkOperation = {
   candidate_key?: string
   result?: import("@/types/history-selection").ForkResultV1
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Horizon 2 Local-Only Tables (ADR-098: Canvas Revisions, Annotations, Traces)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ChatCanvasDocumentRow = {
+  id: string
+  conversationKey: string
+  title: string
+  kind: "code" | "table" | "diagram" | "markdown" | "html" | "openui"
+  language?: string
+  pinMode: "follow_latest" | "pinned_revision"
+  pinnedRevisionId: string | null
+  activeRevisionId: string
+  latestRevisionId: string
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChatCanvasRevisionRow = {
+  id: string
+  documentId: string
+  versionNumber: number
+  parentRevisionId: string | null
+  content: string
+  language?: string
+  table?: { headers: string[]; rows: string[][] }
+  sourceStatus: "saved"
+  previewStatus: "ok" | "failed"
+  previewError?: string | null
+  origin: "assistant" | "user_edit" | "branch"
+  createdAt: number
+}
+
+export type ChatReviewAnnotationRow = {
+  id: string
+  targetKey: string
+  messageId: string | null
+  documentId: string | null
+  revisionId: string | null
+  quote: string
+  prefix: string
+  suffix: string
+  startOffset: number
+  endOffset: number
+  sha256: string
+  comment: string
+  status: "open" | "resolved"
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChatSemanticTraceRow = {
+  id: string
+  conversationKey: string
+  mode: "safe" | "full"
+  transitionKind: string
+  messageId?: string | null
+  attemptId?: string | null
+  endpoint: string
+  method: string
+  requestSummary: Record<string, unknown>
+  responseSummary?: Record<string, unknown> | null
+  createdAt: number
+}

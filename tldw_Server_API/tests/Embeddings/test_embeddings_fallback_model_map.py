@@ -1,7 +1,6 @@
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -60,17 +59,8 @@ def test_fallback_model_mapping_openai_to_hf(client, monkeypatch):
      # Capture the model_id used for fallback call
     calls = {"args": None}
 
-    async def fake_batch_async(
-        texts,
-        provider,
-        model_id=None,
-        dimensions=None,
-        api_key=None,
-        api_url=None,
-        metadata=None,
-        cache_scope_sensitive=False,
-    ):
-        _ = cache_scope_sensitive
+    async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        _ = (config, metadata, dimensions)
         calls["args"] = {"provider": provider, "model_id": model_id}
         if provider == "openai":
             # simulate failure for openai to force fallback
@@ -80,7 +70,7 @@ def test_fallback_model_mapping_openai_to_hf(client, monkeypatch):
         return [[0.0] * 384 for _ in texts]
 
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async, raising=True)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider, raising=True)
 
     app.dependency_overrides[get_request_user] = _override_user()
     r = client.post(
@@ -151,17 +141,9 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
             return hf_credentials
         return refreshed_oauth if force_oauth_refresh else initial_oauth
 
-    async def fake_batch_async(
-        texts,
-        provider,
-        model_id=None,
-        dimensions=None,
-        api_key=None,
-        api_url=None,
-        metadata=None,
-        cache_scope_sensitive=False,
-    ):
-        del dimensions, api_url, metadata, cache_scope_sensitive
+    async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        del metadata, dimensions
+        api_key = config.get("api_key")
         dispatch_calls.append((provider, model_id, api_key, tuple(texts)))
         if provider == "huggingface":
             raise HTTPException(status_code=503, detail="huggingface unavailable")
@@ -169,21 +151,16 @@ def test_fallback_and_oauth_refresh_resolve_the_exact_dispatched_model(
             raise HTTPException(status_code=401, detail="expired oauth token")
         return [[0.2, 0.8] for _ in texts]
 
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
-    monkeypatch.setattr(
-        emb_policy,
-        "_enforce_embedding_policy_decision",
-        lambda **_kwargs: SimpleNamespace(
-            fallback_chain=["huggingface", "openai"]
-        ),
-    )
-    monkeypatch.setattr(
-        emb_policy,
-        "map_model_for_provider",
-        lambda _src, dst, model: fallback_model if dst == "openai" else model,
-    )
+    def policy_setting(name, default):
+        if name == "EMBEDDINGS_FALLBACK_CHAIN":
+            return {"huggingface": ["huggingface", "openai"]}
+        if name == "EMBEDDINGS_FALLBACK_MODEL_MAP":
+            return {f"huggingface:{source_model}": {"openai": fallback_model}}
+        return default
+
+    monkeypatch.setattr(emb_policy, "_embedding_policy_setting", policy_setting)
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", resolve_credentials)
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
     app.dependency_overrides[get_request_user] = _override_user()
 
     response = client.post(
@@ -222,7 +199,8 @@ def test_concurrent_fallback_mapping_policy_change_fails_closed_before_dispatch(
     release_mapping = threading.Event()
     dispatch_calls = []
 
-    def gated_map(_src, destination, model):
+    def gated_map(_src, destination, model, *, settings_fallback_model_map=None):
+        del settings_fallback_model_map
         if destination != "huggingface":
             return model
         mapped.set()
@@ -230,33 +208,24 @@ def test_concurrent_fallback_mapping_policy_change_fails_closed_before_dispatch(
             raise TimeoutError("fallback mapping policy gate was not released")
         return mapped_model
 
-    async def fake_batch_async(
-        texts,
-        provider,
-        model_id=None,
-        dimensions=None,
-        api_key=None,
-        api_url=None,
-        metadata=None,
-        cache_scope_sensitive=False,
-    ):
-        del dimensions, api_url, metadata, cache_scope_sensitive
-        dispatch_calls.append((provider, model_id, api_key, tuple(texts)))
+    async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
+        del metadata, dimensions
+        dispatch_calls.append((provider, model_id, config.get("api_key"), tuple(texts)))
         if provider == "openai":
             raise HTTPException(status_code=503, detail="openai unavailable")
         return [[0.4, 0.6] for _ in texts]
 
-    monkeypatch.delenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", raising=False)
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(
         emb_policy,
-        "_enforce_embedding_policy_decision",
-        lambda **_kwargs: SimpleNamespace(
-            fallback_chain=["openai", "huggingface"]
-        ),
+        "_embedding_policy_setting",
+        lambda name, default: {"openai": ["openai", "huggingface"]} if name == "EMBEDDINGS_FALLBACK_CHAIN" else default,
     )
-    monkeypatch.setattr(emb_policy, "map_model_for_provider", gated_map)
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", fake_batch_async)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.execution_coordinator.map_model_for_provider",
+        gated_map,
+    )
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", fake_provider)
     app.dependency_overrides[get_request_user] = _override_user()
     openai_override = LLMProviderOverride(
         provider="openai",

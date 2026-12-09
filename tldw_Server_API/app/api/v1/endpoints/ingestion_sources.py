@@ -51,7 +51,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     list_source_items,
     list_sources_by_user,
     update_source_item_state,
-    update_source_snapshot,
     validate_source_sink_pair,
 )
 
@@ -85,7 +84,10 @@ async def _stream_archive_upload_to_temp_file(
     async with contextlib.AsyncExitStack() as cleanup:
 
         def open_stage():
-            handle = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=directory)
+            open_kwargs: dict[str, Any] = {"delete": False, "suffix": suffix}
+            if directory is not None:
+                open_kwargs["dir"] = directory
+            handle = tempfile.NamedTemporaryFile(**open_kwargs)
             cleanup.push_async_callback(run_archive_file_io, Path(handle.name).unlink, missing_ok=True)
             cleanup.push_async_callback(run_archive_file_io, handle.close)
             return handle
@@ -402,7 +404,6 @@ async def create_ingestion_source(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     db_pool = await _database.get_db_pool()
     async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
         row = await _service.create_source(db, user_id=int(current_user.id), payload=prepared_payload)
     return row
 
@@ -411,8 +412,7 @@ async def create_ingestion_source(
 async def list_ingestion_sources(current_user: User = Depends(get_request_user)):
     """List ingestion sources owned by the authenticated user."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
+    async with db_pool.acquire() as db:
         rows = await list_sources_by_user(db, user_id=int(current_user.id))
     return rows
 
@@ -457,8 +457,7 @@ async def browse_ingestion_source_directories(
 async def get_ingestion_source(source_id: int, current_user: User = Depends(get_request_user)):
     """Fetch a single ingestion source by identifier for the authenticated user."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
+    async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
@@ -475,7 +474,6 @@ async def patch_ingestion_source(
     """Update mutable ingestion source settings while enforcing identity immutability."""
     db_pool = await _database.get_db_pool()
     async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
         existing = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
         if not existing:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
@@ -525,8 +523,7 @@ async def patch_ingestion_source(
 async def list_ingestion_source_items(source_id: int, current_user: User = Depends(get_request_user)):
     """List tracked items currently bound to an ingestion source."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
+    async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
@@ -543,8 +540,7 @@ async def list_ingestion_source_items(source_id: int, current_user: User = Depen
 async def trigger_ingestion_source_sync(source_id: int, current_user: User = Depends(get_request_user)):
     """Enqueue a manual sync job for an ingestion source."""
     db_pool = await _database.get_db_pool()
-    async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
+    async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
@@ -596,8 +592,7 @@ async def upload_ingestion_source_archive(
 
     user_id = int(current_user.id)
     db_pool = await _database.get_db_pool()
-    async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
+    async with db_pool.acquire() as db:
         row = await _service.get_source_by_id(db, source_id=source_id, user_id=user_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
@@ -628,13 +623,13 @@ async def upload_ingestion_source_archive(
         try:
             await run_archive_file_io(move_archive_file, staged_path, storage_path)
             async with db_pool.transaction() as db:
-                await _service.ensure_ingestion_sources_schema(db)
                 snapshot = await create_source_snapshot(
                     db,
                     source_id=source_id,
                     snapshot_kind="archive_snapshot",
-                    status="staged",
+                    status="pending_enqueue",
                     summary={
+                        "upload_job": True,
                         "filename": inspection["filename"],
                         "previous_snapshot_id": previous_snapshot_id,
                         "item_count": int(inspection["item_count"]),
@@ -644,18 +639,19 @@ async def upload_ingestion_source_archive(
                     db,
                     source_id=source_id,
                     snapshot_id=int(snapshot["id"]),
-                    filename=filename,
+                    filename=inspection["filename"],
                     storage_path=storage_path,
-                    byte_size=staged_upload["byte_size"],
-                    checksum=staged_upload["checksum"],
+                    byte_size=int(staged_upload["byte_size"]),
+                    checksum=str(staged_upload["checksum"]),
                 )
-                await update_source_snapshot(
+                await _service.update_source_snapshot(
                     db,
                     snapshot_id=int(snapshot["id"]),
                     summary={"artifact_id": int(artifact["id"])},
                 )
                 # If exiting the transaction fails, its commit may already have taken effect.
                 commit_artifact_id = int(artifact["id"])
+                snapshot_id = int(snapshot["id"])
         except BaseException:
             if commit_artifact_id is None:
                 await run_archive_file_io(storage_path.unlink, missing_ok=True)
@@ -667,11 +663,16 @@ async def upload_ingestion_source_archive(
     finally:
         await run_archive_file_io(staged_path.unlink, missing_ok=True)
 
-    job = await asyncio.to_thread(
-        _jobs.enqueue_ingestion_source_job,
-        user_id=int(current_user.id),
-        source_id=source_id,
-    )
+    try:
+        job = await _jobs.dispatch_archive_upload(
+            db_pool, user_id=user_id, source_id=source_id, snapshot_id=snapshot_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - Jobs and catalog drivers can independently lose acknowledgement
+        # The committed intent is recoverable even if Jobs accepted the request
+        # but the caller never observed its reply.
+        logger.warning("Archive upload {} awaits queue acknowledgement ({})", snapshot_id, type(exc).__name__)
+        return {"status": "pending_enqueue", "source_id": source_id, "job_id": None,
+                "snapshot_status": "pending_enqueue"}
     return {
         "status": "queued",
         "source_id": source_id,
@@ -689,7 +690,6 @@ async def reattach_ingestion_source_item(
     """Reattach a detached notes-backed source item to resume managed sync updates."""
     db_pool = await _database.get_db_pool()
     async with db_pool.transaction() as db:
-        await _service.ensure_ingestion_sources_schema(db)
         source = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
         if not source:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")

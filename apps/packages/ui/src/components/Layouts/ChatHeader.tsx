@@ -12,6 +12,7 @@ import {
   FileText,
   FolderInput,
   House,
+  LayoutGrid,
   LoaderCircle,
   Menu,
   MoreHorizontal,
@@ -20,10 +21,8 @@ import {
   Moon,
   Search,
   Share2,
-  Signpost,
   SquarePen,
   Sun,
-  TriangleAlert,
   UserCircle2
 } from "lucide-react"
 import { HeaderShortcuts } from "./HeaderShortcuts"
@@ -67,6 +66,8 @@ type ChatHeaderProps = {
   onStartSavedChat?: () => void
   onStartTemporaryChat?: () => void
   onStartCharacterChat?: () => void
+  canSaveTemporaryChat?: boolean
+  onSaveTemporaryChat?: () => void
   activeCharacterName?: string | null
   showChatTitle?: boolean
   showSessionModeBadge?: boolean
@@ -123,6 +124,8 @@ export function ChatHeader({
   onStartSavedChat,
   onStartTemporaryChat,
   onStartCharacterChat,
+  canSaveTemporaryChat = false,
+  onSaveTemporaryChat,
   activeCharacterName,
   showChatTitle = true,
   showSessionModeBadge = true,
@@ -388,14 +391,16 @@ export function ChatHeader({
     onOpenNotifications?.()
   }
 
-  const NotificationIcon = renderAccountMenu ? UserCircle2 :
-    notificationState === "active"
-      ? Bell
-      : notificationState === "connecting"
-        ? LoaderCircle
-        : notificationState === "unavailable"
-          ? BellOff
-          : TriangleAlert
+  const NotificationIcon = renderAccountMenu
+    ? UserCircle2
+    : notificationState === "connecting"
+      ? LoaderCircle
+      : notificationState === "unavailable"
+        ? BellOff
+        : Bell
+  const hasNotificationIssue =
+    !renderAccountMenu &&
+    (notificationState === "degraded" || notificationState === "auth-required")
 
   const notificationControl = (renderAccountMenu || (onOpenNotifications && notificationCopy)) && (
     <div
@@ -420,10 +425,17 @@ export function ChatHeader({
             className={`size-4 ${!renderAccountMenu && notificationState === "connecting" ? "animate-spin" : ""}`}
             aria-hidden="true"
           />
+          {hasNotificationIssue ? (
+            <span
+              aria-hidden="true"
+              data-testid="chat-header-notifications-issue-dot"
+              className="absolute right-2 top-2 size-2 rounded-full bg-warn ring-2 ring-surface"
+            />
+          ) : null}
           {notificationState === "active" && (notificationCount ?? 0) > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-white"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold text-white dark:text-bg"
             >
               {notificationCount! > 99 ? "99+" : notificationCount}
             </span>
@@ -453,7 +465,7 @@ export function ChatHeader({
                   <button
                     type="button"
                     onClick={() => void onRetryNotifications()}
-                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primaryStrong ${focusRingClasses}`}
+                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
                   >
                     {toText(t("option:header.notificationsTryAgain", "Try again"))}
                   </button>
@@ -621,11 +633,20 @@ export function ChatHeader({
           }}
           aria-label={shortcutsToggleLabel}
           aria-expanded={shortcutsExpanded}
-          className={navigationActionClass}
+          className={
+            showChatTitle
+              ? navigationActionClass
+              : `inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+          }
           title={shortcutsToggleLabel}
           data-testid="chat-toggle-shortcuts"
         >
-          <Signpost className="size-4" aria-hidden="true" />
+          <LayoutGrid className="size-4" aria-hidden="true" />
+          {!showChatTitle && (
+            <span className="hidden text-xs font-medium sm:inline" aria-hidden="true">
+              {toText(t("option:header.appsLabel", "Apps"))}
+            </span>
+          )}
         </button>
       </Tooltip>
     </>
@@ -641,6 +662,22 @@ export function ChatHeader({
       >
         {persistenceBadgeLabel}
       </span>
+      {temporaryChat && canSaveTemporaryChat && onSaveTemporaryChat ? (
+        <button
+          type="button"
+          data-testid="chat-header-save-temporary-chat"
+          onClick={onSaveTemporaryChat}
+          className={`inline-flex shrink-0 items-center rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+          title={toText(
+            t(
+              "playground:header.saveTemporaryChatHelp",
+              "Promote this temporary chat into saved server history"
+            )
+          )}
+        >
+          {toText(t("playground:temporary.saveChat", "Save chat"))}
+        </button>
+      ) : null}
       {activeCharacterName ? (
         <span
           className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text`}
@@ -851,8 +888,8 @@ export function ChatHeader({
       data-ischat-route="true"
       className="z-20 flex w-full flex-col border-b border-border bg-surface/95 backdrop-blur"
     >
-      <div className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2">
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+      <div className="flex w-full flex-nowrap items-center justify-between gap-2 px-3 py-1.5 sm:px-4 sm:py-2">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           {showSidebarToggle && (
             <Tooltip title={sidebarLabel} placement="bottom">
               <button
@@ -862,7 +899,6 @@ export function ChatHeader({
                 aria-expanded={!sidebarCollapsed}
                 data-testid="chat-header-sidebar-toggle"
                 className={`shrink-0 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
-                title={sidebarLabel}
               >
                 <Menu className="size-4" aria-hidden="true" />
               </button>
@@ -874,25 +910,25 @@ export function ChatHeader({
               alt={toText(t("common:pageAssist", "tldw"))}
               className="h-5 w-auto"
             />
-            <span className="text-sm font-medium">
+            <span className="hidden text-sm font-medium sm:inline">
               {toText(t("common:pageAssist", "tldw"))}
             </span>
             {navigationControls}
           </div>
           {sessionBadges}
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:gap-2">
+        <div className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-0.5 sm:gap-1.5">
           <button
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={commandPaletteAccessibleLabel}
-            className={`hidden items-center gap-2 rounded-md px-3 py-1.5 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+            className={`inline-flex items-center gap-2 rounded-md p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
             title={commandPaletteTitle}
             data-testid="chat-header-command-palette-trigger"
           >
             <Search className="size-4" aria-hidden="true" />
-            <span>{commandPaletteTitle}</span>
-            <span className="rounded border border-border px-1.5 py-0.5 text-xs text-text-muted">
+            <span className="hidden md:inline">{commandPaletteTitle}</span>
+            <span className="hidden rounded border border-border px-1.5 py-0.5 text-xs text-text-muted md:inline">
               {commandKeyLabel}K
             </span>
           </button>
@@ -1031,7 +1067,7 @@ export function ChatHeader({
                   "Show keyboard shortcuts"
                 ) as string
               }
-              className={`inline-flex items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+              className={`hidden items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
               title={t("option:header.keyboardShortcuts", "Keyboard shortcuts")}
             >
               <kbd className="rounded border border-border px-1.5 py-0.5 text-xs font-medium text-text-subtle">

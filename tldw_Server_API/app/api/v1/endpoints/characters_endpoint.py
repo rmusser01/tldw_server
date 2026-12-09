@@ -23,6 +23,7 @@ from PIL import Image
 from starlette import status
 from starlette.concurrency import run_in_threadpool
 
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
@@ -2680,6 +2681,7 @@ async def process_context_with_world_info(
                 skipped_entries_due_to_budget=int(
                     result.get("skipped_entries_due_to_budget", 0)
                 ),
+                skipped_entry_ids=list(result.get("skipped_entry_ids") or []),
                 diagnostics=list(result.get("diagnostics") or []),
             )
 
@@ -3133,12 +3135,15 @@ def _export_character(
             # The binary carrier already supplies the avatar to PNG importers.
             card_json = json.dumps(jsonable_encoder(export_data), ensure_ascii=False)
             png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json)
-            safe_name = (character.get("name") or "character").replace(" ", "_")[:50]
+            basename = pathlib.PureWindowsPath(character.get("name") or "character").name
+            safe_name = basename.replace(" ", "_")[:50] or "character"
             return Response(
                 content=png_bytes,
                 media_type="image/png",
                 headers={
-                    "Content-Disposition": f'attachment; filename="{safe_name}.png"',
+                    "Content-Disposition": content_disposition(
+                        "attachment", f"{safe_name}.png", unicode_fallback="character.png"
+                    ),
                 },
             )
 
