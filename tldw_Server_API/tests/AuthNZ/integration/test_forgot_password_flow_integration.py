@@ -83,10 +83,12 @@ async def test_forgot_password_sends_reset_token_by_email(tmp_path, monkeypatch)
         # Read stubbed email payload to obtain reset token
         f = out_dir / "last_password_reset.json"
         assert f.exists(), "forgot-password did not send the mail through the stub"
-        token = json.loads(f.read_text())["reset_token"]
-
-        # Basic assertion on token shape from the flow (integration with email harness)
-        assert isinstance(token, str) and len(token) > 20
+        # The route mails the token it minted, to the user it looked up.
+        assert json.loads(f.read_text()) == {
+            "to": "alice@example.com",
+            "username": "alice",
+            "reset_token": "stub-reset-token-for-123-alice@example.com",
+        }
 
     # Cleanup overrides
     app.dependency_overrides.clear()
