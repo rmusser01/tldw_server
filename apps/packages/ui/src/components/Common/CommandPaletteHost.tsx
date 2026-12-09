@@ -41,7 +41,7 @@ type CommandPaletteHostProps = {
 export const CommandPaletteHost = ({
   enabled = true,
   commandPaletteProps,
-  includePromptCommands = false,
+  includePromptCommands = true,
   loadPalette = loadCommandPalette,
   reloadPage = reloadCurrentPage
 }: CommandPaletteHostProps) => {

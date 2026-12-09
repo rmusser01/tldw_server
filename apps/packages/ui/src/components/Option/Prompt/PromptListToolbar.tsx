@@ -57,7 +57,7 @@ export const PromptListToolbar: React.FC<PromptListToolbarProps> = (props) => {
           type="button"
           disabled={disabled}
           onClick={onCreatePrompt}
-          className="inline-flex items-center gap-2 rounded-md border border-transparent bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primaryStrong disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-md border border-transparent bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
         >
           <Plus className="size-4" />
           New prompt

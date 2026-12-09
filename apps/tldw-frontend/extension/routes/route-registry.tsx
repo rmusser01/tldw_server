@@ -159,11 +159,7 @@ const OptionImageGenerationSettings = createSettingsRoute(
   "ImageGenerationSettings"
 )
 // Note: OptionPromptStudio has been unified with OptionPromptsWorkspace (/prompts)
-// The /prompt-studio route now redirects to /prompts?tab=studio
-const OptionSettingsPromptStudio = createSettingsRoute(
-  () => import("~/components/Option/Settings/prompt-studio"),
-  "PromptStudioSettings"
-)
+// Both /prompt-studio and /settings/prompt-studio now redirect to /prompts?tab=studio
 const OptionAdminServer = lazy(() => import("./option-admin-server"))
 const OptionAdminLlamacpp = lazy(() => import("./option-admin-llamacpp"))
 const OptionAdminMlx = lazy(() => import("./option-admin-mlx"))
@@ -418,14 +414,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
   {
     kind: "options",
     path: "/settings/prompt-studio",
-    element: <OptionSettingsPromptStudio />,
-    nav: {
-      group: "server",
-      labelToken: "settings:promptStudio.nav",
-      icon: Microscope,
-      order: 10,
-      beta: true
-    }
+    element: <Navigate to="/prompts?tab=studio&settings=1" replace />
   },
   {
     kind: "options",

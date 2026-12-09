@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useState } from "react"
 import { useMutation, type QueryClient } from "@tanstack/react-query"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
@@ -306,7 +306,10 @@ export function usePromptEditor(deps: UsePromptEditorDeps) {
     }
   })
 
-  const { mutate: permanentDeletePromptMutation } = useMutation({
+  const {
+    mutate: permanentDeletePromptMutation,
+    mutateAsync: permanentDeletePromptAsync
+  } = useMutation({
     mutationFn: (id: string) => permanentlyDeletePrompt(id),
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -693,6 +696,7 @@ export function usePromptEditor(deps: UsePromptEditorDeps) {
     deletePrompt,
     restorePromptMutation,
     permanentDeletePromptMutation,
+    permanentDeletePromptAsync,
     emptyTrashMutation,
     isEmptyingTrash
   }

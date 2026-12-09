@@ -1801,6 +1801,27 @@ async def get_collection(
         raise map_db_error_to_http(e, default_detail="Database error.") from e
 
 
+@router.delete(
+    "/collections/{collection_id}",
+    summary="Delete a prompt collection",
+    dependencies=[Depends(verify_prompts_user)],
+)
+async def delete_collection(
+    collection_id: int,
+    db: PromptsDatabase = Depends(get_prompts_db_for_user),
+) -> dict[str, Any]:
+    try:
+        deleted = db.delete_prompt_collection(collection_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+        return {"deleted": True, "collection_id": collection_id}
+    except HTTPException:
+        raise
+    except (InputError, DatabaseError) as e:
+        logger.error(f"Database error deleting prompt collection '{collection_id}': {e}", exc_info=True)
+        raise map_db_error_to_http(e, default_detail="Database error.") from e
+
+
 @router.get(
     "/",
     response_model=schemas.PaginatedPromptsResponse,
