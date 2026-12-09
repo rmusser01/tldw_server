@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from Helper_Scripts.ci.check_shard_coverage import is_covered
 
 from tldw_Server_API.tests.CI.test_merge_queue_gate_workflows import _evaluate
 
@@ -15,6 +16,49 @@ BASH_REQUIRED = pytest.mark.skipif(shutil.which("bash") is None, reason="require
 
 def _workflow(name: str) -> dict:
     return yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
+
+
+@pytest.fixture(scope="module")
+def native_shard_jobs() -> dict:
+    """Read the checked-in matrices once for all native ownership controls."""
+    return _workflow("ci")["jobs"]
+
+
+@pytest.mark.parametrize(
+    "job_name",
+    (
+        "full-suite-linux-312-shards",
+        "full-suite-linux-313-shards",
+        "full-suite-macos-312-shards",
+        "full-suite-windows-312-shards",
+        "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
+    ),
+)
+@pytest.mark.parametrize(
+    ("test_file", "expected_owner"),
+    (
+        ("Character_Chat/test_alias_and_history_window.py", "chat-character-legacy-core"),
+        ("Character_Chat/test_world_book_service_reuse.py", "chat-character-legacy-worldbook"),
+        ("Embeddings/test_dedup_banding.py", "ai-embeddings-core"),
+        ("Workflows/test_pause_wait_backoff.py", "product-workflows-engine"),
+        ("perf/test_benchmarks_smoke.py", "core-utils-tooling"),
+        ("perf/test_query_counting.py", "core-utils-tooling"),
+    ),
+)
+def test_performance_regressions_have_exactly_one_native_owner(
+    native_shard_jobs: dict, job_name: str, test_file: str, expected_owner: str
+) -> None:
+    """TASK-13260.278.18.83.63: prevent missing or duplicate native collection."""
+    shards = native_shard_jobs[job_name]["strategy"]["matrix"]["shard"]
+    target = f"tldw_Server_API/tests/{test_file}"
+    matches = [
+        shard["name"]
+        for shard in shards
+        for raw in (shard["paths"] if isinstance(shard["paths"], list) else str(shard["paths"]).split())
+        if is_covered(target, [raw.split("::", 1)[0]])
+    ]
+    assert matches == [expected_owner], (job_name, test_file, matches)  # nosec B101
 
 
 def test_main_pr_has_an_unfiltered_distinct_release_check():

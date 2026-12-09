@@ -695,7 +695,6 @@ jobs:
           - name: gap-verified-9
             paths: >-
               tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
-              tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -783,6 +782,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -2527,7 +2527,6 @@ jobs:
           - name: gap-verified-9
             paths: >-
               tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
-              tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -2615,6 +2614,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -4256,6 +4256,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -5801,6 +5802,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
@@ -7337,6 +7339,7 @@ jobs:
               tldw_Server_API/tests/Usage
           - name: core-utils-tooling
             paths: >-
+              tldw_Server_API/tests/perf
               tldw_Server_API/tests/Helper_Scripts
               tldw_Server_API/tests/Context_Integrity
               tldw_Server_API/tests/Utils
