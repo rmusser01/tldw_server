@@ -21,6 +21,7 @@ from .exception_types import (  # noqa: F401 - centralized compatibility exports
     CalendarReadOnlyError,
     CalendarSyncError,
     CalendarValidationError,
+    ModerationExecutionError,
     PersonaArtworkValidationError,
     PromptCatalogError,
     ProviderUsageReservationError,
