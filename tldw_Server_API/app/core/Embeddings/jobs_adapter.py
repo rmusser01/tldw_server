@@ -181,6 +181,10 @@ class EmbeddingsJobsAdapter:
             payload["config_version"] = version
         stage_queue = _jobs_queue()
         root_queue = _root_jobs_queue(stage_queue)
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config, admitted_media_payload
+
+        payload["media_generation"] = reserve_media_generation(str(user_id), _user_embedding_config())
         root_job = self._jm.create_job(
             domain=_EMBEDDINGS_DOMAIN,
             queue=root_queue,
@@ -194,7 +198,7 @@ class EmbeddingsJobsAdapter:
             trace_id=trace_id,
         )
 
-        stage_payload = dict(payload)
+        stage_payload = admitted_media_payload(root_job, payload)
         stage_payload["root_job_uuid"] = root_job.get("uuid")
         stage_payload["parent_job_uuid"] = root_job.get("uuid")
         stage_payload["user_id"] = str(user_id) if user_id is not None else None
