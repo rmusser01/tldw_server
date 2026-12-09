@@ -454,11 +454,13 @@ export const SIDEBAR_SHORTCUT_MAX_COUNT = 15
 
 export const HEADER_SHORTCUT_IDS = [
   "companion-home",
+  "notifications",
   "chat",
   "chat-workspace",
   "prompts",
   "prompt-studio",
   "characters",
+  "persona-garden",
   "chat-dictionaries",
   "world-books",
   "deep-research",
@@ -529,6 +531,13 @@ const HEADER_SHORTCUT_IDS_WITHOUT_SOURCES = HEADER_SHORTCUT_IDS.filter(
 const PRE_EXPLAINER_HEADER_SHORTCUT_IDS_WITHOUT_SOURCES =
   HEADER_SHORTCUT_IDS_WITHOUT_SOURCES.filter((id) => id !== "explainer")
 
+const PRE_HOME_HUB_HEADER_SHORTCUT_IDS = HEADER_SHORTCUT_IDS.filter(
+  (id) => id !== "notifications" && id !== "persona-garden"
+)
+
+const PRE_HOME_HUB_HEADER_SHORTCUT_IDS_WITHOUT_SOURCES =
+  PRE_HOME_HUB_HEADER_SHORTCUT_IDS.filter((id) => id !== "sources")
+
 const hasExactHeaderShortcutIds = (
   ids: Set<HeaderShortcutId>,
   expected: readonly HeaderShortcutId[]
@@ -565,6 +574,24 @@ const coerceHeaderShortcutSelection = (
     )
   ) {
     unique.add("sources")
+  }
+  if (
+    hasExactHeaderShortcutIds(unique, PRE_HOME_HUB_HEADER_SHORTCUT_IDS) ||
+    hasExactHeaderShortcutIds(
+      unique,
+      PRE_HOME_HUB_HEADER_SHORTCUT_IDS_WITHOUT_SOURCES
+    )
+  ) {
+    unique.add("notifications")
+    unique.add("persona-garden")
+    if (
+      hasExactHeaderShortcutIds(
+        unique,
+        HEADER_SHORTCUT_IDS_WITHOUT_SOURCES
+      )
+    ) {
+      unique.add("sources")
+    }
   }
   return HEADER_SHORTCUT_IDS.filter((id) => unique.has(id))
 }

@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import (
     recipe_run_jobs_worker_enabled,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import PersonaWorkLimitError
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeDefinitionNotFoundError,
     RecipeDefinitionNotLaunchableError,
@@ -224,6 +225,8 @@ async def validate_recipe_dataset(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found") from exc
     except RecipeDefinitionNotLaunchableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PersonaWorkLimitError as exc:
+        return {"valid": False, "errors": [str(exc)]}
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -296,6 +299,8 @@ async def create_recipe_run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipe not found") from exc
     except RecipeDefinitionNotLaunchableError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except PersonaWorkLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as exc:
         logger.debug("Recipe run creation rejected: {}", exc)
         raise HTTPException(

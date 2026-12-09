@@ -318,7 +318,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
       placement="right"
       open={open}
       onClose={onClose}
-      width={isConstrained ? "100%" : 720}
+      size={isConstrained ? "100%" : 720}
       extra={(
         <Button
           type="primary"
