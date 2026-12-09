@@ -37,7 +37,17 @@ from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
     validated_indexed_embedding_data,
 )
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import (
+    ChatAPIError,
+    ChatAuthenticationError,
+    ChatBadRequestError,
+    ChatConfigurationError,
+    ChatProviderError,
+    ChatRateLimitError,
+    NetworkError,
+    RetryExhaustedError,
+    raise_detached_error,
+)
 from tldw_Server_API.app.core.http_client import create_async_client as _create_async_client
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreaker,
@@ -738,6 +748,29 @@ def _adapter_execution_request(
     }
 
 
+def _chat_api_error_to_http_failure(provider: str, exc: ChatAPIError) -> tuple[int, str]:
+    """Map an adapter's ChatAPIError to a bounded HTTP status and static detail."""
+    label = provider.upper()
+    if isinstance(exc, ChatAuthenticationError):
+        auth_status = (
+            status.HTTP_403_FORBIDDEN
+            if getattr(exc, "status_code", None) == status.HTTP_403_FORBIDDEN
+            else status.HTTP_401_UNAUTHORIZED
+        )
+        return auth_status, "Embedding provider authentication failed"
+    if isinstance(exc, ChatBadRequestError):
+        return status.HTTP_400_BAD_REQUEST, f"{label} embeddings request rejected"
+    if isinstance(exc, ChatRateLimitError):
+        return status.HTTP_429_TOO_MANY_REQUESTS, f"{label} embeddings rate limited"
+    if isinstance(exc, ChatConfigurationError):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, f"{label} embeddings provider misconfigured"
+    if isinstance(exc, ChatProviderError):
+        if getattr(exc, "status_code", None) == status.HTTP_503_SERVICE_UNAVAILABLE:
+            return status.HTTP_503_SERVICE_UNAVAILABLE, f"{label} embeddings provider unavailable"
+        return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
+    return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
+
+
 async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     """Run one batch through the registered adapter and return its unvalidated rows."""
     adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
@@ -752,6 +785,13 @@ async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
         rows = (await adapter.aembed(request)).get("data")
     except EmbeddingsUpstreamError as exc:
         failure = (exc.status_code, exc.message)
+    except ChatAPIError as exc:
+        logger.warning(
+            "Embedding adapter raised ChatAPIError provider={} error_type={}",
+            provider,
+            type(exc).__name__,
+        )
+        failure = _chat_api_error_to_http_failure(provider, exc)
     if failure is not None:
         raise HTTPException(status_code=failure[0], detail=failure[1])
     return rows

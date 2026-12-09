@@ -124,7 +124,7 @@ def test_frontend_required_fails_closed_on_unit_shard_outcomes() -> None:
     # The orchestrator runs this lane only after its license wait passed and its change detection
     # succeeded (TASK-15788), so the shards need only the dev-PR exclusion and their path flag.
     assert " ".join(unit_job["if"].split()) == "github.base_ref != 'dev' && inputs.tldw_frontend_changed == 'true'"
-    assert final_job["needs"] == ["frontend-unit-tests"]
+    assert final_job["needs"] == ["frontend-unit-tests", "outbound-browser"]
 
     guard = next(step for step in final_job["steps"] if step.get("name") == "Require frontend unit shard success")
     assert guard["env"] == {

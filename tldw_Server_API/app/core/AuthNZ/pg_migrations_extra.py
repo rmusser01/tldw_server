@@ -3747,6 +3747,18 @@ async def _ensure_account_lock_columns(conn: Any) -> None:
             await conn.execute(f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {column} TIMESTAMPTZ")
 
 
+async def _ensure_users_previous_email_index(conn: Any) -> None:
+    """Index ``LOWER(users.previous_email)`` for the previous-address lookups.
+
+    Only when missing, so a normal start never locks users; called under the profile-version advisory lock, so
+    concurrent owner starts build it once (TASK-15685).
+    """
+    if await conn.fetchval("SELECT to_regclass('public.idx_users_previous_email_lower')") is None:
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON public.users (LOWER(previous_email))"
+        )
+
+
 async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure core AuthNZ tables exist for PostgreSQL backends.
 
@@ -3785,6 +3797,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                     "WHERE times_used IS NULL OR times_used = 0"
                 )
             await ensure_postgres_profile_version_on_connection(conn)
+            await _ensure_users_previous_email_index(conn)
             await repair_postgres_profile_candidate_timestamps(conn)
             await validate_postgres_profile_candidate_schema(conn)
     except TransactionError as exc:
