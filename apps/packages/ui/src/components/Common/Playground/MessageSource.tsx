@@ -212,6 +212,9 @@ export const MessageSource: React.FC<Props> = ({
               data-testid={`source-verification-badge-${verificationStatus}`}
               className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
               {verificationBadgeLabel}
+              {verificationStatus === "drifted" && source?.current_revision
+                ? ` (${source.current_revision})`
+                : ""}
             </span>
           )}
         </a>
@@ -228,6 +231,9 @@ export const MessageSource: React.FC<Props> = ({
             data-testid={`source-verification-badge-${verificationStatus}`}
             className="rounded border border-border bg-surface px-1 py-0.5 text-[10px] text-text-muted">
             {verificationBadgeLabel}
+            {verificationStatus === "drifted" && source?.current_revision
+              ? ` (${source.current_revision})`
+              : ""}
           </span>
         )}
       </span>
@@ -248,6 +254,7 @@ export const MessageSource: React.FC<Props> = ({
       }}>
       <summary
         onClick={() => {
+          if (isBlockedSource) return
           onSourceClick && onSourceClick(source)
         }}
         className="flex cursor-pointer items-center gap-2 text-caption text-text opacity-80 hover:opacity-100"
@@ -262,13 +269,23 @@ export const MessageSource: React.FC<Props> = ({
             className="rounded border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted"
           >
             {verificationBadgeLabel}
+            {verificationStatus === "drifted" && source?.current_revision
+              ? ` (${source.current_revision})`
+              : ""}
           </span>
         )}
       </summary>
       <div className="mt-2 rounded-md border border-border bg-surface px-2 py-2 text-xs text-text-muted">
-        {source?.verification_reason && (
+        {(source?.verification_reason ||
+          (verificationStatus === "drifted" && source?.current_revision)) && (
           <p className="mb-1.5 rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text-muted">
-            {source.verification_reason}
+            {source?.verification_reason}
+            {verificationStatus === "drifted" && source?.current_revision ? (
+              <span data-testid="source-current-revision">
+                {source?.verification_reason ? " · " : ""}
+                {`${t("sourceCurrentRevision", "Current revision")}: ${source.current_revision}`}
+              </span>
+            ) : null}
           </p>
         )}
         <p className="whitespace-pre-wrap text-xs text-text-muted">{content}</p>

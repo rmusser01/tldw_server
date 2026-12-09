@@ -1,9 +1,11 @@
 import React from "react"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type {
   ChatVideoGenerationRecord,
   LiveVideoSessionRecord,
   VideoTombstoneV1
 } from "@/services/chat-video-client"
+import { safeExternalUrl } from "@/utils/safe-external-url"
 
 export interface ChatVideoTombstoneCardProps {
   tombstone: VideoTombstoneV1
@@ -14,6 +16,14 @@ const TOMBSTONE_REASON_LABEL: Record<VideoTombstoneV1["reason"], string> = {
   transfer_unsupported: "Video unavailable after transfer",
   expired: "Generated video expired",
   provider_unavailable: "Video provider unavailable"
+}
+
+const isServerRelativeVideoMediaPath = (url: string): boolean => {
+  const trimmed = url.trim()
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return false
+  return /^\/api\/v1\/videos\/(?:generations\/[^?#\s]+\/media|[^?#\s]+)/.test(
+    trimmed
+  )
 }
 
 export const ChatVideoTombstoneCard: React.FC<ChatVideoTombstoneCardProps> = ({
@@ -55,6 +65,89 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
   onSaveCopy
 }) => {
   const isDurable = generation.persistence_mode === "durable_copy"
+  const rawPlaybackUrl =
+    typeof generation.playback_url === "string"
+      ? generation.playback_url.trim()
+      : ""
+  const needsAuthBlobFetch = Boolean(
+    rawPlaybackUrl && isServerRelativeVideoMediaPath(rawPlaybackUrl)
+  )
+  const sanitizedExternalUrl =
+    !needsAuthBlobFetch && rawPlaybackUrl
+      ? safeExternalUrl(rawPlaybackUrl)
+      : undefined
+  const hasUnsafeUrl = Boolean(
+    rawPlaybackUrl && !needsAuthBlobFetch && !sanitizedExternalUrl
+  )
+
+  const [authBlobUrl, setAuthBlobUrl] = React.useState<string | null>(null)
+  const [mediaLoading, setMediaLoading] = React.useState(false)
+  const [mediaError, setMediaError] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    if (!needsAuthBlobFetch || !rawPlaybackUrl) {
+      setAuthBlobUrl(null)
+      setMediaLoading(false)
+      setMediaError(null)
+      return
+    }
+    let cancelled = false
+    let createdObjectUrl: string | null = null
+    const controller = new AbortController()
+    setMediaLoading(true)
+    setMediaError(null)
+    setAuthBlobUrl(null)
+
+    void (async () => {
+      try {
+        const buffer = await tldwClient.request<ArrayBuffer | Uint8Array | Blob>({
+          path: rawPlaybackUrl,
+          method: "GET",
+          responseType: "arrayBuffer",
+          abortSignal: controller.signal
+        })
+        if (cancelled) return
+        const blob =
+          buffer instanceof Blob
+            ? buffer
+            : new Blob([buffer as BlobPart], {
+                type: generation.mime_type || "video/mp4"
+              })
+        createdObjectUrl = URL.createObjectURL(blob)
+        if (cancelled) {
+          URL.revokeObjectURL(createdObjectUrl)
+          createdObjectUrl = null
+          return
+        }
+        setAuthBlobUrl(createdObjectUrl)
+      } catch (error) {
+        if (cancelled || controller.signal.aborted) return
+        setMediaError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : "Video preview unavailable right now."
+        )
+      } finally {
+        if (!cancelled) {
+          setMediaLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl)
+        createdObjectUrl = null
+      }
+    }
+  }, [generation.mime_type, needsAuthBlobFetch, rawPlaybackUrl])
+
+  const resolvedVideoSrc = needsAuthBlobFetch
+    ? authBlobUrl
+    : sanitizedExternalUrl ?? null
+
   return (
     <div
       data-testid="chat-video-playback-card"
@@ -68,11 +161,34 @@ export const ChatVideoPlaybackCard: React.FC<ChatVideoPlaybackCardProps> = ({
           {isDurable ? "Saved copy" : "Ephemeral preview"}
         </span>
       </div>
-      {generation.playback_url ? (
+      {hasUnsafeUrl ? (
+        <div
+          data-testid="chat-video-unsafe-url"
+          className="rounded-lg border border-border bg-surface p-3 text-text-muted"
+        >
+          Video URL blocked for security reasons.
+        </div>
+      ) : needsAuthBlobFetch && mediaLoading ? (
+        <div
+          data-testid="chat-video-loading"
+          className="rounded-lg border border-border bg-surface p-3 text-text-muted"
+        >
+          Loading video preview…
+        </div>
+      ) : needsAuthBlobFetch && mediaError ? (
+        <div
+          role="alert"
+          data-testid="chat-video-error"
+          className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-danger"
+        >
+          {mediaError}
+        </div>
+      ) : resolvedVideoSrc ? (
         <video
           controls
           playsInline
-          src={generation.playback_url}
+          aria-label={generation.prompt || "Generated video preview"}
+          src={resolvedVideoSrc}
           className="max-h-72 w-full rounded-lg border border-border bg-surface"
         />
       ) : (

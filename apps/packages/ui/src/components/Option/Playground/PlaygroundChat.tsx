@@ -462,11 +462,26 @@ export const PlaygroundChat = ({
         onAttachResearchContext(
           deriveAttachedResearchContext(bundle, runId, query)
         )
+      } catch (error) {
+        const detail =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : t(
+                "playground:research.attachFailedDetail",
+                "Could not load the research bundle. Try again."
+              )
+        notification.error({
+          message: t(
+            "playground:research.attachFailed",
+            "Couldn't attach research context"
+          ),
+          description: detail
+        })
       } finally {
         attachingResearchRunIdsRef.current.delete(runId)
       }
     },
-    [onAttachResearchContext]
+    [notification, onAttachResearchContext, t]
   )
   const getMessageResearchHandoffState = React.useCallback(
     (metadataExtra?: Record<string, unknown>) => {
@@ -1283,6 +1298,31 @@ export const PlaygroundChat = ({
         historySelection.capture.snapshot.native_fork_context?.supported ===
           true))
 
+  const createChatBranchWithCapabilities = React.useCallback(
+    (
+      messageId: string,
+      comparison?: { model_id: string; cluster_id: string | null },
+      onOpened?: (childId: string) => void
+    ) => {
+      if (nativeForkCapabilities) {
+        return createChatBranch(
+          messageId,
+          comparison,
+          onOpened,
+          nativeForkCapabilities
+        )
+      }
+      if (onOpened !== undefined) {
+        return createChatBranch(messageId, comparison, onOpened)
+      }
+      if (comparison !== undefined) {
+        return createChatBranch(messageId, comparison)
+      }
+      return createChatBranch(messageId)
+    },
+    [createChatBranch, nativeForkCapabilities]
+  )
+
   // Stable row callbacks, ported from the side panel's TASK-13521 pattern
   // (Sidepanel/Chat/body.tsx). These actions are re-created every render, so
   // rows get wrappers that keep one identity and call the latest committed
@@ -1294,7 +1334,7 @@ export const PlaygroundChat = ({
     editMessage,
     deleteMessage,
     toggleMessagePinned,
-    createChatBranch,
+    createChatBranch: createChatBranchWithCapabilities,
     handleRewindToHere,
     handleVariantSwipe,
     regenerateLastMessage,
@@ -1743,7 +1783,7 @@ export const PlaygroundChat = ({
                 editMessage={editMessage}
                 deleteMessage={deleteMessage}
                 toggleMessagePinned={toggleMessagePinned}
-                createChatBranch={createChatBranch}
+                createChatBranch={createChatBranchWithCapabilities}
                 canNativeServerFork={canNativeServerFork}
                 stopStreamingRequest={stopStreamingFromUi}
                 runContinue={savedReplyActions.continue ? undefined : runContinue}

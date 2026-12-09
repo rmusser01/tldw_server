@@ -782,6 +782,7 @@ export type SyncConsentStateRow = {
 
 export type SyncOutboxRow = {
   clientEnvelopeId: string
+  scopeKey: string
   datasetId: string
   consentRevision: number
   domain: "chat.conversation" | "chat.message"
@@ -797,6 +798,7 @@ export type SyncOutboxRow = {
 
 export type SyncConflictRow = {
   conflictId: string
+  scopeKey: string
   datasetId: string
   domain: "chat.conversation" | "chat.message"
   objectId: string
@@ -811,6 +813,7 @@ export type SyncConflictRow = {
 
 export type SyncAttachmentManifestRow = {
   manifestId: string
+  scopeKey: string
   datasetId: string
   conversationId: string
   state: "staging" | "ready"

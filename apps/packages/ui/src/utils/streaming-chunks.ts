@@ -37,6 +37,8 @@ export type StreamingChunk =
         reasoning_content?: string
         reasoning?: string
         thinking?: string
+        thinking_signature?: string
+        signature?: string
         reasoning_details?: Array<Record<string, unknown>>
       }
     }
@@ -179,15 +181,35 @@ const appendThinkingBlock = (
   if (
     last &&
     last.type === next.type &&
-    !next.signature &&
     !last.signature &&
-    typeof next.text === "string" &&
-    typeof last.text === "string"
+    typeof last.text === "string" &&
+    typeof next.text === "string"
   ) {
     last.text += next.text
+    if (typeof next.signature === "string" && next.signature.length > 0) {
+      last.signature = next.signature
+    }
     return copy
   }
   copy.push(next)
+  return copy
+}
+
+const attachSignatureToLatestThinkingBlock = (
+  blocks: RetainedThinkingBlock[] | undefined,
+  signature: string
+): RetainedThinkingBlock[] | undefined => {
+  if (!blocks || blocks.length === 0 || !signature) return blocks
+  const copy = blocks.map((entry) => ({ ...entry }))
+  for (let i = copy.length - 1; i >= 0; i -= 1) {
+    const candidate = copy[i]
+    if (candidate.type === "redacted_thinking") continue
+    if (!candidate.signature) {
+      candidate.signature = signature
+      return copy
+    }
+    break
+  }
   return copy
 }
 
@@ -255,18 +277,44 @@ export const consumeStreamingChunk = (
             : typeof detail.thinking === "string"
               ? detail.thinking
               : undefined
+        const detailSig =
+          typeof detail.signature === "string" && detail.signature
+            ? detail.signature
+            : typeof detail.thinking_signature === "string" &&
+                detail.thinking_signature
+              ? detail.thinking_signature
+              : undefined
         if (text) {
           thinkingBlocks = appendThinkingBlock(thinkingBlocks, {
             type: detailType === "thinking" ? "thinking" : "reasoning",
             text,
-            ...(typeof detail.signature === "string" && detail.signature
-              ? { signature: detail.signature }
-              : {})
+            ...(detailSig ? { signature: detailSig } : {})
           })
+        } else if (detailSig) {
+          thinkingBlocks = attachSignatureToLatestThinkingBlock(
+            thinkingBlocks,
+            detailSig
+          )
         }
       }
     }
   }
+
+  const deltaSignature =
+    typeof chunk === "string"
+      ? undefined
+      : typeof delta?.thinking_signature === "string" &&
+          delta.thinking_signature.length > 0
+        ? delta.thinking_signature
+        : typeof delta?.signature === "string" && delta.signature.length > 0
+          ? delta.signature
+          : typeof chunk?.additional_kwargs?.thinking_signature === "string" &&
+              chunk.additional_kwargs.thinking_signature.length > 0
+            ? chunk.additional_kwargs.thinking_signature
+            : typeof chunk?.additional_kwargs?.signature === "string" &&
+                chunk.additional_kwargs.signature.length > 0
+              ? chunk.additional_kwargs.signature
+              : undefined
 
   if (reasoningDelta) {
     const reasoningText =
@@ -276,18 +324,17 @@ export const consumeStreamingChunk = (
     contentToSave += reasoningContent
     apiReasoning = true
     if (reasoningText && !Array.isArray(reasoningDetails)) {
-      const signature =
-        typeof delta?.thinking_signature === "string"
-          ? delta.thinking_signature
-          : typeof delta?.signature === "string"
-            ? delta.signature
-            : undefined
       thinkingBlocks = appendThinkingBlock(thinkingBlocks ?? [], {
         type: delta?.thinking ? "thinking" : "reasoning",
         text: reasoningText,
-        ...(signature ? { signature } : {})
+        ...(deltaSignature ? { signature: deltaSignature } : {})
       })
     }
+  } else if (deltaSignature && !Array.isArray(reasoningDetails)) {
+    thinkingBlocks = attachSignatureToLatestThinkingBlock(
+      thinkingBlocks,
+      deltaSignature
+    )
   }
   if (apiReasoning && token) {
     fullText += "</think>"

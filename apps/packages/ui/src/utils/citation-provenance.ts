@@ -154,45 +154,67 @@ export const buildCitationProvenanceBundle = (
   return bundle
 }
 
+const MAX_CITATION_VERIFY_BATCH_SIZE = 128
+
 export const verifyCitationProvenanceEntries = async (
   entries: CitationProvenanceEntry[],
   signal?: AbortSignal
 ): Promise<CitationProvenanceEntry[]> => {
   if (entries.length === 0) return []
-  const res = await tldwClient.request<{
-    results: Array<{
-      citation_id?: string | null
-      status: CitationVerificationStatus
-      current_revision?: string | null
-      reason?: string | null
-      can_open: boolean
-    }>
-  }>({
-    path: "/api/v1/rag/citations/verify",
-    method: "POST",
-    signal,
-    body: {
-      citations: entries.map((entry) => ({
-        citation_id: entry.citation_id,
-        source_type: entry.source_type,
-        source_id: entry.source_id,
-        chunk_id: entry.chunk_id,
-        revision_id: entry.revision_id,
-        content_hash: entry.content_hash,
-        url: entry.url ?? null
-      }))
-    }
-  })
+  const merged: CitationProvenanceEntry[] = []
 
-  return entries.map((entry, idx) => {
-    const verified = res.results?.[idx]
-    if (!verified) return entry
-    return {
-      ...entry,
-      status: verified.status,
-      current_revision: verified.current_revision ?? null,
-      reason: verified.reason ?? null,
-      can_open: verified.can_open
+  for (
+    let offset = 0;
+    offset < entries.length;
+    offset += MAX_CITATION_VERIFY_BATCH_SIZE
+  ) {
+    if (signal?.aborted) {
+      const error = new Error("Citation verification aborted")
+      error.name = "AbortError"
+      throw error
     }
-  })
+    const batch = entries.slice(offset, offset + MAX_CITATION_VERIFY_BATCH_SIZE)
+    const res = await tldwClient.request<{
+      results: Array<{
+        citation_id?: string | null
+        status: CitationVerificationStatus
+        current_revision?: string | null
+        reason?: string | null
+        can_open: boolean
+      }>
+    }>({
+      path: "/api/v1/rag/citations/verify",
+      method: "POST",
+      abortSignal: signal,
+      body: {
+        citations: batch.map((entry) => ({
+          citation_id: entry.citation_id,
+          source_type: entry.source_type,
+          source_id: entry.source_id,
+          chunk_id: entry.chunk_id,
+          revision_id: entry.revision_id,
+          content_hash: entry.content_hash,
+          url: entry.url ?? null
+        }))
+      }
+    })
+
+    for (let idx = 0; idx < batch.length; idx += 1) {
+      const entry = batch[idx]
+      const verified = res.results?.[idx]
+      if (!verified) {
+        merged.push(entry)
+        continue
+      }
+      merged.push({
+        ...entry,
+        status: verified.status,
+        current_revision: verified.current_revision ?? null,
+        reason: verified.reason ?? null,
+        can_open: verified.can_open
+      })
+    }
+  }
+
+  return merged
 }

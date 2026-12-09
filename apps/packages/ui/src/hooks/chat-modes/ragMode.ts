@@ -477,10 +477,6 @@ const prepareRagRetrieval = async (
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
   ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
-  const rawRagRecord =
-    ragRes && typeof ragRes === "object"
-      ? (ragRes as unknown as Record<string, unknown>)
-      : {}
   const context = formatDocs(
     docs.map((doc) => {
       const rawDoc = doc as unknown as Record<string, unknown>
@@ -507,22 +503,7 @@ const prepareRagRetrieval = async (
       ...(rawDoc.chunk_id != null ? { chunk_id: rawDoc.chunk_id } : {}),
       ...(rawDoc.revision_id != null ? { revision_id: rawDoc.revision_id } : {}),
       ...(rawDoc.content_hash != null ? { content_hash: rawDoc.content_hash } : {}),
-      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {}),
-      ...(Array.isArray(rawRagRecord.citations)
-        ? { citations: rawRagRecord.citations }
-        : {}),
-      ...(Array.isArray(rawRagRecord.academic_citations)
-        ? { academic_citations: rawRagRecord.academic_citations }
-        : {}),
-      ...(Array.isArray(rawRagRecord.chunk_citations)
-        ? { chunk_citations: rawRagRecord.chunk_citations }
-        : {}),
-      ...(rawRagRecord.knowledge_trust !== undefined
-        ? { knowledge_trust: rawRagRecord.knowledge_trust }
-        : {}),
-      ...(Array.isArray(rawRagRecord.hard_citations)
-        ? { hard_citations: rawRagRecord.hard_citations }
-        : {})
+      ...(typeof rawDoc.score === "number" ? { score: rawDoc.score } : {})
     }
     return {
       ...(rawDoc.id != null ? { id: String(rawDoc.id) } : {}),
@@ -624,6 +605,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
 
     let context = ""
     let source: RagSourceEntry[] = []
+    let rawRagResponse: Record<string, unknown> | null = null
     try {
       const cachedRetrieval = selectedSourceRetrievalCache.get(ctx)
       if (cachedRetrieval) {
@@ -634,6 +616,10 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       ctx.assertPreparationCurrent?.()
       context = retrieval.context
       source = retrieval.source
+      rawRagResponse =
+        retrieval.rawResponse && typeof retrieval.rawResponse === "object"
+          ? (retrieval.rawResponse as unknown as Record<string, unknown>)
+          : null
       if (hasSelectedMediaSources(ctx) && source.length === 0) {
         throw new Error(buildSelectedSourceNoEvidenceText())
       }
@@ -646,6 +632,7 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       console.error("tldw ragSearch failed, continuing without context", e)
       context = ""
       source = []
+      rawRagResponse = null
     }
 
     const renderedSystemPrompt = renderServicePromptPart(
@@ -692,7 +679,8 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
     return {
       chatHistory: applicationChatHistory,
       humanMessage,
-      sources: source
+      sources: source,
+      rawRagResponse
     }
   }
 }

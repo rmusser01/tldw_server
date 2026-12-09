@@ -1,9 +1,17 @@
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import type { ChatScope } from "@/types/chat-scope"
 import type { HistoryViewSelectionV1 } from "@/types/history-selection"
 
 export type NativeForkScopeV1 =
   | { kind: "global" }
   | { kind: "workspace"; workspace_id: string }
+
+export const toNativeForkScope = (scope?: ChatScope | null): NativeForkScopeV1 =>
+  scope?.type === "workspace"
+    ? { kind: "workspace", workspace_id: scope.workspaceId }
+    : { kind: "global" }
 
 export type NativeAssetManifestEntryV1 = {
   reference_id: string
@@ -129,13 +137,8 @@ export const buildNativeForkRequestTuple = (
 export const computeNativeForkRequestDigest = async (
   request: Omit<NativeForkRequestV1, "request_digest">
 ): Promise<string> => {
-  const encoded = new TextEncoder().encode(
-    JSON.stringify(buildNativeForkRequestTuple(request))
-  )
-  const digestBuffer = await crypto.subtle.digest("SHA-256", encoded)
-  return Array.from(new Uint8Array(digestBuffer))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")
+  const serialized = JSON.stringify(buildNativeForkRequestTuple(request))
+  return bytesToHex(sha256(utf8ToBytes(serialized)))
 }
 
 const generateUuidV4 = (): string => {
@@ -143,7 +146,13 @@ const generateUuidV4 = (): string => {
     return crypto.randomUUID().toLowerCase()
   }
   const bytes = new Uint8Array(16)
-  crypto.getRandomValues(bytes)
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
   bytes[6] = (bytes[6] & 0x0f) | 0x40
   bytes[8] = (bytes[8] & 0x3f) | 0x80
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
@@ -157,7 +166,7 @@ export const fetchNativeForkCapabilities = async (
     const res = await tldwClient.request<NativeForkCapabilitiesV1>({
       path: "/api/v1/chat/native-forks/capabilities",
       method: "GET",
-      signal
+      abortSignal: signal
     })
     if (res?.protocol === "native_atomic_v1") return res
     return null
@@ -186,7 +195,7 @@ export const captureAtomicNativeFork = async (
       view,
       fidelity: options?.fidelity ?? "strict"
     },
-    signal: options?.signal
+    abortSignal: options?.signal
   })
 }
 
@@ -216,7 +225,7 @@ export const executeAtomicNativeFork = async (
         request,
         temporary: Boolean(options?.temporary)
       },
-      signal: options?.signal
+      abortSignal: options?.signal
     })
   } catch (error) {
     // Burned receipt (HTTP 410 Gone) returns canonical gone state instead of creating duplicates.
@@ -248,7 +257,7 @@ export const resolveAtomicNativeFork = async (
       scope: request.scope,
       request_digest: request.request_digest
     },
-    signal
+    abortSignal: signal
   })
 }
 
@@ -273,7 +282,7 @@ export const updateNativeForkAssetContext = async (
         ? { workspace_id: scope.workspace_id }
         : {})
     },
-    signal: options?.signal
+    abortSignal: options?.signal
   })
 }
 
@@ -298,6 +307,6 @@ export const promoteTemporaryForkToRoot = async (
         ? { workspace_id: scope.workspace_id }
         : {})
     },
-    signal: options?.signal
+    abortSignal: options?.signal
   })
 }

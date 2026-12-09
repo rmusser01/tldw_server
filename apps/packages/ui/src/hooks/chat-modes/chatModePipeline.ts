@@ -192,6 +192,7 @@ export type ChatModePrompt = {
   humanMessage?: any
   nativeCurrentInput?: Array<BaseMessage | ChatHistory[number]>
   sources?: unknown[]
+  rawRagResponse?: Record<string, unknown> | null
   promptId?: string
   promptContent?: string
 }
@@ -906,7 +907,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     }
     promptContent = promptData.promptContent
     promptId = promptData.promptId
-    const sources = promptData.sources ?? []
+    let sources = (promptData.sources ?? []).map((entry) =>
+      entry && typeof entry === "object"
+        ? { ...(entry as Record<string, unknown>) }
+        : entry
+    )
     const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
     const documentCitations = documentTarget && sources.length
       ? projectDocumentChatCitations(sources, documentTarget)
@@ -1239,7 +1244,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const rawCitationProvenance =
       sources.length > 0
         ? buildCitationProvenanceBundle(
-            sources as Array<Record<string, unknown>>
+            sources as Array<Record<string, unknown>>,
+            promptData.rawRagResponse ?? null
           )
         : null
     let citationProvenance = rawCitationProvenance
@@ -1253,25 +1259,34 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         return false
       })
       if (verifiableEntries.length > 0) {
+        const nextSources = sources.map((entry) =>
+          entry && typeof entry === "object"
+            ? { ...(entry as Record<string, unknown>) }
+            : entry
+        )
         try {
           const verified = await verifyCitationProvenanceEntries(
-            verifiableEntries
+            verifiableEntries,
+            signal
           )
           const mergedEntries = [...rawCitationProvenance.entries]
           verifiableIndices.forEach((origIdx, vIdx) => {
             const vEntry = verified[vIdx]
             if (!vEntry) return
             mergedEntries[origIdx] = vEntry
-            const targetSource = sources[origIdx]
+            const targetSource = nextSources[origIdx]
             if (targetSource && typeof targetSource === "object") {
               ;(targetSource as Record<string, unknown>).verification_status =
                 vEntry.status
               ;(targetSource as Record<string, unknown>).verification_reason =
                 vEntry.reason ?? null
+              ;(targetSource as Record<string, unknown>).current_revision =
+                vEntry.current_revision ?? null
               ;(targetSource as Record<string, unknown>).can_open =
                 vEntry.can_open
             }
           })
+          sources = nextSources
           citationProvenance = {
             ...rawCitationProvenance,
             entries: mergedEntries
@@ -1279,12 +1294,13 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         } catch {
           // Verification network/server failures stay explicitly unverified (never promoted to verified).
           for (const origIdx of verifiableIndices) {
-            const targetSource = sources[origIdx]
+            const targetSource = nextSources[origIdx]
             if (targetSource && typeof targetSource === "object") {
               ;(targetSource as Record<string, unknown>).verification_status =
                 "unverified"
             }
           }
+          sources = nextSources
         }
       }
     }

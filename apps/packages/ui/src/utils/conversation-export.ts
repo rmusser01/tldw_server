@@ -4,6 +4,8 @@
  * from declared-fidelity Full Graph Backup.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { db } from "@/db/dexie/schema"
 import type { Message } from "@/db/dexie/types"
 import {
@@ -72,11 +74,7 @@ export interface FullGraphConversationBackup {
 }
 
 const computeStableHashHex = async (payload: unknown): Promise<string> => {
-  const bytes = new TextEncoder().encode(JSON.stringify(payload))
-  const digest = await crypto.subtle.digest("SHA-256", bytes)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify(payload))))
 }
 
 function downloadFile(content: string, filename: string, mimeType: string) {
@@ -181,7 +179,11 @@ export async function buildFullGraphConversationBackup(
   const strippedDomains = new Set<string>()
   const messages: FullGraphExportedMessage[] = rawMessages
     .slice()
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .sort(
+      (a, b) =>
+        (a.createdAt || 0) - (b.createdAt || 0) ||
+        String(a.id ?? "").localeCompare(String(b.id ?? ""))
+    )
     .map((msg: Message) => {
       const cleanedExtra = stripProviderContinuationForFork(msg.metadataExtra)
       if (
@@ -238,12 +240,20 @@ export async function buildFullGraphConversationBackup(
           canvasDocIds.has((rev as { documentId?: string }).documentId ?? "")
         )
       : []
+  const messageIds = new Set(messages.map((m) => m.id))
   const canvasAnnotations =
-    typeof db.chatReviewAnnotations?.where === "function"
-      ? await db.chatReviewAnnotations
-          .where("conversationKey")
-          .equals(historyId)
-          .toArray()
+    typeof db.chatReviewAnnotations?.toArray === "function"
+      ? (await db.chatReviewAnnotations.toArray()).filter((row) => {
+          if (!row || typeof row !== "object") return false
+          const rec = row as Record<string, unknown>
+          return (
+            rec.targetKey === historyId ||
+            rec.conversationKey === historyId ||
+            (typeof rec.documentId === "string" &&
+              canvasDocIds.has(rec.documentId)) ||
+            (typeof rec.messageId === "string" && messageIds.has(rec.messageId))
+          )
+        })
       : []
 
   const title = history.title || "Untitled Conversation"

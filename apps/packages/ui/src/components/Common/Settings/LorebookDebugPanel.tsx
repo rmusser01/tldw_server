@@ -38,6 +38,8 @@ type LorebookDebugData = {
   budgetExhausted: boolean;
   skippedEntriesDueToBudget: number;
   diagnostics: LorebookDiagnosticRow[];
+  latestScanText: string;
+  resolvedDictionaryIds: number[];
 };
 
 const EXPORT_DIAGNOSTICS_PAGE_SIZE = 200;
@@ -107,10 +109,29 @@ export const LorebookDebugPanel: React.FC<Props> = ({
   const { t } = useTranslation(["playground", "common"]);
   const [open, setOpen] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
-  const [latestScanText, setLatestScanText] = React.useState("");
-  const [resolvedDictionaryIds, setResolvedDictionaryIds] = React.useState<number[]>(
-    dictionaryIds ?? [],
+
+  const normalizedDictionaryIds = React.useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (dictionaryIds ?? []).filter(
+            (id): id is number => Number.isInteger(id) && id > 0,
+          ),
+        ),
+      ),
+    [dictionaryIds],
   );
+
+  const serverTurnDiagnosticsKey = React.useMemo(() => {
+    if (!Array.isArray(serverTurnDiagnostics) || serverTurnDiagnostics.length === 0) {
+      return "";
+    }
+    try {
+      return JSON.stringify(serverTurnDiagnostics);
+    } catch {
+      return String(serverTurnDiagnostics.length);
+    }
+  }, [serverTurnDiagnostics]);
 
   const query = useQuery({
     queryKey: [
@@ -118,6 +139,11 @@ export const LorebookDebugPanel: React.FC<Props> = ({
       serverChatId,
       serverChatAssistantKind,
       settingsFingerprint,
+      normalizedDictionaryIds.join(","),
+      scanDepth ?? null,
+      tokenBudget ?? null,
+      recursiveScanning ?? null,
+      serverTurnDiagnosticsKey,
     ],
     enabled:
       open &&
@@ -129,10 +155,12 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           entriesMatched: 0,
           tokensUsed: 0,
           booksUsed: 0,
-          tokenBudget: DEFAULT_LOREBOOK_TOKEN_BUDGET,
+          tokenBudget: tokenBudget ?? DEFAULT_LOREBOOK_TOKEN_BUDGET,
           budgetExhausted: false,
           skippedEntriesDueToBudget: 0,
           diagnostics: [],
+          latestScanText: "",
+          resolvedDictionaryIds: normalizedDictionaryIds,
         };
       }
 
@@ -143,10 +171,12 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           entriesMatched: 0,
           tokensUsed: 0,
           booksUsed: 0,
-          tokenBudget: DEFAULT_LOREBOOK_TOKEN_BUDGET,
+          tokenBudget: tokenBudget ?? DEFAULT_LOREBOOK_TOKEN_BUDGET,
           budgetExhausted: false,
           skippedEntriesDueToBudget: 0,
           diagnostics: [],
+          latestScanText: "",
+          resolvedDictionaryIds: normalizedDictionaryIds,
         };
       }
 
@@ -155,7 +185,6 @@ export const LorebookDebugPanel: React.FC<Props> = ({
         offset: 0,
       });
       const scanText = toLatestTurnScanText(messages);
-      setLatestScanText(scanText);
       if (!scanText) {
         return {
           entriesMatched: 0,
@@ -165,6 +194,8 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           budgetExhausted: false,
           skippedEntriesDueToBudget: 0,
           diagnostics: [],
+          latestScanText: "",
+          resolvedDictionaryIds: normalizedDictionaryIds,
         };
       }
 
@@ -172,6 +203,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
       let effectiveScanDepth = scanDepth ?? 3;
       let effectiveTokenBudget = tokenBudget ?? DEFAULT_LOREBOOK_TOKEN_BUDGET;
       let effectiveRecursive = recursiveScanning ?? true;
+      let resolvedDictionaryIds = normalizedDictionaryIds;
       try {
         const settingsRes = await tldwClient.getChatSettings(serverChatId);
         const s = (settingsRes?.settings ?? {}) as Record<string, unknown>;
@@ -187,36 +219,76 @@ export const LorebookDebugPanel: React.FC<Props> = ({
         const ctxDicts = (s.conversationContext as Record<string, unknown> | undefined)
           ?.chat_dictionary_ids;
         const topDicts = s.chat_dictionary_ids;
-        const mergedDicts = Array.from(
-          new Set([
-            ...(dictionaryIds ?? []),
-            ...(Array.isArray(ctxDicts) ? ctxDicts : []),
-            ...(Array.isArray(topDicts) ? topDicts : []),
-          ].filter((id): id is number => typeof id === "number" && id > 0)),
+        resolvedDictionaryIds = Array.from(
+          new Set(
+            [
+              ...normalizedDictionaryIds,
+              ...(Array.isArray(ctxDicts) ? ctxDicts : []),
+              ...(Array.isArray(topDicts) ? topDicts : []),
+            ].filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0),
+          ),
         );
-        setResolvedDictionaryIds(mergedDicts);
       } catch {
         // Best-effort settings read; keep prop defaults.
       }
 
       const response =
         Array.isArray(serverTurnDiagnostics) && serverTurnDiagnostics.length > 0
-          ? {
-              entries_matched: serverTurnDiagnostics.length,
-              tokens_used: serverTurnDiagnostics.reduce(
-                (acc, row) => acc + Number((row as { tokens?: number }).tokens || 0),
+          ? (() => {
+              const tokensUsedFromRows = serverTurnDiagnostics.reduce(
+                (acc, row) => {
+                  const rawCost =
+                    typeof row.token_cost === "number"
+                      ? row.token_cost
+                      : Number((row as { tokens?: number }).tokens || 0);
+                  return acc + (Number.isFinite(rawCost) ? rawCost : 0);
+                },
                 0,
-              ),
-              books_used: new Set(
-                serverTurnDiagnostics
-                  .map((r) => r.world_book_id)
-                  .filter((id): id is number => typeof id === "number"),
-              ).size,
-              token_budget: effectiveTokenBudget,
-              budget_exhausted: false,
-              skipped_entries_due_to_budget: 0,
-              diagnostics: serverTurnDiagnostics,
-            }
+              );
+              const skippedFromRows = serverTurnDiagnostics.reduce(
+                (acc, row) => {
+                  const ext = row as {
+                    skipped_due_to_budget?: boolean;
+                    skipped_entries_due_to_budget?: number;
+                    budget_skipped?: boolean;
+                  };
+                  if (typeof ext.skipped_entries_due_to_budget === "number") {
+                    return Math.max(acc, ext.skipped_entries_due_to_budget);
+                  }
+                  return acc + (ext.skipped_due_to_budget || ext.budget_skipped ? 1 : 0);
+                },
+                0,
+              );
+              const budgetExhaustedFromRows =
+                serverTurnDiagnostics.some((row) => {
+                  const ext = row as {
+                    budget_exhausted?: boolean;
+                    skipped_due_to_budget?: boolean;
+                    budget_skipped?: boolean;
+                  };
+                  return Boolean(
+                    ext.budget_exhausted ||
+                      ext.skipped_due_to_budget ||
+                      ext.budget_skipped,
+                  );
+                }) ||
+                skippedFromRows > 0 ||
+                (effectiveTokenBudget > 0 &&
+                  tokensUsedFromRows >= effectiveTokenBudget);
+              return {
+                entries_matched: serverTurnDiagnostics.length,
+                tokens_used: tokensUsedFromRows,
+                books_used: new Set(
+                  serverTurnDiagnostics
+                    .map((r) => r.world_book_id)
+                    .filter((id): id is number => typeof id === "number"),
+                ).size,
+                token_budget: effectiveTokenBudget,
+                budget_exhausted: budgetExhaustedFromRows,
+                skipped_entries_due_to_budget: skippedFromRows,
+                diagnostics: serverTurnDiagnostics,
+              };
+            })()
           : await tldwClient.processWorldBookContext({
               text: scanText,
               character_id: characterId,
@@ -271,6 +343,8 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           response?.skipped_entries_due_to_budget || 0,
         ),
         diagnostics,
+        latestScanText: scanText,
+        resolvedDictionaryIds,
       };
     },
     staleTime: 5000,
@@ -653,8 +727,8 @@ export const LorebookDebugPanel: React.FC<Props> = ({
                     </div>
                   )}
                   <DictionaryDebugPanel
-                    sampleText={latestScanText}
-                    dictionaryIds={resolvedDictionaryIds}
+                    sampleText={payload.latestScanText}
+                    dictionaryIds={payload.resolvedDictionaryIds}
                     enabled={open}
                   />
                 </div>

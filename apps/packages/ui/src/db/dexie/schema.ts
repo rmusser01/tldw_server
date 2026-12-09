@@ -488,9 +488,9 @@ export class PageAssistDexieDB extends Dexie {
     // conflicts, and attachment staging manifests (ADR-138). Purely additive.
     this.version(20).stores({
       syncConsentState: 'scopeKey, consentRevision, syncEnabled, updatedAt',
-      syncOutbox: 'clientEnvelopeId, datasetId, consentRevision, domain, objectId, status, createdAt',
-      syncConflicts: 'conflictId, datasetId, domain, objectId, status, createdAt',
-      syncAttachmentManifests: 'manifestId, datasetId, conversationId, state, updatedAt'
+      syncOutbox: 'clientEnvelopeId, scopeKey, datasetId, consentRevision, domain, objectId, status, createdAt',
+      syncConflicts: 'conflictId, scopeKey, datasetId, domain, objectId, status, createdAt',
+      syncAttachmentManifests: 'manifestId, scopeKey, datasetId, conversationId, state, updatedAt'
     });
   }
 }

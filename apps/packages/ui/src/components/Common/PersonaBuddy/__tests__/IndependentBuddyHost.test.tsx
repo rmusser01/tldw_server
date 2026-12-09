@@ -713,3 +713,29 @@ it("preserves Buddy session and unsent draft across same-user JWT accessToken re
     "Keep this unsent draft"
   )
 })
+
+it("isolates distinct JWTs with empty or whitespace-only sub claims via opaque token fingerprint", async () => {
+  const makeJwt = (sub: string, nonce: string) =>
+    `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sub, nonce }))}.sig`
+  mocks.connection = {
+    ...mocks.connection,
+    accessToken: makeJwt("   ", "token-a")
+  }
+  const view = render(<IndependentBuddyHost />)
+  const openBtn = await screen.findByRole("button", { name: "Open Duck — Research" })
+  fireEvent.click(openBtn)
+  const input = await screen.findByLabelText("Draft reply")
+  fireEvent.change(input, { target: { value: "Private draft A" } })
+  expect((input as HTMLInputElement).value).toBe("Private draft A")
+
+  // Different token with whitespace-only sub MUST remount and clear draft!
+  mocks.connection = {
+    ...mocks.connection,
+    accessToken: makeJwt("   ", "token-b")
+  }
+  view.rerender(<IndependentBuddyHost />)
+  const openBtn2 = await screen.findByRole("button", { name: "Open Duck — Research" })
+  fireEvent.click(openBtn2)
+  const input2 = await screen.findByLabelText("Draft reply")
+  expect((input2 as HTMLInputElement).value).toBe("")
+})

@@ -71,11 +71,31 @@ const extractChatEntryMeta = (
   }
 }
 
+const coerceNumericTimestamp = (value: unknown): number => {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+const sortMessagesDeterministically = (msgs: unknown[]): Record<string, unknown>[] =>
+  msgs
+    .map((m) => (m && typeof m === "object" ? (m as Record<string, unknown>) : {}))
+    .sort((left, right) => {
+      const leftTs = coerceNumericTimestamp(left.createdAt ?? left.timestamp)
+      const rightTs = coerceNumericTimestamp(right.createdAt ?? right.timestamp)
+      if (leftTs !== rightTs) return leftTs - rightTs
+      return String(left.id ?? "").localeCompare(String(right.id ?? ""))
+    })
+
 const hashChatEntry = (entry: Record<string, unknown>): string => {
   const { title } = extractChatEntryMeta(entry)
-  const msgs = Array.isArray(entry.messages) ? entry.messages : []
-  const compact = msgs.map((m) => {
-    const row = (m && typeof m === "object" ? m : {}) as Record<string, unknown>
+  const msgs = Array.isArray(entry.messages)
+    ? sortMessagesDeterministically(entry.messages)
+    : []
+  const compact = msgs.map((row) => {
     const images = Array.isArray(row.images)
       ? row.images
       : typeof row.image === "string" && row.image
@@ -97,6 +117,67 @@ const hashChatEntry = (entry: Record<string, unknown>): string => {
     ])
   })
   return `${title}::${compact.join("\n")}`
+}
+
+const normalizeChatImportEntry = (
+  entry: Record<string, unknown>
+): Record<string, unknown> => {
+  if (entry.history && typeof entry.history === "object") {
+    return entry
+  }
+  const id = typeof entry.id === "string" ? entry.id : ""
+  const title = typeof entry.title === "string" ? entry.title : "Untitled Conversation"
+  const rawCreatedAt = entry.createdAt
+  const createdAt =
+    typeof rawCreatedAt === "number" && Number.isFinite(rawCreatedAt)
+      ? rawCreatedAt
+      : coerceNumericTimestamp(rawCreatedAt) || Date.now()
+  const {
+    messages,
+    sessionFiles,
+    export_kind: _exportKind,
+    schema_version: _schemaVersion,
+    fidelity_manifest: _manifest,
+    content_hash: _contentHash,
+    compareState: _compareState,
+    canvasDocuments: _canvasDocuments,
+    canvasRevisions: _canvasRevisions,
+    canvasAnnotations: _canvasAnnotations,
+    ...restHistoryFields
+  } = entry
+  const history: Record<string, unknown> = {
+    ...restHistoryFields,
+    id,
+    title,
+    is_rag: Boolean(entry.is_rag),
+    is_wip: Boolean(entry.is_wip),
+    createdAt
+  }
+  if (
+    typeof history.model_id !== "string" &&
+    typeof entry.model === "string" &&
+    entry.model.trim().length > 0
+  ) {
+    history.model_id = entry.model
+  }
+  const normalizedMessages = Array.isArray(messages)
+    ? messages.map((rawMsg) => {
+        if (!rawMsg || typeof rawMsg !== "object") return rawMsg
+        const m = { ...(rawMsg as Record<string, unknown>) }
+        if (typeof m.history_id !== "string" || !m.history_id) {
+          m.history_id = id
+        }
+        if (typeof m.createdAt !== "number" || !Number.isFinite(m.createdAt)) {
+          m.createdAt = coerceNumericTimestamp(m.timestamp) || createdAt
+        }
+        return m
+      })
+    : []
+  return {
+    history,
+    messages: normalizedMessages,
+    ...(sessionFiles !== undefined ? { sessionFiles } : {})
+  }
 }
 
 const safeToArray = async (table: unknown): Promise<unknown[]> => {
@@ -160,10 +241,20 @@ export const buildFullGraphBackupBundle = async (ownerId: string) => {
   )
 
   const exportedChatIds = new Set<string>()
+  const exportedMessageIds = new Set<string>()
   for (const item of chat) {
     if (!item || typeof item !== "object") continue
-    const { id } = extractChatEntryMeta(item as Record<string, unknown>)
+    const rec = item as Record<string, unknown>
+    const { id } = extractChatEntryMeta(rec)
     if (id) exportedChatIds.add(id)
+    if (Array.isArray(rec.messages)) {
+      for (const m of rec.messages) {
+        if (m && typeof m === "object") {
+          const mid = (m as Record<string, unknown>).id
+          if (typeof mid === "string" && mid) exportedMessageIds.add(mid)
+        }
+      }
+    }
   }
 
   // Scope sidecars strictly to the active owner and exported conversation graph
@@ -222,10 +313,15 @@ export const buildFullGraphBackupBundle = async (ownerId: string) => {
   const canvasAnnotations = allCanvasAnnotations.filter((row) => {
     if (!row || typeof row !== "object") return false
     const rec = row as Record<string, unknown>
+    if (!matchesOwnerOrUnscoped(rec, ownerId)) return false
     return (
-      matchesOwnerOrUnscoped(rec, ownerId) &&
-      typeof rec.conversationKey === "string" &&
-      exportedChatIds.has(rec.conversationKey)
+      (typeof rec.targetKey === "string" && exportedChatIds.has(rec.targetKey)) ||
+      (typeof rec.conversationKey === "string" &&
+        exportedChatIds.has(rec.conversationKey)) ||
+      (typeof rec.documentId === "string" &&
+        exportedDocIds.has(rec.documentId)) ||
+      (typeof rec.messageId === "string" &&
+        exportedMessageIds.has(rec.messageId))
     )
   })
 
@@ -459,10 +555,11 @@ export const importFullGraphBackupBundle = async (
           embeddedSessionFiles.push(embeddedSf)
         }
 
+        const normalizedEntry = normalizeChatImportEntry(entry)
         if (isOverwriteEntry) {
-          overwriteChat.push(entry)
+          overwriteChat.push(normalizedEntry)
         } else {
-          normalChat.push(entry)
+          normalChat.push(normalizedEntry)
         }
       }
 
@@ -470,6 +567,38 @@ export const importFullGraphBackupBundle = async (
         await importChatHistoryV2(normalChat as never, {})
       }
       if (overwriteChat.length > 0) {
+        // Delete pre-existing local messages and search tokens for overwritten
+        // conversations inside the same transaction so stale local messages are
+        // never left orphaned alongside the incoming replacement messages.
+        const overwriteIds = new Set<string>()
+        for (const item of overwriteChat) {
+          const cid = extractChatEntryMeta(item as Record<string, unknown>).id
+          if (cid) overwriteIds.add(cid)
+        }
+        if (overwriteIds.size > 0 && typeof db.messages?.where === "function") {
+          for (const cid of overwriteIds) {
+            const query = db.messages.where("history_id").equals(cid)
+            if (typeof query.delete === "function") {
+              await query.delete()
+            } else if (
+              typeof query.toArray === "function" &&
+              typeof db.messages.delete === "function"
+            ) {
+              const staleRows = await query.toArray()
+              for (const stale of staleRows) {
+                await db.messages.delete(stale.id)
+              }
+            }
+          }
+        }
+        if (
+          overwriteIds.size > 0 &&
+          typeof db.searchTokens?.filter === "function"
+        ) {
+          await db.searchTokens
+            .filter((row) => overwriteIds.has(row.history_id))
+            .delete()
+        }
         await importChatHistoryV2(overwriteChat as never, {
           replaceExisting: true
         })
@@ -618,20 +747,28 @@ export const importFullGraphBackupBundle = async (
         if (!raw || typeof raw !== "object") continue
         const rec = { ...(raw as Record<string, unknown>) }
         const ckey =
-          typeof rec.conversationKey === "string" ? rec.conversationKey : null
+          typeof rec.targetKey === "string"
+            ? rec.targetKey
+            : typeof rec.conversationKey === "string"
+              ? rec.conversationKey
+              : null
+        const docId = typeof rec.documentId === "string" ? rec.documentId : null
         if (ckey && skippedSet.has(ckey)) continue
+        if (docId && skippedDocIds.has(docId)) continue
         if (ckey && renamedIds[ckey]) {
           const newConvKey = renamedIds[ckey]
           const suffix = newConvKey.slice(ckey.length + 2)
-          rec.conversationKey = newConvKey
+          if (typeof rec.targetKey === "string") {
+            rec.targetKey = newConvKey
+          }
+          if (typeof rec.conversationKey === "string") {
+            rec.conversationKey = newConvKey
+          }
           if (typeof rec.id === "string") {
             rec.id = `${rec.id}__${suffix}`
           }
-          if (
-            typeof rec.documentId === "string" &&
-            renamedDocIds.has(rec.documentId)
-          ) {
-            rec.documentId = renamedDocIds.get(rec.documentId)
+          if (docId && renamedDocIds.has(docId)) {
+            rec.documentId = renamedDocIds.get(docId)
           }
           if (typeof rec.revisionId === "string") {
             rec.revisionId = `${rec.revisionId}__${suffix}`
@@ -639,6 +776,16 @@ export const importFullGraphBackupBundle = async (
           const msgMap = renamedMsgIdsByConv.get(ckey)
           if (typeof rec.messageId === "string" && msgMap?.has(rec.messageId)) {
             rec.messageId = msgMap.get(rec.messageId)
+          }
+        } else if (docId && renamedDocIds.has(docId)) {
+          const newDocId = renamedDocIds.get(docId)!
+          const suffix = newDocId.slice(docId.length + 2)
+          rec.documentId = newDocId
+          if (typeof rec.id === "string") {
+            rec.id = `${rec.id}__${suffix}`
+          }
+          if (typeof rec.revisionId === "string") {
+            rec.revisionId = `${rec.revisionId}__${suffix}`
           }
         }
         toPut.push(rec)

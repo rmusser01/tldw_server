@@ -643,7 +643,12 @@ const extractPrincipalSubjectFromToken = (
       const decoded = JSON.parse(atob(padded)) as Record<string, unknown>
       const sub =
         decoded.sub ?? decoded.user_id ?? decoded.uid ?? decoded.username
-      if (typeof sub === "string" || typeof sub === "number") {
+      if (typeof sub === "string") {
+        const trimmedSub = sub.trim()
+        if (trimmedSub.length > 0) {
+          return `jwt:${trimmedSub}`
+        }
+      } else if (typeof sub === "number" && Number.isFinite(sub)) {
         return `jwt:${String(sub)}`
       }
     } catch {

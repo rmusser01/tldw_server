@@ -24,6 +24,19 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
     expect(formatDocs([{ pageContent: "Plain", metadata: {} }])).toBe(
       "<doc id='0'>Plain</doc>"
     )
+    // Strips quotes, angle brackets, and newlines from attributes (Minor #4)
+    expect(
+      formatDocs([
+        {
+          pageContent: "Safe body",
+          metadata: {
+            source_id: "m1'\"<script>\n",
+            chunk_id: "c1><\r\n",
+            revision_id: "r1'\"\n"
+          }
+        }
+      ])
+    ).toBe("<doc id='0' source_id='m1script' chunk_id='c1' revision='r1'>Safe body</doc>")
   })
 
   it("builds multi-source citation bundles (media, note, web) and merges backend verification status", async () => {
@@ -62,11 +75,61 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
     expect(verified[0]?.status).toBe("drifted")
     expect(verified[1]?.status).toBe("deleted")
     expect(verified[1]?.can_open).toBe(false)
+
+    // Chunks >128 citations into <=128 batches and forwards abortSignal (Minor #6 + Critical #6)
+    const manyEntries = Array.from({ length: 135 }, (_, i) => ({
+      citation_id: `cit-${i}`,
+      source_type: "media" as const,
+      source_id: `m-${i}`,
+      chunk_id: `c-${i}`,
+      revision_id: "1",
+      content_hash: null,
+      title: `Doc ${i}`,
+      status: "unverified" as const
+    }))
+    const controller = new AbortController()
+    const batchSpy = vi.spyOn(tldwClient, "request")
+    batchSpy.mockClear()
+    batchSpy.mockImplementation((init) => {
+      const cits = ((init as { body?: { citations?: unknown[] } }).body
+        ?.citations ?? []) as Array<{ citation_id: string }>
+      return Promise.resolve({
+        results: cits.map((c) => ({
+          citation_id: c.citation_id,
+          status: "verified",
+          can_open: true
+        }))
+      }) as never
+    })
+    const chunked = await verifyCitationProvenanceEntries(
+      manyEntries,
+      controller.signal
+    )
+    expect(chunked).toHaveLength(135)
+    expect(chunked.every((e) => e.status === "verified")).toBe(true)
+    expect(batchSpy).toHaveBeenCalledTimes(2)
+    expect(
+      (
+        (batchSpy.mock.calls[0]?.[0] as { body?: { citations?: unknown[] } })
+          .body?.citations ?? []
+      ).length
+    ).toBe(128)
+    expect(
+      (
+        (batchSpy.mock.calls[1]?.[0] as { body?: { citations?: unknown[] } })
+          .body?.citations ?? []
+      ).length
+    ).toBe(7)
+    expect(batchSpy.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({ abortSignal: controller.signal })
+    )
   })
 
-  it("MessageSource renders deleted/locked disclosure badge and withholds external open link in both expanded and compact modes", () => {
+  it("MessageSource renders deleted/locked disclosure badge, suppresses onSourceClick when blocked, and shows current_revision when drifted", () => {
+    const onSourceClick = vi.fn()
     const { rerender } = render(
       <MessageSource
+        onSourceClick={onSourceClick}
         source={{
           name: "Deleted Spec",
           url: "https://example.com/spec",
@@ -78,6 +141,29 @@ describe("X06 Grounded Citations & X09 Research Handoff Continuity", () => {
     )
     expect(screen.getByTestId("source-verification-badge-deleted")).toBeTruthy()
     expect(screen.queryByRole("link")).toBeNull()
+    fireEvent.click(screen.getByText("Deleted Spec"))
+    expect(onSourceClick).not.toHaveBeenCalled()
+
+    // Drifted citation renders current_revision cleanly
+    rerender(
+      <MessageSource
+        onSourceClick={onSourceClick}
+        source={{
+          name: "Drifted Note",
+          url: "https://example.com/drifted",
+          pageContent: "Excerpt",
+          verification_status: "drifted",
+          verification_reason: "Updated since turn",
+          current_revision: "rev-9"
+        }}
+      />
+    )
+    expect(
+      screen.getByTestId("source-verification-badge-drifted").textContent
+    ).toContain("rev-9")
+    expect(screen.getByTestId("source-current-revision").textContent).toContain(
+      "rev-9"
+    )
 
     // Compact (no-content) branch must ALSO withhold external links when blocked!
     rerender(
