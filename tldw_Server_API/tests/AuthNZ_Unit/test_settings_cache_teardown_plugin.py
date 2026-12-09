@@ -42,9 +42,9 @@ def test_one(monkeypatch):
 
 def test_two():
     value = settings.get("SANDBOX_WS_SIGNED_URLS")
-    assert not value, f"stale SANDBOX_WS_SIGNED_URLS={value!r}"
     minutes = get_settings().MAGIC_LINK_EXPIRE_MINUTES
-    assert minutes == 15, f"stale MAGIC_LINK_EXPIRE_MINUTES={minutes!r}"
+    # != 99, not == 15: AuthNZ Settings also reads Config_Files/.env, which may set the key locally.
+    assert not value and minutes != 99, f"stale SANDBOX_WS_SIGNED_URLS={value!r} MAGIC_LINK_EXPIRE_MINUTES={minutes!r}"
 """
 
 
@@ -64,6 +64,7 @@ def test_a_teardown_read_after_the_clear_leaks_without_the_plugin(pytester, monk
 
     result.assert_outcomes(passed=1, failed=1)
     result.stdout.fnmatch_lines(["*stale SANDBOX_WS_SIGNED_URLS=True*"])
+    result.stdout.fnmatch_lines(["*MAGIC_LINK_EXPIRE_MINUTES=99*"])
 
 
 def test_the_plugin_clears_both_caches_after_teardown(pytester, monkeypatch) -> None:
