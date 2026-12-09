@@ -51,7 +51,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     list_source_items,
     list_sources_by_user,
     update_source_item_state,
-    update_source_snapshot,
     validate_source_sink_pair,
 )
 
@@ -85,7 +84,10 @@ async def _stream_archive_upload_to_temp_file(
     async with contextlib.AsyncExitStack() as cleanup:
 
         def open_stage():
-            handle = tempfile.NamedTemporaryFile(delete=False, suffix=suffix, dir=directory)
+            open_kwargs: dict[str, Any] = {"delete": False, "suffix": suffix}
+            if directory is not None:
+                open_kwargs["dir"] = directory
+            handle = tempfile.NamedTemporaryFile(**open_kwargs)
             cleanup.push_async_callback(run_archive_file_io, Path(handle.name).unlink, missing_ok=True)
             cleanup.push_async_callback(run_archive_file_io, handle.close)
             return handle
@@ -625,8 +627,9 @@ async def upload_ingestion_source_archive(
                     db,
                     source_id=source_id,
                     snapshot_kind="archive_snapshot",
-                    status="staged",
+                    status="pending_enqueue",
                     summary={
+                        "upload_job": True,
                         "filename": inspection["filename"],
                         "previous_snapshot_id": previous_snapshot_id,
                         "item_count": int(inspection["item_count"]),
@@ -636,18 +639,19 @@ async def upload_ingestion_source_archive(
                     db,
                     source_id=source_id,
                     snapshot_id=int(snapshot["id"]),
-                    filename=filename,
+                    filename=inspection["filename"],
                     storage_path=storage_path,
-                    byte_size=staged_upload["byte_size"],
-                    checksum=staged_upload["checksum"],
+                    byte_size=int(staged_upload["byte_size"]),
+                    checksum=str(staged_upload["checksum"]),
                 )
-                await update_source_snapshot(
+                await _service.update_source_snapshot(
                     db,
                     snapshot_id=int(snapshot["id"]),
                     summary={"artifact_id": int(artifact["id"])},
                 )
                 # If exiting the transaction fails, its commit may already have taken effect.
                 commit_artifact_id = int(artifact["id"])
+                snapshot_id = int(snapshot["id"])
         except BaseException:
             if commit_artifact_id is None:
                 await run_archive_file_io(storage_path.unlink, missing_ok=True)
@@ -659,11 +663,16 @@ async def upload_ingestion_source_archive(
     finally:
         await run_archive_file_io(staged_path.unlink, missing_ok=True)
 
-    job = await asyncio.to_thread(
-        _jobs.enqueue_ingestion_source_job,
-        user_id=int(current_user.id),
-        source_id=source_id,
-    )
+    try:
+        job = await _jobs.dispatch_archive_upload(
+            db_pool, user_id=user_id, source_id=source_id, snapshot_id=snapshot_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - Jobs and catalog drivers can independently lose acknowledgement
+        # The committed intent is recoverable even if Jobs accepted the request
+        # but the caller never observed its reply.
+        logger.warning("Archive upload {} awaits queue acknowledgement ({})", snapshot_id, type(exc).__name__)
+        return {"status": "pending_enqueue", "source_id": source_id, "job_id": None,
+                "snapshot_status": "pending_enqueue"}
     return {
         "status": "queued",
         "source_id": source_id,

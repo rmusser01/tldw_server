@@ -137,7 +137,8 @@ async def test_abtest_hybrid_results_are_recorded(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("stored_labels", "recall"), [("[1]", 1.0), ([1], 1.0), ({"1": "invalid"}, 0.0)])
+async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch, stored_labels, recall):
     config = EmbeddingsABTestConfig(
         arms=[ABTestArm(provider="openai", model="text-embedding-3-small")],
         media_ids=[1],
@@ -150,6 +151,9 @@ async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
     db = EvaluationsDatabase(str(tmp_path / "evals.db"))
     test_id = db.create_abtest(name="vector", config=config.model_dump(), created_by="tester")
     db.insert_abtest_queries(test_id, [q.model_dump() for q in config.queries])
+    query_rows = db.get_abtest_queries(test_id)
+    query_rows[0]["ground_truth_ids"] = stored_labels
+    monkeypatch.setattr(db, "get_abtest_queries", lambda test_id: query_rows)
     arm_id = db.upsert_abtest_arm(
         test_id=test_id,
         arm_index=0,
@@ -179,7 +183,7 @@ async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
     rows, total = db.list_abtest_results(test_id, limit=10, offset=0)
     assert total == 1
     metrics = json.loads(rows[0].get("metrics_json") or "{}")
-    assert metrics.get("recall_at_k") == 1.0
+    assert metrics.get("recall_at_k") == recall
 
 
 @pytest.mark.unit
