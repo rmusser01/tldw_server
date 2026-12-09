@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from loguru import logger
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
 )
+from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import check_persona_work
 from tldw_Server_API.app.core.Evaluations.recipes.registry import (
     RecipeRegistry,
     get_builtin_recipe_registry,
@@ -169,7 +171,13 @@ class RecipeRunsService:
         self._ensure_launchable(manifest)
         recipe = self.recipe_registry.get_recipe(recipe_id)
         errors: list[str] = []
-        resolved = self._resolve_dataset(dataset_id=dataset_id, dataset=dataset, errors=errors)
+        check_work = None
+        if recipe_id == "persona_dialogue_tree_robustness":
+            check_work = partial(check_persona_work, run_config or {})
+            check_work(None)
+        resolved = self._resolve_dataset(
+            dataset_id=dataset_id, dataset=dataset, errors=errors, check_work=check_work
+        )
         review_payload: dict[str, Any] = {}
         sample_count = len(resolved["samples"])
         normalized_run_config: dict[str, Any] | None = None
@@ -248,16 +256,16 @@ class RecipeRunsService:
         """Build the explicit reuse hash inputs required for recipe-run reuse."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
-        normalized_run_config = normalized_run_config or self._normalize_run_config(recipe_id, run_config)
         validation = validation or self.validate_dataset(
             recipe_id,
             dataset_id=dataset_id,
             dataset=dataset,
-            run_config=normalized_run_config,
+            run_config=run_config,
         )
         if not validation["valid"]:
             joined = "; ".join(validation["errors"])
             raise ValueError(f"Dataset validation failed: {joined}")
+        normalized_run_config = normalized_run_config or self._normalize_run_config(recipe_id, run_config)
         payload = {
             "recipe_id": manifest.recipe_id,
             "recipe_version": manifest.recipe_version,
@@ -288,17 +296,17 @@ class RecipeRunsService:
         """Create a pending parent run or reuse a completed run when eligible."""
         manifest = self.get_manifest(recipe_id)
         self._ensure_launchable(manifest)
-        normalized_run_config = self._normalize_run_config(recipe_id, run_config)
         validation, samples = self._validate_dataset_snapshot(
             recipe_id,
             dataset_id=dataset_id,
             dataset=dataset,
-            run_config=normalized_run_config,
+            run_config=run_config,
         )
         if not validation["valid"]:
             joined = "; ".join(validation["errors"])
             raise ValueError(f"Dataset validation failed: {joined}")
         recipe = self.recipe_registry.get_recipe(recipe_id)
+        normalized_run_config = self._normalize_run_config(recipe_id, run_config)
         launch_validator = getattr(recipe, "validate_run_config_for_launch", None)
         if callable(launch_validator):
             launch_errors = [
