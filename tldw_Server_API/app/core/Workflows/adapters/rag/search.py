@@ -321,6 +321,12 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
     exclude_terms = _cfg("excludeTerms", "exclude_terms")
     searx_url = _cfg("searx_url", "searxUrl")
     searx_json_mode = _as_bool(_cfg("searx_json_mode", "searxJsonMode", default=False), default=False)
+    raw_deepseek_need_content = _cfg("deepseek_need_content", "deepseekNeedContent")
+    deepseek_need_content: bool | None = (
+        None
+        if raw_deepseek_need_content is None
+        else _as_bool(raw_deepseek_need_content, default=False)
+    )
 
     valid_engines = set(get_engines_for_surface("workflow"))
     if engine not in valid_engines:
@@ -366,6 +372,25 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
                 "error": "query_rewrite_error",
             }
 
+    if engine == "deepseek":
+        from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+            build_deepseek_query,
+        )
+        from tldw_Server_API.app.core.Web_Scraping.search_support import (
+            WebSearchValidationError,
+        )
+
+        try:
+            build_deepseek_query(
+                search_query=query,
+                site_whitelist=site_whitelist,
+                site_blacklist=site_blacklist,
+                exact_terms=exact_terms,
+                exclude_terms=exclude_terms,
+            )
+        except WebSearchValidationError as exc:
+            return {"error": "validation_error", "detail": str(exc), "query": query}
+
     # Test mode simulation
     if is_test_mode():
         mock_results = [
@@ -400,6 +425,7 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
             search_params={
                 "searx_url": searx_url,
                 "searx_json_mode": searx_json_mode,
+                "deepseek_need_content": deepseek_need_content,
             },
         )
 
@@ -407,6 +433,12 @@ async def run_web_search_adapter(config: dict[str, Any], context: dict[str, Any]
             return {"error": "search_failed", "query": query}
 
         if raw_results.get("processing_error"):
+            if raw_results.get("error_type") == "validation_error":
+                return {
+                    "error": "validation_error",
+                    "detail": str(raw_results["processing_error"]),
+                    "query": query,
+                }
             return {"error": "search_error", "query": query}
 
         results = raw_results.get("results") or []
