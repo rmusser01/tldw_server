@@ -371,6 +371,28 @@ def _resurrect(db: CharactersRAGDB, cid: str, writer: str, version: int, *, work
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])
+def test_receipt_resurrection_preserves_committed_conversation_owner(
+    creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB], writer: str,
+) -> None:
+    """Resurrection must not replace the owner's row identity with a Sync device."""
+    first = _start(creation_db)
+    cid = first.conversation["id"]
+    creation_db.soft_delete_conversation(cid, 1)
+    observer = db_factory()
+    _resurrect(creation_db, cid, writer, 2)
+    with observer.transaction():
+        row = observer.get_conversation_by_id(cid, include_deleted=True)
+        assert row is not None
+        assert (row["client_id"], bool(row["deleted"]), row["version"], row["scope_type"], row["workspace_id"]) == (
+            "user-1", False, 3, "workspace", "ws",
+        )
+    receipt = _receipt(observer)
+    assert (receipt["owner_user_id"], receipt["conversation_id"], receipt["invalidated_at"]) == ("user-1", cid, None)
+    replay = _start(observer)
+    assert replay.replayed and replay.conversation["id"] == cid
+
+
+@pytest.mark.parametrize("writer", ["restore", "sync"])
 @pytest.mark.parametrize("commit", [False, True])
 def test_receipt_writer_preserves_driver_open_caller_work(
     creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB], writer: str, commit: bool,
