@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import EgressPolicyError
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_providers.brave import (
     parse_brave_results,
     search_web_brave,
+)
+from tldw_Server_API.app.core.Web_Scraping.search_providers.deepseek import (
+    parse_deepseek_results,
+    search_web_deepseek,
 )
 from tldw_Server_API.app.core.Web_Scraping.search_providers.duckduckgo import (
     parse_duckduckgo_results,
@@ -47,6 +52,7 @@ from tldw_Server_API.app.core.Web_Scraping.search_providers.tavily import (
 )
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
+    WebSearchValidationError,
     _enforce_provider_outbound_policy,
     _set_processing_error,
     get_loaded_config,
@@ -235,6 +241,19 @@ def perform_websearch(search_engine, search_query, content_country, search_lang,
                 date_range=date_range,
             )
 
+        elif search_engine.lower() == "deepseek":
+            web_search_results = search_web_deepseek(
+                search_query=search_query,
+                result_count=result_count,
+                site_whitelist=site_whitelist,
+                site_blacklist=site_blacklist,
+                exactTerms=exactTerms,
+                excludeTerms=excludeTerms,
+                need_content=(search_params or {}).get("deepseek_need_content"),
+                ori_question=(search_params or {}).get("deepseek_ori_question"),
+                localization=(search_params or {}).get("deepseek_localization"),
+            )
+
         elif search_engine.lower() == "4chan":
             web_search_results = search_web_4chan(
                 search_query=search_query,
@@ -275,6 +294,10 @@ def perform_websearch(search_engine, search_query, content_country, search_lang,
         #logging.debug(json.dumps(web_search_results_dict, indent=2))
         return web_search_results_dict
 
+    except WebSearchValidationError as e:
+        return {"processing_error": str(e), "error_type": "validation_error"}
+    except EgressPolicyError as e:
+        return {"processing_error": f"Error performing web search: Blocked by outbound policy: {e}"}
     except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
         error_text = str(e)
         if error_text.startswith("Blocked by outbound policy:"):
@@ -383,6 +406,8 @@ def process_web_search_results(search_results: dict, search_engine: str) -> dict
             parse_exa_results(search_results, web_search_results_dict)
         elif search_engine.lower() == "firecrawl":
             parse_firecrawl_results(search_results, web_search_results_dict)
+        elif search_engine.lower() == "deepseek":
+            parse_deepseek_results(search_results, web_search_results_dict)
         elif search_engine.lower() == "4chan":
             parse_4chan_results(search_results, web_search_results_dict)
         elif search_engine.lower() == "searx":

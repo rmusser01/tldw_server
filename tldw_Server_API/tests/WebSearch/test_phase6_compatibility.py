@@ -28,6 +28,7 @@ def phase6_dns(monkeypatch):
     def resolve(host, **_kwargs):
         assert host in {
             "a.4cdn.org",
+            "api.deepseek.com",
             "api.exa.ai",
             "api.firecrawl.dev",
             "api.tavily.com",
@@ -192,6 +193,14 @@ def test_phase6_kagi_facade_signature(func, expected):
             20.0,
             {"data": {"web": [{"url": ARTICLE_URL}]}},
         ),
+        (
+            "deepseek",
+            {},
+            "https://api.deepseek.com/v1/tools/search",
+            {"query": "fixture", "count": 2, "need_content": False},
+            20.0,
+            {"results": [{"url": ARTICLE_URL, "title": "Fixture", "summary": "Fixture excerpt"}]},
+        ),
     ],
 )
 def test_phase6_json_provider_requests(
@@ -201,6 +210,7 @@ def test_phase6_json_provider_requests(
         tavily_search_api_key="fixture-key",
         exa_search_api_key="fixture-key",
         firecrawl_api_key="fixture-key",
+        deepseek_search_api_key="fixture-key",
     )
     fixture = deepcopy(raw)
     fetch = Mock(return_value=fixture)
@@ -218,7 +228,7 @@ def test_phase6_json_provider_requests(
     assert request["timeout"] == timeout
 
 
-@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl"])
+@pytest.mark.parametrize("provider", ["tavily", "exa", "firecrawl", "deepseek"])
 def test_phase6_json_provider_exports(provider):
     owner = import_module(f"{search_support.__package__}.search_providers.{provider}")
     for name in (f"search_web_{provider}", f"parse_{provider}_results"):
