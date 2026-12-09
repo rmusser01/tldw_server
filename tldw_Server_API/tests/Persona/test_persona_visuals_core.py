@@ -122,7 +122,7 @@ def test_static_coverage_requires_all_nine_builtin_states_to_resolve() -> None:
 def test_renderer_capability_registry_exposes_v2_metadata_without_enabling_live2d() -> None:
     capabilities = list_persona_visual_renderer_capabilities()
 
-    assert [cap.renderer_type for cap in capabilities] == ["sprite_frames", "live2d"]
+    assert [cap.renderer_type for cap in capabilities] == ["sprite_frames", "live2d", "video_clips"]
     by_renderer = {cap.renderer_type: cap for cap in capabilities}
     sprite_frames = by_renderer["sprite_frames"]
     assert sprite_frames.display_name == "Sprite frames"

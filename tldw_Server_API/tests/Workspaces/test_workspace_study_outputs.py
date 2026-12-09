@@ -16,6 +16,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
@@ -51,11 +52,12 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAG
 def test_upgrade_installs_both_tables_from_the_previous_version(db: CharactersRAGDB, drop_table: str) -> None:
     version_query = "SELECT version FROM db_schema_version WHERE schema_name = ?"
     version = db.execute_query(version_query, (db._SCHEMA_NAME,)).fetchone()["version"]
+    previous_version = 92 if db.backend_type == BackendType.POSTGRESQL else 86
     with db.transaction() as conn:
         conn.execute(drop_table)
         conn.execute(
             "UPDATE db_schema_version SET version = ? WHERE schema_name = ?",
-            (version - 1, db._SCHEMA_NAME),
+            (previous_version, db._SCHEMA_NAME),
         )
     db.close_connection()
 
