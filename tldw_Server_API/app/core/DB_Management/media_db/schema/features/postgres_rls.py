@@ -18,13 +18,17 @@ except ImportError:  # pragma: no cover - defensive fallback
     logger = logging.getLogger("media_db_postgres_rls")
 
 
-POSTGRES_CLAIMS_PUBLICATION_TABLES = (
+POSTGRES_OWNER_PUBLICATION_TABLES = (
     "claims_cluster_publication_heads",
     "claims_cluster_publication_receipts",
+    "ingestion_sink_receipts",
 )
 
 
-POSTGRES_CLAIMS_OWNER_TABLES = (*POSTGRES_CLAIMS_PUBLICATION_TABLES, "claims_verification_counts")
+POSTGRES_OWNER_SCOPED_TABLES = (
+    *POSTGRES_OWNER_PUBLICATION_TABLES,
+    "claims_verification_counts",
+)
 
 
 def _postgres_policy_exists(db: Any, conn: Any, table: str, policy: str) -> bool:
@@ -151,10 +155,9 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
         ],
         **{
             table: [PostgresPolicy(f"{table}_owner", "owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")]
-            for table in POSTGRES_CLAIMS_OWNER_TABLES
+            for table in POSTGRES_OWNER_SCOPED_TABLES
         },
     }
-
 
 
 def _ensure_postgres_rls(db: Any, conn: Any) -> None:
@@ -163,9 +166,11 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     ident = backend.escape_identifier
     policy_sets = postgres_policy_sets(backend)
 
-    # Only the current Media scope owner may read or write these Claims records,
-    # and claim_vector_work stays scoped to its media owner policy.
-    for table in (*POSTGRES_CLAIMS_OWNER_TABLES, "claim_vector_work"):
+    # These tables hold owner-scoped domain metadata and counters, not shared
+    # lifecycle records. No admin/team widening: only the actual Media scope
+    # owner may read or write them, while claim_vector_work stays scoped to its
+    # media owner policy.
+    for table in (*POSTGRES_OWNER_SCOPED_TABLES, "claim_vector_work"):
         present = backend.execute(
             "SELECT to_regclass(%s) IS NOT NULL AS present",
             (table,),

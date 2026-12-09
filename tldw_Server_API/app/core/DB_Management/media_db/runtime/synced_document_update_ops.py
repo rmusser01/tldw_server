@@ -8,6 +8,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
@@ -139,10 +140,32 @@ def apply_synced_document_content_update(
         )
         try:
             if _COLLECTIONS_DB is not None and client_id is not None:
-                _COLLECTIONS_DB.from_backend(
-                    user_id=str(client_id),
-                    backend=self.backend,
-                ).mark_highlights_stale_if_content_changed(media_id, new_content_hash)
+                outer = self._get_txn_conn()
+                if outer is not None:
+                    is_postgres = (
+                        getattr(self, "backend_type", None) == BackendType.POSTGRESQL
+                        or getattr(getattr(self, "backend", None), "backend_type", None) == BackendType.POSTGRESQL
+                    )
+                    if is_postgres:
+                        self._execute_with_connection(outer, "SAVEPOINT tldw_mark_highlights_stale")
+                        try:
+                            _COLLECTIONS_DB.mark_highlights_stale_on_backend(
+                                self.backend, str(client_id), media_id, new_content_hash, connection=outer,
+                            )
+                        except BaseException:
+                            self._execute_with_connection(outer, "ROLLBACK TO SAVEPOINT tldw_mark_highlights_stale")
+                            self._execute_with_connection(outer, "RELEASE SAVEPOINT tldw_mark_highlights_stale")
+                            raise
+                        self._execute_with_connection(outer, "RELEASE SAVEPOINT tldw_mark_highlights_stale")
+                    else:
+                        _COLLECTIONS_DB.mark_highlights_stale_on_backend(
+                            self.backend, str(client_id), media_id, new_content_hash, connection=outer,
+                        )
+                else:
+                    _COLLECTIONS_DB.from_backend(
+                        user_id=str(client_id),
+                        backend=self.backend,
+                    ).mark_highlights_stale_if_content_changed(media_id, new_content_hash)
         except _MEDIA_NONCRITICAL_EXCEPTIONS as anch_err:
             logger.debug("Highlight re-anchoring hook (sync update) failed: {}", anch_err)
         try:
