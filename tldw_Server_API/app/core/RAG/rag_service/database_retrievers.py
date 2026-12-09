@@ -4940,15 +4940,18 @@ class SQLRetriever(BaseRetriever):
 
         target_id = str(kwargs.get("sql_target_id") or self.target_id)
         timeout_ms = kwargs.get("timeout_ms", self.timeout_ms)
-        max_rows = kwargs.get("max_rows", min(self.max_rows, int(self.config.max_results or self.max_rows)))
         try:
             timeout_ms = int(timeout_ms)
         except (TypeError, ValueError):
             timeout_ms = self.timeout_ms
         try:
-            max_rows = int(max_rows)
+            max_rows = int(kwargs.get("max_rows", self.max_rows))
         except (TypeError, ValueError):
-            max_rows = min(self.max_rows, int(self.config.max_results or self.max_rows))
+            max_rows = self.max_rows
+        if max_rows <= 0:
+            max_rows = self.max_rows
+        if self.config.max_results:
+            max_rows = min(max_rows, int(self.config.max_results))
 
         try:
             result = await service.generate_and_execute(

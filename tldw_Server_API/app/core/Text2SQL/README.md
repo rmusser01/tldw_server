@@ -48,6 +48,24 @@ Text2SQL turns natural-language questions into guarded, read-only SQL execution 
 - RAG database retrieval uses the same canonical source registry so endpoint,
   retrieval-plan, and ACL behavior do not drift.
 
+### Reading query results
+
+REST rows and RAG SQL documents use the selected column labels as JSON keys.
+The first occurrence keeps its label. Repeated labels receive the first available
+suffix starting at `_2`, skipping names already present anywhere in the query.
+For example, selecting `id, id, id_2` yields `id, id_3, id_2` in that order.
+
+`row_count` counts returned rows. The default response limit is 100 rows with
+a maximum of 500. A RAG document limit or a narrower configured operator cap
+can reduce it. The executed SQL may allow one additional row to determine
+whether more results existed. An explicit SQL limit still defines the extent
+of the query, including its offset.
+
+`guardrail.result_budget` reports the applied row and text-cell limits.
+`rows_truncated` means at least one matching row was omitted. `cells_truncated`
+counts returned text cells shortened to `max_cell_chars`. Either condition
+sets the top-level `truncated` flag.
+
 ### Security And Operations
 
 - `SqlGuard` must remain fail-closed: it rejects empty SQL, parse failures,

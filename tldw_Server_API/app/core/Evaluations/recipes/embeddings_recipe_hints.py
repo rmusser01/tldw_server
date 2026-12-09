@@ -225,6 +225,12 @@ def build_embedding_recipe_apply_preview(
         return response
 
     metadata = _object_to_dict(slot.get("metadata") or {})
+    run_metadata = _object_to_dict(run.get("metadata") or {})
+    if (slot_name in {"best_overall", "best_local"}
+            and run_metadata.get("dataset_mode") == "unlabeled"
+            and not metadata.get("judged_query_count") and not metadata.get("quality_score")):
+        response["blocked_reason"] = "This recommendation has no recorded quality judgments."
+        return response
     provider = _clean_optional(metadata.get("provider"))
     model = _clean_optional(metadata.get("model"))
     if not provider or not model:
