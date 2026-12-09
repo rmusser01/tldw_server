@@ -76,6 +76,7 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import (
@@ -1686,38 +1687,14 @@ def _build_claims_analytics(db: MediaDatabase, owner_user_id: str | None, window
     }
 
 
-def _compute_unsupported_ratios(window_sec: int, baseline_sec: int) -> dict[str, float | None]:
-    try:
-        from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
+def _compute_unsupported_ratios(
+    db: MediaDatabase, owner: str | None, window_sec: int, baseline_sec: int
+) -> dict[str, float | None]:
+    if not is_routable_claims_owner_id_text(owner):
         return {"window_ratio": None, "baseline_ratio": None}
+    with scoped_context(user_id=int(owner), is_admin=False):
+        return verification_ratios(db, owner, window_sec, baseline_sec, end=int(time.time()))
 
-    reg = get_metrics_registry()
-    now = time.time()
-
-    def _sum_since(metric_name: str, since_ts: float) -> float:
-        values = reg.values.get(metric_name) or []
-        total = 0.0
-        for sample in values:
-            try:
-                if float(sample.timestamp) >= since_ts:
-                    total += float(sample.value)
-            except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-                continue
-        return total
-
-    window_since = now - max(1, int(window_sec))
-    baseline_since = now - max(1, int(baseline_sec))
-
-    total_window = _sum_since("rag_total_claims_checked_total", window_since)
-    unsupported_window = _sum_since("rag_unsupported_claims_total", window_since)
-    total_baseline = _sum_since("rag_total_claims_checked_total", baseline_since)
-    unsupported_baseline = _sum_since("rag_unsupported_claims_total", baseline_since)
-
-    window_ratio = unsupported_window / total_window if total_window > 0 else None
-    baseline_ratio = unsupported_baseline / total_baseline if total_baseline > 0 else None
-
-    return {"window_ratio": window_ratio, "baseline_ratio": baseline_ratio}
 
 @contextmanager
 def _claims_user_override_db(user_id: int):
@@ -2391,6 +2368,11 @@ def evaluate_claims_alerts(
         if not _principal_has_platform_admin_claims(principal):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
         target_user_id = str(int(user_id))
+        if target_user_id != str(current_user.id) and db.backend_type == BackendType.SQLITE:
+            with _claims_user_override_db(int(user_id)) as (owner_db, _):
+                return _evaluate_claims_alerts_for_user(
+                    target_user_id=target_user_id, db=owner_db, window_sec=window_sec, baseline_sec=baseline_sec,
+                )
     return _evaluate_claims_alerts_for_user(
         target_user_id=target_user_id,
         db=db,
@@ -2424,7 +2406,7 @@ def _evaluate_claims_alerts_for_user(
     monitoring_enabled = bool(settings.get("CLAIMS_MONITORING_ENABLED", False))
     with suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
         db.migrate_legacy_claims_monitoring_alerts(target_user_id)
-    ratios = _compute_unsupported_ratios(window_sec, baseline_sec)
+    ratios = _compute_unsupported_ratios(db, target_user_id, window_sec, baseline_sec)
     configs = db.list_claims_monitoring_alerts(target_user_id)
     config_defaults = db.get_claims_monitoring_settings(target_user_id) or {}
     if config_defaults and not bool(config_defaults.get("enabled", True)):
@@ -3029,7 +3011,7 @@ def claims_dashboard_analytics(
     _ensure_claims_admin(principal)
     owner_user_id = str(principal.user_id) if principal.user_id is not None else None
     payload = _build_claims_analytics(db, owner_user_id, window_days=window_days)
-    ratios = _compute_unsupported_ratios(window_sec, baseline_sec)
+    ratios = _compute_unsupported_ratios(db, owner_user_id, window_sec, baseline_sec)
     payload["unsupported_ratios"] = {
         "window_sec": int(window_sec),
         "baseline_sec": int(baseline_sec),
