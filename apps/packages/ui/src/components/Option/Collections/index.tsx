@@ -1,5 +1,6 @@
 import React, { useEffect } from "react"
 import { Tabs } from "antd"
+import { useLocation } from "react-router-dom"
 import { DismissibleBetaAlert } from "@/components/Common/DismissibleBetaAlert"
 import type { TabsProps } from "antd"
 import { BookOpen, Highlighter, FileText, ArrowLeftRight, CalendarClock } from "lucide-react"
@@ -23,14 +24,27 @@ import { DigestSchedulesPanel } from "./Digests/DigestSchedulesPanel"
 export const CollectionsPlaygroundPage: React.FC = () => {
   const { t } = useTranslation(["collections", "common"])
 
+  const location = useLocation()
   const activeTab = useCollectionsStore((s) => s.activeTab)
   const setActiveTab = useCollectionsStore((s) => s.setActiveTab)
+  const openItemDetail = useCollectionsStore((s) => s.openItemDetail)
   const resetStore = useCollectionsStore((s) => s.resetStore)
 
   // Support deep links such as /collections?tab=highlights (ADR-146)
+  // and /collections?item=<id> (opens that reading item directly).
+  const handledDeepLinkItemRef = React.useRef<string | null>(null)
   useEffect(() => {
-    if (typeof window === "undefined") return
-    const tabParam = new URLSearchParams(window.location.search).get("tab")
+    const params = new URLSearchParams(location.search)
+    const itemId = params.get("item")?.trim()
+    if (itemId) {
+      if (handledDeepLinkItemRef.current === itemId) return
+      handledDeepLinkItemRef.current = itemId
+      setActiveTab("reading")
+      openItemDetail(itemId)
+      return
+    }
+    handledDeepLinkItemRef.current = null
+    const tabParam = params.get("tab")
     const validTabs: CollectionsTab[] = [
       "reading",
       "highlights",
@@ -41,7 +55,7 @@ export const CollectionsPlaygroundPage: React.FC = () => {
     if (tabParam && validTabs.includes(tabParam as CollectionsTab)) {
       setActiveTab(tabParam as CollectionsTab)
     }
-  }, [setActiveTab])
+  }, [location.search, openItemDetail, setActiveTab])
 
   // Reset store on unmount — use ref to avoid re-firing if selector returns new reference
   const resetStoreRef = React.useRef(resetStore)
@@ -107,21 +121,21 @@ export const CollectionsPlaygroundPage: React.FC = () => {
 
   return (
     <WorkspaceConnectionGate
-      featureName={t("collections:title", "Collections")}
+      featureName={t("collections:title", "Reading List")}
       setupDescription={t(
         "collections:setupRequiredDescription",
-        "Collections depends on your connected tldw server for reading items, templates, and digest schedules."
+        "Reading List depends on your connected tldw server for saved articles, highlights, templates, and digest schedules."
       )}
       authDescription={t(
         "collections:authRequiredDescription",
-        "Open Settings to add or repair your tldw server credentials, then come back to Collections."
+        "Open Settings to add or repair your tldw server credentials, then come back to Reading List."
       )}
       maxWidthClassName="max-w-6xl"
     >
       <PageShell className="py-6" maxWidthClassName="max-w-6xl">
         <div className="mb-6">
           <h1 data-testid="collections-heading" className="text-2xl font-semibold text-text">
-            {t("collections:title", "Collections")}
+            {t("collections:title", "Reading List")}
           </h1>
           <p className="mt-1 text-sm text-text-muted">
             {t(

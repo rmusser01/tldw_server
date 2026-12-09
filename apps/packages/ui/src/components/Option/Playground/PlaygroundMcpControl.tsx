@@ -115,6 +115,8 @@ export const PlaygroundMcpControl: React.FC<PlaygroundMcpControlProps> =
       <TldwButton
         ref={triggerRef}
         onKeyDown={mcpPopoverOpen ? handleEscape : undefined}
+        aria-haspopup="dialog"
+        aria-expanded={mcpPopoverOpen}
         variant="outline"
         size="md"
         shape="pill"

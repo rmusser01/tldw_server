@@ -639,16 +639,73 @@ class ACPSessionNewResponse(BaseModel):
 class ACPSessionPromptRequest(BaseModel):
     session_id: str
     prompt: list[dict[str, Any]]
+    attempt_id: str | None = Field(default=None, description="Optional client-supplied attempt ID")
+    command_id: str | None = Field(default=None, description="Optional idempotency command ID")
 
 
 class ACPSessionPromptResponse(BaseModel):
     stop_reason: str | None = None
     raw_result: dict[str, Any]
     usage: ACPTokenUsage | None = Field(default=None, description="Token usage for this prompt turn")
+    attempt_id: str | None = Field(default=None, description="Server-assigned attempt ID")
+    generation: int | None = Field(default=None, description="Monotonic attempt generation for this session")
 
 
 class ACPSessionCancelRequest(BaseModel):
     session_id: str
+    attempt_id: str | None = Field(default=None, description="Optional attempt ID fence for Stop")
+    generation: int | None = Field(default=None, description="Optional generation fence for Stop")
+    command_id: str | None = Field(default=None, description="Optional idempotency command ID")
+
+
+class ACPPermissionDecisionRequest(BaseModel):
+    approved: bool
+    scope: str | None = Field(
+        default="once",
+        description="Approval scope: once | session_exact | session_tier",
+    )
+    batch_approve_tier: str | None = Field(
+        default=None,
+        description="Optional permission tier to batch-approve for the session",
+    )
+    attempt_id: str | None = Field(default=None, description="Optional attempt ID fence")
+    generation: int | None = Field(default=None, description="Optional generation fence")
+    command_id: str | None = Field(default=None, description="Optional idempotency command ID")
+
+
+class ACPPermissionDecisionResponse(BaseModel):
+    resolved: bool
+    request_id: str
+    session_id: str
+    approved: bool
+    scope: str = "once"
+
+
+class ACPAskUserAnswerRequest(BaseModel):
+    selected_option_ids: list[str] = Field(default_factory=list)
+    free_text: str | None = None
+    cancelled: bool = False
+    attempt_id: str | None = None
+    generation: int | None = None
+    command_id: str | None = None
+
+
+class ACPSteerDirectiveRequest(BaseModel):
+    content: str
+    attempt_id: str | None = None
+    generation: int | None = None
+    command_id: str | None = None
+
+
+class ACPDispatchHoldRequest(BaseModel):
+    held: bool
+    reason: str | None = None
+
+
+class ACPPlanUpdateRequest(BaseModel):
+    tasks: list[dict[str, Any]] = Field(default_factory=list)
+    attempt_id: str | None = None
+    generation: int | None = None
 
 
 class ACPSessionCloseRequest(BaseModel):

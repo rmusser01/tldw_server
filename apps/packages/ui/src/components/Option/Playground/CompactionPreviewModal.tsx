@@ -1,0 +1,250 @@
+import React from "react"
+import { useTranslation } from "react-i18next"
+import { Layers, X } from "lucide-react"
+
+export interface CompactionCandidateMessage {
+  id?: string
+  isBot?: boolean
+  role?: string
+  message?: string
+}
+
+export interface CompactionApplyPayload {
+  boundaryMessageId: string
+  archivedCount: number
+  summaryText: string
+  auxiliaryModel: string | null
+  createdAt: string
+}
+
+export interface CompactionPreviewModalProps {
+  open: boolean
+  messages: CompactionCandidateMessage[]
+  availableModels?: string[]
+  defaultAuxiliaryModel?: string | null
+  initialSummary?: string
+  onApply: (payload: CompactionApplyPayload) => void
+  onClose: () => void
+}
+
+const estimateTokens = (text: string): number =>
+  Math.max(1, Math.ceil(text.trim().length / 4))
+
+const buildDraftSummary = (messages: CompactionCandidateMessage[]): string => {
+  const lines = messages
+    .map((msg) => {
+      const role = msg.role || (msg.isBot ? "Assistant" : "User")
+      const snippet = String(msg.message || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 140)
+      return snippet ? `- ${role}: ${snippet}` : null
+    })
+    .filter((line): line is string => Boolean(line))
+  return lines.slice(0, 8).join("\n")
+}
+
+export const CompactionPreviewModal: React.FC<CompactionPreviewModalProps> = ({
+  open,
+  messages,
+  availableModels = [],
+  defaultAuxiliaryModel = null,
+  initialSummary,
+  onApply,
+  onClose
+}) => {
+  const { t } = useTranslation(["playground", "common"])
+  const defaultKeepRecent = Math.min(2, Math.max(1, Math.floor(messages.length / 2)))
+  const [keepRecentCount, setKeepRecentCount] = React.useState(defaultKeepRecent)
+  const [auxiliaryModel, setAuxiliaryModel] = React.useState<string>(
+    defaultAuxiliaryModel || ""
+  )
+
+  const compactableCount = Math.max(1, messages.length - keepRecentCount)
+  const compactedMessages = React.useMemo(
+    () => messages.slice(0, compactableCount),
+    [compactableCount, messages]
+  )
+  const boundaryMessage = compactedMessages[compactedMessages.length - 1]
+
+  const [summaryText, setSummaryText] = React.useState(() =>
+    initialSummary && initialSummary.trim().length > 0
+      ? initialSummary
+      : buildDraftSummary(messages.slice(0, compactableCount))
+  )
+
+  React.useEffect(() => {
+    if (!open) return
+    if (initialSummary && initialSummary.trim().length > 0) {
+      setSummaryText(initialSummary)
+    } else {
+      setSummaryText(buildDraftSummary(compactedMessages))
+    }
+  }, [compactedMessages, initialSummary, open])
+
+  React.useEffect(() => {
+    if (!open) return
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener("keydown", handleKey)
+    return () => window.removeEventListener("keydown", handleKey)
+  }, [onClose, open])
+
+  if (!open) return null
+
+  const compactedTokens = compactedMessages.reduce(
+    (sum, msg) => sum + estimateTokens(String(msg.message || "")),
+    0
+  )
+  const summaryTokens = estimateTokens(summaryText || " ")
+  const canApply =
+    Boolean(boundaryMessage?.id) && summaryText.trim().length > 0
+
+  return (
+    <div
+      data-testid="compaction-preview-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t(
+        "playground:compaction.modalTitle",
+        "Compact conversation context"
+      )}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-xs"
+    >
+      <div className="w-full max-w-lg rounded-xl border border-border bg-surface text-text shadow-xl">
+        <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-text-muted" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-text">
+              {t(
+                "playground:compaction.modalTitle",
+                "Compact conversation context"
+              )}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common:close", "Close")}
+            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="space-y-3 px-4 py-3 text-xs">
+          <p className="rounded-md border border-border bg-surface2/50 px-3 py-2 text-text-muted">
+            {t(
+              "playground:compaction.nonDestructiveHint",
+              "Original turns remain visible in transcript history. Only the model context above the boundary is replaced by this summary, and forks automatically clear inherited compaction state."
+            )}
+          </p>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-text">
+                {t("playground:compaction.keepRecentLabel", "Keep recent turns verbatim")}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, messages.length - 1)}
+                value={keepRecentCount}
+                onChange={(event) => {
+                  const parsed = Number.parseInt(event.target.value, 10)
+                  if (Number.isFinite(parsed)) {
+                    setKeepRecentCount(
+                      Math.max(1, Math.min(Math.max(1, messages.length - 1), parsed))
+                    )
+                  }
+                }}
+                className="rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-medium text-text">
+                {t("playground:compaction.auxiliaryModelLabel", "Compaction model")}
+              </span>
+              <select
+                data-testid="compaction-auxiliary-model-select"
+                value={auxiliaryModel}
+                onChange={(event) => setAuxiliaryModel(event.target.value)}
+                className="rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <option value="">
+                  {t("playground:compaction.useActiveModel", "Active chat model")}
+                </option>
+                {availableModels.map((model) => (
+                  <option key={model} value={model}>
+                    {model}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-surface2/30 px-3 py-2 tabular-nums text-[11px] text-text-muted">
+            <span>
+              {t("playground:compaction.scopeSummary", {
+                count: compactedMessages.length,
+                defaultValue: `Compacting ${compactedMessages.length} earlier turns (~${compactedTokens} tokens)`
+              })}
+            </span>
+            <span>
+              {t("playground:compaction.summarySize", {
+                tokens: summaryTokens,
+                defaultValue: `Summary: ~${summaryTokens} tokens`
+              })}
+            </span>
+          </div>
+
+          <label className="flex flex-col gap-1">
+            <span className="font-medium text-text">
+              {t("playground:compaction.summaryLabel", "Compaction summary")}
+            </span>
+            <textarea
+              data-testid="compaction-summary-input"
+              rows={5}
+              value={summaryText}
+              onChange={(event) => setSummaryText(event.target.value)}
+              className="w-full rounded-md border border-border bg-surface2 p-2.5 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            />
+          </label>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-9 items-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            {t("common:cancel", "Cancel")}
+          </button>
+          <button
+            type="button"
+            data-testid="compaction-apply-button"
+            disabled={!canApply}
+            onClick={() => {
+              if (!boundaryMessage?.id) return
+              onApply({
+                boundaryMessageId: boundaryMessage.id,
+                archivedCount: compactedMessages.length,
+                summaryText: summaryText.trim(),
+                auxiliaryModel: auxiliaryModel.trim() || null,
+                createdAt: new Date().toISOString()
+              })
+            }}
+            className="inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            {t("playground:compaction.apply", "Apply compaction")}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

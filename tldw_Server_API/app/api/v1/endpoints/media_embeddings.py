@@ -123,6 +123,11 @@ class EmbeddingsSearchRequest(BaseModel):
     query: str = Field(..., description="Query text to embed and search with")
     top_k: int = Field(5, gt=0, le=100, description="Number of nearest results to return")
     collection: Optional[str] = Field(None, description="Target collection to search")
+    collection_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional server-side Media Collection ID to scope results",
+    )
     embedding_model: Optional[str] = Field(None, alias="model")
     embedding_provider: Optional[str] = Field(None, alias="provider")
     filters: Optional[dict[str, Any]] = Field(None, description="Optional metadata filters")
@@ -413,6 +418,23 @@ async def search_embeddings(
         current_user,
         error_status=http_status.HTTP_400_BAD_REQUEST,
     )
+
+    allowed_media_id_strs: set[str] | None = None
+    collection_where: dict[str, Any] | None = None
+    if request.collection_id is not None:
+        from tldw_Server_API.app.api.v1.endpoints.media.listing import resolve_collection_media_ids
+
+        collection_media_ids = resolve_collection_media_ids(current_user, request.collection_id)
+        if not collection_media_ids:
+            return EmbeddingsSearchResponse(results=[], count=0)
+        ordered_media_id_strs = [str(mid) for mid in collection_media_ids]
+        allowed_media_id_strs = set(ordered_media_id_strs)
+        collection_where = (
+            {"media_id": ordered_media_id_strs[0]}
+            if len(ordered_media_id_strs) == 1
+            else {"media_id": {"$in": ordered_media_id_strs}}
+        )
+
     embedding_model, embedding_provider = _media_embeddings._resolve_model_provider(
         request.embedding_model,
         request.embedding_provider,
@@ -451,13 +473,21 @@ async def search_embeddings(
             detail=f"Collection '{collection_name}' not found",
         ) from None
 
+    effective_where: dict[str, Any] | None = None
+    if request.filters and collection_where:
+        effective_where = {"$and": [request.filters, collection_where]}
+    elif collection_where:
+        effective_where = collection_where
+    elif request.filters:
+        effective_where = request.filters
+
     include = ["metadatas", "documents", "distances"]
     try:
         query_result = collection.query(
             query_embeddings=[query_embeddings[0]],
             n_results=request.top_k,
             include=include,
-            where=request.filters if request.filters else None
+            where=effective_where,
         )
     except Exception as exc:
         logger.error("Chroma query failed")
@@ -476,6 +506,10 @@ async def search_embeddings(
         metadata_obj: dict[str, Any] = {}
         if idx < len(metadatas) and isinstance(metadatas[idx], dict):
             metadata_obj = metadatas[idx]
+        if allowed_media_id_strs is not None:
+            raw_mid = metadata_obj.get("media_id")
+            if raw_mid is None or str(raw_mid) not in allowed_media_id_strs:
+                continue
         document_text = documents[idx] if idx < len(documents) else None
         distance_val = distances[idx] if idx < len(distances) else None
         results.append(

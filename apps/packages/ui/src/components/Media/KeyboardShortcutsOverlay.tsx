@@ -1,10 +1,12 @@
 import { X, Keyboard } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useCallback } from 'react'
+import { useEffect, useCallback, useRef } from 'react'
+import { isEditableTarget } from '@/utils/editable-target'
 
 interface KeyboardShortcutsOverlayProps {
   open: boolean
   onClose: () => void
+  includeMultiReviewShortcuts?: boolean
 }
 
 interface ShortcutItem {
@@ -17,24 +19,76 @@ interface ShortcutGroup {
   shortcuts: ShortcutItem[]
 }
 
-export function KeyboardShortcutsOverlay({ open, onClose }: KeyboardShortcutsOverlayProps) {
-  const { t } = useTranslation(['review'])
+export function KeyboardShortcutsOverlay({
+  open,
+  onClose,
+  includeMultiReviewShortcuts = false
+}: KeyboardShortcutsOverlayProps) {
+  const { t } = useTranslation(['review', 'common'])
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'Escape' || e.key === '?') {
+    if (e.key === 'Escape') {
       e.preventDefault()
+      e.stopPropagation()
       onClose()
+      return
+    }
+    if (e.key === '?' && !isEditableTarget(e.target)) {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose()
+      return
+    }
+    if (e.key === 'Tab' && dialogRef.current) {
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      )
+      if (focusables.length === 0) return
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
     }
   }, [onClose])
 
   useEffect(() => {
     if (open) {
-      document.addEventListener('keydown', handleKeyDown)
-      return () => document.removeEventListener('keydown', handleKeyDown)
+      triggerRef.current = document.activeElement as HTMLElement | null
+      document.addEventListener('keydown', handleKeyDown, true)
+      requestAnimationFrame(() => closeButtonRef.current?.focus())
+      return () => {
+        document.removeEventListener('keydown', handleKeyDown, true)
+        triggerRef.current?.focus?.()
+      }
     }
   }, [open, handleKeyDown])
 
   if (!open) return null
+
+  const generalShortcuts: ShortcutItem[] = [
+    { keys: ['/'], description: t('review:shortcuts.focusSearch', { defaultValue: 'Focus search' }) },
+    { keys: ['?'], description: t('review:shortcuts.showHelp', { defaultValue: 'Show/hide this help' }) },
+    { keys: ['Esc'], description: t('review:shortcuts.closeOverlay', { defaultValue: 'Close overlay' }) }
+  ]
+
+  if (includeMultiReviewShortcuts) {
+    generalShortcuts.push({
+      keys: ['Esc', 'Esc'],
+      description: t('review:shortcuts.clearLargeSelection', {
+        defaultValue: 'Clear large selection in multi-review'
+      })
+    })
+  }
 
   const shortcutGroups: ShortcutGroup[] = [
     {
@@ -48,17 +102,7 @@ export function KeyboardShortcutsOverlay({ open, onClose }: KeyboardShortcutsOve
     },
     {
       title: t('review:shortcuts.general', { defaultValue: 'General' }),
-      shortcuts: [
-        { keys: ['/'], description: t('review:shortcuts.focusSearch', { defaultValue: 'Focus search' }) },
-        { keys: ['?'], description: t('review:shortcuts.showHelp', { defaultValue: 'Show/hide this help' }) },
-        { keys: ['Esc'], description: t('review:shortcuts.closeOverlay', { defaultValue: 'Close overlay' }) },
-        {
-          keys: ['Esc', 'Esc'],
-          description: t('review:shortcuts.clearLargeSelection', {
-            defaultValue: 'Clear large selection in multi-review'
-          })
-        },
-      ]
+      shortcuts: generalShortcuts
     }
   ]
 
@@ -71,6 +115,7 @@ export function KeyboardShortcutsOverlay({ open, onClose }: KeyboardShortcutsOve
       aria-label={t('review:shortcuts.title', { defaultValue: 'Keyboard shortcuts' })}
     >
       <div
+        ref={dialogRef}
         className="bg-surface border border-border rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -83,8 +128,10 @@ export function KeyboardShortcutsOverlay({ open, onClose }: KeyboardShortcutsOve
             </h2>
           </div>
           <button
+            ref={closeButtonRef}
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-text-muted hover:text-text hover:bg-surface rounded transition-colors"
+            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center p-1.5 text-text-muted hover:text-text hover:bg-surface rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             aria-label={t('common:close', { defaultValue: 'Close' })}
           >
             <X className="w-4 h-4" />

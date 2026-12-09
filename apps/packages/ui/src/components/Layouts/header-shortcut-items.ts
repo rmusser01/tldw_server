@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react"
 import {
   Activity,
+  Bell,
   BrainCircuit,
   BookMarked,
   BookOpen,
@@ -34,6 +35,7 @@ import {
   SquarePen,
   StickyNote,
   UserCircle2,
+  UserCog,
   Users,
   Volume2,
   Table2,
@@ -88,7 +90,17 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         labelKey: "option:header.companionHome",
         labelDefault: "Companion Home",
         descriptionKey: "option:header.companionHomeDesc",
-        descriptionDefault: "Open the main Companion Home workspace"
+        descriptionDefault: "Open the main Home control center workspace"
+      },
+      {
+        id: "notifications",
+        to: "/notifications",
+        icon: Bell,
+        labelKey: "option:header.notifications",
+        labelDefault: "Notifications",
+        descriptionKey: "option:header.notificationsDesc",
+        descriptionDefault:
+          "Review alerts, snoozed items, and notification preferences"
       }
     ]
   },
@@ -130,6 +142,16 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         labelKey: "option:header.modeCharacters",
         labelDefault: "Characters",
         shortcutIndex: 4
+      },
+      {
+        id: "persona-garden",
+        to: "/persona",
+        icon: UserCog,
+        labelKey: "option:header.personaGarden",
+        labelDefault: "Persona Garden",
+        descriptionKey: "option:header.personaGardenDesc",
+        descriptionDefault:
+          "Manage default companions, workspace Personas, and floating Buddies"
       },
       {
         id: "chat-dictionaries",
@@ -269,17 +291,17 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
       },
       {
         id: "multi-item-review",
-        to: "/media-multi",
+        to: "/media?view=compare",
         icon: LayoutGrid,
         labelKey: "option:header.libraryView",
-        labelDefault: "Multi-Item Review"
+        labelDefault: "Compare & Batch Review"
       },
       {
         id: "collections",
         to: "/collections",
         icon: Library,
         labelKey: "option:header.modeCollections",
-        labelDefault: "Collections"
+        labelDefault: "Reading List"
       },
       {
         id: "watchlists",
@@ -661,6 +683,7 @@ export const PERSONA_SHORTCUT_DEFAULTS: Record<
 > = {
   family: [
     "companion-home",
+    "notifications",
     "chat",
     "media",
     "family-guardrails",
@@ -671,8 +694,10 @@ export const PERSONA_SHORTCUT_DEFAULTS: Record<
   ],
   researcher: [
     "companion-home",
+    "notifications",
     "chat",
     "prompts",
+    "persona-garden",
     "deep-research",
     "explainer",
     "knowledge-qa",

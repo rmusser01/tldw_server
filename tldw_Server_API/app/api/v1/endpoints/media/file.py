@@ -23,6 +23,7 @@ from starlette.types import Receive, Scope, Send
 import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
@@ -37,33 +38,6 @@ _INSECURE_SECRET_PLACEHOLDERS = frozenset(
         "secret",
     }
 )
-
-
-def _get_stream_token_secret() -> bytes:
-    """Derive a multi-worker consistent HMAC key or fail closed with 503."""
-    auth_settings = None
-    try:
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
-
-        auth_settings = get_auth_settings()
-    except Exception:
-        auth_settings = None
-
-    candidates = (
-        getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
-        os.getenv("JWT_SECRET_KEY"),
-        getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
-        os.getenv("SINGLE_USER_API_KEY"),
-    )
-    for configured in candidates:
-        if isinstance(configured, str):
-            stripped = configured.strip()
-            if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
-                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Media stream signing secret is not configured",
-    )
 
 
 def _resolve_authenticated_user_id(current_user: User) -> int:
@@ -91,6 +65,37 @@ def _resolve_authenticated_user_id(current_user: User) -> int:
     return user_id
 
 
+_resolve_user_id_int = _resolve_authenticated_user_id
+
+
+def _get_stream_token_secret() -> bytes:
+    """Derive a multi-worker consistent HMAC key or fail closed with 503."""
+    auth_settings = None
+    try:
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
+
+        auth_settings = get_auth_settings()
+    except Exception as exc:
+        logger.debug("Auth settings unavailable when resolving stream token secret: {}", type(exc).__name__)
+        auth_settings = None
+
+    candidates: tuple[Any, ...] = (
+        getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
+        os.getenv("JWT_SECRET_KEY"),
+        getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
+        os.getenv("SINGLE_USER_API_KEY"),
+    )
+    for configured in candidates:
+        if isinstance(configured, str):
+            stripped = configured.strip()
+            if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
+                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Media stream signing secret is not configured",
+    )
+
+
 def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_seconds: int = _STREAM_TOKEN_TTL_SECONDS) -> str:
     payload = {
         "u": int(user_id),
@@ -105,7 +110,13 @@ def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_sec
     return f"{encoded}.{sig_b64}"
 
 
-def _verify_stream_token(token: str, *, expected_media_id: int, expected_file_type: str) -> int:
+def _verify_stream_token(
+    token: str,
+    *,
+    expected_media_id: int,
+    expected_file_type: str,
+    expected_user_id: int | None = None,
+) -> int:
     if not token or "." not in token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token")
     encoded, sig_b64 = token.split(".", 1)
@@ -130,36 +141,9 @@ def _verify_stream_token(token: str, *, expected_media_id: int, expected_file_ty
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token scope mismatch")
     if user_id <= 0:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token owner")
+    if expected_user_id is not None and user_id != int(expected_user_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token owner mismatch")
     return user_id
-
-
-def _build_content_disposition(disposition_type: str, filename: str) -> str:
-    """
-    Build RFC 5987 compliant Content-Disposition header.
-
-    Handles both ASCII-safe fallback and UTF-8 encoded filename for
-    proper handling of international characters and special characters.
-
-    Args:
-        disposition_type: Either "inline" or "attachment"
-        filename: The original filename (may contain unicode/special chars)
-
-    Returns:
-        Properly formatted Content-Disposition header value
-    """
-    # ASCII-safe filename (fallback for older browsers)
-    ascii_filename = filename.encode('ascii', 'ignore').decode('ascii')
-    # Escape quotes in the ASCII filename
-    ascii_filename = ascii_filename.replace('"', '\\"')
-    # Remove any remaining problematic characters
-    ascii_filename = ''.join(c for c in ascii_filename if c.isprintable() and c not in '\r\n')
-    if not ascii_filename:
-        ascii_filename = "file"
-
-    # UTF-8 encoded filename for modern browsers (RFC 5987)
-    utf8_filename = quote(filename, safe='')
-
-    return f'{disposition_type}; filename="{ascii_filename}"; filename*=UTF-8\'\'{utf8_filename}'
 
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -262,6 +246,7 @@ class _OpenedFileResponse(StreamingResponse):
 async def _file_response(
     db: Any, media_id: int, file_type: str, *, head: bool = False,
     range_header: str | None = None, if_none_match: str | None = None,
+    allow_inline_media: bool = False,
 ) -> Response:
     record = db.get_media_file(media_id, file_type)
     if not record:
@@ -285,14 +270,12 @@ async def _file_response(
                 raise FileNotFoundError(path)
             mime = record.get("mime_type") or "application/octet-stream"
             filename = record.get("original_filename") or f"file_{media_id}"
-            is_inline_mime = (
-                mime == "application/pdf"
-                or mime.startswith("audio/")
-                or mime.startswith("video/")
+            is_inline_mime = mime == "application/pdf" or (
+                allow_inline_media and (mime.startswith("audio/") or mime.startswith("video/"))
             )
             disposition = "inline" if head or is_inline_mime else "attachment"
             headers = {
-                "Content-Disposition": _build_content_disposition(disposition, filename),
+                "Content-Disposition": content_disposition(disposition, filename),
                 "Cache-Control": "private, max-age=3600",
                 "Accept-Ranges": "bytes",
             }
@@ -472,6 +455,7 @@ async def create_media_file_stream_token(
     token = _create_stream_token(user_id=user_id, media_id=media_id, file_type=file_type)
     stream_url = f"/api/v1/media/{media_id}/stream?token={quote(token, safe='')}&file_type={quote(file_type, safe='')}"
     response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     return {
         "token": token,
         "stream_url": stream_url,
@@ -493,28 +477,32 @@ async def stream_media_file_with_token(
     if_none_match: str | None = Header(None, alias="If-None-Match"),
     db: Any = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
-):
+) -> Response:
     """Stream media bytes with HTTP Range support using a verified single-resource token."""
-    authenticated_user_id = _resolve_authenticated_user_id(current_user)
-    owner_user_id = _verify_stream_token(
+    current_user_id = _resolve_authenticated_user_id(current_user)
+    _verify_stream_token(
         token,
         expected_media_id=media_id,
         expected_file_type=file_type,
+        expected_user_id=current_user_id,
     )
-    if owner_user_id != authenticated_user_id:
+    media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+    if not media:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Stream token owner mismatch",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Media not found or is inactive/trashed",
         )
-    stream_response = await get_media_file(
-        media_id=media_id,
-        file_type=file_type,
+    stream_response = await _file_response(
+        db,
+        media_id,
+        file_type,
         range_header=range_header,
         if_none_match=if_none_match,
-        db=db,
-        current_user=current_user,
+        allow_inline_media=True,
     )
     stream_response.headers["Cache-Control"] = "no-store"
+    stream_response.headers["Pragma"] = "no-cache"
+    stream_response.headers["Referrer-Policy"] = "no-referrer"
     return stream_response
 
 

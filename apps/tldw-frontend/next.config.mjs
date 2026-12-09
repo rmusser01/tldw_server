@@ -1,3 +1,5 @@
+import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
@@ -10,7 +12,22 @@ const frontendReactDomDir = path.dirname(require.resolve('react-dom/package.json
 /** @type {import('next').NextConfig} */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const paTesseractPath = path.resolve(__dirname, 'node_modules/pa-tesseract.js');
+const realDirname = fs.realpathSync(__dirname);
+const require = createRequire(import.meta.url);
+const resolvePackageDir = (pkgName) =>
+  path.dirname(require.resolve(`${pkgName}/package.json`));
+const toTurbopackRelativeAlias = (absPath) => {
+  const rel = path
+    .relative(realDirname, fs.realpathSync(absPath))
+    .split(path.sep)
+    .join('/');
+  return rel.startsWith('.') ? rel : `./${rel}`;
+};
+const reactPath = resolvePackageDir('react');
+const reactDomPath = resolvePackageDir('react-dom');
+const tanstackReactVirtualPath = resolvePackageDir('@tanstack/react-virtual');
+const antdPath = resolvePackageDir('antd');
+const paTesseractPath = resolvePackageDir('pa-tesseract.js');
 const repoWorkspaceRoot = path.resolve(__dirname, '../..');
 const backendRuntimeWatchIgnoreRoots = [
   'Databases',
@@ -210,7 +227,11 @@ const nextConfig = {
       '@': '../packages/ui/src',
       '~': '../packages/ui/src',
       '@web': '.',
-      'pa-tesseract.js': './node_modules/pa-tesseract.js',
+      'react': toTurbopackRelativeAlias(reactPath),
+      'react-dom': toTurbopackRelativeAlias(reactDomPath),
+      '@tanstack/react-virtual': toTurbopackRelativeAlias(tanstackReactVirtualPath),
+      'antd': toTurbopackRelativeAlias(antdPath),
+      'pa-tesseract.js': toTurbopackRelativeAlias(paTesseractPath),
       'react-router-dom': './extension/shims/react-router-dom.tsx',
       '@plasmohq/storage': './extension/shims/plasmo-storage.ts',
       '@plasmohq/storage/hook': './extension/shims/plasmo-storage-hook.tsx',
@@ -234,6 +255,11 @@ const nextConfig = {
     config.resolve.alias['@'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['~'] = path.resolve(__dirname, '../packages/ui/src');
     config.resolve.alias['@web'] = path.resolve(__dirname, '.');
+    // Force a single React + TanStack Virtual instance across @tldw/ui and Next.js
+    config.resolve.alias['react'] = reactPath;
+    config.resolve.alias['react-dom'] = reactDomPath;
+    config.resolve.alias['@tanstack/react-virtual'] = tanstackReactVirtualPath;
+    config.resolve.alias['antd'] = antdPath;
     config.resolve.alias['pa-tesseract.js'] = paTesseractPath;
     config.resolve.alias['react-router-dom'] = path.resolve(
       __dirname,

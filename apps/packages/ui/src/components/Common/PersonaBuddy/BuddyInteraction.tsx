@@ -445,6 +445,10 @@ export const BuddyInteraction = ({
       if (mounted.current) setSending(false)
     }
   }
+  const mainChatThinking = useStoreMessageOption((state) =>
+    Boolean(state.streaming || state.isProcessing)
+  )
+  const isListening = Boolean(dictation.isServerDictating)
   const pending = turns.filter(
     (turn) => turn.status === "queued" || turn.status === "running"
   )
@@ -454,11 +458,21 @@ export const BuddyInteraction = ({
         ? "error"
         : isSpeaking
           ? "speaking"
-          : pending.length
-            ? "thinking"
-            : "idle"
+          : isListening
+            ? "listening"
+            : pending.length || mainChatThinking
+              ? "thinking"
+              : "idle"
     )
-  }, [error, loadError, isSpeaking, pending.length, onVisualStateChange])
+  }, [
+    error,
+    loadError,
+    isSpeaking,
+    isListening,
+    pending.length,
+    mainChatThinking,
+    onVisualStateChange
+  ])
   return (
     <section
       className="space-y-3 text-sm text-text"
