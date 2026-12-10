@@ -24,7 +24,7 @@ import itertools
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
 
@@ -39,6 +39,9 @@ from .policy_eval import (
     scope_pairs,
 )
 from .tenant import hash_entity
+
+if TYPE_CHECKING:
+    from .policy_loader import PolicySnapshot
 
 try:
     # Metrics are optional during early startup
@@ -129,6 +132,14 @@ class _Bucket:
         self.tokens = min(self.capacity, self.tokens + dt * self.refill_per_sec)
         self.last_refill = now
 
+    def resize(self, capacity: float, refill_per_sec: float, now: float) -> None:
+        if self.capacity == capacity and self.refill_per_sec == refill_per_sec:
+            return
+        self.refill(now)
+        self.tokens = min(capacity, self.tokens + max(0.0, capacity - self.capacity))
+        self.capacity = capacity
+        self.refill_per_sec = refill_per_sec
+
     def available(self, now: float) -> float:
         self.refill(now)
         return self.tokens
@@ -213,6 +224,7 @@ class MemoryResourceGovernor(ResourceGovernor):
         *,
         policies: dict[str, dict[str, Any]] | None = None,
         policy_loader: Any | None = None,
+        subscribe_to_policy_changes: bool = True,
         time_source: TimeSource = time.monotonic,
         backend_label: str = "memory",
         default_handle_ttl: int = 120,
@@ -236,6 +248,11 @@ class MemoryResourceGovernor(ResourceGovernor):
         # Idle-bucket eviction and op-purge bookkeeping
         self._last_evict = self._time()
         self._last_ops_purge = self._last_evict
+
+        self._published_policies: dict[str, Any] | None = None
+        on_change = getattr(policy_loader, "add_on_change", None)
+        if subscribe_to_policy_changes and callable(on_change):
+            on_change(self._on_policy_change)
 
         # Metrics
         ensure_rg_metrics_registered()
@@ -266,21 +283,44 @@ class MemoryResourceGovernor(ResourceGovernor):
     def _bucket_key(self, policy_id: str, category: str, scope: str, entity_value: str) -> tuple[str, str, str, str]:
         return (policy_id, category, scope, entity_value)
 
+    @staticmethod
+    def _minute_bucket_limits(policy: dict[str, Any], category: str) -> tuple[float, float]:
+        cfg = policy.get(category) or {}
+        per_minute = float(cfg.get("rpm" if category == "requests" else "per_min") or 0)
+        return per_minute * max(1.0, float(cfg.get("burst") or 1.0)), per_minute / 60.0
+
+    def _on_policy_change(self, snapshot: PolicySnapshot) -> None:
+        """Apply each published transition even to tenants idle between two snapshots."""
+        if self._published_policies == snapshot.policies:
+            return
+        self._published_policies = snapshot.policies
+        now = self._time()
+        limits: dict[tuple[str, str], tuple[float, float] | None] = {}
+        for (policy_id, category, _scope, _entity), bucket in self._buckets.items():
+            key = (policy_id, category)
+            if key not in limits:
+                try:
+                    limits[key] = self._minute_bucket_limits(self._get_policy(policy_id), category)
+                except (AttributeError, TypeError, ValueError) as exc:
+                    log_lookup_failure(policy_id, exc)
+                    limits[key] = None
+            parameters = limits[key]
+            if parameters is not None:
+                bucket.resize(*parameters, now)
+
     def _get_bucket(self, policy_id: str, category: str, scope: str, entity_value: str, *, capacity: float, refill_per_sec: float) -> _Bucket:
         k = self._bucket_key(policy_id, category, scope, entity_value)
         b = self._buckets.get(k)
         now = self._time()
         if b is None:
-            b = _Bucket(capacity=float(capacity), refill_per_sec=float(refill_per_sec), tokens=float(capacity), last_refill=now, last_used=now)
+            if self._published_policies is not None:
+                # A reservation can arrive here with a policy captured before daily-ledger I/O.
+                capacity, refill_per_sec = self._minute_bucket_limits(self._get_policy(policy_id), category)
+            b = _Bucket(capacity=capacity, refill_per_sec=refill_per_sec, tokens=capacity, last_refill=now, last_used=now)
             self._buckets[k] = b
-        elif b.capacity != float(capacity) or b.refill_per_sec != float(refill_per_sec):
-            # A policy reload changed the limit: apply it now rather than at restart.
-            # Raising grants the added capacity immediately; lowering clamps.
-            b.refill(now)
-            old_capacity = b.capacity
-            b.capacity = float(capacity)
-            b.refill_per_sec = float(refill_per_sec)
-            b.tokens = min(b.capacity, b.tokens + max(0.0, b.capacity - old_capacity))
+        elif self._published_policies is None:
+            # Lookup-only loaders have no publication event; observe their changes on access.
+            b.resize(capacity, refill_per_sec, now)
         return b
 
     def _maybe_evict_idle(self, now: float) -> None:
@@ -367,19 +407,9 @@ class MemoryResourceGovernor(ResourceGovernor):
         now: float,
     ) -> tuple[bool, int, dict[str, Any]]:
         cfg = self._category_limits(policy, category)
-        # Interpret RPM / per_min and burst
-        if category == "requests":
-            rpm = float(cfg.get("rpm") or 0)
-            burst = float(cfg.get("burst") or 1.0)
-            refill_per_sec = rpm / 60.0
-            capacity = rpm * max(1.0, burst)
-            effective_limit = requests_window(policy)[0]  # what headers report; never 0
-        else:  # tokens
-            per_min = float(cfg.get("per_min") or 0)
-            burst = float(cfg.get("burst") or 1.0)
-            refill_per_sec = per_min / 60.0
-            capacity = per_min * max(1.0, burst)
-            effective_limit = int(per_min)
+        capacity, refill_per_sec = self._minute_bucket_limits(policy, category)
+        burst = float(cfg.get("burst") or 1.0)
+        effective_limit = requests_window(policy)[0] if category == "requests" else int(float(cfg.get("per_min") or 0))
 
         if refill_per_sec <= 0 or capacity <= 0:
             # Missing/zero config disables this category. For tokens, treat as
