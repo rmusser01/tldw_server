@@ -133,6 +133,52 @@ class TestACPAdminSessionsList:
 # ===========================================================================
 
 
+@pytest.mark.parametrize(
+    ("resource", "fields"),
+    [
+        ("agents", {
+            "type": "reviewer", "allowed_tools": ["read"], "denied_tools": ["write"],
+            "parameters": {"top_p": 0.34}, "default_token_budget": 235,
+            "default_auto_terminate_at_budget": False, "max_token_budget": 420,
+        }),
+        ("permission-policies", {
+            "rules": [{"tool_pattern": "read*", "tier": "individual"}], "priority": 4,
+        }),
+    ],
+)
+def test_scoped_admin_edits_round_trip(monkeypatch, tmp_path, resource, fields):
+    """Renaming and toggling leave unrelated persisted configuration intact."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_acp_agents
+
+    store = _make_store(tmp_path)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+        mock.AsyncMock(return_value=store),
+    )
+    app = FastAPI()
+    app.include_router(admin_acp_agents.router, prefix="/api/v1/admin")
+    client = TestClient(app)
+    url = f"/api/v1/admin/acp/{resource}"
+    expected = {"org_id": 5, "team_id": 19, "name": "Before", **fields}
+    created = client.post(url, json=expected)
+    assert created.status_code == 201, created.text
+    item_url = f"{url}/{created.json()['id']}"
+    changes = [{"name": "After"}]
+    if resource == "agents":
+        changes.extend([{"enabled": False}, {"enabled": True}])
+    for patch in changes:
+        written = client.patch(item_url, json=patch)
+        assert written.status_code == 200, written.text
+        expected.update(patch)
+        if resource == "agents":
+            row = client.get(item_url).json()
+        else:
+            row = client.get(url).json()["policies"][0]
+        assert {field: row[field] for field in expected} == expected
+
+
 class TestACPAgentMetrics:
     """Tests for the agent metrics aggregation endpoint handler."""
 

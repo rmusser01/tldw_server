@@ -94,7 +94,8 @@ afterEach(() => {
 });
 
 describe('ACPAgentsPage', () => {
-  it('loads agent configurations on mount', async () => {
+  it('loads agent configurations and toggles only the enabled flag', async () => {
+    const user = userEvent.setup();
     apiMock.getACPAgentConfigs.mockResolvedValue({
       agents: [
         {
@@ -129,6 +130,10 @@ describe('ACPAgentsPage', () => {
     expect(screen.getByText('Handles implementation tasks')).toBeInTheDocument();
     expect(screen.getByText('Enabled')).toBeInTheDocument();
     expect(screen.getByText('Configured')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Enabled' }));
+    await user.click(screen.getByRole('button', { name: 'Disabled' }));
+    expect(api.updateACPAgentConfig).toHaveBeenNthCalledWith(1, 1, { enabled: false });
+    expect(api.updateACPAgentConfig).toHaveBeenNthCalledWith(2, 1, { enabled: true });
   });
 
   it('opens the edit dialog with tag inputs for tools when editing an agent', async () => {
@@ -203,8 +208,8 @@ describe('ACPAgentsPage', () => {
           name: 'Write Guard',
           description: 'Require explicit approval for file writes',
           rules: [{ tool_pattern: 'fs.write*', tier: 'individual' }],
-          org_id: null,
-          team_id: null,
+          org_id: 5,
+          team_id: 19,
           priority: 10,
           created_at: '2024-01-01T00:00:00.000Z',
           updated_at: null,
@@ -225,7 +230,12 @@ describe('ACPAgentsPage', () => {
     expect(screen.getByText('fs.write*: individual')).toBeInTheDocument();
     expect(screen.getByText('10')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Edit' }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole('button', { name: 'Delete' }).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByText(/organization 5.*team 19/i)).toBeInTheDocument();
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Reviewed');
+    await user.click(screen.getByRole('button', { name: 'Update' }));
+    expect(api.updateACPPermissionPolicy).toHaveBeenCalledWith(7, { name: 'Reviewed' });
   });
 
   it('renders agent table with config data including tools summary', async () => {
@@ -319,7 +329,7 @@ describe('ACPAgentsPage', () => {
     expect(screen.getByText('3 active')).toBeInTheDocument();
   });
 
-  it('shows budget fields in edit dialog', async () => {
+  it('retains the scoped agent settings when only its name is changed', async () => {
     const user = userEvent.setup();
     apiMock.getACPAgentConfigs.mockResolvedValue({
       agents: [
@@ -333,12 +343,13 @@ describe('ACPAgentsPage', () => {
           denied_tools: null,
           parameters: {
             model: 'gpt-5-codex',
-            default_token_budget: 100000,
-            default_auto_terminate_at_budget: true,
+            top_p: 0.31,
           },
           requires_api_key: null,
-          org_id: null,
-          team_id: null,
+          org_id: 5,
+          team_id: 19,
+          default_token_budget: 100000,
+          default_auto_terminate_at_budget: false,
           enabled: true,
           is_configured: true,
           created_at: '2024-01-01T00:00:00.000Z',
@@ -364,7 +375,28 @@ describe('ACPAgentsPage', () => {
     expect(budgetInput).toBeInTheDocument();
     expect((budgetInput as HTMLInputElement).value).toBe('100000');
 
-    expect(screen.getByLabelText('Auto-terminate at budget')).toBeInTheDocument();
+    expect((screen.getByLabelText('Auto-terminate at budget') as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/organization 5.*team 19/i)).toBeInTheDocument();
+    await user.clear(screen.getByLabelText('Name'));
+    await user.type(screen.getByLabelText('Name'), 'Renamed');
+    await user.click(screen.getByRole('button', { name: 'Update' }));
+    expect(api.updateACPAgentConfig).toHaveBeenCalledWith(1, { name: 'Renamed' });
+  });
+
+  it('creates an agent with the session budget and termination setting at the top level', async () => {
+    const user = userEvent.setup();
+    render(<ACPAgentsPage />);
+    await user.click(await screen.findByRole('button', { name: 'New Agent' }));
+    await user.type(screen.getByLabelText('Type Identifier'), 'reviewer');
+    await user.type(screen.getByLabelText('Name'), 'Reviewer');
+    await user.type(screen.getByLabelText('Default Token Budget'), '235');
+    await user.click(screen.getByLabelText('Auto-terminate at budget'));
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    expect(api.createACPAgentConfig).toHaveBeenCalledWith(expect.objectContaining({
+      default_token_budget: 235,
+      default_auto_terminate_at_budget: false,
+      parameters: { temperature: 0.7 },
+    }));
   });
 
   it('handles metrics fetch failure gracefully without showing error', async () => {

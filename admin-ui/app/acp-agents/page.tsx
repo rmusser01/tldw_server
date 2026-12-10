@@ -37,6 +37,8 @@ interface AgentConfig {
   created_at: string;
   updated_at: string | null;
   max_token_budget: number | null;
+  default_token_budget: number | null;
+  default_auto_terminate_at_budget: boolean;
 }
 
 interface AgentMetrics {
@@ -117,6 +119,32 @@ const defaultPolicyForm = {
   rules: '[]',
   priority: '0',
 };
+
+function agentFormFor(agent: AgentConfig): typeof defaultAgentForm {
+  return {
+    type: agent.type,
+    name: agent.name,
+    description: agent.description,
+    system_prompt: agent.system_prompt || '',
+    allowed_tools: agent.allowed_tools?.join(', ') || '',
+    denied_tools: agent.denied_tools?.join(', ') || '',
+    temperature: String(agent.parameters.temperature ?? ''),
+    model: String(agent.parameters.model ?? ''),
+    max_tokens: String(agent.parameters.max_tokens ?? ''),
+    requires_api_key: agent.requires_api_key || '',
+    max_token_budget: agent.max_token_budget != null ? String(agent.max_token_budget) : '',
+    enabled: agent.enabled,
+    default_token_budget: String(agent.default_token_budget ?? ''),
+    default_auto_terminate_at_budget: agent.default_auto_terminate_at_budget,
+  };
+}
+
+function scopeLabel(record: { org_id: number | null; team_id: number | null }): string {
+  const scope = [];
+  if (record.org_id != null) scope.push(`Organization ${record.org_id}`);
+  if (record.team_id != null) scope.push(`Team ${record.team_id}`);
+  return scope.join(' · ') || 'Global';
+}
 
 function extractToolNames(response: unknown): string[] {
   const rawTools: unknown[] = Array.isArray(response)
@@ -222,22 +250,7 @@ export default function ACPAgentsPage() {
 
   const openEditAgent = (agent: AgentConfig) => {
     setEditingAgent(agent);
-    setAgentForm({
-      type: agent.type,
-      name: agent.name,
-      description: agent.description,
-      system_prompt: agent.system_prompt || '',
-      allowed_tools: agent.allowed_tools?.join(', ') || '',
-      denied_tools: agent.denied_tools?.join(', ') || '',
-      temperature: String((agent.parameters as Record<string, unknown>).temperature ?? '0.7'),
-      model: String((agent.parameters as Record<string, unknown>).model ?? ''),
-      max_tokens: String((agent.parameters as Record<string, unknown>).max_tokens ?? ''),
-      requires_api_key: agent.requires_api_key || '',
-      max_token_budget: agent.max_token_budget != null ? String(agent.max_token_budget) : '',
-      enabled: agent.enabled,
-      default_token_budget: String((agent.parameters as Record<string, unknown>).default_token_budget ?? ''),
-      default_auto_terminate_at_budget: (agent.parameters as Record<string, unknown>).default_auto_terminate_at_budget !== false,
-    });
+    setAgentForm(agentFormFor(agent));
     setAgentDialogOpen(true);
   };
 
@@ -250,18 +263,30 @@ export default function ACPAgentsPage() {
         system_prompt: agentForm.system_prompt || null,
         allowed_tools: agentForm.allowed_tools ? agentForm.allowed_tools.split(',').map(s => s.trim()).filter(Boolean) : null,
         denied_tools: agentForm.denied_tools ? agentForm.denied_tools.split(',').map(s => s.trim()).filter(Boolean) : null,
-        parameters: {
-          ...(agentForm.temperature ? { temperature: parseFloat(agentForm.temperature) } : {}),
-          ...(agentForm.model ? { model: agentForm.model } : {}),
-          ...(agentForm.max_tokens ? { max_tokens: parseInt(agentForm.max_tokens) } : {}),
-          ...(agentForm.default_token_budget ? { default_token_budget: parseInt(agentForm.default_token_budget) } : {}),
-          ...(agentForm.default_token_budget ? { default_auto_terminate_at_budget: agentForm.default_auto_terminate_at_budget } : {}),
-        },
+        default_token_budget: agentForm.default_token_budget ? Number(agentForm.default_token_budget) : null,
+        default_auto_terminate_at_budget: agentForm.default_auto_terminate_at_budget,
         requires_api_key: agentForm.requires_api_key || null,
         enabled: agentForm.enabled,
         max_token_budget: agentForm.max_token_budget ? parseInt(agentForm.max_token_budget) : null,
       };
 
+      const original = editingAgent ? agentFormFor(editingAgent) : null;
+      if (original) {
+        for (const key of Object.keys(payload) as (keyof typeof agentForm)[]) {
+          if (agentForm[key] === original[key]) delete payload[key];
+        }
+      }
+      const parameters = { ...editingAgent?.parameters };
+      const parameterFields = ['temperature', 'model', 'max_tokens'] as const;
+      if (!original || parameterFields.some(key => original[key] !== agentForm[key])) {
+        for (const key of parameterFields) {
+          if (original && original[key] === agentForm[key]) continue;
+          const value = agentForm[key];
+          if (value === '') delete parameters[key];
+          else parameters[key] = key === 'model' ? value : Number(value);
+        }
+        payload.parameters = parameters;
+      }
       if (editingAgent) {
         await api.updateACPAgentConfig(editingAgent.id, payload);
         toast.success('Agent configuration updated');
@@ -348,7 +373,10 @@ export default function ACPAgentsPage() {
         priority: parseInt(policyForm.priority) || 0,
       };
       if (editingPolicy) {
-        await api.updateACPPermissionPolicy(editingPolicy.id, payload);
+        const changes = Object.fromEntries(Object.entries(payload).filter(([key, value]) =>
+          JSON.stringify(value) !== JSON.stringify(editingPolicy[key as keyof PermissionPolicy])
+        ));
+        await api.updateACPPermissionPolicy(editingPolicy.id, changes);
         toast.success('Permission policy updated');
       } else {
         await api.createACPPermissionPolicy(payload);
@@ -662,6 +690,7 @@ export default function ACPAgentsPage() {
               <DialogHeader>
                 <DialogTitle>{editingAgent ? 'Edit Agent Configuration' : 'Create Agent Configuration'}</DialogTitle>
                 <DialogDescription>Define agent behavior, tool access, and model parameters</DialogDescription>
+                {editingAgent && <p className="text-sm">Scope · {scopeLabel(editingAgent)}</p>}
               </DialogHeader>
               <div className="space-y-4 py-4">
                 <div className="grid grid-cols-2 gap-4">
@@ -763,6 +792,7 @@ export default function ACPAgentsPage() {
               <DialogHeader>
                 <DialogTitle>{editingPolicy ? 'Edit Permission Policy' : 'Create Permission Policy'}</DialogTitle>
                 <DialogDescription>Define tool permission rules</DialogDescription>
+                {editingPolicy && <p className="text-sm">Scope · {scopeLabel(editingPolicy)}</p>}
               </DialogHeader>
               <div className="space-y-4 py-4">
                 <div className="space-y-2">

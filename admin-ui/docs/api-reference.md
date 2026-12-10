@@ -511,8 +511,8 @@ Get a single agent config.
 ### POST /admin/acp/agents
 Create an agent config.
 
-### PUT /admin/acp/agents/{configId}
-Update an agent config.
+### PATCH /admin/acp/agents/{configId}
+Update the supplied agent fields. The existing PUT route also accepts this payload. Set `default_token_budget` and `default_auto_terminate_at_budget` at the top level. A supplied `parameters` object replaces that object.
 
 ### DELETE /admin/acp/agents/{configId}
 Delete an agent config.
@@ -528,8 +528,8 @@ List ACP permission policies.
 ### POST /admin/acp/permission-policies
 Create an ACP permission policy.
 
-### PUT /admin/acp/permission-policies/{policyId}
-Update an ACP permission policy.
+### PATCH /admin/acp/permission-policies/{policyId}
+Update the supplied policy fields. Omitted organization, team and rules retain their stored values. The existing PUT route also accepts this payload.
 
 ### DELETE /admin/acp/permission-policies/{policyId}
 Delete an ACP permission policy.

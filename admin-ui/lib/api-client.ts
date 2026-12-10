@@ -2422,7 +2422,7 @@ export const api = {
     }),
   updateACPAgentConfig: (configId: number, data: Record<string, unknown>) =>
     requestJson(`/admin/acp/agents/${configId}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     }),
   deleteACPAgentConfig: (configId: number) =>
@@ -2470,7 +2470,7 @@ export const api = {
     }),
   updateACPPermissionPolicy: (policyId: number, data: Record<string, unknown>) =>
     requestJson(`/admin/acp/permission-policies/${policyId}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     }),
   deleteACPPermissionPolicy: (policyId: number) =>
