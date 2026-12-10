@@ -12,7 +12,7 @@ import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { api } from '@/lib/api-client';
-import { formatBytes, formatDateTime, formatDuration } from '@/lib/format';
+import { formatBytes, formatDateTime } from '@/lib/format';
 import { useUrlPagination } from '@/lib/use-url-state';
 import { usePagedResource, type LoadOptions } from '@/lib/use-paged-resource';
 import type { BackupItem, BackupScheduleItem, User } from '@/types';
@@ -35,14 +35,9 @@ type BackupsSectionProps = {
 };
 
 type BackupsTab = 'backups' | 'schedule';
-type BackupHistoryStatusFilter = 'all' | 'success' | 'failed' | 'in_progress';
 type BackupScheduleFrequency = 'daily' | 'weekly' | 'monthly';
 
 type BackupListItem = BackupItem & {
-  duration_seconds?: number | null;
-  duration_ms?: number | null;
-  started_at?: string | null;
-  completed_at?: string | null;
   error_message?: string | null;
   failure_reason?: string | null;
   status_message?: string | null;
@@ -119,10 +114,10 @@ const parseBackupItems = (value: unknown): BackupListItem[] => {
   return [];
 };
 
-const normalizeBackupStatus = (status?: string | null): BackupHistoryStatusFilter => {
+const normalizeBackupStatus = (status?: string | null): 'ready' | 'failed' | 'in_progress' | 'unknown' => {
   const normalized = String(status || '').trim().toLowerCase();
   if (['ready', 'success', 'succeeded', 'completed', 'complete'].includes(normalized)) {
-    return 'success';
+    return 'ready';
   }
   if (['failed', 'error', 'errored', 'aborted'].includes(normalized)) {
     return 'failed';
@@ -130,24 +125,7 @@ const normalizeBackupStatus = (status?: string | null): BackupHistoryStatusFilte
   if (['in_progress', 'in-progress', 'running', 'processing', 'queued', 'pending', 'started'].includes(normalized)) {
     return 'in_progress';
   }
-  return 'success';
-};
-
-const resolveBackupDurationSeconds = (item: BackupListItem): number | null => {
-  if (typeof item.duration_seconds === 'number' && Number.isFinite(item.duration_seconds) && item.duration_seconds >= 0) {
-    return item.duration_seconds;
-  }
-  if (typeof item.duration_ms === 'number' && Number.isFinite(item.duration_ms) && item.duration_ms >= 0) {
-    return item.duration_ms / 1000;
-  }
-  if (item.started_at && item.completed_at) {
-    const startedMs = Date.parse(item.started_at);
-    const completedMs = Date.parse(item.completed_at);
-    if (Number.isFinite(startedMs) && Number.isFinite(completedMs) && completedMs >= startedMs) {
-      return (completedMs - startedMs) / 1000;
-    }
-  }
-  return null;
+  return 'unknown';
 };
 
 const resolveBackupError = (item: BackupListItem): string | null => {
@@ -218,6 +196,7 @@ const formatScheduleExecutionStatus = (status?: string | null) => {
 
 const BackupStatusBadge = ({ status }: { status?: string | null }) => {
   const normalizedStatus = normalizeBackupStatus(status);
+  if (normalizedStatus === 'unknown') return <Badge variant="outline">Unknown</Badge>;
   if (normalizedStatus === 'failed') {
     return (
       <span className="inline-flex items-center gap-2" data-testid="backup-status-failed">
@@ -235,9 +214,9 @@ const BackupStatusBadge = ({ status }: { status?: string | null }) => {
     );
   }
   return (
-    <span className="inline-flex items-center gap-2" data-testid="backup-status-success">
+    <span className="inline-flex items-center gap-2" data-testid="backup-status-ready">
       <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-      <Badge variant="default">Success</Badge>
+      <Badge variant="default">Ready</Badge>
     </span>
   );
 };
@@ -263,7 +242,6 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState('');
   const [historyDatasetFilter, setHistoryDatasetFilter] = useState('');
-  const [historyStatusFilter, setHistoryStatusFilter] = useState<BackupHistoryStatusFilter>('all');
 
   const [schedules, setSchedules] = useState<BackupScheduleItem[]>([]);
   const [scheduleUsers, setScheduleUsers] = useState<User[]>([]);
@@ -609,9 +587,8 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
   const filteredHistoryItems = useMemo(() => {
     return historyItems
       .filter((item) => (historyDatasetFilter ? item.dataset === historyDatasetFilter : true))
-      .filter((item) => (historyStatusFilter === 'all' ? true : normalizeBackupStatus(item.status) === historyStatusFilter))
       .slice(0, 20);
-  }, [historyDatasetFilter, historyItems, historyStatusFilter]);
+  }, [historyDatasetFilter, historyItems]);
   const datasetTrends = useMemo(() => buildDatasetTrends(historyItems), [historyItems]);
 
   const totalPages = Math.max(1, Math.ceil(backupTotal / pageSize));
@@ -1010,9 +987,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
 
             <div className="space-y-4 rounded-lg border p-4" data-testid="backup-history-section">
               <div className="space-y-1">
-                <h3 className="text-lg font-semibold">Backup History</h3>
+                <h3 className="text-lg font-semibold">Snapshot inventory</h3>
                 <p className="text-sm text-muted-foreground">
-                  Last 20 backups across datasets with status and duration.
+                  Up to 20 matching files from the 200 most recent snapshots. Runs that produced no file are omitted.
                 </p>
               </div>
 
@@ -1031,21 +1008,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                     ))}
                   </Select>
                 </Field>
-                <Field id="backup-history-status" label="Status">
-                  <Select
-                    id="backup-history-status"
-                    value={historyStatusFilter}
-                    onChange={(event) => setHistoryStatusFilter(event.target.value as BackupHistoryStatusFilter)}
-                  >
-                    <option value="all">All statuses</option>
-                    <option value="success">Success</option>
-                    <option value="failed">Failed</option>
-                    <option value="in_progress">In progress</option>
-                  </Select>
-                </Field>
                 <div className="flex items-end">
                   <Button variant="outline" onClick={() => { void loadHistory(); }} disabled={historyLoading}>
-                    Refresh history
+                    Refresh inventory
                   </Button>
                 </div>
               </div>
@@ -1062,30 +1027,27 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                     <TableHead>Timestamp</TableHead>
                     <TableHead>Dataset</TableHead>
                     <TableHead>Size</TableHead>
-                    <TableHead>Duration</TableHead>
-                    <TableHead>Status</TableHead>
+                    <TableHead>File status</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {historyLoading ? (
                     <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">Loading history...</TableCell>
+                      <TableCell colSpan={4} className="text-muted-foreground">Loading snapshots...</TableCell>
                     </TableRow>
-                  ) : filteredHistoryItems.length === 0 ? (
+                  ) : historyError ? null : filteredHistoryItems.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">No backup history found.</TableCell>
+                      <TableCell colSpan={4} className="text-muted-foreground">No snapshots found.</TableCell>
                     </TableRow>
                   ) : (
                     filteredHistoryItems.map((item) => {
                       const statusKind = normalizeBackupStatus(item.status);
                       const backupErrorMessage = resolveBackupError(item);
-                      const durationSeconds = resolveBackupDurationSeconds(item);
                       return (
                         <TableRow key={`${item.id}-${item.created_at}`} data-testid="backup-history-row">
                           <TableCell>{formatBackupDate(item.created_at)}</TableCell>
                           <TableCell>{item.dataset}</TableCell>
                           <TableCell>{formatBytes(item.size_bytes, { fallback: '—' })}</TableCell>
-                          <TableCell>{formatDuration(durationSeconds, { fallback: '—' })}</TableCell>
                           <TableCell>
                             <div className="flex items-center gap-2">
                               <BackupStatusBadge status={item.status} />

@@ -222,17 +222,32 @@ describe('BackupsSection', () => {
     });
   });
 
-  it('renders backup history table with mixed status rows', async () => {
+  it('shows a file inventory with the reported snapshot status and no inferred run outcome', async () => {
+    apiMock.getBackups.mockResolvedValue({
+      ...backupsPayload,
+      items: [backupsPayload.items[0], { ...backupsPayload.items[1], status: 'unrecognized' }],
+    });
     render(<BackupsSection refreshSignal={0} />);
 
-    const historySection = await screen.findByTestId('backup-history-section');
-    await waitFor(() => {
-      expect(within(historySection).getAllByTestId('backup-history-row').length).toBe(3);
-    });
+    const inventory = within(await screen.findByTestId('backup-history-section'));
+    expect(await inventory.findByRole('heading', { name: 'Snapshot inventory' })).toBeInTheDocument();
+    expect(await inventory.findByText('Ready')).toBeInTheDocument();
+    expect(inventory.getByText('Unknown')).toBeInTheDocument();
+    expect(inventory.queryByRole('columnheader', { name: 'Duration' })).not.toBeInTheDocument();
+  });
 
-    expect(within(historySection).getAllByTestId('backup-status-failed')).toHaveLength(1);
-    expect(within(historySection).getAllByTestId('backup-status-in-progress')).toHaveLength(1);
-    expect(within(historySection).getAllByTestId('backup-status-success')).toHaveLength(1);
+  it('distinguishes an unavailable snapshot inventory from an empty inventory', async () => {
+    apiMock.getBackups.mockImplementation(async (params: Record<string, string>) => {
+      if (params.limit === '200') throw new Error('Snapshot list unavailable');
+      return { items: [], total: 0 };
+    });
+    const view = render(<BackupsSection refreshSignal={0} />);
+    const inventory = within(screen.getByTestId('backup-history-section'));
+    expect(await inventory.findByText('Snapshot list unavailable')).toBeInTheDocument();
+    expect(inventory.queryByText('No snapshots found.')).not.toBeInTheDocument();
+    apiMock.getBackups.mockResolvedValue({ items: [], total: 0 });
+    view.rerender(<BackupsSection refreshSignal={1} />);
+    expect(await inventory.findByText('No snapshots found.')).toBeInTheDocument();
   });
 
   it('hides target user selection for authnz schedules', async () => {
