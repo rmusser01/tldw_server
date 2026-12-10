@@ -1232,10 +1232,12 @@ class DatabasePool:
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
                     from .native_quota_erasure_schema import install_native_quota_erasure_pg
+                    from .native_storage_authority_schema import install_native_storage_authority_pg
                     from .pg_migrations_extra import _ensure_dsr_schema_on_connection_pg
 
                     await _ensure_dsr_schema_on_connection_pg(conn)
                     await install_native_quota_erasure_pg(conn)
+                    await install_native_storage_authority_pg(conn)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)

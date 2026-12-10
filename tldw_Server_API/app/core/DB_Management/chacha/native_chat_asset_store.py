@@ -16,12 +16,15 @@ from .native_fork_store import NativeForkStoreError
 from .native_ownership_types import NativeAdmission
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
     from tldw_Server_API.app.core.Chat.native_fork_schemas import (
         NativeAssetContextUpdateV1,
         NativeAssetContextV1,
         NativeAssetRetentionRequestV1,
     )
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,15 @@ class NativeCandidate:
     candidate_id: str
     generation: int
     state: str
+
+
+@dataclass(frozen=True)
+class NativeRetentionStorage:
+    """Registered root and original quota subject read by trusted composition."""
+
+    subject: FrozenChatSubject
+    authority: NativeStorageAuthority
+    quota_owner: NativeQuotaOwner
 
 
 @dataclass(frozen=True)
@@ -109,6 +121,20 @@ class NativeChatAssetStore:
         *, now: datetime, conn: Any,
     ) -> NativeCandidate:
         """Reject stale workers before recording a candidate for external preparation."""
+        row, _created = self._reserve_candidate(
+            owner, kind, operation_id, request_digest, generation, candidate_id, namespace_id, upload_id,
+            content_hash, size_bytes, mime_type, representation, now=now, conn=conn,
+        )
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
+        return NativeCandidate(candidate_id, generation, row["state"])
+
+    def _reserve_candidate(
+        self, owner: Any, kind: str, operation_id: str, request_digest: str,
+        generation: int, candidate_id: str, namespace_id: str, upload_id: str,
+        content_hash: str, size_bytes: int, mime_type: str, representation: str,
+        *, now: datetime, conn: Any,
+    ) -> tuple[Any, bool]:
+        """Hold the existing lock order and report whether this transaction inserted the row."""
         if (not isinstance(generation, int) or isinstance(generation, bool) or generation < 1
                 or any(not isinstance(value, str) or not 1 <= len(value) <= 256
                        for value in (candidate_id, namespace_id, upload_id))
@@ -133,7 +159,7 @@ class NativeChatAssetStore:
                 conn.execute("SELECT pg_advisory_xact_lock(?)", (key,)).fetchone()
         self._require_exclusive_paths(owner.client_id, candidate_id, namespace_id, upload_id, conn=conn)
         timestamp = now.isoformat()
-        conn.execute(
+        inserted = conn.execute(
             "INSERT INTO native_chat_asset_candidates "
             "(client_id, candidate_id, operation_kind, operation_id, owner_key, attempt_generation, "
             "storage_namespace_id, upload_id, expected_hash, expected_size_bytes, mime_type, "
@@ -143,7 +169,7 @@ class NativeChatAssetStore:
             (owner.client_id, candidate_id, kind, operation_id, owner.owner_key, generation,
              namespace_id, upload_id, content_hash, size_bytes, mime_type, representation,
              timestamp, timestamp),
-        )
+        ).rowcount == 1
         row = self._candidate_row(owner.client_id, candidate_id, conn=conn)
         if row is None:
             raise RuntimeError("candidate_reservation_missing")
@@ -155,7 +181,7 @@ class NativeChatAssetStore:
         }
         if any(row[key] != value for key, value in expected.items()):
             raise ValueError("candidate_id_conflict")
-        return NativeCandidate(candidate_id, generation, row["state"])
+        return row, inserted
 
     def reserve_retention_candidate(
         self,
@@ -170,6 +196,7 @@ class NativeChatAssetStore:
         size_bytes: int,
         mime_type: str,
         conn: Any,
+        storage: NativeRetentionStorage | None = None,
     ) -> NativeCandidate:
         """Bind staging metadata to the original reviewed reference and live lease."""
         from tldw_Server_API.app.core.Chat.native_fork_schemas import (
@@ -184,7 +211,8 @@ class NativeChatAssetStore:
         )
         conn.execute("SAVEPOINT native_retention_candidate")
         try:
-            if self._db.native_forks._row(owner, "native_asset_retention_v1", request.operation_id, conn=conn) is None:
+            operation = self._db.native_forks._row(owner, request.operation_kind, request.operation_id, conn=conn)
+            if operation is None:
                 raise ValueError("operation_not_recorded")
             result = self._db.native_forks.reserve_retention_operation(
                 owner, request, conn=conn
@@ -205,7 +233,7 @@ class NativeChatAssetStore:
                 or reference.fidelity_disposition != "retained"
             ):
                 raise ValueError("retention_reference_unavailable")
-            candidate = self.reserve_candidate(
+            row, created = self._reserve_candidate(
                 owner,
                 "native_asset_retention_v1",
                 request.operation_id,
@@ -221,8 +249,14 @@ class NativeChatAssetStore:
                 now=datetime.now(timezone.utc),
                 conn=conn,
             )
-            if candidate.state not in {"reserved", "prepared"}:
+            if row["state"] not in {"reserved", "prepared"}:
                 raise ValueError("retention_candidate_not_preparing")
+            if storage is None:
+                self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
+            else:
+                self._register_retention_transfer(
+                    owner, request, operation["admission_namespace_id"], row, created, storage, conn=conn,
+                )
             self._require_live_attempt(
                 owner,
                 "native_asset_retention_v1",
@@ -233,11 +267,122 @@ class NativeChatAssetStore:
                 conn=conn,
             )
             conn.execute("RELEASE SAVEPOINT native_retention_candidate")
-            return candidate
+            return NativeCandidate(candidate_id, generation, row["state"])
         except BaseException:
             conn.execute("ROLLBACK TO SAVEPOINT native_retention_candidate")
             conn.execute("RELEASE SAVEPOINT native_retention_candidate")
             raise
+
+    def _register_retention_transfer(
+        self, owner: Any, request: NativeAssetRetentionRequestV1, owner_namespace_id: str,
+        row: Any, created: bool, storage: NativeRetentionStorage, *, conn: Any,
+    ) -> None:
+        """Atomically bind the fresh candidate and pending quota intent to the ready snapshot."""
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
+        from tldw_Server_API.app.core.Storage.native_storage_authority import (
+            NativeStorageAuthority,
+            native_authority_snapshot_json,
+        )
+
+        if not isinstance(storage, NativeRetentionStorage):
+            raise ValueError("native_storage_identity_mismatch")
+        subject, authority = storage.subject, storage.authority
+        quota_json = self._quota_identity(owner, storage.quota_owner)
+        if (
+            not isinstance(subject, FrozenChatSubject)
+            or not isinstance(authority, NativeStorageAuthority)
+            or (subject.client_id, subject.owner_namespace_id) != (owner.client_id, owner_namespace_id)
+            or (subject.user_id, subject.user_pool_id) != (authority.user_id, authority.user_pool_id)
+        ):
+            raise ValueError("native_storage_identity_mismatch")
+        if row["state"] != "reserved":
+            raise ValueError("candidate_state_conflict")
+        candidate_id, generation = row["candidate_id"], row["attempt_generation"]
+        namespace_id, upload_id = row["storage_namespace_id"], row["upload_id"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,255}", upload_id):
+            raise ValueError("invalid_native_upload_identity")
+        storage_key = namespace_storage_key(namespace_id, "sha256:" + row["expected_hash"])
+        authority_json = native_authority_snapshot_json(authority)
+        transfer = {
+            "client_id": owner.client_id,
+            "candidate_id": candidate_id,
+            "attempt_generation": generation,
+            "quota_user_id": subject.user_id,
+            "quota_user_pool_id": subject.user_pool_id,
+            "physical_authority_id": authority.authority_id,
+            "root_generation": authority.root_generation,
+            "host_id": authority.host_id,
+            "storage_namespace_id": namespace_id,
+            "upload_id": upload_id,
+            "storage_key": storage_key,
+            "quota_reservation_key": candidate_id,
+        }
+        authority_digest = hashlib.sha256(authority_json.encode("utf-8")).hexdigest()
+        transfer_json = execution_json({
+            **transfer,
+            "version": 1,
+            "owner_namespace_id": owner_namespace_id,
+            "operation_kind": request.operation_kind,
+            "operation_id": request.operation_id,
+            "request_digest": request.request_digest,
+            "expected_hash": row["expected_hash"],
+            "expected_size_bytes": row["expected_size_bytes"],
+            "mime_type": row["mime_type"],
+            "representation": row["representation"],
+            "authority_snapshot_digest": authority_digest,
+        })
+        transfer_digest = hashlib.sha256(transfer_json.encode("utf-8")).hexdigest()
+        binding = {
+            **transfer,
+            "transfer_json": transfer_json,
+            "transfer_digest": transfer_digest,
+            "authority_snapshot_json": authority_json,
+            "authority_snapshot_digest": authority_digest,
+        }
+        if not created:
+            original = conn.execute(
+                "SELECT * FROM native_chat_transfers WHERE client_id=? AND candidate_id=? AND attempt_generation=?",
+                (owner.client_id, candidate_id, generation),
+            ).fetchone()
+            quota = conn.execute(
+                "SELECT owner_key,size_bytes,state,quota_owner_json FROM native_chat_quota_intents "
+                "WHERE client_id=? AND candidate_id=? AND intent_kind='reserve'",
+                (owner.client_id, candidate_id),
+            ).fetchone()
+            if (
+                original is None or any(original[key] != value for key, value in binding.items())
+                or quota is None or (quota["owner_key"], quota["size_bytes"], quota["state"], quota["quota_owner_json"])
+                != (owner.owner_key, row["expected_size_bytes"], "pending", quota_json)
+            ):
+                raise ValueError("native_transfer_conflict")
+            return
+        self.record_quota_reservation_intent(
+            owner, request.operation_kind, request.operation_id, request.request_digest, candidate_id, generation,
+            storage.quota_owner, conn=conn,
+        )
+        conn.execute(
+            """INSERT INTO native_chat_transfers (
+                client_id,candidate_id,attempt_generation,quota_user_id,quota_user_pool_id,
+                physical_authority_id,root_generation,host_id,storage_namespace_id,upload_id,storage_key,
+                quota_reservation_key,transfer_json,transfer_digest,authority_snapshot_json,authority_snapshot_digest,
+                updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                owner.client_id, candidate_id, generation, subject.user_id, subject.user_pool_id,
+                authority.authority_id, authority.root_generation, authority.host_id, namespace_id, upload_id, storage_key,
+                candidate_id, transfer_json, transfer_digest, authority_json, authority_digest,
+                self._db._get_current_utc_timestamp_iso(),
+            ),
+        )
+
+    @staticmethod
+    def require_unregistered_candidate(client_id: str, candidate_id: str, *, conn: Any) -> None:
+        """Keep legacy writers and reclamation away from registered transfer evidence."""
+        if conn.execute(
+            "SELECT 1 FROM native_chat_transfers WHERE client_id=? AND candidate_id=?",
+            (client_id, candidate_id),
+        ).fetchone() is not None:
+            raise ValueError("native_physical_registration_unsealed")
 
     def _require_exclusive_paths(
         self,
@@ -295,6 +440,7 @@ class NativeChatAssetStore:
     def _require_confirmed_quota(self, owner: Any, row: Any, *, conn: Any) -> None:
         """Require the original confirmed reservation before writes or adoption."""
         candidate_id = row["candidate_id"]
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         quota = conn.execute(
             "SELECT owner_key,size_bytes,state FROM native_chat_quota_intents "
             "WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'reserve'",
@@ -336,6 +482,7 @@ class NativeChatAssetStore:
         identity = self._quota_identity(owner, quota_owner)
         self._require_live_attempt(owner, kind, operation_id, request_digest, generation, datetime.now(timezone.utc), conn=conn)
         operation, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, request_digest, candidate_id, conn=conn)
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if candidate['attempt_generation'] != generation or candidate['state'] != 'reserved':
             raise ValueError('stale_candidate')
         if conn.execute("SELECT 1 FROM native_chat_quota_intents WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'release'", (owner.client_id, candidate_id)).fetchone():
@@ -422,6 +569,7 @@ class NativeChatAssetStore:
 
         from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
         _, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, request_digest, candidate_id, conn=conn)
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if candidate['state'] not in {'reclaiming', 'discarded'}:
             raise ValueError('candidate_not_reclaiming')
         self._require_unclaimed(owner, candidate_id, conn=conn)
@@ -459,6 +607,7 @@ class NativeChatAssetStore:
         _, row = self._locked_candidate_for_operation(
             owner, kind, operation_id, request_digest, candidate_id, conn=conn
         )
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if row["attempt_generation"] != generation or row["state"] != "reclaiming":
             raise ValueError("stale_reclamation")
         self._require_unclaimed(owner, candidate_id, conn=conn)
@@ -506,6 +655,7 @@ class NativeChatAssetStore:
                                row["operation_id"] != operation_id,
                                row["attempt_generation"] != generation)):
             raise ValueError("candidate_not_found")
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if (row["expected_hash"] != actual_hash or row["expected_size_bytes"] != actual_size
                 or row["mime_type"] != actual_mime):
             raise ValueError("candidate_content_mismatch")
@@ -1224,6 +1374,7 @@ class NativeChatAssetStore:
         operation, candidate = self._locked_candidate_for_operation(
             owner, kind, operation_id, request_digest, candidate_id, conn=conn,
         )
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if candidate["state"] == "discarded":
             return None
         self._require_unclaimed(owner, candidate_id, conn=conn)
@@ -1263,6 +1414,7 @@ class NativeChatAssetStore:
         _, candidate = self._locked_candidate_for_operation(
             owner, kind, operation_id, request_digest, candidate_id, conn=conn,
         )
+        self.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         if candidate["attempt_generation"] != generation:
             raise ValueError("stale_reclamation")
         if candidate["state"] == "discarded":

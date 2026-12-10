@@ -20,7 +20,10 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeQuotaReleasePendingError
+from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import (
+    NativeQuotaReleasePendingError,
+    NativeRetentionStorage,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
@@ -102,6 +105,8 @@ class NativeChatAssetIO:
         """Reconcile original authority outside chat transactions, then confirm the live writer."""
         self._require_outermost(owner)
         self._db.native_assets._quota_identity(owner, quota_owner)
+        with self._db.transaction() as conn:
+            self._db.native_assets.require_unregistered_candidate(owner.client_id, candidate_id, conn=conn)
         reservation = await quota_service.resolve_native_reservation(quota_owner, candidate_id)
         self._require_outermost(owner)
         with self._db.transaction() as conn:
@@ -391,6 +396,8 @@ class NativeChatAssetIO:
         expected_hash: str,
     ) -> str:
         """Admit under the stable guard, then close DB work before bounded byte IO."""
+        self._require_outermost(owner)
+        self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
             self._require_unerased_namespace(root, row, check())
@@ -417,6 +424,8 @@ class NativeChatAssetIO:
         chunk_indexes: list[int],
     ) -> str:
         """Publish verified bytes; separate actual MIME admission owns prepared state."""
+        self._require_outermost(owner)
+        self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
             self._require_unerased_namespace(root, row, check())
@@ -466,6 +475,57 @@ class NativeChatAssetIO:
         if limit < 1 or row["expected_size_bytes"] > limit:
             raise ValueError("native_asset_size_limit")
         return media_type, limit
+
+    async def register_retention_candidate(
+        self,
+        owner: AuthorizedNativeOwner,
+        request: NativeAssetRetentionRequestV1,
+        generation: int,
+        *,
+        reference_id: str,
+        candidate_id: str,
+        namespace_id: str,
+        upload_id: str,
+        size_bytes: int,
+        mime_type: str,
+        quota_owner: NativeQuotaOwner,
+        native: AuthnzNativeStorageRepo,
+        host_id: str,
+    ) -> NativeCandidate:
+        """Freeze ready registry metadata before future physical registration or quota allocation."""
+        from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
+        from tldw_Server_API.app.core.Storage.native_storage_authority import managed_native_root
+
+        self._require_outermost(owner)
+        self._db.native_assets._quota_identity(owner, quota_owner)
+        _verify_configured_owner(self._db, quota_owner.user_id)
+        root = managed_native_root(quota_owner.user_id)
+        if root != self._user_root / "chat_assets":
+            raise NativeStorageUnavailable("native_storage_identity_mismatch")
+        admission = self._db.capture_chat_write_admission()
+        subject = await native.resolve_original_chat_subject(
+            client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+        )
+        await native.bind_chat_store_namespace(
+            user_pool_id=subject.user_pool_id,
+            owner_namespace_id=subject.owner_namespace_id,
+            expected_user_uuid=quota_owner.user_uuid,
+        )
+        authority = await native.read_ready_authority(
+            host_id=host_id, canonical_root=str(root), subject=subject,
+        )
+        self._require_outermost(owner)
+        _verify_configured_owner(self._db, quota_owner.user_id, admission.owner_namespace_id)
+        if managed_native_root(quota_owner.user_id) != root:
+            raise NativeStorageUnavailable("native_storage_identity_mismatch")
+        with self._db.transaction() as conn:
+            return self._db.native_assets.reserve_retention_candidate(
+                owner, request, generation,
+                reference_id=reference_id, candidate_id=candidate_id, namespace_id=namespace_id,
+                upload_id=upload_id, size_bytes=size_bytes, mime_type=mime_type, conn=conn,
+                storage=NativeRetentionStorage(subject, authority, quota_owner),
+            )
 
     async def prepare_retention_upload(
         self,

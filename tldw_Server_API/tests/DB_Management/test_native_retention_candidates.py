@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 
 import pytest
 
+from tldw_Server_API.tests.DB_Management.test_native_chat_asset_io import native_fork_db as owned_db_fixture
+from tldw_Server_API.tests.DB_Management.test_native_chat_asset_io import owner as registered_owner
 from tldw_Server_API.tests.DB_Management.test_native_fork_transactions import native_fork_db as native_fork_db
 from tldw_Server_API.tests.DB_Management.test_native_fork_transactions import owner
-from tldw_Server_API.tests.DB_Management.test_native_retention_receipts import OPERATION, request
+from tldw_Server_API.tests.DB_Management.test_native_retention_receipts import OPERATION, payload, request
 from tldw_Server_API.tests.DB_Management.test_native_retention_reservation import original_request
 
 pytestmark = pytest.mark.integration
+registered_db = owned_db_fixture
 
 
 def setup(db, *, unavailable=False):
@@ -71,6 +76,52 @@ def test_same_candidate_replay_and_compatible_alias_preserve_original(native_for
     assert candidate(db) == before
 
 
+def test_concurrent_registered_retention_replays_one_atomic_binding(registered_db, tmp_path):
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeRetentionStorage
+    from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
+    from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
+
+    db = registered_db
+    authorized = registered_owner()
+    source = db.add_conversation({"character_id": None, "title": "Reviewed source"})
+    admission = db.capture_chat_write_admission()
+    with db.transaction() as conn:
+        revision = db.native_forks.read_retention_source_revision(authorized, source, conn=conn)
+        value = request(payload(source) | {
+            "owner_key": authorized.owner_key, "expected_asset_manifest_revision": revision,
+        })
+        attempt = db.native_forks.claim_retention_attempt(authorized, value, admission=admission, conn=conn)
+    subject = FrozenChatSubject(1, "original-pool", "1", admission.owner_namespace_id)
+    storage = NativeRetentionStorage(
+        subject,
+        NativeStorageAuthority(
+            authority_id="a" * 32, root_generation="b" * 32, host_id="fixture-host", user_id=1,
+            user_pool_id=subject.user_pool_id, root=tmp_path / "chat_assets", filesystem_type="apfs",
+            root_device=1, root_inode=2, permanent_identities=(("_locks", 1, 3),), inventory_digest="c" * 64,
+        ),
+        NativeQuotaOwner(1, authorized.owner_key, "test-original-account"),
+    )
+    barrier = Barrier(2)
+
+    def register_once(_index):
+        try:
+            barrier.wait(timeout=5)
+            return reserve(db, value, attempt.generation, authorized=authorized, storage=storage)
+        finally:
+            db.close_connection()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first, second = workers.map(register_once, range(2))
+    assert first == second
+    with db.transaction() as conn:
+        assert conn.execute("SELECT COUNT(*) AS n FROM native_chat_asset_candidates").fetchone()["n"] == 1
+        transfer = conn.execute("SELECT quota_reservation_key FROM native_chat_transfers").fetchall()
+        intents = conn.execute("SELECT candidate_id, state FROM native_chat_quota_intents").fetchall()
+        assert [row["quota_reservation_key"] for row in transfer] == [first.candidate_id]
+        assert [(row["candidate_id"], row["state"]) for row in intents] == [(first.candidate_id, "pending")]
+
+
 @pytest.mark.parametrize("fault", ["reference", "unavailable", "source", "owner", "generation", "expiry", "request"])
 def test_invalid_retention_candidate_writes_nothing(native_fork_db, fault):
     db = native_fork_db
@@ -116,13 +167,13 @@ def test_replay_cannot_replace_original_candidate_metadata(native_fork_db, field
 def test_post_insert_failure_caught_by_caller_preserves_caller_work(native_fork_db, monkeypatch):
     db = native_fork_db
     value, generation = setup(db)
-    original = db.native_assets.reserve_candidate
+    original = db.native_assets._reserve_candidate
 
     def interrupted(*args, **kwargs):
         original(*args, **kwargs)
         raise RuntimeError("candidate insertion interrupted")
 
-    monkeypatch.setattr(db.native_assets, "reserve_candidate", interrupted)
+    monkeypatch.setattr(db.native_assets, "_reserve_candidate", interrupted)
     with db.transaction() as conn:
         caller = db.add_conversation({"id": "caller-work", "character_id": None, "title": "Caller"}, conn=conn)
         with pytest.raises(RuntimeError, match="candidate insertion interrupted"):
@@ -157,14 +208,14 @@ def test_clock_advance_after_real_reservation_checks_original_lease(native_fork_
             "UPDATE native_chat_operations SET lease_expires_at = ?", ((start + timedelta(seconds=1)).isoformat(),)
         )
     before = dict(db.execute_query("SELECT * FROM native_chat_operations").fetchone())
-    original = db.native_assets.reserve_candidate
+    original = db.native_assets._reserve_candidate
 
     def advance_after_insert(*args, **kwargs):
         result = original(*args, **kwargs)
         clock["current"] = start + timedelta(seconds=2 if expired else 0.5)
         return result
 
-    monkeypatch.setattr(db.native_assets, "reserve_candidate", advance_after_insert)
+    monkeypatch.setattr(db.native_assets, "_reserve_candidate", advance_after_insert)
     with db.transaction() as conn:
         caller = db.add_conversation({"id": "caller-work", "character_id": None, "title": "Caller"}, conn=conn)
         if expired:

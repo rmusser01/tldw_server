@@ -29,6 +29,135 @@ from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
 from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner, native_asset_retention_request_digest
 from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1, NativeAssetRetentionRequestV1
 
+async def exercise_registration(db, adapter, native, owner, value, attempt, admission, kwargs, content, case):
+    import pytest
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
+    from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeRetentionStorage
+    from tldw_Server_API.app.core.Storage.native_storage_authority import (
+        managed_native_root, native_authority_snapshot_digest,
+    )
+
+    quota_owner = kwargs['quota_owner']
+    service = kwargs['quota_service']
+    pool_id = await native.subject_pool_identity(quota_owner.user_id)
+    await native.bind_chat_store_namespace(user_pool_id=pool_id, owner_namespace_id=admission.owner_namespace_id)
+    subject = await native.resolve_original_chat_subject(
+        client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+    )
+    root = managed_native_root(subject.user_id)
+    host = 'test-host'
+    candidate = {key: val for key, val in kwargs.items() if key not in {'quota_owner', 'quota_service'}}
+
+    async def register(host_id=host):
+        return await adapter.register_retention_candidate(
+            owner, value, attempt.generation, native=native, host_id=host_id,
+            quota_owner=quota_owner, **candidate,
+        )
+
+    def rows():
+        return tuple(
+            [dict(row) for row in db.execute_query('SELECT * FROM ' + table).fetchall()]
+            for table in ('native_chat_asset_candidates', 'native_chat_transfers', 'native_chat_quota_intents')
+        )
+
+    if case == 'registration_missing':
+        with pytest.raises(NativeStorageUnavailable):
+            await register()
+        assert rows() == ([], [], []) and not root.exists()
+        return
+
+    count = len(rows()[1])
+    authority_id, generation = await native.begin_authority_provisioning(
+        host_id=host, canonical_root=str(root), subject=subject,
+        inventory_json=execution_json({
+            'inventory_version': 'native-catalog-inventory-v1', 'user_id': subject.user_id,
+            'user_pool_id': pool_id, 'host_id': host, 'canonical_root': str(root),
+            'catalogs': [{
+                'descriptor': {'catalog_identity': str(db.db_path), 'backend': 'sqlite',
+                    'owner_user_id': subject.user_id, 'owner_user_pool_id': pool_id},
+                'native_table_counts': {'native_chat_transfers': count},
+                'target_count': count, 'unknown_count': 0, 'non_file_count': 0, 'proven_other': [],
+            }],
+        }),
+    )
+    # This integration qualifies registry and transfer metadata on the disposable stores.
+    authority = await native.finish_authority_provisioning(
+        subject=subject, authority_id=authority_id, root_generation=generation,
+        filesystem_type='apfs', root_device=1, root_inode=2, permanent_identities=(('_locks', 1, 3),),
+    )
+    storage = NativeRetentionStorage(subject, authority, quota_owner)
+    if case == 'registration_legacy':
+        with db.transaction() as conn:
+            db.native_assets.reserve_retention_candidate(owner, value, attempt.generation, conn=conn, **candidate)
+        before = rows()
+        with pytest.raises(ValueError, match='native_transfer_conflict'):
+            await register()
+        assert rows() == before and before[1:] == ([], [])
+    elif case == 'registration_rollback':
+        original = db.native_assets._register_retention_transfer
+
+        def interrupted(*args, **options):
+            original(*args, **options)
+            conn = options['conn']
+            assert conn.execute('SELECT COUNT(*) FROM native_chat_transfers').fetchone()[0] == 1
+            assert conn.execute('SELECT COUNT(*) FROM native_chat_quota_intents').fetchone()[0] == 1
+            raise RuntimeError('registration interrupted')
+
+        with db.transaction() as conn:
+            caller = db.add_conversation({'character_id': None, 'title': 'Caller work'}, conn=conn)
+            with patch.object(db.native_assets, '_register_retention_transfer', interrupted):
+                with pytest.raises(RuntimeError, match='registration interrupted'):
+                    db.native_assets.reserve_retention_candidate(
+                        owner, value, attempt.generation, conn=conn, storage=storage, **candidate,
+                    )
+        assert rows() == ([], [], [])
+        assert db.get_conversation_by_id(caller)['title'] == 'Caller work'
+    else:
+        first = await register()
+        before = rows()
+        assert first.state == 'reserved' and tuple(map(len, before)) == (1, 1, 1)
+        saved = before[1][0]
+        assert (saved['physical_authority_id'], saved['root_generation'], saved['quota_user_pool_id']) == (
+            authority_id, generation, pool_id,
+        )
+        assert saved['authority_snapshot_digest'] == native_authority_snapshot_digest(authority)
+        assert saved['reserve_ack_json'] is saved['physical_registration_json'] is None
+        assert before[2][0]['state'] == 'pending'
+        assert await register() == first and rows() == before
+        with pytest.raises(NativeStorageUnavailable):
+            await register(host_id='different-host')
+        with db.transaction() as conn:
+            changed = replace(storage, authority=replace(authority, root_inode=19))
+            with pytest.raises(ValueError, match='native_transfer_conflict'):
+                db.native_assets.reserve_retention_candidate(
+                    owner, value, attempt.generation, conn=conn, storage=changed, **candidate,
+                )
+
+        op = (owner, value.operation_kind, value.operation_id, value.request_digest)
+        byte_digest = hashlib.sha256(content).hexdigest()
+        with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+            adapter.write_chunk(*op, attempt.generation, first.candidate_id, chunk_index=0,
+                                payload=content, expected_hash='sha256:' + byte_digest)
+        with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+            adapter.publish(*op, attempt.generation, first.candidate_id, chunk_indexes=[0])
+        with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+            await adapter.reserve_quota(*op, attempt.generation, first.candidate_id,
+                                        quota_owner=quota_owner, quota_service=service)
+        with db.transaction() as conn:
+            with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+                db.native_assets.mark_candidate_prepared(
+                    *op, attempt.generation, first.candidate_id, byte_digest, len(content), candidate['mime_type'],
+                    saved['storage_key'], now=datetime.now(timezone.utc), conn=conn,
+                )
+            conn.execute('UPDATE native_chat_operations SET lease_expires_at = ?',
+                ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),))
+        with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
+            adapter.reclaim(*op, first.candidate_id)
+        assert rows() == before
+    assert not root.exists()
+    assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
+
 async def main():
     db = None
     try:
@@ -73,6 +202,10 @@ async def main():
         kwargs = dict(reference_id='ref-a', candidate_id='candidate-one', namespace_id='a'*32,
             upload_id='upload-one', size_bytes=len(content), mime_type=mime,
             quota_owner=quota_owner, quota_service=service)
+        if case.startswith('registration_'):
+            await exercise_registration(db, adapter, native, owner, value, attempt, admission, kwargs, content, case)
+            print('RUNTIME_RESULT=' + json.dumps({'case': case}))
+            return
         if case == 'owner':
             kwargs['quota_owner'] = replace(quota_owner, owner_key='foreign')
         if case == 'wrong_account':
@@ -243,8 +376,18 @@ try:
     asyncio.run(main())
 except Exception as exc:
     import traceback
-    print('RUNTIME_RESULT=' + json.dumps({'failure_type': type(exc).__name__,
-        'source': ':'.join([Path(traceback.extract_tb(exc.__traceback__)[-1].filename).name, str(traceback.extract_tb(exc.__traceback__)[-1].lineno), traceback.extract_tb(exc.__traceback__)[-1].name])}))
+    failures = []
+    error = exc
+    for _ in range(5):
+        if error is None:
+            break
+        frames = traceback.extract_tb(error.__traceback__)
+        failures.append({
+            'type': type(error).__name__,
+            'frames': [f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}' for frame in frames[-4:]],
+        })
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    print('RUNTIME_RESULT=' + json.dumps({'failures': failures}))
 """
 
 
@@ -271,6 +414,21 @@ except Exception as exc:
     ],
 )
 def test_retention_upload_uses_real_authority_and_exact_reviewed_source(tmp_path, request, backend, case):
+    success = case in {"success", "promotion_resolve", "promotion_reserve", "lock_order"}
+    exact = success or case in {"missing_receipt", "released"}
+    candidate = case not in {"owner", "nested"}
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {
+        "refused": not success,
+        "exact": exact,
+        "replay": success,
+        "charged": candidate and case not in {"released", "unconfigured_db", "wrong_account"},
+        "candidate": candidate,
+        "claims": 0,
+        "clean": case != "legacy_unstamped",
+    }
+
+
+def _run_retention_runtime(tmp_path, request, backend, case):
     if backend == "postgres":
         _client, name = request.getfixturevalue("isolated_test_environment")
         database_url = os.environ["DATABASE_URL"]
@@ -284,15 +442,13 @@ def test_retention_upload_uses_real_authority_and_exact_reviewed_source(tmp_path
         USER_DB_BASE_DIR=str(tmp_path / "owned-user-db"),
         USER_DATA_BASE_PATH=str(tmp_path / "user-data"),
     )
-    success = case in {"success", "promotion_resolve", "promotion_reserve", "lock_order"}
-    exact = success or case in {"missing_receipt", "released"}
-    candidate = case not in {"owner", "nested"}
-    assert _run_runtime(tmp_path, env, SCRIPT) == {
-        "refused": not success,
-        "exact": exact,
-        "replay": success,
-        "charged": candidate and case not in {"released", "unconfigured_db", "wrong_account"},
-        "candidate": candidate,
-        "claims": 0,
-        "clean": case != "legacy_unstamped",
-    }
+    return _run_runtime(tmp_path, env, SCRIPT)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize(
+    "case", ("registration_missing", "registration_ready", "registration_legacy", "registration_rollback"),
+)
+def test_retention_registration_freezes_ready_root_before_legacy_io(tmp_path, request, backend, case):
+    assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

@@ -628,6 +628,7 @@ def _native_pg_bootstrap_guard_ddl() -> frozenset[str]:
     """Allow only the finite, byte-exact internal native guard bootstrap DDL."""
     from .dsr_execution_schema import dsr_execution_schema_statements
     from .native_quota_erasure_schema import QUOTA_ERASURE_INSTALL_LOCK, native_quota_erasure_schema_statements
+    from .native_storage_authority_schema import AUTHORITY_INSTALL_LOCK, native_storage_authority_schema_statements
     from .native_storage_schema import (
         _ACCOUNT_INSTALL_LOCK,
         chat_pool_namespace_statements,
@@ -639,8 +640,9 @@ def _native_pg_bootstrap_guard_ddl() -> frozenset[str]:
         + chat_pool_namespace_statements(postgres=True)
         + dsr_execution_schema_statements(postgres=True)
         + native_quota_erasure_schema_statements(postgres=True)
+        + native_storage_authority_schema_statements(postgres=True)
     )
-    return frozenset({_ACCOUNT_INSTALL_LOCK, QUOTA_ERASURE_INSTALL_LOCK}) | frozenset(
+    return frozenset({_ACCOUNT_INSTALL_LOCK, QUOTA_ERASURE_INSTALL_LOCK, AUTHORITY_INSTALL_LOCK}) | frozenset(
         statement
         for statement in statements
         if statement.startswith(("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", "CREATE TRIGGER", "DROP TRIGGER"))

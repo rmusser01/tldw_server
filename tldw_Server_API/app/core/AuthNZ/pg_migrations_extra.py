@@ -3887,8 +3887,10 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                 await conn.execute(statement)
             await _ensure_dsr_schema_on_connection_pg(conn)
             from .native_quota_erasure_schema import install_native_quota_erasure_pg
+            from .native_storage_authority_schema import install_native_storage_authority_pg
 
             await install_native_quota_erasure_pg(conn)
+            await install_native_storage_authority_pg(conn)
             await ensure_postgres_session_last_activity(conn)
             await _ensure_users_email_change_columns(conn)
             await _ensure_account_lock_columns(conn)

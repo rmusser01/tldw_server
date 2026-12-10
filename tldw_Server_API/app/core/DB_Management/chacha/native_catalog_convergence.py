@@ -53,11 +53,15 @@ def qualify_chat_catalogs(
     """Reject partial lineages before any additive DDL; never infer authority from versions."""
     if postgres:
         conn = getattr(conn, "_connection", conn)
+        # AuthNZ independently qualifies its quota ledger when both stores use this schema.
         names = {
             row["name"]
             for row in conn.execute(
                 "SELECT relname AS name FROM pg_class WHERE relnamespace = COALESCE(%s, current_schema())::regnamespace "
-                "AND (relname LIKE 'native_chat_%%' OR relname LIKE 'workspace_chat_startup_%%') AND relkind IN ('r','v','m','f','p')",
+                "AND (relname LIKE 'native_chat_%%' OR relname LIKE 'workspace_chat_startup_%%') "
+                "AND relkind IN ('r','v','m','f','p') "
+                "AND NOT (relnamespace IN (SELECT oid FROM pg_namespace WHERE nspname = 'public') "
+                "AND relname IN ('native_chat_quota_reservations','native_chat_quota_erased_reservations'))",
                 (schema,),
             ).fetchall()
         }

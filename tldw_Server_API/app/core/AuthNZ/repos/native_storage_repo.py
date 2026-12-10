@@ -2,19 +2,35 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import require_chat_pool_catalog
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
 from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
+from tldw_Server_API.app.core.AuthNZ.native_storage_authority_schema import (
+    NATIVE_AUTHORITY_INVENTORY_LIMIT,
+    require_native_storage_authority_catalog,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity, ErasedAssetReceipt
-from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
+from tldw_Server_API.app.core.exceptions import SchemaReadinessError, TransactionPassthroughError
+from tldw_Server_API.app.core.Storage.native_storage_authority import (
+    NativeCatalogDescriptor,
+    NativeStorageAuthority,
+    _canonical_path,
+    _identity,
+    _integer,
+    managed_native_root,
+)
 
 from ._dual_backend import execute, fetch_all
 
@@ -263,3 +279,291 @@ class AuthnzNativeStorageRepo:
                 return ErasedAssetReceipt(identity, physical_erased=True, quota_erased=True)
         except _NativeConflict as exc:
             raise NativeStorageUnavailable(str(exc)) from None
+
+    @staticmethod
+    def _inventory(
+        value: str, *, host_id: str, canonical_root: str, subject: FrozenChatSubject,
+    ) -> dict[str, Any]:
+        """Validate the bounded, canonical inventory supplied by the trusted catalog reader."""
+        try:
+            if (
+                type(value) is not str or len(value) > NATIVE_AUTHORITY_INVENTORY_LIMIT
+                or len(value.encode("utf-8")) > NATIVE_AUTHORITY_INVENTORY_LIMIT
+            ):
+                raise ValueError
+            data = json.loads(value)
+            if type(data) is not dict or set(data) != {
+                "inventory_version", "user_id", "user_pool_id", "host_id", "canonical_root", "catalogs",
+            }:
+                raise ValueError
+            if (
+                data["inventory_version"] != "native-catalog-inventory-v1" or type(data["user_id"]) is not int
+                or (data["user_id"], data["user_pool_id"], data["host_id"], data["canonical_root"])
+                != (subject.user_id, subject.user_pool_id, host_id, canonical_root)
+            ):
+                raise ValueError
+            catalogs = data["catalogs"]
+            if type(catalogs) is not list or not 1 <= len(catalogs) <= 2048:
+                raise ValueError
+            catalog_keys = []
+            proof_keys = set()
+            authorities = set()
+            chains = 0
+            for catalog in catalogs:
+                if type(catalog) is not dict or set(catalog) != {
+                    "descriptor", "native_table_counts", "target_count", "unknown_count", "non_file_count", "proven_other",
+                }:
+                    raise ValueError
+                descriptor = NativeCatalogDescriptor(**catalog["descriptor"])
+                catalog_keys.append((descriptor.backend, descriptor.catalog_identity))
+                counts = catalog["native_table_counts"]
+                if type(counts) is not dict or len(counts) > 128:
+                    raise ValueError
+                for name, count in counts.items():
+                    if re.fullmatch(r"native_[A-Za-z0-9_]{1,56}", name) is None:
+                        raise ValueError
+                    _integer(count)
+                for key in ("target_count", "unknown_count", "non_file_count"):
+                    _integer(catalog[key])
+                proofs = catalog["proven_other"]
+                if type(proofs) is not list or len(proofs) > 10000:
+                    raise ValueError
+                local_proofs = []
+                for proof in proofs:
+                    if type(proof) is not dict or set(proof) != {
+                        "authority_id", "root_generation", "user_id", "user_pool_id", "host_id", "canonical_root",
+                        "authority_snapshot_digest", "transfer_digest", "count",
+                    }:
+                        raise ValueError
+                    _integer(proof["user_id"], 1)
+                    _integer(proof["count"], 1)
+                    _identity(*(proof[key] for key in (
+                        "authority_id", "root_generation", "user_pool_id", "host_id", "canonical_root",
+                    )))
+                    if (
+                        not _canonical_path(proof["canonical_root"])
+                        or (proof["host_id"], proof["canonical_root"]) == (host_id, canonical_root)
+                    ):
+                        raise ValueError
+                    for key in ("authority_snapshot_digest", "transfer_digest"):
+                        if type(proof[key]) is not str or re.fullmatch(r"[0-9a-f]{64}", proof[key]) is None:
+                            raise ValueError
+                    identity = (proof["authority_id"], proof["root_generation"], proof["transfer_digest"])
+                    if identity in proof_keys:
+                        raise ValueError
+                    proof_keys.add(identity)
+                    local_proofs.append(identity)
+                    authorities.add(proof["authority_id"])
+                    chains += proof["count"]
+                    if chains > 10000 or len(authorities) > 1024:
+                        raise ValueError
+                if local_proofs != sorted(local_proofs):
+                    raise ValueError
+            if catalog_keys != sorted(set(catalog_keys)) or any(
+                sum(key[0] == backend for key in catalog_keys) > 1024 for backend in ("sqlite", "postgres")
+            ) or execution_json(data) != value:
+                raise ValueError
+            return data
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            raise NativeStorageUnavailable("invalid_native_inventory") from None
+
+    @staticmethod
+    def _validate_location(host_id: str, canonical_root: str, subject: FrozenChatSubject) -> None:
+        if not isinstance(subject, FrozenChatSubject):
+            raise NativeStorageUnavailable("native_authority_subject_mismatch")
+        try:
+            _identity(host_id, canonical_root)
+            if len(host_id) > 256 or len(canonical_root) > 4096 or not _canonical_path(canonical_root):
+                raise ValueError
+        except ValueError:
+            raise NativeStorageUnavailable("invalid_native_authority_location") from None
+
+    @asynccontextmanager
+    async def _authority_transaction(self) -> AsyncIterator[Any]:
+        try:
+            async with self._transaction() as conn:
+                await require_chat_pool_catalog(conn, postgres=self._postgres)
+                try:
+                    await require_native_storage_authority_catalog(conn, postgres=self._postgres)
+                except SchemaReadinessError:
+                    raise _NativeConflict("native_storage_authority_catalog_unqualified") from None
+                yield conn
+        except _NativeConflict as exc:
+            raise NativeStorageUnavailable(str(exc)) from None
+
+    async def _authority_subject(self, conn: Any, subject: FrozenChatSubject, *, live: bool = False) -> None:
+        if not isinstance(subject, FrozenChatSubject):
+            raise _NativeConflict("native_authority_subject_mismatch")
+        row = await self._row(
+            conn,
+            "SELECT kind,original_entity_id,chat_owner_namespace_id,user_id,retired_at "
+            "FROM native_storage_pools WHERE pool_id=?",
+            subject.user_pool_id,
+            lock=live,
+        )
+        if row is None or (row["kind"], row["original_entity_id"], row["chat_owner_namespace_id"]) != (
+            "user", subject.user_id, subject.owner_namespace_id,
+        ):
+            raise _NativeConflict("native_authority_subject_mismatch")
+        if live and (
+            row["retired_at"] is not None or row["user_id"] != subject.user_id
+            or await self._row(conn, "SELECT id FROM users WHERE id=?", subject.user_id) is None
+        ):
+            raise _NativeConflict("native_authority_subject_not_live")
+
+    async def _authority_at_location(
+        self, conn: Any, host_id: str, canonical_root: str, subject: FrozenChatSubject,
+    ) -> dict[str, Any] | None:
+        rows = await self._rows(
+            conn,
+            "SELECT * FROM native_storage_authorities WHERE user_pool_id=? OR (host_id=? AND canonical_root=?)",
+            subject.user_pool_id, host_id, canonical_root,
+        )
+        if not rows:
+            return None
+        if len(rows) != 1 or (rows[0]["host_id"], rows[0]["canonical_root"], rows[0]["user_pool_id"]) != (
+            host_id, canonical_root, subject.user_pool_id,
+        ):
+            raise _NativeConflict("native_authority_provisioning_conflict")
+        return rows[0]
+
+    async def begin_authority_provisioning(
+        self, *, host_id: str, canonical_root: str, subject: FrozenChatSubject, inventory_json: str,
+    ) -> tuple[str, str]:
+        """Commit one original intent before its trusted caller may provision files."""
+        self._validate_location(host_id, canonical_root, subject)
+        if canonical_root != str(managed_native_root(subject.user_id)):
+            raise NativeStorageUnavailable("invalid_native_authority_location")
+        inventory = self._inventory(inventory_json, host_id=host_id, canonical_root=canonical_root, subject=subject)
+        digest = hashlib.sha256(inventory_json.encode("utf-8")).hexdigest()
+        async with self._authority_transaction() as conn:
+            await self._authority_subject(conn, subject, live=True)
+            row = await self._authority_at_location(conn, host_id, canonical_root, subject)
+            if row is not None:
+                if row["state"] != "ready" or row["inventory_digest"] != digest:
+                    raise _NativeConflict("native_authority_provisioning_blocked")
+                existing = self._ready_authority(row, subject)
+                return existing.authority_id, existing.root_generation
+            if any(catalog["target_count"] or catalog["unknown_count"] for catalog in inventory["catalogs"]):
+                raise _NativeConflict("native_inventory_not_empty")
+            authority_id, root_generation = uuid4().hex, uuid4().hex
+            inserted = await self._row(
+                conn,
+                "INSERT INTO native_storage_authorities "
+                "(authority_id,root_generation,host_id,canonical_root,user_pool_id,state,inventory_json,inventory_digest) "
+                "VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?) ON CONFLICT DO NOTHING RETURNING authority_id",
+                authority_id, root_generation, host_id, canonical_root, subject.user_pool_id, inventory_json, digest,
+            )
+            if inserted is None or inserted["authority_id"] != authority_id:
+                raise _NativeConflict("native_authority_provisioning_conflict")
+            return authority_id, root_generation
+
+    @staticmethod
+    def _ready_authority(row: dict[str, Any], subject: FrozenChatSubject) -> NativeStorageAuthority:
+        try:
+            if row["state"] != "ready" or row["user_pool_id"] != subject.user_pool_id:
+                raise ValueError
+            inventory_json = row["inventory_json"]
+            inventory = AuthnzNativeStorageRepo._inventory(
+                inventory_json, host_id=row["host_id"], canonical_root=row["canonical_root"], subject=subject,
+            )
+            if (
+                hashlib.sha256(inventory_json.encode("utf-8")).hexdigest() != row["inventory_digest"]
+                or any(catalog["target_count"] or catalog["unknown_count"] for catalog in inventory["catalogs"])
+            ):
+                raise ValueError
+            identities_json = row["permanent_identities_json"]
+            identities = json.loads(identities_json)
+            if execution_json(identities) != identities_json:
+                raise ValueError
+            return NativeStorageAuthority(
+                row["authority_id"], row["root_generation"], row["host_id"], subject.user_id, row["user_pool_id"],
+                Path(row["canonical_root"]), row["filesystem_type"], row["root_device"], row["root_inode"],
+                identities, row["inventory_digest"],
+            )
+        except (ValueError, TypeError, KeyError, NativeStorageUnavailable, RecursionError):
+            raise _NativeConflict("native_authority_not_ready") from None
+
+    async def finish_authority_provisioning(
+        self, *, subject: FrozenChatSubject, authority_id: str, root_generation: str, filesystem_type: str,
+        root_device: int, root_inode: int, permanent_identities: tuple[tuple[str, int, int], ...],
+    ) -> NativeStorageAuthority:
+        """Seal the original intent or verify an exact replay of its recorded identities."""
+        async with self._authority_transaction() as conn:
+            await self._authority_subject(conn, subject)
+            row = await self._row(
+                conn, "SELECT * FROM native_storage_authorities WHERE authority_id=? AND user_pool_id=?",
+                authority_id, subject.user_pool_id, lock=True,
+            )
+            if row is None or row["root_generation"] != root_generation or row["state"] == "blocked":
+                raise _NativeConflict("native_authority_provisioning_conflict")
+            try:
+                identities_json = execution_json(permanent_identities)
+            except (ValueError, TypeError, RecursionError):
+                raise _NativeConflict("native_authority_provisioning_conflict") from None
+            candidate = self._ready_authority(
+                dict(row, state="ready", filesystem_type=filesystem_type, root_device=root_device, root_inode=root_inode,
+                     permanent_identities_json=identities_json),
+                subject,
+            )
+            if row["state"] == "ready":
+                if candidate != self._ready_authority(row, subject):
+                    raise _NativeConflict("native_authority_provisioning_conflict")
+                return candidate
+            await self._execute(
+                conn,
+                "UPDATE native_storage_authorities SET state='ready', filesystem_type=?, root_device=?, root_inode=?, "
+                "permanent_identities_json=? WHERE authority_id=? AND root_generation=? "
+                "AND user_pool_id=? AND state='provisioning'",
+                filesystem_type, root_device, root_inode, identities_json, authority_id, root_generation, subject.user_pool_id,
+            )
+            sealed = await self._row(
+                conn, "SELECT * FROM native_storage_authorities WHERE authority_id=? AND user_pool_id=?",
+                authority_id, subject.user_pool_id,
+            )
+            if sealed is None or self._ready_authority(sealed, subject) != candidate:
+                raise _NativeConflict("native_authority_provisioning_conflict")
+            return candidate
+
+    async def find_ready_authority(
+        self, *, host_id: str, canonical_root: str, subject: FrozenChatSubject,
+    ) -> NativeStorageAuthority | None:
+        """Distinguish absent enrollment from retained pending, conflicting or blocked authority."""
+        self._validate_location(host_id, canonical_root, subject)
+        async with self._authority_transaction() as conn:
+            await self._authority_subject(conn, subject)
+            row = await self._authority_at_location(conn, host_id, canonical_root, subject)
+            return self._ready_authority(row, subject) if row is not None else None
+
+    async def read_ready_authority(
+        self, *, host_id: str, canonical_root: str, subject: FrozenChatSubject,
+    ) -> NativeStorageAuthority:
+        """Read enrolled facts through their original scope, including retired pools."""
+        authority = await self.find_ready_authority(host_id=host_id, canonical_root=canonical_root, subject=subject)
+        if authority is None:
+            raise NativeStorageUnavailable("native_authority_not_ready")
+        return authority
+
+    async def block_authority(self, *, subject: FrozenChatSubject, authority_id: str, code: str) -> None:
+        """Retain a permanent bounded blocker for the exact original authority."""
+        if type(code) is not str or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) is None:
+            raise ValueError("invalid_native_blocker_code")
+        async with self._authority_transaction() as conn:
+            await self._authority_subject(conn, subject)
+            row = await self._row(
+                conn, "SELECT state,blocker_code FROM native_storage_authorities WHERE authority_id=? AND user_pool_id=?",
+                authority_id, subject.user_pool_id, lock=True,
+            )
+            if row is None:
+                raise _NativeConflict("native_authority_not_found")
+            if row["state"] == "blocked":
+                if row["blocker_code"] != code:
+                    raise _NativeConflict("native_authority_provisioning_conflict")
+                return
+            updated = await self._row(
+                conn, "UPDATE native_storage_authorities SET state='blocked',blocker_code=? "
+                "WHERE authority_id=? AND user_pool_id=? RETURNING authority_id",
+                code, authority_id, subject.user_pool_id,
+            )
+            if updated is None or updated["authority_id"] != authority_id:
+                raise _NativeConflict("native_authority_provisioning_conflict")

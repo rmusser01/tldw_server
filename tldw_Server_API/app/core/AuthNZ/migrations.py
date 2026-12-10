@@ -6594,6 +6594,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
         Migration(114, "Freeze DSR execution and retain chat subject pools", migration_114_create_dsr_execution_schema),
         Migration(115, "Retain redacted native quota terminal identities", migration_115_native_quota_erasure),
+        Migration(116, "Retain original native chat storage authorities", migration_116_native_storage_authority_registry),
     ]
 
 
@@ -7131,3 +7132,10 @@ def migration_115_native_quota_erasure(conn: sqlite3.Connection) -> None:
     from .native_quota_erasure_schema import install_native_quota_erasure_sqlite
 
     install_native_quota_erasure_sqlite(conn)
+
+
+def migration_116_native_storage_authority_registry(conn: sqlite3.Connection) -> None:
+    """Add an empty original-root registry without inferring storage authority."""
+    from .native_storage_authority_schema import install_native_storage_authority_sqlite
+
+    install_native_storage_authority_sqlite(conn)
