@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Watchlists.starter_lists import (
     MAX_FEEDS_PER_PACK,
     MAX_PACKS,
     STARTER_LISTS_ENV_VAR,
+    StarterListsCatalog,
     StarterListsUnavailableError,
     clear_starter_lists_cache,
     filter_and_annotate_starter_packs,
@@ -684,3 +685,14 @@ def test_runtime_env_switch_bypasses_previous_cache_without_manual_clear(
 
     monkeypatch.delenv(STARTER_LISTS_ENV_VAR)
     assert len(load_starter_lists_catalog().packs) == 7
+
+
+@pytest.mark.unit
+def test_tag_search_casefolds_both_sides() -> None:
+    catalog = StarterListsCatalog.model_validate(
+        {
+            "schema_version": 1,
+            "packs": [_sample_pack("tagged", tags=["Straße"], feeds=[_sample_feed(1, tags=["Straße"])])],
+        }
+    )
+    assert [p["id"] for p in filter_and_annotate_starter_packs(catalog, q="STRASSE")] == ["tagged"]
