@@ -184,6 +184,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
@@ -191,6 +192,54 @@ afterEach(() => {
 describe('ByokDashboardPage', () => {
   const alpha = { id: 11, name: 'Fixture Alpha' };
   const beta = { id: 22, name: 'Fixture Beta' };
+
+  const startTrackedSweep = async () => {
+    apiMock.getByokValidationRuns.mockResolvedValue({ items: [] });
+    apiMock.createByokValidationRun.mockResolvedValue({ ...completedValidationRun, id: 'tracked', status: 'queued' });
+    const page = render(<ByokDashboardPage />);
+    const button = await screen.findByRole('button', { name: /run validation sweep/i });
+    await waitFor(() => expect(button).not.toBeDisabled());
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.click(button); });
+    return page;
+  };
+
+  it('retries an uncertain status and announces completion once for the original submission', async () => {
+    apiMock.getByokValidationRun.mockRejectedValueOnce(new Error('temporary outage'))
+      .mockResolvedValueOnce({ ...completedValidationRun, id: 'tracked', status: 'running' })
+      .mockResolvedValueOnce({ ...completedValidationRun, id: 'tracked' });
+    await startTrackedSweep();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText(/status unavailable.*retry/i)).toBeInTheDocument();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(3999));
+    expect(apiMock.getByokValidationRun).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(32000));
+    expect(apiMock.createByokValidationRun).toHaveBeenCalledTimes(1);
+    expect(apiMock.getByokValidationRun).toHaveBeenCalledTimes(3);
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['failed', 'logout', 'unmount'] as const)('handles a terminal status after %s', async (scenario) => {
+    let finish!: () => void;
+    apiMock.getByokValidationRun.mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ ...completedValidationRun, id: 'tracked', status: 'failed', error_message: 'worker stopped' });
+    }));
+    const page = await startTrackedSweep();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    if (scenario === 'logout') {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+      await act(() => logout());
+    }
+    if (scenario === 'unmount') page.unmount();
+    await act(async () => { finish(); });
+    await act(() => vi.advanceTimersByTimeAsync(32000));
+    expect(toastErrorMock).toHaveBeenCalledTimes(scenario === 'failed' ? 1 : 0);
+    if (scenario === 'failed') expect(toastErrorMock).toHaveBeenCalledWith('Validation sweep failed', 'worker stopped');
+    expect(apiMock.getByokValidationRun).toHaveBeenCalledTimes(1);
+  });
 
   it('discards an organization draft on scope change and identifies the new write target', async () => {
     orgContext.selectedOrg = alpha;

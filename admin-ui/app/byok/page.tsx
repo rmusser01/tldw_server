@@ -210,6 +210,7 @@ export default function ByokDashboardPage() {
   const [openAIOAuthError, setOpenAIOAuthError] = useState<string | null>(null);
   const [openAIOAuthAction, setOpenAIOAuthAction] = useState<string | null>(null);
   const validationToastRunIdRef = useRef<string | null>(null);
+  const validationHistoryRequest = useRef(0);
 
   // Shared Provider Keys
   const [sharedKeys, setSharedKeys] = useState<SharedProviderKey[]>([]);
@@ -237,8 +238,17 @@ export default function ByokDashboardPage() {
   useLayoutEffect(() => {
     resetAddKeyForm();
     setDeletingKey(null);
+    const clearValidation = () => {
+      validationToastRunIdRef.current = null;
+      setValidationRuns([]);
+      setValidationError(null);
+      setValidationLoading(false);
+      setValidationCreating(false);
+    };
+    clearValidation();
     const unsubscribe = subscribeAuthChange(() => {
       credentialScopeVersion.current = Symbol();
+      clearValidation();
       resetAddKeyForm();
       setDeletingKey(null);
       sharedKeysRequestIdRef.current++;
@@ -448,62 +458,47 @@ export default function ByokDashboardPage() {
   }, [selectedOrg?.id]);
 
   const loadValidationRuns = useCallback(async () => {
+    const scope = credentialScopeVersion.current;
+    const request = ++validationHistoryRequest.current;
+    const current = () => scope === credentialScopeVersion.current && request === validationHistoryRequest.current;
     setValidationLoading(true);
     setValidationError(null);
     try {
       const response = await api.getByokValidationRuns({ limit: 10, offset: 0 });
+      if (!current()) return;
       setValidationRuns(sortValidationRuns(Array.isArray(response.items) ? response.items : []));
     } catch (err) {
+      if (!current()) return;
       const message = err instanceof Error ? err.message : 'Failed to load BYOK validation history.';
       setValidationError(message);
     } finally {
-      setValidationLoading(false);
+      if (current()) setValidationLoading(false);
     }
   }, []);
 
-  const pollValidationRun = useCallback(async (runId: string) => {
-    try {
-      const run = await api.getByokValidationRun(runId);
-      setValidationRuns((current) => sortValidationRuns([
-        run,
-        ...current.filter((item) => item.id !== run.id),
-      ]));
-      if (!isActiveValidationRun(run) && validationToastRunIdRef.current === runId) {
-        validationToastRunIdRef.current = null;
-        if (run.status === 'complete') {
-          toastSuccess('Validation sweep complete', 'BYOK validation sweep finished successfully.');
-        } else {
-          showError('Validation sweep failed', run.error_message || 'BYOK validation sweep failed.');
-        }
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to refresh BYOK validation run.';
-      setValidationError(message);
-      if (validationToastRunIdRef.current === runId) {
-        validationToastRunIdRef.current = null;
-        showError('Validation sweep failed', message);
-      }
-    }
-  }, [showError, toastSuccess]);
-
   const handleRunValidationSweep = useCallback(async () => {
+    const scope = credentialScopeVersion.current;
     setValidationCreating(true);
     setValidationError(null);
     try {
       const run = await api.createByokValidationRun(
         selectedOrg?.id ? { org_id: selectedOrg.id } : {}
       );
+      if (scope !== credentialScopeVersion.current) return;
+      validationHistoryRequest.current++;
+      setValidationLoading(false);
       validationToastRunIdRef.current = run.id;
       setValidationRuns((current) => sortValidationRuns([
         run,
         ...current.filter((item) => item.id !== run.id),
       ]));
     } catch (err) {
+      if (scope !== credentialScopeVersion.current) return;
       const message = err instanceof Error ? err.message : 'Failed to start BYOK validation sweep.';
       setValidationError(message);
       showError('Validation sweep failed', message);
     } finally {
-      setValidationCreating(false);
+      if (scope === credentialScopeVersion.current) setValidationCreating(false);
     }
   }, [selectedOrg?.id, showError]);
 
@@ -798,17 +793,44 @@ export default function ByokDashboardPage() {
     return 'Not connected';
   }, [openAIOAuthStatus]);
 
+  const trackedRunId = validationToastRunIdRef.current ?? activeValidationRun?.id;
   useEffect(() => {
-    if (!activeValidationRun) {
-      return undefined;
-    }
-    const timer = window.setTimeout(() => {
-      void pollValidationRun(activeValidationRun.id);
-    }, VALIDATION_POLL_INTERVAL_MS);
+    if (!trackedRunId) return;
+    let cancelled = false;
+    let delay = VALIDATION_POLL_INTERVAL_MS;
+    const scope = credentialScopeVersion.current;
+    const current = () => !cancelled && scope === credentialScopeVersion.current;
+    const poll = async () => {
+      try {
+        const run = await api.getByokValidationRun(trackedRunId);
+        if (!current()) return;
+        setValidationError(null);
+        setValidationRuns((rows) => sortValidationRuns([run, ...rows.filter((row) => row.id !== run.id)]));
+        if (!isActiveValidationRun(run)) {
+          if (validationToastRunIdRef.current === trackedRunId) {
+            validationToastRunIdRef.current = null;
+            if (run.status === 'complete') {
+              toastSuccess('Validation sweep complete', 'BYOK validation sweep finished successfully.');
+            } else {
+              showError('Validation sweep failed', run.error_message || 'BYOK validation sweep failed.');
+            }
+          }
+          return;
+        }
+        delay = VALIDATION_POLL_INTERVAL_MS;
+      } catch {
+        if (!current()) return;
+        setValidationError('Validation status unavailable. Retrying automatically.');
+        delay = Math.min(delay * 2, 30000);
+      }
+      timer = window.setTimeout(poll, delay);
+    };
+    let timer = window.setTimeout(poll, delay);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeValidationRun, pollValidationRun]);
+  }, [trackedRunId, showError, toastSuccess]);
 
   return (
     <PermissionGuard variant="route" requireAuth role="admin">
