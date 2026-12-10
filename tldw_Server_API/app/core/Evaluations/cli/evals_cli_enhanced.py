@@ -18,11 +18,12 @@ from tabulate import tabulate
 # Add parent directories to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
+from tldw_Server_API.app.core.Evaluations.benchmark_scoring import parse_benchmark_reply
 from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
@@ -325,49 +326,25 @@ def run_evaluation_with_llm(
                 llm_surface="internal.eval_judge",
             )
 
-            # Handle response (could be a generator even with streaming=False for some providers)
-            if hasattr(response, '__iter__') and not isinstance(response, str):
-                # If it's a generator, consume it
-                response_text = ''.join(str(chunk) for chunk in response)
+            if isinstance(response, str) and response.lstrip().startswith("Error:"):
+                result = {"error": "judge_call_failed", "score": None}
             else:
-                response_text = str(response)
+                score, _ = parse_benchmark_reply(response, scale_max=1)
+                if score is None:
+                    result = {"error": "invalid_judge_score", "score": None}
+                else:
+                    result = {"score": score, "response": response}
+        except (ChatAPIError, *_EVALS_CLI_NONCRITICAL_EXCEPTIONS) as e:
+            logger.error("Benchmark judge call failed for sample {} ({})", i, type(e).__name__)
+            result = {"error": "judge_call_failed", "score": None}
 
-            # Parse the response to extract score
-            try:
-                # Try to extract a float from the response
-                import re
-                score_match = re.search(r'([0-9]*\.?[0-9]+)', response_text)
-                score = float(score_match.group(1)) if score_match else 0.5
-                score = max(0.0, min(1.0, score))  # Clamp to [0, 1]
-            except (AttributeError, TypeError, ValueError) as e:
-                logger.debug(f"Failed to parse score from LLM response; defaulting to 0.5. error={e}")
-                score = 0.5  # Default score if parsing fails
-
-            result = {
-                "sample_id": sample.get("id", i),
-                "score": score,
-                "response": response_text,
-                "metadata": {
-                    "api": api_name,
-                    "model": model
-                }
-            }
-            results.append(result)
-
-            if progress_callback:
-                progress_callback(i + 1, len(samples))
-
-        except _EVALS_CLI_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error evaluating sample {i}: {e}")
-            results.append({
-                "sample_id": sample.get("id", i),
-                "score": 0.0,
-                "error": str(e),
-                "metadata": {
-                    "api": api_name,
-                    "model": model
-                }
-            })
+        results.append({
+            **result,
+            "sample_id": sample.get("id", i),
+            "metadata": {"api": api_name, "model": model},
+        })
+        if progress_callback:
+            progress_callback(i + 1, len(samples))
 
     return results
 
@@ -557,7 +534,7 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
             dataset,
             api,
             model_to_use,
-            {"prompt_template": config.get("prompt_template", "Evaluate: {input}")},
+            config.evaluation_params,
             update_progress
         )
     except _EVALS_CLI_NONCRITICAL_EXCEPTIONS as e:
@@ -565,8 +542,8 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
         sys.exit(1)
 
     # Calculate summary statistics
-    scores = [r['score'] for r in results if 'score' in r and not r.get('error')]
-    errors = len([r for r in results if r.get('error')])
+    scores = [r["score"] for r in results if r.get("score") is not None and not r.get("error")]
+    errors = len(results) - len(scores)
 
     if scores:
         avg_score = sum(scores) / len(scores)

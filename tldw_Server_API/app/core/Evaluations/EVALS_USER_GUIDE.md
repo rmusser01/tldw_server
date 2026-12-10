@@ -255,6 +255,22 @@ Concentration: medium        # How focused the distribution is
 | **F1 Score** | Balance of precision and recall | > 0.8 |
 | **Perfect Scores** | Questions answered perfectly | Higher is better |
 
+### Benchmark scoring
+
+The benchmark HTTP run endpoints ask the judge for a score from 1 to 10. A 1
+scores 0.0, a 10 scores 1.0, and intermediate ratings use `(rating - 1) / 9`.
+A JSON score, a labelled score such as `Score: 8/10`, and a bare rating use the
+same scale. For compatibility, an unqualified score from 0 up to (but excluding)
+1 is accepted as already normalized. An explicit denominator must match the
+requested scale. The enhanced CLI asks for a unit score from 0 to 1.
+
+A valid zero counts toward the benchmark average. If the model or judge call
+fails or the judge provides no readable rating, the HTTP endpoints count the
+item as `unscored` and exclude it from averages. A malformed custom-metric
+reply carries the error code `invalid_judge_score`. Enhanced CLI reports save
+the same code for an invalid rating and `judge_call_failed` for a provider
+failure. Each increases the CLI's `errors` count and has a null score.
+
 ### Results File Structure
 
 ```json
