@@ -84,6 +84,7 @@ from .tts_exceptions import (
     categorize_error,
     is_retryable_error,
 )
+from .kokoro_starter_mixes import resolve_mix_voice
 from .tts_resource_manager import get_resource_manager
 from .tts_validation import validate_text_input, validate_tts_request
 from .utils import estimate_max_new_tokens, parse_bool
@@ -599,6 +600,8 @@ class TTSServiceV2:
         adapter: Optional[TTSAdapter] = None
         try:
             self._apply_token_defaults(tts_request)
+            if isinstance(tts_request.voice, str) and tts_request.voice.startswith("mix:"):
+                tts_request.voice = await resolve_mix_voice(tts_request.voice, user_id)
             # Run a generic validation pass first so provider-specific requirements
             # can be satisfied by stored custom voice enrichment before the final check.
             validate_tts_request(
