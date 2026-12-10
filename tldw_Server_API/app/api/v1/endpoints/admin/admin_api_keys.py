@@ -6,7 +6,7 @@ import asyncio
 from datetime import date, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -212,13 +212,23 @@ async def admin_get_top_api_key_usage(
     return ApiKeyUsageTopResponse(items=items)
 
 
-@router.get("/api-keys/{key_id}/usage", response_model=ApiKeyUsageSummary)
+@router.get(
+    "/api-keys/{key_id}/usage", response_model=ApiKeyUsageSummary,
+    responses={404: {"description": "No visible key uniquely matches this identifier."}},
+)
 async def admin_get_api_key_usage(
     key_id: str,
     principal: AuthPrincipal = Depends(get_auth_principal),
+    db: Any = Depends(get_db_transaction),
 ) -> ApiKeyUsageSummary:
-    """Return usage summary for a specific API key (admin)."""
-    data = svc_get_api_key_usage(key_id)
+    """Return attribution for a registered key in the operator's readable scope."""
+    visible = await api_key_inventory_repo.can_read_key_usage(
+        db, is_postgres=await _get_is_pg_fn()(), key_id=key_id, actor_user_id=principal.user_id,
+        platform_admin=admin_scope_service.is_platform_admin(principal),
+    )
+    if not visible:
+        raise HTTPException(status_code=404, detail="API key not found")
+    data = await asyncio.to_thread(svc_get_api_key_usage, key_id)
     return ApiKeyUsageSummary(**data)
 
 

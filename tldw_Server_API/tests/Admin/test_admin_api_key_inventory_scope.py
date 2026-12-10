@@ -1,6 +1,7 @@
 """Exercise the mounted inventory, its role guard and per-page attribution on both stores."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import admin
+from tldw_Server_API.app.api.v1.endpoints.admin import admin_api_keys
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
@@ -23,6 +25,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_tes
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 INVENTORY = "/api/v1/admin/api-keys/inventory"
 RANKING = "/api/v1/admin/api-keys/usage/top"
+SINGLE_KEY = "/api/v1/admin/api-keys/{}/usage"
+EMBEDDED_IDS = ("a00000000001", "000000001234", "c00000000003", "d00000000004")
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -66,8 +70,9 @@ async def directory(request, tmp_path, monkeypatch, fresh_services):
                     (org, user), backend="sqlite",
                 )
         keys = [
-            await fetch_value(conn, postgres, """INSERT INTO api_keys(user_id,key_hash,key_prefix,scope,status)
-                VALUES (?, ?, ?, 'read', 'active') RETURNING id""", [owner, f"fixture-hash-{i}", f"prefix-{i}"])
+            await fetch_value(conn, postgres, """INSERT INTO api_keys(user_id,key_hash,key_prefix,key_id,scope,status)
+                VALUES (?, ?, ?, ?, 'read', 'active') RETURNING id""",
+                              [owner, f"fixture-hash-{i}", f"prefix-{i}", EMBEDDED_IDS[i]])
             for i, owner in enumerate([owner_a, owner_a, owner_a, owner_b])
         ]
     for key, tokens, cost in [(keys[0], 7, 0.12), (keys[1], 0, 0.0), (keys[3], 999, 9.99)]:
@@ -145,3 +150,52 @@ async def test_incomplete_attribution_keeps_the_authorized_inventory_usable(dire
     assert response.status_code == 200
     assert response.json()["total"] == len(response.json()["items"]) == 3
     assert response.json()["usage"] is None
+
+
+async def test_single_key_usage_preserves_platform_and_empty_key_reads(directory):
+    client, principal, _, keys, _ = directory
+    for kind, subject in [("user", None), ("api_key", "single_user")]:
+        principal.kind, principal.subject = kind, subject
+        response = await client.get(SINGLE_KEY.format(keys[3]))
+        assert response.status_code == 200
+        assert response.json()["total_tokens"] == 999
+        assert response.json()["daily_snapshots"][0]["requests"] == 1
+        unused = await client.get(SINGLE_KEY.format(keys[2]))
+        assert unused.status_code == 200
+        assert unused.json()["request_count"] == 0 and unused.json()["daily_snapshots"] == []
+        unknown = await client.get(SINGLE_KEY.format("absent"))
+        assert unknown.status_code == 404 and unknown.json() == {"detail": "API key not found"}
+
+
+async def test_single_key_usage_requires_active_shared_membership_before_reading(directory, monkeypatch):
+    client, principal, _, keys, _ = directory
+    principal.roles, principal.permissions = ["user"], ["*"]
+    for embedded_id in EMBEDDED_IDS[:2]:
+        ops.record_api_key_usage(embedded_id, prompt_tokens=12)
+    for identifier, expected in [(keys[0], 7), (EMBEDDED_IDS[0], 12), (EMBEDDED_IDS[1], 12)]:
+        allowed = await client.get(SINGLE_KEY.format(identifier))
+        assert allowed.status_code == 200
+        assert allowed.json()["key_id"] == identifier and allowed.json()["total_tokens"] == expected
+
+    # Historical counters alone cannot establish a registered key or an authorized owner.
+    ops.record_api_key_usage("detached", prompt_tokens=1000)
+    reader = Mock(wraps=admin_api_keys.svc_get_api_key_usage)
+    monkeypatch.setattr(admin_api_keys, "svc_get_api_key_usage", reader)
+    for identifier in (keys[3], EMBEDDED_IDS[3], "detached", "999999999999999999999", "unknown"):
+        denied = await client.get(SINGLE_KEY.format(identifier))
+        assert denied.status_code == 404 and denied.json() == {"detail": "API key not found"}
+    principal.permissions = []
+    assert (await client.get(SINGLE_KEY.format(keys[0]))).status_code == 403
+    reader.assert_not_called()
+
+
+async def test_single_key_usage_rejects_an_ambiguous_legacy_identifier(directory, monkeypatch):
+    client, principal, _, keys, _ = directory
+    pool = await get_db_pool()
+    await pool.execute("UPDATE api_keys SET key_id = ? WHERE id = ?", keys[0], int(keys[3]))
+    principal.roles, principal.permissions = ["user"], ["*"]
+    reader = Mock(wraps=admin_api_keys.svc_get_api_key_usage)
+    monkeypatch.setattr(admin_api_keys, "svc_get_api_key_usage", reader)
+    ambiguous = await client.get(SINGLE_KEY.format(keys[0]))
+    assert ambiguous.status_code == 404 and ambiguous.json() == {"detail": "API key not found"}
+    reader.assert_not_called()

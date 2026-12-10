@@ -13,6 +13,36 @@ _SUMMARY = ("active", "needs_rotation", "expiring_soon", "expiring_week", "inact
 _HYGIENE = {"needs-rotation": "needs_rotation", "expiring-soon": "expiring_soon", "inactive": "inactive"}
 
 
+async def can_read_key_usage(
+    conn: Any, *, is_postgres: bool, key_id: str, actor_user_id: int | None, platform_admin: bool,
+) -> bool:
+    """Resolve a registered identifier and its active owner scope in one metadata-only read."""
+    if "\x00" in key_id:
+        return False
+    # Keep both indexed lookup paths. Embedded identifiers can also contain only digits.
+    row_id = None
+    if len(key_id) <= 19 and key_id.isascii() and key_id.isdecimal():
+        number = int(key_id)
+        if number <= 2**63 - 1 and str(number) == key_id:
+            row_id = number
+    rows = await fetch_all(
+        conn, is_postgres, """
+        SELECT (? OR EXISTS (
+            SELECT 1 FROM org_members actor
+            JOIN org_members target ON target.org_id = actor.org_id
+            WHERE actor.user_id = ? AND actor.status = 'active'
+              AND target.user_id = k.user_id AND target.status = 'active'
+        )) AS visible
+        FROM api_keys k JOIN users u ON u.id = k.user_id
+        WHERE k.id = CAST(? AS BIGINT) OR k.key_id = ?
+        LIMIT 2
+        """,
+        [platform_admin, actor_user_id, row_id, key_id], ("visible",),
+    )
+    # A legacy embedded identifier that aliases another row's numeric ID has no unique owner.
+    return len(rows) == 1 and bool(rows[0]["visible"])
+
+
 async def inventory_page(conn: Any, *, is_postgres: bool, org_ids: list[int] | None, owner_id: int | None,
                          status: str | None, search: str | None, created_before: date | None,
                          hygiene: str | None, page: int, limit: int) -> dict[str, Any]:
