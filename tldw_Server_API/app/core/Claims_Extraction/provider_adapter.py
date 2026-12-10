@@ -38,7 +38,6 @@ def claims_chat_call(
         "temp": temp,
         "streaming": streaming,
         "max_tokens": int(max_tokens or 2000),
-        "llm_surface": surface,
     }
     if response_format is not None:
         call["response_format"] = response_format
@@ -49,7 +48,7 @@ def claims_chat_call(
 
         call.update(api_key=handle.api_key, app_config=handle.app_config, credentials_resolved=True)
         attach_runtime_provider_credentials(call, handle)
-    response = perform_chat_api_call(**call)
+    response = perform_chat_api_call(**call, llm_surface=surface)
     raise_if_content_filtered(response)
     if normalize_provider_stream_error(response) is not None:
         raise RuntimeError("Claims provider unavailable")
