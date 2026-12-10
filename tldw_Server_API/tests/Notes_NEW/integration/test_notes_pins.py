@@ -291,3 +291,21 @@ def test_import_pins_refuses_more_than_500_ids(notes_client: TestClient, notes_d
     accepted = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id] * 500})
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["pinned"] == [note_id]
+
+
+def test_import_pins_refuses_unknown_fields_and_over_long_ids(
+    notes_client: TestClient, notes_db: CharactersRAGDB
+) -> None:
+    note_id = notes_db.add_note(title="Not pinned by a refused import", content="")
+
+    unknown_field = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id], "unpin_rest": True})
+    over_long_id = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id, "x" * 201]})
+    empty_id = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id, ""]})
+
+    for refused in (unknown_field, over_long_id, empty_id):
+        assert refused.status_code == 422, refused.text
+    assert _note(notes_client, note_id)["pinned_at"] is None
+    # Note ids are capped at 200 characters, as in the other notes requests.
+    longest = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id, "x" * 200]})
+    assert longest.status_code == 200, longest.text
+    assert longest.json() == {"pinned": [note_id], "already_pinned": [], "skipped": ["x" * 200]}

@@ -581,6 +581,9 @@ NoteListSortBy = Literal["last_modified", "created_at", "title"]
 NoteListSortOrder = Literal["asc", "desc"]
 
 
+# Note ids are UUIDs by default. Requests that name existing notes cap each id at this length.
+_NOTE_ID_MAX_LENGTH = 200
+
 # --- Pin Schemas (NL-10) ---
 MAX_NOTE_PIN_IMPORT = 500
 
@@ -592,7 +595,9 @@ class NotePinResponse(BaseModel):
 
 
 class NotePinsImportRequest(BaseModel):
-    note_ids: list[str] = Field(
+    model_config = ConfigDict(extra="forbid")
+
+    note_ids: list[Annotated[str, Field(min_length=1, max_length=_NOTE_ID_MAX_LENGTH)]] = Field(
         ...,
         max_length=MAX_NOTE_PIN_IMPORT,
         description=(
@@ -818,8 +823,6 @@ class WikilinkResolveResponse(BaseModel):
 
 
 # --- Updating [[Old title]] links after a rename -----------------------------
-
-_NOTE_ID_MAX_LENGTH = 200
 
 
 class WikilinkReferrersRequest(BaseModel):
