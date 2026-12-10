@@ -596,8 +596,7 @@ class NotePinsImportRequest(BaseModel):
         ...,
         max_length=MAX_NOTE_PIN_IMPORT,
         description=(
-            "Note ids from a device's local pins, newest first. The first id is listed first among the "
-            "imported pins."
+            "Note ids from a device's local pins, newest first. The first id gets the newest pinned_at."
         ),
     )
 

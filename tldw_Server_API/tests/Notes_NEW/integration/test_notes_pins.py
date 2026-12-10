@@ -192,10 +192,11 @@ def test_pin_endpoints_404_for_missing_and_trashed_notes(
 @pytest.mark.usefixtures("ticking_clock")
 def test_pinned_first_holds_across_pages(notes_client: TestClient, notes_db: CharactersRAGDB) -> None:
     ids = [_add_at(notes_db, f"Note {i}", f"2026-01-0{i + 1}T00:00:00.000Z") for i in range(6)]
-    # Newest-modified first is ids[5]..ids[0]; pin two old notes, the oldest last.
+    # Newest-modified first is ids[5]..ids[0]. Pin two old notes, the oldest last: the pinned
+    # group still lists newest-modified first, as the requested order says, not most recently pinned.
     _pin(notes_client, ids[1])
     _pin(notes_client, ids[0])
-    expected = [ids[0], ids[1], ids[5], ids[4], ids[3], ids[2]]
+    expected = [ids[1], ids[0], ids[5], ids[4], ids[3], ids[2]]
 
     first = notes_client.get("/api/v1/notes/", params={"limit": 3, "offset": 0, "pinned_first": "true"}).json()
     second = notes_client.get("/api/v1/notes/", params={"limit": 3, "offset": 3, "pinned_first": "true"}).json()
@@ -259,7 +260,9 @@ def test_trash_ignores_pins(notes_client: TestClient, notes_db: CharactersRAGDB)
 
 
 @pytest.mark.usefixtures("ticking_clock")
-def test_import_pins_keeps_order_and_reports_each_id(notes_client: TestClient, notes_db: CharactersRAGDB) -> None:
+def test_import_pins_stamps_the_given_order_and_reports_each_id(
+    notes_client: TestClient, notes_db: CharactersRAGDB
+) -> None:
     ids = [_add_at(notes_db, f"Local pin {i}", f"2026-04-0{i + 1}T00:00:00.000Z") for i in range(4)]
     already = _pin(notes_client, ids[3])
 
@@ -269,8 +272,11 @@ def test_import_pins_keeps_order_and_reports_each_id(notes_client: TestClient, n
 
     assert response.status_code == 200, response.text
     assert response.json() == {"pinned": [ids[2], ids[0]], "already_pinned": [ids[3]], "skipped": ["gone"]}
+    # The device's newest pin gets the newest pinned_at; lists order the pinned group by the
+    # requested sort (newest-modified first here), not by pin recency.
+    assert _note(notes_client, ids[2])["pinned_at"] > _note(notes_client, ids[0])["pinned_at"]
     listed = notes_client.get("/api/v1/notes/", params={"pinned_first": "true"}).json()
-    assert _ids(listed) == [ids[2], ids[0], ids[3], ids[1]]
+    assert _ids(listed) == [ids[3], ids[2], ids[0], ids[1]]
     assert _note(notes_client, ids[3])["pinned_at"] == already["pinned_at"]
     assert _note(notes_client, ids[2])["version"] == 1
 

@@ -1,9 +1,9 @@
 """Server-side note pins on PostgreSQL (NL-10, decision 29).
 
 Covers what only PostgreSQL can get wrong: ``pinned_at`` is TIMESTAMPTZ,
-``pinned_at DESC NULLS LAST`` orders lists and ``SELECT DISTINCT`` tag searches
-(where every ORDER BY key must be selected), and another owner's notes sharing
-the database can be neither pinned nor imported. The v97->v98 upgrade itself is
+``(pinned_at IS NULL)`` orders lists and ``SELECT DISTINCT`` tag searches
+(where every ORDER BY expression must be selected), and another owner's notes
+sharing the database can be neither pinned nor imported. The v97->v98 upgrade itself is
 covered by ``tests/DB_Management/test_chacha_migration_v92_pins.py``.
 """
 
@@ -98,14 +98,15 @@ def test_postgres_pinned_first_lists_and_distinct_tag_searches(
         for offset in (0, 2)
     ]
     assert _ids(tag_pages[0] + tag_pages[1]) == pinned_first
-    # The title sort adds LOWER(title) to the SELECT DISTINCT list; pinned_at rides in n.*.
+    # The title sort adds LOWER(title), and pinned_first (pinned_at IS NULL), to the SELECT DISTINCT list.
     by_title = store.search_notes_with_keywords(
         "sourdough", ["baking"], limit=10, sort_by="title", sort_order="desc", pinned_first=True
     )
     assert _ids(by_title) == [banana, apple, damson, cherry]
+    # Inside the pinned group the title order holds, whatever the pin order.
     assert _ids(store.search_notes("sourdough", limit=10, sort_by="title", sort_order="asc", pinned_first=True)) == [
-        banana,
         apple,
+        banana,
         cherry,
         damson,
     ]

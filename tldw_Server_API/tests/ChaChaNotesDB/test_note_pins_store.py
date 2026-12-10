@@ -122,9 +122,73 @@ def test_import_keeps_the_given_order_skips_and_never_unpins(db_factory: Callabl
     }
     stamps = {note_id: db.get_note_by_id(note_id)["pinned_at"] for note_id in (first, second, third, kept)}
     assert stamps[kept] == kept_pin
-    # Newest first: each later id is pinned strictly earlier, so pinned-first lists keep the order.
+    # Newest first: each later id is pinned strictly earlier, so pinned_at keeps the device's order.
     assert stamps[first] > stamps[second] > stamps[third]
     assert db.get_note_by_id(trashed, include_deleted=True)["pinned_at"] is None
     for note_id, snapshot in versions.items():
         assert _snapshot(db, note_id) == snapshot
     assert store.import_note_pins([]) == {"pinned": [], "already_pinned": [], "skipped": []}
+
+
+# --- pinned-first order -------------------------------------------------------------------------------------------
+
+# Title and created_at/last_modified of each note. Mixed case checks that title sorts ignore case.
+_SORT_NOTES = {
+    "alpha": "2026-01-03T00:00:00.000Z",
+    "Bravo": "2026-01-05T00:00:00.000Z",
+    "charlie": "2026-01-01T00:00:00.000Z",
+    "Delta": "2026-01-06T00:00:00.000Z",
+    "echo": "2026-01-02T00:00:00.000Z",
+    "Foxtrot": "2026-01-04T00:00:00.000Z",
+}
+# Pinned most recently first. This order is neither ascending nor descending by title or by date,
+# so a list that orders the pinned group by pin recency fails every case below.
+_PINNED_NEWEST_FIRST = ["Bravo", "echo", "Delta"]
+_PINNED_FIRST_ORDERS = {
+    ("title", "asc"): ["Bravo", "Delta", "echo", "alpha", "charlie", "Foxtrot"],
+    ("title", "desc"): ["echo", "Delta", "Bravo", "Foxtrot", "charlie", "alpha"],
+    ("created_at", "asc"): ["echo", "Bravo", "Delta", "charlie", "alpha", "Foxtrot"],
+    ("created_at", "desc"): ["Delta", "Bravo", "echo", "Foxtrot", "alpha", "charlie"],
+    ("last_modified", "desc"): ["Delta", "Bravo", "echo", "Foxtrot", "alpha", "charlie"],
+}
+
+
+@pytest.mark.parametrize(("sort_by", "sort_order"), list(_PINNED_FIRST_ORDERS))
+def test_pinned_first_keeps_the_requested_order_inside_both_groups(
+    db_factory: Callable[..., CharactersRAGDB], sort_by: str, sort_order: str
+) -> None:
+    """Pinned notes come first, then the rest, each group in the requested order, across pages.
+
+    This is the order the WebUI's local pins gave (a stable partition of the sorted list). Every
+    query shape is checked: the plain list, a text search, and tag searches with and without text,
+    which are ``SELECT DISTINCT`` on PostgreSQL (where every ORDER BY expression must be selected).
+    """
+    db = db_factory()
+    keyword_id = db.add_keyword("baking")
+    ids: dict[str, str] = {}
+    for title, moment in _SORT_NOTES.items():
+        note_id = db.add_note(title=title, content="sourdough levain")
+        db.execute_query(
+            "UPDATE notes SET created_at = ?, last_modified = ? WHERE id = ?", (moment, moment, note_id), commit=True
+        )
+        db.link_note_to_keyword(note_id, keyword_id)
+        ids[title] = note_id
+    store = db.note_store
+    store.import_note_pins([ids[title] for title in _PINNED_NEWEST_FIRST])
+    titles = {note_id: title for title, note_id in ids.items()}
+    sort = {"sort_by": sort_by, "sort_order": sort_order, "pinned_first": True}
+    shapes: dict[str, Callable[[int], list[dict]]] = {
+        "list": lambda offset: store.list_notes(limit=4, offset=offset, **sort),
+        "text search": lambda offset: store.search_notes("sourdough", limit=4, offset=offset, **sort),
+        "tag search": lambda offset: store.search_notes_with_keywords(
+            None, ["baking"], limit=4, offset=offset, **sort
+        ),
+        "tag and text search": lambda offset: store.search_notes_with_keywords(
+            "sourdough", ["baking"], limit=4, offset=offset, **sort
+        ),
+    }
+
+    for shape, fetch in shapes.items():
+        pages = [fetch(0), fetch(4)]
+        assert [len(page) for page in pages] == [4, 2], shape
+        assert [titles[row["id"]] for page in pages for row in page] == _PINNED_FIRST_ORDERS[sort_by, sort_order], shape

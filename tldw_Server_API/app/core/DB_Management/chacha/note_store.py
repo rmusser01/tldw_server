@@ -2037,9 +2037,11 @@ class NoteStore:
         ``id`` breaks ties so that LIMIT/OFFSET pages never overlap or skip
         notes that share a timestamp or title. ``alias`` qualifies the columns
         when the notes table is joined (search queries join ``notes_fts``).
-        ``pinned_first`` puts pinned notes first, most recently pinned first,
-        ahead of the requested order; the whole list is ordered before paging,
-        so page 2 continues after the pinned block (NL-10).
+        ``pinned_first`` puts pinned notes ahead of the rest, each group in the
+        requested order, as the WebUI's local pins did; pin recency plays no
+        part. ``(pinned_at IS NULL)`` is false for a pinned note on both
+        backends, so it sorts first without ``NULLS LAST``. The whole list is
+        ordered before paging, so page 2 continues after the pinned block (NL-10).
         """
         column = str(sort_by or "").strip().lower()
         direction = _NOTE_LIST_SORT_DIRECTIONS.get(str(sort_order or "").strip().lower())
@@ -2052,8 +2054,14 @@ class NoteStore:
             primary = self._ctx.case_insensitive_order_expression(f"{prefix}title", direction)
         else:
             primary = f"{prefix}{column} {direction}"
-        pins = f"{prefix}pinned_at DESC NULLS LAST, " if pinned_first else ""
+        pins = f"{self._unpinned_sort_key(alias)}, " if pinned_first else ""
         return f"ORDER BY {pins}{primary}, {prefix}id ASC"
+
+    @staticmethod
+    def _unpinned_sort_key(alias: str = "") -> str:
+        """The pinned-first sort key: false (first) for a pinned note, true for the rest (NL-10)."""
+        prefix = f"{alias}." if alias else ""
+        return f"({prefix}pinned_at IS NULL)"
 
     def _note_search_order(
         self,
@@ -2068,10 +2076,10 @@ class NoteStore:
 
         No sort, or ``relevance``, keeps ``relevance_clause`` and ignores
         ``pinned_first``: best match stays best match (NL-10). Any other sort is
-        whitelisted by ``_note_list_order_clause``. A PostgreSQL title sort also
-        selects its ``LOWER(title)`` key, because ``SELECT DISTINCT`` (tag
-        searches) only orders by expressions in the select list; ``pinned_at``
-        is already selected through ``n.*``.
+        whitelisted by ``_note_list_order_clause``. On PostgreSQL the select
+        list also gets the ``LOWER(title)`` key of a title sort and the
+        ``(pinned_at IS NULL)`` key of ``pinned_first``, because ``SELECT
+        DISTINCT`` (tag searches) only orders by expressions it selects.
         """
         if sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT:
             return "", relevance_clause
@@ -2079,8 +2087,11 @@ class NoteStore:
             sort_by, sort_order or "desc", alias, pinned_first=pinned_first
         )
         extra_select = ""
-        if self._ctx.backend_type == BackendType.POSTGRESQL and str(sort_by).strip().lower() == "title":
-            extra_select = f", LOWER({alias}.title) AS note_title_sort_key"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if str(sort_by).strip().lower() == "title":
+                extra_select += f", LOWER({alias}.title) AS note_title_sort_key"
+            if pinned_first:
+                extra_select += f", {self._unpinned_sort_key(alias)} AS note_unpinned_sort_key"
         return extra_select, order_clause
 
     def _text_match_filter(self, text_query: str | None) -> tuple[str, list[Any]]:
@@ -2119,7 +2130,8 @@ class NoteStore:
 
         ``text_query`` keeps notes whose title or content contains it, ignoring case.
 
-        ``pinned_first`` lists pinned notes first, most recently pinned first (NL-10).
+        ``pinned_first`` lists pinned notes first, then the rest, each group in
+        the requested order (NL-10).
 
         Raises:
             InputError: If ``sort_by`` or ``sort_order`` is not supported.
@@ -2783,10 +2795,12 @@ class NoteStore:
         """Pin a device's local pins once, keeping their order (NL-10).
 
         The first id gets the newest ``pinned_at`` and each later one a
-        millisecond less, so a pinned-first list shows them in the given order.
-        Notes that are pinned already keep their ``pinned_at``; nothing is
-        unpinned. Missing, trashed or another owner's notes are skipped.
-        Repeated ids count once.
+        millisecond less, so ``pinned_at`` keeps the device's pin order.
+        Pinned-first lists do not use it (they keep the requested sort inside
+        the pinned group); it keeps pin recency true for anything that wants
+        it later, such as Wave 11's chat pins. Notes that are pinned already
+        keep their ``pinned_at``; nothing is unpinned. Missing, trashed or
+        another owner's notes are skipped. Repeated ids count once.
 
         Returns:
             ``{"pinned", "already_pinned", "skipped"}``, each a list of note ids in input order.

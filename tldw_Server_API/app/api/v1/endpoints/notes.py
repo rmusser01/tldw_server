@@ -2753,8 +2753,8 @@ async def list_notes(
             bool,
             Query(
                 description=(
-                    "If true, pinned notes come first, most recently pinned first, then the rest in the "
-                    "requested order. The whole list is ordered before paging."
+                    "If true, pinned notes come first, then the rest, each in the requested order. "
+                    "The whole list is ordered before paging."
                 )
             ),
         ] = False,
@@ -3271,9 +3271,8 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             bool,
             Query(
                 description=(
-                    "With a sort_by other than relevance: pinned notes first, most recently pinned first, "
-                    "then the rest in that order, across pages. Ignored by relevance (best match) order and "
-                    "by title_only searches."
+                    "With a sort_by other than relevance: pinned notes first, then the rest, each in that "
+                    "order, across pages. Ignored by relevance (best match) order and by title_only searches."
                 ),
             ),
         ] = False,
@@ -7948,9 +7947,10 @@ async def import_note_pins(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.update")),
 ) -> dict[str, Any]:
-    """Pin up to 500 notes from a device's local pins, given newest first, keeping that order.
+    """Pin up to 500 notes from a device's local pins, given newest first.
 
-    Notes that are pinned already keep their `pinned_at`; nothing is unpinned.
+    The first id gets the newest `pinned_at`, so `pinned_at` keeps the device's
+    pin order. Notes that are pinned already keep their `pinned_at`; nothing is unpinned.
     Missing and trashed notes are skipped. No note's `version` changes.
     """
     try:
