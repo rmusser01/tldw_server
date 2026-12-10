@@ -1,12 +1,12 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { renderWithConfirmations as render } from '@/test-utils/render-with-confirmations';
 import userEvent from '@testing-library/user-event';
 import ResourceGovernorPage from '../page';
 import { api } from '@/lib/api-client';
 
-const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
@@ -18,14 +18,6 @@ vi.mock('@/components/ResponsiveLayout', () => ({
   ResponsiveLayout: ({ children }: { children: ReactNode }) => (
     <div data-testid="layout">{children}</div>
   ),
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => confirmMock,
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock('@/components/ui/toast', () => ({
@@ -68,7 +60,6 @@ type ApiMock = {
 const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
-  confirmMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
   apiMock.getResourceGovernorPolicy.mockResolvedValue({ policies: [] });
@@ -125,6 +116,20 @@ afterEach(() => {
 });
 
 describe('ResourceGovernor policy form', () => {
+  it('keeps a policy when the operator cancels its deletion', async () => {
+    apiMock.getResourceGovernorPolicy.mockResolvedValue({
+      policies: [{ id: 'fixture-policy', name: 'Fixture policy', scope: 'global', resource_type: 'llm', enabled: true }],
+    });
+    const user = userEvent.setup();
+    render(<ResourceGovernorPage />);
+    const row = (await screen.findByText('Fixture policy')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Delete policy' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete policy "Fixture policy"?' }));
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(apiMock.deleteResourceGovernorPolicy).not.toHaveBeenCalled();
+    expect(screen.getByText('Fixture policy')).toBeInTheDocument();
+  });
+
   it('validates scope ID with accessible field error messaging', async () => {
     const user = userEvent.setup();
     render(<ResourceGovernorPage />);
@@ -338,7 +343,7 @@ describe('ResourceGovernor policy form', () => {
     expect((userSelect as HTMLSelectElement).value).toBe('42');
   });
 
-  it('resolves policy scope when admins enter a username instead of a numeric id', async () => {
+  it('resolves policy scope when admins select a user by name', async () => {
     const user = userEvent.setup();
     apiMock.getResourceGovernorPolicy.mockResolvedValueOnce({
       policies: [
@@ -366,7 +371,8 @@ describe('ResourceGovernor policy form', () => {
     await waitFor(() => {
       expect(screen.queryByText('Loading scope context...')).not.toBeInTheDocument();
     });
-    await user.type(screen.getByLabelText(/User ID or name/i), 'alice');
+    const users = screen.getByRole('combobox', { name: 'User' });
+    await user.selectOptions(users, within(users).getByRole('option', { name: /alice/ }));
     await user.click(screen.getByRole('button', { name: 'Resolve Policy' }));
 
     expect(

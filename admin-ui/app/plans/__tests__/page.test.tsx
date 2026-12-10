@@ -1,13 +1,12 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { renderWithConfirmations as render } from '@/test-utils/render-with-confirmations';
 import userEvent from '@testing-library/user-event';
 import PlansPage from '../page';
 import { api } from '@/lib/api-client';
 
-const confirmMock = vi.hoisted(() => vi.fn());
-const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
@@ -26,14 +25,6 @@ vi.mock('@/components/ResponsiveLayout', () => ({
   ),
 }));
 
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => confirmMock,
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => privilegedActionMock,
-}));
-
 vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
@@ -48,7 +39,6 @@ vi.mock('@/lib/api-client', () => ({
     createPlan: vi.fn(),
     updatePlan: vi.fn(),
     deletePlan: vi.fn(),
-    getSubscriptions: vi.fn(),
   },
 }));
 
@@ -64,7 +54,6 @@ type ApiMock = {
   createPlan: ReturnType<typeof vi.fn>;
   updatePlan: ReturnType<typeof vi.fn>;
   deletePlan: ReturnType<typeof vi.fn>;
-  getSubscriptions: ReturnType<typeof vi.fn>;
 };
 
 const apiMock = api as unknown as ApiMock;
@@ -116,8 +105,6 @@ const samplePlans = [
 
 beforeEach(() => {
   billingEnabled = true;
-  confirmMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
-  privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
   apiMock.getPlans.mockResolvedValue(samplePlans);
@@ -125,7 +112,6 @@ beforeEach(() => {
   apiMock.createPlan.mockResolvedValue(samplePlans[0]);
   apiMock.updatePlan.mockResolvedValue(samplePlans[0]);
   apiMock.deletePlan.mockResolvedValue({});
-  apiMock.getSubscriptions.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -199,14 +185,11 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(privilegedActionMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: 'Delete Plan',
-          message: expect.stringContaining('Free'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/plan "Free"/)).toBeInTheDocument();
+    await user.type(dialog.getByLabelText('Reason'), 'Retire fixture plan');
+    await user.type(dialog.getByLabelText('Current password'), 'fixture-password');
+    await user.click(dialog.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
       expect(apiMock.deletePlan).toHaveBeenCalledWith('plan_free');
@@ -226,13 +209,10 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining('2 active subscription'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/2 active subscription/)).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(apiMock.deletePlan).not.toHaveBeenCalled();
   });
 
   it('shows warning when subscriber check fails', async () => {
@@ -245,12 +225,8 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining('Could not verify'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/Could not verify/)).toBeInTheDocument();
+    expect(apiMock.deletePlan).not.toHaveBeenCalled();
   });
 });

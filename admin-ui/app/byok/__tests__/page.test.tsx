@@ -1,11 +1,11 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { renderWithConfirmations as render } from '@/test-utils/render-with-confirmations';
 import ByokDashboardPage from '../page';
 import { api } from '@/lib/api-client';
 
-const promptPrivilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
@@ -23,10 +23,6 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 vi.mock('@/components/OrgContextSwitcher', () => ({
   useOrgContext: () => ({ selectedOrg: null }),
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => promptPrivilegedActionMock,
 }));
 
 vi.mock('@/components/ui/toast', () => ({
@@ -304,7 +300,6 @@ describe('ByokDashboardPage', () => {
   }, 10000);
 
   it('deletes a shared key through privileged action dialog', async () => {
-    promptPrivilegedActionMock.mockResolvedValue({ reason: 'test' });
     apiMock.deleteSharedProviderKey.mockResolvedValue({});
     apiMock.getSharedProviderKeys.mockResolvedValue({
       items: [
@@ -323,11 +318,15 @@ describe('ByokDashboardPage', () => {
     const deleteButton = await screen.findByRole('button', { name: /delete/i });
     fireEvent.click(deleteButton);
 
-    await waitFor(() => {
-      expect(promptPrivilegedActionMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Delete Shared Key' }),
-      );
-    });
+    const prompt = () => screen.findByRole('dialog', { name: 'Delete Shared Key' });
+    const cancelled = within(await prompt());
+    fireEvent.click(cancelled.getByRole('button', { name: 'Cancel' }));
+    expect(apiMock.deleteSharedProviderKey).not.toHaveBeenCalled();
+    fireEvent.click(deleteButton);
+    const dialog = within(await prompt());
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Retire fixture key' } });
+    fireEvent.change(dialog.getByLabelText('Current password'), { target: { value: 'fixture-password' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
       expect(apiMock.deleteSharedProviderKey).toHaveBeenCalledWith('global', '*', 'openai');
