@@ -16,8 +16,8 @@ Usage (run from the repository root, with `python -I`):
                                                 .github/workflows/backend-required.yml; a failing `git diff` runs the scan
   embeddings_call_graph.py --selftest           positive control: a fixture whose blocking calls on loop frames must
                                                 be reported, and whose offloaded or handed-off ones must not
-The allow-list is `embeddings_call_graph_allowlist.txt` next to this script (one "frame hands target" per line, no
-line numbers; a lambda is keyed `<lambda>`).
+The allow-list is `embeddings_call_graph_allowlist.txt` next to this script (one "frame hands target how" per line, no
+line numbers; a lambda is keyed `<lambda>`; `how` names the receiving helper, so an entry admits only that helper).
 
 Resolution (static, by name):
   * `from m import f [as g]`, `import m [as a]`, relative and function-local imports; package re-exports;
@@ -354,14 +354,14 @@ def collect(mod: Mod):
     walk_body(mod.tree.body, None, "")
 
 
-def main(srcs=None, report=True):
+def main(srcs=None, report=True, allowed=None):
     if srcs is None:
         srcs = load_worktree() if WORKTREE else blobs(load())
     if not report:
         import contextlib
         import io
         with contextlib.redirect_stdout(io.StringIO()):
-            return main(srcs, True)
+            return main(srcs, True, allowed)
     mods: dict[str, Mod] = {}
     for p, s in srcs.items():
         try:
@@ -771,11 +771,13 @@ def main(srcs=None, report=True):
     for a, b, l, how in hrows:
         print(f"- {l}  {a} hands {b} {how}")
     print(f"HANDED OFF COUNT: {len(hrows)}")
-    # pinned: a new entry means a new async helper may call a sink-reaching callback on the loop
-    hkeys = {re.sub(r"<lambda@\d+>", "<lambda>", f"{a} hands {b}") for a, b, _l, _how in hrows}
-    allowed = {ln.strip() for ln in ALLOWLIST.read_text().splitlines() if ln.strip() and not ln.startswith("#")} \
-        if ALLOWLIST.exists() else set()
-    new_h = [] if "tldw_Server_API/app/core/fake_on_loop.py" in srcs else sorted(hkeys - allowed)
+    # pinned: a new entry means a new async helper may call a sink-reaching callback on the loop. The key holds how it
+    # is handed on (the receiving helper), so an allow-listed hand-off admits only that helper (M1).
+    hkeys = {re.sub(r"<lambda@\d+>", "<lambda>", f"{a} hands {b} {how}") for a, b, _l, how in hrows}
+    if allowed is None:
+        allowed = {ln.strip() for ln in ALLOWLIST.read_text().splitlines() if ln.strip() and not ln.startswith("#")} \
+            if ALLOWLIST.exists() else set()
+    new_h = sorted(hkeys - allowed)
     print(f"HANDED OFF NEW (not on the allow-list): {len(new_h)}")
     for k in new_h:
         print(f"- NEW  {k}")
@@ -821,7 +823,11 @@ FAKE = {
         "async def good_lambda_to_async_helper():\n    await run_later(lambda: helper())\n"
         "async def bad_lambda_called_here():\n    (lambda: helper())()\n"
         "async def good_generator_handed_on():\n    stream = gen()\n    return stream\n"
-        "async def bad_generator_iterated_here():\n    for _ in gen():\n        pass\n",
+        "async def bad_generator_iterated_here():\n    for _ in gen():\n        pass\n"
+        # M1: one frame hands a lambda to an allowed helper and another to a helper that calls it on the loop
+        "async def runs_it_on_the_loop(fn):\n    return fn()\n"
+        "async def mixed_lambda_handoffs():\n    await run_later(lambda: helper())\n"
+        "    await runs_it_on_the_loop(lambda: helper())\n",
     "tldw_Server_API/app/core/fake_seam.py":
         "from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embedding_for_config_blocking as create_embedding\n"
         "class Manager:\n    def search(self, query):\n        return create_embedding(query, {})\n"
@@ -833,11 +839,20 @@ FAKE = {
         "def use():\n    f, _ = runtime()\n    return f('x', {})\n"
         "async def bad_alias_chain():\n    use()\n",
 }
+_FG = "core.fake_lambda_gen"
+# The selftest's allow-list: every fixture hand-off but mixed_lambda_handoffs's lambda to runs_it_on_the_loop.
+FAKE_ALLOWED = {
+    f"{_FG}:good_lambda_to_async_helper hands {_FG}:good_lambda_to_async_helper.<lambda> to async helper {_FG}:run_later",
+    f"{_FG}:good_generator_handed_on hands {_FG}:gen as a generator it never iterates",
+    f"{_FG}:mixed_lambda_handoffs hands {_FG}:mixed_lambda_handoffs.<lambda> to async helper {_FG}:run_later",
+    "core.fake_on_loop:bad_partial_called hands core.fake_on_loop:helper in a partial() that is assigned or returned",
+}
+FAKE_NEW = [f"{_FG}:mixed_lambda_handoffs hands {_FG}:mixed_lambda_handoffs.<lambda> to async helper {_FG}:runs_it_on_the_loop"]
 
 
 def selftest() -> None:
     """The lint's positive control: a blocking call placed on a loop frame must be reported (and offloaded ones must not)."""
-    seen, _, allfn, _new, handed = main(FAKE, report=False)
+    seen, _, allfn, new_h, handed = main(FAKE, report=False, allowed=FAKE_ALLOWED)
     frames = {c.split(":", 1)[1] for c, _ in seen}
     want = {"bad_direct", "bad_module_attr", "bad_via_helper", "bad_partial_called",
             "bad_nested_call_in_offload", "bad_alias_chain", "bad_lambda_called_here",
@@ -851,7 +866,10 @@ def selftest() -> None:
         sys.exit(f"SELFTEST FAILED: false positive: {sorted(frames)}")
     if not want_handed <= handed_frames:
         sys.exit(f"SELFTEST FAILED: not handed off: {sorted(want_handed - handed_frames)}")
-    print(f"SELFTEST OK: {len(want)} bad frames reported, 0 good frames reported, {len(want_handed)} hand-offs listed")
+    if new_h != FAKE_NEW:  # an allow-listed hand-off admits only its own helper (M1)
+        sys.exit(f"SELFTEST FAILED: new hand-offs {new_h}, expected {FAKE_NEW}")
+    print(f"SELFTEST OK: {len(want)} bad frames reported, 0 good frames reported, {len(want_handed)} hand-offs listed, "
+          f"{len(FAKE_NEW)} new hand-off to an unlisted helper")
 
 
 if __name__ == "__main__":
