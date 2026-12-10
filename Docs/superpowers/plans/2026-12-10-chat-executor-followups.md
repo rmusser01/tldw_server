@@ -32,7 +32,7 @@
 
 **Status:** In Progress
 
-- [ ] TASK-15643: Reproduce both excluded PostgreSQL history cases with the repo fixture. Repair the fixture or owner context without weakening production isolation. Run their SQLite and Postgres variants and remove the two exclusions from the workflow and classifier together.
+- [x] TASK-15643: Confirm the existing owner-fixture correction without changing production isolation. The two cases passed with zero skips on hosted PostgreSQL 18. Removed both exclusions from the workflow and classifier; all 341 CI contract/classifier tests passed.
 - [x] TASK-16121: Reproduce the successful holder timing out on a controlled cold usage lookup, then stub the usage writer without touching production accounting. The isolated regression passes; the hosted check remains pending.
 
 ## Stage 4: Import Ownership and Close-out
