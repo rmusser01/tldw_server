@@ -3,24 +3,28 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
+import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ApiKeyUsageSummary,
-    ApiKeyUsageTopResponse,
     ApiKeyUsageTopItem,
+    ApiKeyUsageTopResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
     APIKeyAuditListResponse,
     APIKeyCreateRequest,
     APIKeyCreateResponse,
+    ApiKeyHygieneFilter,
+    ApiKeyInventoryPage,
+    ApiKeyInventoryStatus,
     APIKeyMetadata,
     APIKeyRevokeResponse,
     APIKeyRotateRequest,
@@ -29,13 +33,32 @@ from tldw_Server_API.app.api.v1.schemas.api_key_schemas import (
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
 from tldw_Server_API.app.api.v1.schemas.org_team_schemas import VirtualKeyCreateRequest
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.services import admin_api_keys_service
+from tldw_Server_API.app.core.AuthNZ.repos import api_key_inventory_repo
+from tldw_Server_API.app.services import admin_api_keys_service, admin_scope_service
 from tldw_Server_API.app.services.admin_system_ops_service import (
     get_api_key_usage as svc_get_api_key_usage,
 )
-import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 
 router = APIRouter()
+
+
+@router.get("/api-keys/inventory", response_model=ApiKeyInventoryPage)
+async def admin_api_key_inventory(
+    page: int = Query(1, ge=1), limit: int = Query(20, ge=1, le=100),
+    org_id: int | None = Query(None, ge=1), owner_id: int | None = Query(None, ge=1),
+    status: ApiKeyInventoryStatus | None = None, q: str | None = Query(None, max_length=256),
+    created_before: date | None = None, hygiene: ApiKeyHygieneFilter | None = None,
+    principal: AuthPrincipal = Depends(get_auth_principal), db: Any = Depends(get_db_transaction),
+) -> ApiKeyInventoryPage:
+    """Page visible owners' keys and count hygiene across the authorized organization scope."""
+    org_ids = await admin_scope_service.get_admin_org_ids(principal)
+    if org_id is not None:
+        org_ids = [org_id] if org_ids is None or org_id in org_ids else []
+    result = await api_key_inventory_repo.inventory_page(
+        db, is_postgres=await _get_is_pg_fn()(), org_ids=org_ids, owner_id=owner_id,
+        status=status, search=q, created_before=created_before, hygiene=hygiene, page=page, limit=limit,
+    )
+    return ApiKeyInventoryPage(**result)
 
 
 @router.get("/users/{user_id}/api-keys", response_model=list[APIKeyMetadata])

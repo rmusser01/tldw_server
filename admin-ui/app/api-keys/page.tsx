@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
@@ -19,37 +19,36 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { UnifiedApiKeysTable } from '@/components/api-keys/UnifiedApiKeysTable';
 import {
-  buildKeyHygieneSummary,
-  buildUnifiedApiKeyRows,
-  filterByHygiene,
-  filterUnifiedApiKeyRows,
-  getKeyExpiryIndicator,
-  type ApiKeyMetadataLike,
+  inventoryRows,
+  type ApiKeyInventoryPage,
   type ApiKeyUsageLike,
   type HygieneFilter,
   type UnifiedApiKeyStatus,
 } from '@/lib/api-keys-hub';
 import { api } from '@/lib/api-client';
 import { useUrlPagination, useUrlState } from '@/lib/use-url-state';
-import type { UserWithKeyCount } from '@/types';
+import type { User } from '@/types';
+import { UserPicker } from '@/components/users/UserPicker';
 import { AlertTriangle, Copy, FileText, Key, Plus, RotateCw, Search, ShieldOff } from 'lucide-react';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportUnifiedApiKeys, ExportFormat } from '@/lib/export';
-import { logger } from '@/lib/logger';
-
-const USER_PAGE_LIMIT = 100;
 
 function ApiKeysPageContent() {
   const { selectedOrg } = useOrgContext();
+  return <PermissionGuard variant="route" requireAuth role="admin"><ScopedKeyInventory key={selectedOrg?.id ?? 'all'} orgId={selectedOrg?.id} /></PermissionGuard>;
+}
+
+function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   const confirm = useConfirm();
   const { success: toastSuccess, error: toastError } = useToast();
 
-  const [availableUsers, setAvailableUsers] = useState<UserWithKeyCount[]>([]);
-  const [rows, setRows] = useState<ReturnType<typeof buildUnifiedApiKeyRows>>([]);
+  const [directory, setDirectory] = useState<ApiKeyInventoryPage>();
+  const [usage, setUsage] = useState<Record<string, ApiKeyUsageLike>>();
+  const [filterOwner, setFilterOwner] = useState<User | null>(null);
+  const request = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [usageAvailable, setUsageAvailable] = useState(false);
-  const [partialLoadWarning, setPartialLoadWarning] = useState('');
+  const [usageAvailable, setUsageAvailable] = useState<boolean>();
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [bulkRotating, setBulkRotating] = useState(false);
   const [bulkRevoking, setBulkRevoking] = useState(false);
@@ -57,7 +56,8 @@ function ApiKeysPageContent() {
 
   // Create Key dialog state
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [createUserId, setCreateUserId] = useState('');
+  const [createOwner, setCreateOwner] = useState<User | null>(null);
+  const createUserId = createOwner ? String(createOwner.id) : '';
   const [createKeyName, setCreateKeyName] = useState('');
   const [createKeyScope, setCreateKeyScope] = useState('read');
   const [createKeyExpiresDays, setCreateKeyExpiresDays] = useState('90');
@@ -78,146 +78,62 @@ function ApiKeysPageContent() {
     resetPagination,
   } = useUrlPagination();
 
+  const normalizedStatusFilter = ['active', 'revoked', 'expired', 'suspended', 'unknown'].includes(statusFilter ?? '') ? statusFilter as UnifiedApiKeyStatus : 'all';
   const loadUnifiedApiKeys = useCallback(async () => {
+    const version = ++request.current;
+    setLoading(true);
+    setError('');
+    const query: Record<string, string> = { page: String(currentPage), limit: String(pageSize) };
+    if (orgId) query.org_id = String(orgId);
+    if (ownerFilter) query.owner_id = ownerFilter;
+    if (searchQuery) query.q = searchQuery;
+    if (normalizedStatusFilter !== 'all') query.status = normalizedStatusFilter;
+    if (createdBefore) query.created_before = createdBefore;
+    if (hygieneFilter !== 'none') query.hygiene = hygieneFilter;
     try {
-      setLoading(true);
-      setError('');
-      setPartialLoadWarning('');
-
-      const loadedUsers: UserWithKeyCount[] = [];
-      const userQuery: Record<string, string> = {
-        page: '1',
-        limit: String(USER_PAGE_LIMIT),
-      };
-      if (selectedOrg) {
-        userQuery.org_id = String(selectedOrg.id);
-      }
-
-      let page = 1;
-      let pages = 1;
-      while (page <= pages) {
-        userQuery.page = String(page);
-        const usersPage = await api.getUsersPage(userQuery);
-        loadedUsers.push(...usersPage.items);
-
-        pages = usersPage.pages > 0
-          ? usersPage.pages
-          : Math.max(1, Math.ceil(usersPage.total / Math.max(usersPage.limit, 1)));
-
-        if (usersPage.items.length === 0) {
-          break;
-        }
-
-        page += 1;
-      }
-
-      const keyResults = await Promise.allSettled(
-        loadedUsers.map(async (user) => ({
-          userId: user.id,
-          username: user.username,
-          keys: await api.getUserApiKeys(String(user.id), { include_revoked: true }) as ApiKeyMetadataLike[],
-        }))
-      );
-
-      const keysByUserId: Record<number, ApiKeyMetadataLike[]> = {};
-      const failedUsers: string[] = [];
-
-      keyResults.forEach((result, index) => {
-        const fallbackUser = loadedUsers[index];
-        if (result.status === 'fulfilled') {
-          keysByUserId[result.value.userId] = Array.isArray(result.value.keys)
-            ? result.value.keys
-            : [];
-          return;
-        }
-
-        if (fallbackUser) {
-          keysByUserId[fallbackUser.id] = [];
-          failedUsers.push(fallbackUser.username);
-        }
-      });
-
-      // Fetch per-key usage attribution (best-effort; does not block key listing)
-      let usageByKeyId: Record<string, ApiKeyUsageLike> | undefined;
-      try {
-        const topUsage = await api.getTopApiKeyUsage(100);
-        if (!Array.isArray(topUsage?.items)) throw new Error('Incomplete usage ranking');
-        usageByKeyId = Object.fromEntries(topUsage.items.map(item => [String(item.key_id), item]));
-        setUsageAvailable(true);
-      } catch {
-        setUsageAvailable(false);
-      }
-
-      setAvailableUsers(loadedUsers);
-      setRows(buildUnifiedApiKeyRows(loadedUsers, keysByUserId, usageByKeyId));
-
-      if (failedUsers.length > 0) {
-        setPartialLoadWarning(
-          `Some key lists could not be loaded (${failedUsers.slice(0, 5).join(', ')}${failedUsers.length > 5 ? ', ...' : ''}).`
-        );
-      }
-    } catch (err: unknown) {
-      logger.error('Failed to load unified API keys', { component: 'ApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      const message = err instanceof Error && err.message ? err.message : 'Failed to load API keys';
-      setError(message);
-      setAvailableUsers([]);
-      setRows([]);
+      const result = await api.getApiKeyInventory(query);
+      if (!Array.isArray(result?.items) || !Number.isInteger(result.total) || !result.summary) throw new Error('Incomplete key inventory');
+      if (version !== request.current) return;
+      setDirectory(result);
+      const visible = new Set(result.items.map(row => `${row.owner_user_id}:${row.id}`));
+      setSelectedRowIds(previous => new Set([...previous].filter(key => visible.has(key))));
+    } catch (error) {
+      if (version !== request.current) return;
+      setDirectory(undefined);
+      setSelectedRowIds(new Set());
+      setError(error instanceof Error ? error.message : 'Failed to load key inventory');
     } finally {
-      setLoading(false);
+      if (version === request.current) setLoading(false);
     }
-  }, [selectedOrg]);
-
+  }, [orgId, ownerFilter, searchQuery, currentPage, pageSize, normalizedStatusFilter, createdBefore, hygieneFilter]);
   useEffect(() => {
     void loadUnifiedApiKeys();
+    return () => { request.current += 1; };
   }, [loadUnifiedApiKeys]);
-
-  const ownerOptions = useMemo(() => {
-    const byOwner = new Map<number, { id: number; username: string }>();
-    availableUsers.forEach((user) => {
-      if (!byOwner.has(user.id)) {
-        byOwner.set(user.id, { id: user.id, username: user.username });
+  useEffect(() => {
+    let current = true;
+    api.getTopApiKeyUsage(100).then(result => {
+      if (!Array.isArray(result?.items)) throw new Error('Incomplete usage ranking');
+      if (current) {
+        setUsage(Object.fromEntries(result.items.map(item => [String(item.key_id), item])));
+        setUsageAvailable(true);
       }
-    });
-    return [...byOwner.values()].sort((a, b) => a.username.localeCompare(b.username));
-  }, [availableUsers]);
+    }).catch(() => { if (current) setUsageAvailable(false); });
+    return () => { current = false; };
+  }, []);
 
-  const normalizedStatusFilter: 'all' | UnifiedApiKeyStatus =
-    statusFilter === 'active' || statusFilter === 'revoked' || statusFilter === 'expired'
-      ? statusFilter
-      : 'all';
-
-  const filteredRows = useMemo(
-    () => {
-      const baseFiltered = filterUnifiedApiKeyRows(rows, {
-        search: searchQuery || '',
-        ownerUserId: ownerFilter ? Number(ownerFilter) : null,
-        status: normalizedStatusFilter,
-        createdBefore: createdBefore || '',
-      });
-      return filterByHygiene(baseFiltered, hygieneFilter);
-    },
-    [rows, searchQuery, ownerFilter, normalizedStatusFilter, createdBefore, hygieneFilter]
-  );
-  const hygieneSummary = useMemo(() => buildKeyHygieneSummary(rows), [rows]);
-
-  // Count keys expiring within 7 days for the urgent warning banner
-  const keysExpiringIn7Days = useMemo(() => {
-    const now = new Date();
-    return rows.filter((row) => {
-      if (row.status !== 'active') return false;
-      const indicator = getKeyExpiryIndicator(row.expiresAt, now);
-      return indicator !== null && indicator.daysRemaining <= 7;
-    }).length;
-  }, [rows]);
+  const rows = useMemo(() => inventoryRows(directory?.items ?? [], usage), [directory, usage]);
+  const summary = directory?.summary;
+  const hygieneScore = summary ? (summary.active ? Math.max(0, Math.round(100 * (1 -
+    (summary.needs_rotation + summary.expiring_soon + summary.inactive) / summary.active))) : 100) : null;
+  const keysExpiringIn7Days = summary?.expiring_week ?? 0;
 
   const rowById = useMemo(() => {
     return new Map(rows.map((row) => [`${row.ownerUserId}:${row.keyId}`, row]));
   }, [rows]);
 
-  const totalItems = filteredRows.length;
+  const totalItems = directory?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  const startIndex = (currentPage - 1) * pageSize;
-  const paginatedRows = filteredRows.slice(startIndex, startIndex + pageSize);
 
   const updateFilter = (setter: (value: string | undefined) => void, value: string) => {
     setter(value || undefined);
@@ -227,6 +143,7 @@ function ApiKeysPageContent() {
   const clearFilters = () => {
     setSearchQuery(undefined);
     setOwnerFilter(undefined);
+    setFilterOwner(null);
     setStatusFilter(undefined);
     setCreatedBefore(undefined);
     setHygieneFilter('none');
@@ -353,7 +270,7 @@ function ApiKeysPageContent() {
   };
 
   const handleOpenCreateDialog = () => {
-    setCreateUserId('');
+    setCreateOwner(null);
     setCreateKeyName('');
     setCreateKeyScope('read');
     setCreateKeyExpiresDays('90');
@@ -373,7 +290,7 @@ function ApiKeysPageContent() {
       if (result.key) {
         setNewKeyValue(result.key);
       }
-      toastSuccess('API key created', `Key created for ${ownerOptions.find((o) => String(o.id) === createUserId)?.username || 'user'}.`);
+      toastSuccess('API key created', `Key created for ${createOwner?.username || createUserId}.`);
       await loadUnifiedApiKeys();
     } catch (err: unknown) {
       const message = err instanceof Error && err.message ? err.message : 'Failed to create API key';
@@ -393,7 +310,6 @@ function ApiKeysPageContent() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex items-center justify-between">
@@ -406,9 +322,9 @@ function ApiKeysPageContent() {
                 <Plus className="mr-2 h-4 w-4" />
                 Create Key
               </Button>
-              <ExportMenu
-                onExport={(format: ExportFormat) => exportUnifiedApiKeys(filteredRows, format)}
-                disabled={filteredRows.length === 0}
+              <ExportMenu label="Export current page"
+                onExport={(format: ExportFormat) => exportUnifiedApiKeys(rows, format)}
+                disabled={loading || rows.length === 0}
               />
             </div>
           </div>
@@ -438,12 +354,6 @@ function ApiKeysPageContent() {
             </Alert>
           )}
 
-          {partialLoadWarning && (
-            <Alert className="mb-6">
-              <AlertDescription>{partialLoadWarning}</AlertDescription>
-            </Alert>
-          )}
-
           <Card className="mb-6">
             <CardContent className="pt-6">
               <div className="flex items-start gap-4">
@@ -451,7 +361,7 @@ function ApiKeysPageContent() {
                 <div>
                   <h3 className="font-semibold">Unified Key Management</h3>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    {loading ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost are available for the top 100 ranked keys.' : 'Usage attribution unavailable.'}
+                    {usageAvailable === undefined ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost are available for the top 100 ranked keys.' : 'Usage attribution unavailable.'}
                   </p>
                 </div>
               </div>
@@ -467,7 +377,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Keys Needing Rotation</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysNeedingRotation}</p>
+                <p className="text-2xl font-bold">{summary?.needs_rotation ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">&gt;180 days old</p>
               </CardContent>
             </Card>
@@ -479,7 +389,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Expiring Soon</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysExpiringSoon}</p>
+                <p className="text-2xl font-bold">{summary?.expiring_soon ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">Within 30 days</p>
               </CardContent>
             </Card>
@@ -491,7 +401,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Inactive Keys</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.keysInactive}</p>
+                <p className="text-2xl font-bold">{summary?.inactive ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">No use in 30+ days</p>
               </CardContent>
             </Card>
@@ -500,7 +410,7 @@ function ApiKeysPageContent() {
                 <CardTitle className="text-sm">Hygiene Score</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{hygieneSummary.hygieneScore}%</p>
+                <p className="text-2xl font-bold">{hygieneScore == null ? '—' : hygieneScore + '%'}</p>
                 <p className="text-xs text-muted-foreground">Higher is healthier</p>
               </CardContent>
             </Card>
@@ -533,17 +443,10 @@ function ApiKeysPageContent() {
                   />
                 </div>
 
-                <Select
-                  value={ownerFilter || ''}
-                  onChange={(event) => updateFilter(setOwnerFilter, event.target.value)}
-                >
-                  <option value="">All owners</option>
-                  {ownerOptions.map((owner) => (
-                    <option key={owner.id} value={String(owner.id)}>
-                      {owner.username}
-                    </option>
-                  ))}
-                </Select>
+                <UserPicker label="Filter by owner" orgId={orgId} value={filterOwner}
+                  helperText={ownerFilter ? `Owner ID ${ownerFilter}` : undefined}
+                  onSelect={owner => { setFilterOwner(owner); updateFilter(setOwnerFilter, String(owner.id)); }}
+                  onClear={() => { setFilterOwner(null); updateFilter(setOwnerFilter, ''); }} />
 
                 <Select
                   value={normalizedStatusFilter}
@@ -553,6 +456,8 @@ function ApiKeysPageContent() {
                   <option value="active">Active</option>
                   <option value="revoked">Revoked</option>
                   <option value="expired">Expired</option>
+                  <option value="suspended">Suspended</option>
+                  <option value="unknown">Unknown</option>
                 </Select>
 
                 <div className="flex items-center gap-2">
@@ -609,7 +514,7 @@ function ApiKeysPageContent() {
                 <div className="py-4">
                   <TableSkeleton rows={8} columns={9} />
                 </div>
-              ) : totalItems === 0 ? (
+              ) : error ? <Button variant="outline" onClick={loadUnifiedApiKeys}>Retry inventory</Button> : totalItems === 0 ? (
                 <EmptyState
                   icon={Key}
                   title="No API keys match the current filters."
@@ -636,7 +541,7 @@ function ApiKeysPageContent() {
                 <>
                   <UnifiedApiKeysTable
                     usageAvailable={usageAvailable}
-                    rows={paginatedRows}
+                    rows={rows}
                     selectedRowIds={selectedRowIds}
                     onToggleRowSelection={handleToggleRowSelection}
                     onToggleAllSelection={handleToggleAllSelection}
@@ -706,19 +611,7 @@ function ApiKeysPageContent() {
               ) : (
                 <div className="space-y-4 py-4">
                   <div className="space-y-2">
-                    <Label htmlFor="create-key-user">User</Label>
-                    <Select
-                      id="create-key-user"
-                      value={createUserId}
-                      onChange={(e) => setCreateUserId(e.target.value)}
-                    >
-                      <option value="">Select a user...</option>
-                      {ownerOptions.map((owner) => (
-                        <option key={owner.id} value={String(owner.id)}>
-                          {owner.username}
-                        </option>
-                      ))}
-                    </Select>
+                    <UserPicker label="User" orgId={orgId} value={createOwner} onSelect={setCreateOwner} onClear={() => setCreateOwner(null)} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="create-key-name">Key Name</Label>
@@ -782,7 +675,6 @@ function ApiKeysPageContent() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }
 

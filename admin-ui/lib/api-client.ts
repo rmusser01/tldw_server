@@ -8,6 +8,7 @@ import {
   requestText,
 } from './http';
 import type { JsonResponse } from './http';
+import type { ApiKeyInventoryPage } from './api-keys-hub';
 import type { DashboardActivityApiResponse } from './dashboard-activity';
 import { normalizeListResponse, normalizePagedResponse } from './normalize';
 import type {
@@ -1412,6 +1413,8 @@ export const api = {
   // ============================================
   // API Key Management
   // ============================================
+  getApiKeyInventory: (params: Record<string, string>) =>
+    requestJson<ApiKeyInventoryPage>(`/admin/api-keys/inventory?${new URLSearchParams(params)}`),
   getUserApiKeys: (
     userId: string,
     params?: {

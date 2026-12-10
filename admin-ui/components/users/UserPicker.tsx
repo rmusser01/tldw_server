@@ -11,6 +11,7 @@ import type { User } from '@/types';
 import { logger } from '@/lib/logger';
 
 type UserPickerProps = {
+  orgId?: number;
   label?: string;
   placeholder?: string;
   value?: User | null;
@@ -25,6 +26,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 export function UserPicker({
   label = 'User',
+  orgId,
   placeholder = 'Search by username or email',
   value,
   helperText,
@@ -44,32 +46,38 @@ export function UserPicker({
 
   useEffect(() => {
     if (disabled) {
+      setResults([]);
+      setLoading(false);
       return;
     }
     const trimmed = query.trim();
     if (trimmed.length < MIN_QUERY_LENGTH) {
       setResults([]);
+      setLoading(false);
       setError('');
       return;
     }
 
+    let current = true;
+    setResults([]);
     const handle = window.setTimeout(async () => {
       try {
         setLoading(true);
         setError('');
-        const data = await api.getUsers({ search: trimmed, limit: '20' });
-        setResults(data);
+        const data = await api.getUsers({ search: trimmed, limit: '20', ...(orgId ? { org_id: String(orgId) } : {}) });
+        if (current) setResults(data);
       } catch (err: unknown) {
+        if (!current) return;
         logger.error('Failed to search users', { component: 'UserPicker', error: err instanceof Error ? err.message : String(err) });
         setResults([]);
         setError(err instanceof Error ? err.message : 'Failed to search users');
       } finally {
-        setLoading(false);
+        if (current) setLoading(false);
       }
     }, SEARCH_DEBOUNCE_MS);
 
-    return () => window.clearTimeout(handle);
-  }, [disabled, query]);
+    return () => { current = false; window.clearTimeout(handle); };
+  }, [disabled, query, orgId]);
 
   useEffect(() => {
     if (value) {

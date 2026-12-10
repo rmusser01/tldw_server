@@ -1,6 +1,6 @@
 import type { UserWithKeyCount } from '@/types';
 
-export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired';
+export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired' | 'suspended' | 'unknown';
 
 export interface ApiKeyMetadataLike {
   id: number | string;
@@ -9,6 +9,19 @@ export interface ApiKeyMetadataLike {
   created_at?: string | null;
   expires_at?: string | null;
   last_used_at?: string | null;
+}
+
+export interface ApiKeyInventoryEntry extends ApiKeyMetadataLike {
+  owner_user_id: number;
+  owner_username: string;
+  owner_email: string;
+  status: UnifiedApiKeyStatus;
+}
+
+export interface ApiKeyInventoryPage {
+  items: ApiKeyInventoryEntry[];
+  total: number;
+  summary: { active: number; needs_rotation: number; expiring_soon: number; expiring_week: number; inactive: number };
 }
 
 export interface UnifiedApiKeyRow {
@@ -86,6 +99,33 @@ export interface ApiKeyUsageLike {
   estimated_cost_usd?: number;
 }
 
+function keyRow(user: Pick<UserWithKeyCount, 'id' | 'username' | 'email'>, key: ApiKeyMetadataLike,
+                usageByKeyId: Record<string, ApiKeyUsageLike> | undefined, status: UnifiedApiKeyStatus): UnifiedApiKeyRow {
+  const keyId = String(key.id);
+  const keyPrefix = (key.key_prefix || '').trim();
+  const usage = usageByKeyId?.[keyId];
+  return {
+    keyId,
+    keyPrefix,
+    ownerUserId: user.id,
+    ownerUsername: user.username,
+    ownerEmail: user.email,
+    createdAt: key.created_at ?? null,
+    lastUsedAt: key.last_used_at ?? null,
+    expiresAt: key.expires_at ?? null,
+    status,
+    requestCount24h: null,
+    errorRate24h: null,
+    totalTokens: usage?.total_tokens ?? null,
+    estimatedCostUsd: usage?.estimated_cost_usd ?? null,
+  };
+}
+
+export function inventoryRows(items: ApiKeyInventoryEntry[], usage?: Record<string, ApiKeyUsageLike>) {
+  return items.map(key => keyRow({ id: key.owner_user_id, username: key.owner_username, email: key.owner_email },
+    key, usage, key.status));
+}
+
 export const buildUnifiedApiKeyRows = (
   users: UserWithKeyCount[],
   keysByUserId: Record<number, ApiKeyMetadataLike[]>,
@@ -96,24 +136,7 @@ export const buildUnifiedApiKeyRows = (
   users.forEach((user) => {
     const userKeys = keysByUserId[user.id] ?? [];
     userKeys.forEach((key) => {
-      const keyId = String(key.id);
-      const keyPrefix = (key.key_prefix || '').trim();
-      const usage = usageByKeyId?.[keyId];
-      rows.push({
-        keyId,
-        keyPrefix,
-        ownerUserId: user.id,
-        ownerUsername: user.username,
-        ownerEmail: user.email,
-        createdAt: key.created_at ?? null,
-        lastUsedAt: key.last_used_at ?? null,
-        expiresAt: key.expires_at ?? null,
-        status: resolveUnifiedApiKeyStatus(key.status, key.expires_at),
-        requestCount24h: null,
-        errorRate24h: null,
-        totalTokens: usage?.total_tokens ?? null,
-        estimatedCostUsd: usage?.estimated_cost_usd ?? null,
-      });
+      rows.push(keyRow(user, key, usageByKeyId, resolveUnifiedApiKeyStatus(key.status, key.expires_at)));
     });
   });
 

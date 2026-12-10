@@ -30,6 +30,8 @@ const statusBadgeVariant = (status: UnifiedApiKeyStatus): 'default' | 'secondary
   switch (status) {
     case 'revoked':
       return 'destructive';
+    case 'suspended':
+    case 'unknown':
     case 'expired':
       return 'secondary';
     default:
@@ -43,6 +45,10 @@ const statusLabel = (status: UnifiedApiKeyStatus): string => {
       return 'Revoked';
     case 'expired':
       return 'Expired';
+    case 'suspended':
+      return 'Suspended';
+    case 'unknown':
+      return 'Unknown';
     default:
       return 'Active';
   }

@@ -58,7 +58,7 @@ vi.mock('@/lib/use-url-state', () => ({
   useUrlState: (_key: string, options?: { defaultValue?: string }) => [options?.defaultValue ?? '', vi.fn()],
   useUrlPagination: () => ({
     page: 1,
-    pageSize: 25,
+    pageSize: 20,
     setPage: setPageMock,
     setPageSize: setPageSizeMock,
     resetPagination: resetPaginationMock,
@@ -68,6 +68,8 @@ vi.mock('@/lib/use-url-state', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getUsersPage: vi.fn(),
+    getUsers: vi.fn(),
+    getApiKeyInventory: vi.fn(),
     getUserApiKeys: vi.fn(),
     rotateApiKey: vi.fn(),
     createApiKey: vi.fn(),
@@ -78,6 +80,8 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  getApiKeyInventory: ReturnType<typeof vi.fn>;
+  getUsers: ReturnType<typeof vi.fn>;
   getUsersPage: ReturnType<typeof vi.fn>;
   getUserApiKeys: ReturnType<typeof vi.fn>;
   rotateApiKey: ReturnType<typeof vi.fn>;
@@ -106,30 +110,16 @@ beforeEach(() => {
     limit: 100,
   });
 
-  apiMock.getUserApiKeys.mockImplementation(async (userId: string) => {
-    if (userId === '1') {
-      return [{
-        id: 101,
-        key_prefix: 'sk-alice',
-        status: 'active',
-        created_at: '2026-02-15T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
-    }
-    if (userId === '2') {
-      return [{
-        id: 202,
-        key_prefix: 'sk-bob',
-        status: 'active',
-        created_at: '2026-02-14T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
-    }
-    return [];
+  apiMock.getUsers.mockImplementation(async ({ search }) => {
+    return [{ id: 3, username: 'charlie', email: 'charlie@example.com' }].filter(user => user.username.includes(search));
   });
-
+  apiMock.getApiKeyInventory.mockResolvedValue({
+    items: [
+      { id: 101, key_prefix: 'sk-alice', status: 'active', created_at: '2026-02-15T00:00:00Z', owner_user_id: 1, owner_username: 'alice', owner_email: 'alice@example.com' },
+      { id: 202, key_prefix: 'sk-bob', status: 'active', created_at: '2026-02-14T00:00:00Z', owner_user_id: 2, owner_username: 'bob', owner_email: 'bob@example.com' },
+    ],
+    total: 2, summary: { active: 2, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
+  });
   apiMock.rotateApiKey.mockResolvedValue({ status: 'stored' });
   apiMock.createApiKey.mockResolvedValue({ key: 'sk-new-test-key-123' });
   apiMock.getTopApiKeyUsage.mockResolvedValue({ items: [] });
@@ -201,43 +191,34 @@ describe('ApiKeysPage', () => {
 
     await user.click(await screen.findByRole('button', { name: /Create Key/i }));
 
-    const ownerSelect = await screen.findByLabelText('User');
-    expect(within(ownerSelect).getByRole('option', { name: 'alice' })).toBeInTheDocument();
-    expect(within(ownerSelect).getByRole('option', { name: 'bob' })).toBeInTheDocument();
-    expect(within(ownerSelect).getByRole('option', { name: 'charlie' })).toBeInTheDocument();
+    await user.type(within(screen.getByRole('dialog')).getByPlaceholderText('Search by username or email'), 'charlie');
+    const result = await screen.findByRole('button', { name: /charlie/ });
+    await user.click(result);
+    expect(apiMock.getUsers).toHaveBeenCalledWith({ search: 'charlie', limit: '20' });
   });
 
-  it('shows expiring-soon warning banner when keys expire within 7 days', async () => {
-    const nearFuture = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
-
-    apiMock.getUserApiKeys.mockImplementation(async (userId: string) => {
-      if (userId === '1') {
-        return [{
-          id: 101,
-          key_prefix: 'sk-expiring',
-          status: 'active',
-          created_at: '2026-02-15T00:00:00Z',
-          expires_at: nearFuture,
-          last_used_at: '2026-02-16T00:00:00Z',
-        }];
-      }
-      return [{
-        id: 202,
-        key_prefix: 'sk-bob',
-        status: 'active',
-        created_at: '2026-02-14T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
+  it('uses scope-wide hygiene totals even when the expiring key is on another page', async () => {
+    apiMock.getApiKeyInventory.mockResolvedValue({
+      items: [], total: 0, summary: { active: 21, needs_rotation: 0, expiring_soon: 1, expiring_week: 1, inactive: 0 },
     });
-
     render(<ApiKeysPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText(/1 key expires within 7 days/i)).toBeInTheDocument();
-    });
-
+    expect(await screen.findByText(/1 key expires within 7 days/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /View expiring keys/i })).toBeInTheDocument();
+  });
+
+  it('reads one bounded key page for a thousand owners without any per-owner requests', async () => {
+    apiMock.getApiKeyInventory.mockResolvedValue({
+      items: Array.from({ length: 20 }, (_, i) => ({ id: i, owner_user_id: i + 1, owner_username: 'owner' + i,
+        owner_email: 'example@invalid.test', key_prefix: 'prefix-' + i, status: 'active' })),
+      total: 1000, summary: { active: 1000, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
+    });
+    render(<ApiKeysPage />);
+    expect(await screen.findByText('1000 keys matched')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^Select key/ })).toHaveLength(20);
+    expect(apiMock.getApiKeyInventory).toHaveBeenCalledTimes(1);
+    expect(apiMock.getApiKeyInventory).toHaveBeenCalledWith(expect.objectContaining({ page: '1', limit: '20' }));
+    expect(apiMock.getUserApiKeys).not.toHaveBeenCalled();
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
   });
 
   it('disables both bulk actions while a bulk rotation is in progress', async () => {
