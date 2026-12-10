@@ -264,8 +264,19 @@ def test_postgres_restricted_role_requires_current_owner_scope(pg_restricted_bac
         db.close_all_connections()
 
 
+@pytest.mark.parametrize(
+    ("sqlite_version", "postgres_version"),
+    [
+        pytest.param(87, 93, id="older"),
+        pytest.param(89, 95, id="pre-preview"),
+        pytest.param(90, 96, id="scope-only"),
+    ],
+)
 def test_old_workspace_migrates_unbound_and_reopen_preserves_revision(
-    workspace_db: Callable[[], CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+    workspace_db: Callable[[], CharactersRAGDB],
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_version: int,
+    postgres_version: int,
 ) -> None:
     def policy_ids(db: CharactersRAGDB) -> tuple[int, ...]:
         if db.backend_type != BackendType.POSTGRESQL:
@@ -278,8 +289,8 @@ def test_old_workspace_migrates_unbound_and_reopen_preserves_revision(
         return tuple(row["oid"] for row in rows)
 
     with monkeypatch.context() as historical:
-        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 87)
-        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 93)
+        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", sqlite_version)
+        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", postgres_version)
         legacy = workspace_db()
     legacy.workspace_store.upsert_workspace("legacy", "Existing")
     assert legacy.workspace_store.get_tool_binding_revision("legacy", owner_id=OWNER) is None
@@ -303,8 +314,8 @@ def test_old_workspace_migrates_unbound_and_reopen_preserves_revision(
 
     upgraded.close_all_connections()
     with monkeypatch.context() as historical:
-        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 87)
-        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 93)
+        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", sqlite_version)
+        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", postgres_version)
         with pytest.raises(CharactersRAGDBError, match="newer than supported"):
             workspace_db()
     assert workspace_db().workspace_store.is_tool_binding_revision_current("legacy", current, owner_id=OWNER)

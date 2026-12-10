@@ -175,9 +175,13 @@ class AuthNZRBAC:
 
         pool = await self._get_pool()
         uid = int(user_id) if isinstance(user_id, str) and user_id.isdigit() else user_id
+
+        async def fetchone(query: str, params: tuple[int | str, ...]) -> Mapping[str, object] | None:
+            return await pool.fetchone(query, *params)
+
         try:
             decision = await _read_permission_decision(
-                pool.fetchone,
+                fetchone,
                 uid,
                 perm,
                 tool_execute=resource == Resource.TOOL and action == Action.EXECUTE,
