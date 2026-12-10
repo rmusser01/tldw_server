@@ -67,6 +67,7 @@ import { fetchTtsProviders } from '@/services/tldw/audio-providers'
 import { generateSpeech } from '@/services/elevenlabs'
 import { generateOpenAITTS } from '@/services/openai-tts'
 import { markdownToText } from '@/utils/markdown-to-text'
+import { applyVoiceSpeedOverrides } from '@/utils/tts-speed'
 import {
   getElevenLabsApiKey,
   getElevenLabsModel,
@@ -176,6 +177,33 @@ describe('tts provider read-along synthesis', () => {
     const options = vi.mocked(tldwClient.synthesizeSpeechDetailed).mock.calls.at(-1)?.[1]
     expect(options).not.toHaveProperty('speed')
     expect(options).not.toHaveProperty('language')
+  })
+
+  it.each([true, false])('uses saved chapter speed and language only when the explicit gateway supports them (%s)', async (supportsOptions) => {
+    vi.mocked(fetchTtsProviders).mockResolvedValueOnce({
+      supports_explicit_backend: true, voices: {}, providers: {
+        'gateway:company-proxy': {
+          models: ['Vendor/Exact'],
+          model_capabilities: {
+            'Vendor/Exact': { supports_speed: supportsOptions, supports_language: supportsOptions }
+          }
+        }
+      }
+    })
+    const context = await resolveTtsProviderContext('hello', applyVoiceSpeedOverrides({
+      provider: 'tldw', tldwBackend: 'gateway:company-proxy', tldwModel: 'Vendor/Exact',
+      tldwVoice: 'Narrator', speed: 1.5, tldwLanguage: 'en-US'
+    }))
+
+    await context.synthesize?.('hello')
+
+    const options = vi.mocked(tldwClient.synthesizeSpeechDetailed).mock.calls.at(-1)?.[1]
+    expect(options).toMatchObject({ backend: 'gateway:company-proxy', model: 'Vendor/Exact' })
+    if (supportsOptions) expect(options).toMatchObject({ speed: 1.5, language: 'en-US' })
+    else {
+      expect(options).not.toHaveProperty('speed')
+      expect(options).not.toHaveProperty('language')
+    }
   })
 
   it('passes the stored backend with an explicit fallback default', async () => {

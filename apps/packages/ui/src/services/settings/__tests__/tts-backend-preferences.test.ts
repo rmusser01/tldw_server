@@ -208,6 +208,21 @@ describe("TTS preference persistence", () => {
     expect((await bucket.get(key(ownerB.ownerId, "settings")))?.value).toEqual(value)
   })
 
+  it("reports a failed surface clear and can retry for the same owner", async () => {
+    const scope = await captureTtsPreferenceScope()
+    for (const surface of ["settings", "playground"] as const) {
+      await saveTtsBackendPreferences(
+        await loadTtsBackendPreferences(scope, surface), rememberTtsBackendSelection(null, saved)
+      )
+    }
+    vi.spyOn(PlasmoStorage.prototype, "set").mockRejectedValueOnce(new DOMException("Full", "QuotaExceededError"))
+
+    await expect(removeCurrentTtsBackendPreferences(scope)).rejects.toThrow("Could not clear saved speech preferences.")
+    await removeCurrentTtsBackendPreferences(scope)
+    expect((await loadTtsBackendPreferences(scope, "settings")).record).toBeNull()
+    expect((await loadTtsBackendPreferences(scope, "playground")).record).toBeNull()
+  })
+
   it("does not let another tab's pending first Save recreate cleared preferences", async () => {
     const secondTab = createLocalRegistryBucket({ prefix })
     const key = JSON.stringify([ownerA.ownerId, "settings"])

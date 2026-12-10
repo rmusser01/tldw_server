@@ -37,6 +37,7 @@ export interface TokenResponse {
 }
 
 type PasswordChallengeResponse = { mfa_required: true; session_token: string }
+type LogoutOutcome = void | "unconfirmed" | { speechPreferencesCleared: false; remoteLogoutConfirmed: boolean }
 
 export interface PendingMfaLogin {
   mfa_required: true
@@ -374,7 +375,7 @@ export class TldwAuthService {
   /**
    * Logout and clear tokens
    */
-  async logout(): Promise<void | "unconfirmed"> {
+  async logout(): Promise<LogoutOutcome> {
     // A principal verified before the sign-out is never handed out after it.
     forgetVerifiedPrincipal()
     try {
@@ -387,7 +388,7 @@ export class TldwAuthService {
     }
   }
 
-  private async performLogout(): Promise<void | "unconfirmed"> {
+  private async performLogout(): Promise<LogoutOutcome> {
     const revision = getAuthConnectionRevision()
     const config = await tldwClient.getConfig()
     if (!config) {
@@ -395,7 +396,13 @@ export class TldwAuthService {
     }
     const outgoing = await captureTtsPreferenceScope().catch(() => null)
     if (revision !== getAuthConnectionRevision()) return
-    if (outgoing) await removeCurrentTtsBackendPreferences(outgoing).catch(() => undefined)
+    const speechPreferencesCleared = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      : false
+    const outcome = (remoteLogoutConfirmed: boolean): LogoutOutcome => {
+      if (!speechPreferencesCleared) return { speechPreferencesCleared: false, remoteLogoutConfirmed }
+      if (!remoteLogoutConfirmed) return "unconfirmed"
+    }
     if (revision !== getAuthConnectionRevision()) return
     if (config.authMode === 'single-user') {
       if (config.authSource === 'cookie-session') {
@@ -406,11 +413,11 @@ export class TldwAuthService {
         if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
         emitLogoutPrincipalBoundary()
-        return
+        return outcome(true)
       }
       await tldwClient.clearManualSingleUserCredentials()
       emitLogoutPrincipalBoundary()
-      return
+      return outcome(true)
     }
 
     let remoteLogoutConfirmed = true
@@ -441,7 +448,7 @@ export class TldwAuthService {
 
     clearStandaloneHtmlSessionRecords()
     emitLogoutPrincipalBoundary()
-    if (!remoteLogoutConfirmed) return "unconfirmed"
+    return outcome(remoteLogoutConfirmed)
   }
 
   /**

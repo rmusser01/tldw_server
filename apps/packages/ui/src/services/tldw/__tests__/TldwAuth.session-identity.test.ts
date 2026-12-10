@@ -167,6 +167,17 @@ describe("TldwAuthService session identity", () => {
       .toBeLessThan(mocks.updateConfig.mock.invocationCallOrder[0])
   })
 
+  it.each([true, false])("reports incomplete speech cleanup separately from remote sign-out confirmation (%s)", async (remoteLogoutConfirmed) => {
+    mocks.captureTtsPreferenceScope.mockResolvedValueOnce([0, "opaque-owner", "auth-revision"])
+    mocks.removeCurrentTtsBackendPreferences.mockRejectedValueOnce(new Error("Storage full"))
+    if (!remoteLogoutConfirmed) mocks.bgRequest.mockRejectedValueOnce(new Error("Unavailable"))
+
+    const outcome = await (await makeAuth()).logout()
+
+    expect(mocks.updateConfig).toHaveBeenCalledWith({ accessToken: undefined, refreshToken: undefined })
+    expect(outcome).toEqual({ speechPreferencesCleared: false, remoteLogoutConfirmed })
+  })
+
   it("clears a notice set while the remote logout was in flight", async () => {
     const { hasSessionReplacedNotice } = await import(
       "@/services/tldw/session-identity"

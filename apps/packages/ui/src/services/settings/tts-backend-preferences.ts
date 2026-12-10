@@ -20,6 +20,8 @@ export type TtsBackendSelection = {
 export type TtsBackendPreferences = { version: 1; active: TtsBackendSelection; entries: TtsBackendSelection[] }
 export type TtsPreferenceSurface = "settings" | "playground"
 export type TtsPreferenceScope = readonly [revision: number, ownerId: string | null, authorizationRevision: string | null]
+export const ttsPlaygroundPreferencesKey = (scope: TtsPreferenceScope) =>
+  ["tts-playground-preferences", ...scope] as const
 export type TtsPreferenceSnapshot = {
   scope: TtsPreferenceScope
   surface: TtsPreferenceSurface
@@ -254,7 +256,9 @@ export async function removeCurrentTtsBackendPreferences(scope: TtsPreferenceSco
   const ownerId = scope[1]
   // Clear the values but leave an empty revision: a first Save from another
   // tab must not compare equal to the original absence after removal.
-  if (ownerId) await Promise.all([
+  if (!ownerId) return
+  const cleared = await Promise.all([
     bucket.set(scopeKey(ownerId, "settings"), null), bucket.set(scopeKey(ownerId, "playground"), null)
   ])
+  if (!cleared.every(Boolean)) throw new Error("Could not clear saved speech preferences.")
 }

@@ -349,6 +349,13 @@ export const resolveTtsProviderContext = async (
   const voice = overrides?.tldwVoice ?? defaults.voice
   let speed = overrides?.tldwSpeed ?? (await getTldwTTSSpeed())
   const language = overrides?.tldwLanguage
+  if (isGateway && explicitBackend !== undefined && !gatewayCaps &&
+      (overrides?.tldwSpeed !== undefined || language)) {
+    const catalog = await readTtsCatalog(revision, () => fetchTtsProviders())
+    if (catalog?.supports_explicit_backend === true) {
+      gatewayCaps = catalog.providers[requestedBackend]?.model_capabilities?.[model]
+    }
+  }
   const normalizationOptions = overrides?.tldwNormalizationOptions
   const extraParams = overrides?.tldwExtraParams
   if (inferTldwProviderFromModel(model) === "kokoro" && Number.isFinite(speed)) {

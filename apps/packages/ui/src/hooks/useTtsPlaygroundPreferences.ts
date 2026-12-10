@@ -2,7 +2,7 @@ import { useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   chooseTtsBackendSelection, LEGACY_TTS_SELECTION, loadTtsBackendPreferences, rememberTtsBackendSelection,
-  saveTtsBackendPreferences,
+  saveTtsBackendPreferences, ttsPlaygroundPreferencesKey,
   type TtsBackendPreferences, type TtsBackendSelection, type TtsPreferenceSnapshot
 } from "@/services/settings/tts-backend-preferences"
 import type { useTtsCatalogScope } from "./useTtsCatalogScope"
@@ -23,7 +23,7 @@ type WriteQueue = {
 
 export function useTtsPlaygroundPreferences(scope: ReturnType<typeof useTtsCatalogScope>) {
   const client = useQueryClient()
-  const queryKey = ["tts-playground-preferences", ...scope.key] as const
+  const queryKey = ttsPlaygroundPreferencesKey(scope.key)
   const key = JSON.stringify(scope.key)
   const { data, isError } = useQuery<PlaygroundPreferences>({
     queryKey,
