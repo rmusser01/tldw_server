@@ -54,6 +54,9 @@ _RETENTION_MARKER_NAME = "notes_trash_retention.json"
 class NotesTrashPurgePassResult:
     """What one pass did across all owners.
 
+    ``owners`` counts the owners with a notes database the pass reached,
+    including those that failed; owners without one are not counted.
+
     ``deferred`` notes wait for Sync to publish their tombstone; ``skipped``
     ones changed while they were purged (restored, edited on a device, or purged
     by another process). Both stay in Trash. ``grace_until`` is set, and nothing
@@ -212,28 +215,29 @@ async def run_notes_trash_purge_pass(
     list_owner_page: OwnerPage,
     open_owner_db: OpenOwnerDatabase,
     resolve_sync_service: ResolveSyncService,
-    retention_started_at: datetime,
+    first_run_at: datetime,
     stop_event: asyncio.Event | None = None,
 ) -> NotesTrashPurgePassResult:
     """Purge every owner's expired Trash once.
 
-    A note goes when both its ``last_modified`` and ``retention_started_at``
-    (when the job first ran) are older than the cutoff. Until the window has
+    A note goes when both its ``last_modified`` and ``first_run_at`` (when the
+    job first ran, from :func:`retention_started_at`) are older than the cutoff. Until the window has
     passed since the first run, nothing is purged and no owner is opened.
 
     An owner whose database or Sync lookup fails is skipped and retried on the
     next pass; the others go on. Purging without knowing whether Sync is active
     could leave synced devices holding a note the server no longer has. An
     owner ``open_owner_db`` answers ``None`` for has no notes database and is
-    passed over. ``stop_event`` is checked before every owner and every note.
+    passed over and not counted in ``owners``. ``stop_event`` is checked before
+    every owner and every note.
     """
-    if retention_started_at > now - timedelta(days=retention_days):
+    if first_run_at > now - timedelta(days=retention_days):
         return NotesTrashPurgePassResult(
             owners=0,
             purged=0,
             published=0,
             failed_owners=0,
-            grace_until=retention_started_at + timedelta(days=retention_days),
+            grace_until=first_run_at + timedelta(days=retention_days),
         )
     cutoff = trash_cutoff(now, retention_days)
     owners = purged = published = failed = failed_notes = deferred = skipped = 0
@@ -247,11 +251,17 @@ async def run_notes_trash_purge_pass(
         for owner in page:
             if stop_requested():
                 break
-            owners += 1
             try:
                 db = await open_owner_db(owner)
-                if db is None:
-                    continue
+            except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
+                owners += 1
+                failed += 1
+                _log_owner_skipped(exc)
+                continue
+            if db is None:
+                continue
+            owners += 1
+            try:
                 sync_service = await asyncio.to_thread(resolve_sync_service, str(owner))
                 result = await asyncio.to_thread(
                     _purge_and_release,
@@ -265,9 +275,7 @@ async def run_notes_trash_purge_pass(
                 )
             except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
                 failed += 1
-                logger.bind(error_type=type(exc).__name__).warning(
-                    "notes_trash_purge: owner skipped; retried on the next pass"
-                )
+                _log_owner_skipped(exc)
                 continue
             purged += len(result.purged_ids)
             published += len(result.published_ids)
@@ -286,6 +294,10 @@ async def run_notes_trash_purge_pass(
         skipped=skipped,
         deferred=deferred,
     )
+
+
+def _log_owner_skipped(exc: Exception) -> None:
+    logger.bind(error_type=type(exc).__name__).warning("notes_trash_purge: owner skipped; retried on the next pass")
 
 
 async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
@@ -318,7 +330,7 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
                 list_owner_page = await _authnz_owner_page()
             result = await run_notes_trash_purge_pass(
                 now=now,
-                retention_started_at=started_at,
+                first_run_at=started_at,
                 retention_days=config.retention_days,
                 batch_size=config.batch_size,
                 list_owner_page=list_owner_page,

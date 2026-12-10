@@ -78,7 +78,7 @@ async def _pass(owner_dbs: dict[int, Any], **overrides: Any) -> service.NotesTra
         "list_owner_page": _owner_pages(sorted(owner_dbs, reverse=True)),
         "open_owner_db": open_owner_db,
         "resolve_sync_service": lambda _owner: None,
-        "retention_started_at": LONG_AGO,
+        "first_run_at": LONG_AGO,
     }
     options.update(overrides)
     return await service.run_notes_trash_purge_pass(**options)
@@ -370,7 +370,7 @@ async def test_an_owner_without_a_notes_database_is_passed_over(tmp_path: Path) 
 
     result = await _pass({2: None, 1: db}, resolve_sync_service=lookup)
 
-    assert (result.owners, result.purged, result.failed_owners) == (2, 1, 0)
+    assert (result.owners, result.purged, result.failed_owners) == (1, 1, 0)
     assert looked_up == ["1"]
     assert db.get_note_by_id(note, include_deleted=True) is None
 
@@ -449,7 +449,7 @@ async def test_notes_already_in_trash_get_the_full_window_from_the_first_pass(
 
     async def pass_at(now: datetime) -> service.NotesTrashPurgePassResult:
         started = service.retention_started_at(now, path=_marker_in_tmp)
-        return await _pass({1: db}, now=now, retention_started_at=started)
+        return await _pass({1: db}, now=now, first_run_at=started)
 
     first = await pass_at(NOW)
     almost = await pass_at(NOW + timedelta(days=29, hours=23))
@@ -475,7 +475,7 @@ async def test_turning_retention_off_and_on_again_keeps_the_first_run(monkeypatc
     started: list[datetime] = []
 
     async def fake_pass(**kwargs: Any) -> service.NotesTrashPurgePassResult:
-        started.append(kwargs["retention_started_at"])
+        started.append(kwargs["first_run_at"])
         stop.set()
         return service.NotesTrashPurgePassResult(owners=0, purged=0, published=0, failed_owners=0)
 

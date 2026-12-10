@@ -388,6 +388,32 @@ def test_the_retention_job_skips_a_note_a_device_edits_while_it_is_purged(
     _assert_phone_edit_kept(sync_service, chacha_db, note_id)
 
 
+def test_a_change_that_lands_after_the_tombstone_answers_409_not_404(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tombstone is published, then the note comes back (a device restore) before the row is purged: it stays."""
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    trash_version = _trash_directly(chacha_db, note_id)
+    real = NoteStore.purge_deleted_note
+
+    def restored_first(self: NoteStore, note_id: str, expected_version: int, **kwargs):
+        monkeypatch.setattr(NoteStore, "purge_deleted_note", real)
+        with chacha_db.transaction() as conn:
+            conn.execute("UPDATE notes SET deleted = 0, version = version + 1 WHERE id = ?", (note_id,))
+        return real(self, note_id, expected_version, **kwargs)
+
+    monkeypatch.setattr(NoteStore, "purge_deleted_note", restored_first)
+
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert purged.status_code == 409, purged.text
+    row = chacha_db.get_note_by_id(note_id, include_deleted=True)
+    assert row is not None and not bool(row["deleted"])
+
+
 @pytest.mark.parametrize("other_runs_before", ["capture", "insert"])
 def test_two_purges_of_a_note_the_log_holds_live_publish_one_tombstone(
     notes_client: TestClient,
