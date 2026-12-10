@@ -31,7 +31,7 @@ def _admin_principal() -> AuthPrincipal:
     )
 
 
-def _build_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+def _build_app(monkeypatch: pytest.MonkeyPatch, *, manager_class=None) -> FastAPI:
     app = FastAPI()
     app.include_router(jobs_mod.router, prefix="/api/v1")
 
@@ -68,7 +68,7 @@ def _build_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         def prune_jobs(self, **_kwargs: Any) -> int:
             return 0
 
-    monkeypatch.setattr(jobs_mod, "JobManager", _FakeJobManager)
+    monkeypatch.setattr(jobs_mod, "JobManager", manager_class or _FakeJobManager)
     monkeypatch.delenv("JOBS_DOMAIN_SCOPED_RBAC", raising=False)
     monkeypatch.delenv("JOBS_RBAC_FORCE", raising=False)
     monkeypatch.delenv("JOBS_DOMAIN_RBAC_PRINCIPAL", raising=False)

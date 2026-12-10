@@ -514,7 +514,7 @@ def _ttl_resource_filter(
 
 def _job_archive_projections() -> tuple[str, str]:
     """Keep archived resource metadata while clearing obsolete terminal leases."""
-    columns = ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS)
+    columns = ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS, "error_class", "error_stack")
     projection = ", ".join(columns)
     selection = ", ".join(
         (
@@ -9798,6 +9798,25 @@ class JobManager:
             exact_uuids.add(job_uuid)
         return exact_uuids
 
+    def _retain_archive_failure_diagnostics(self, executor: Any, exact_uuids: set[str]) -> None:
+        """Fill missing diagnostics on verified archive copies before removing their live rows."""
+        ids = sorted(exact_uuids)
+        if self.backend == "postgres":
+            predicate = "live.uuid = ANY(%s)"
+            params = (ids,)
+        else:
+            predicate = "live.uuid IN (" + ",".join("?" for _ in ids) + ")"
+            params = tuple(ids)
+        executor.execute(
+            "UPDATE jobs_archive AS archived SET "  # nosec B608 -- fixed predicate and bound UUIDs
+            "error_class = COALESCE(archived.error_class, live.error_class), "
+            "error_stack = COALESCE(archived.error_stack, live.error_stack) "
+            "FROM jobs AS live WHERE archived.uuid = live.uuid AND "
+            "((archived.error_class IS NULL AND live.error_class IS NOT NULL) OR "
+            "(archived.error_stack IS NULL AND live.error_stack IS NOT NULL)) AND " + predicate,
+            params,
+        )
+
     def _prune_postgres_batch(
         self,
         cur: Any,
@@ -9860,16 +9879,7 @@ class JobManager:
         if archive_candidate_ids:
             archive_candidate_where_clause = " WHERE id = ANY(%s)"
             archive_candidate_params: tuple[Any, ...] = (archive_candidate_ids,)
-            archive_projection = ", ".join(("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS))
-            archive_select_projection = ", ".join(
-                (
-                    "CASE WHEN status IN ('completed','failed','cancelled','quarantined') "
-                    f"THEN NULL ELSE {column} END AS {column}"
-                    if column in {"leased_until", "lease_id", "worker_id"}
-                    else column
-                )
-                for column in ("id", *SLIDES_ARCHIVE_EXACT_FIELDS, *RESOURCE_METADATA_FIELDS)
-            )
+            archive_projection, archive_select_projection = _job_archive_projections()
             exact_collisions = self._idempotent_slides_archive_collisions(
                 None,
                 where_clause=archive_candidate_where_clause,
@@ -9890,6 +9900,7 @@ class JobManager:
             archive_where_clause = archive_candidate_where_clause
             archive_params: tuple[Any, ...] = archive_candidate_params
             if exact_collisions:
+                self._retain_archive_failure_diagnostics(cur, exact_collisions)
                 archive_where_clause += " AND (uuid IS NULL OR NOT (uuid = ANY(%s)))"
                 archive_params = (*archive_candidate_params, sorted(exact_collisions))
             prompt_archive_params = (
@@ -10437,6 +10448,7 @@ class JobManager:
                                 )
                             )
                         if exact_collisions:
+                            self._retain_archive_failure_diagnostics(conn, exact_collisions)
                             collision_placeholders = ",".join(
                                 ["?"] * len(exact_collisions)
                             )

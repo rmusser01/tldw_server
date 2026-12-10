@@ -467,6 +467,8 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   acquired_at TEXT,
   error_message TEXT,
   error_code TEXT,
+  error_class TEXT,
+  error_stack TEXT,
   last_error TEXT,
   cancel_requested_at TEXT,
   cancelled_at TEXT,
@@ -1466,6 +1468,10 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                     "PRAGMA table_info(jobs_archive)"
                 ).fetchall()
             }
+            for table, known_columns in (("jobs", columns), ("jobs_archive", archive_columns)):
+                for diagnostic in ("error_class", "error_stack"):
+                    if diagnostic not in known_columns:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {diagnostic} TEXT")
             if "expired_lease_policy" not in archive_columns:
                 conn.execute(
                     "ALTER TABLE jobs_archive ADD COLUMN expired_lease_policy TEXT "

@@ -385,6 +385,8 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   acquired_at TIMESTAMPTZ,
   error_message TEXT,
   error_code TEXT,
+  error_class TEXT,
+  error_stack JSONB,
   last_error TEXT,
   cancel_requested_at TIMESTAMPTZ,
   cancelled_at TIMESTAMPTZ,
@@ -1671,6 +1673,14 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 from .operations.postgres.resource import ensure_resource_schema
 
                 ensure_resource_schema(required_cur)
+                required_cur.execute(
+                    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT, "
+                    "ADD COLUMN IF NOT EXISTS error_stack JSONB"
+                )
+                required_cur.execute(
+                    "ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS error_class TEXT, "
+                    "ADD COLUMN IF NOT EXISTS error_stack JSONB"
+                )
         except required_migration_exceptions as exc:
             raise RuntimeError(
                 "PostgreSQL Jobs required schema migration failed"
@@ -1694,8 +1704,6 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS trace_id TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failure_timeline JSONB")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_code TEXT")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_stack JSONB")
                 f.execute(
                     """
                     DO $$
@@ -2132,6 +2140,7 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
             # Enable and enforce RLS on all Jobs tables
             for _table in (
                 "jobs",
+                "jobs_archive",
                 "job_events",
                 "job_counters",
                 "job_queue_controls",

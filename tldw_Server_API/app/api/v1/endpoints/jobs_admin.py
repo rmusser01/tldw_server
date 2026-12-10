@@ -108,7 +108,7 @@ class PruneRequest(BaseModel):
     @classmethod
     def _norm_statuses(cls, v):
         # Expect list; normalize each item to allowed set
-        allowed = {"queued", "processing", "completed", "failed", "cancelled"}
+        allowed = {"queued", "processing", "completed", "failed", "cancelled", "quarantined"}
         try:
             items = list(v) if isinstance(v, (list, tuple)) else [v]
         except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
