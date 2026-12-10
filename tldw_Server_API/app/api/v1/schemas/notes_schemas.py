@@ -597,6 +597,18 @@ class NotesListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class NotesTrashListResponse(NotesListResponse):
+    """A page of the Trash, with how long notes stay there (decision 28 of #3101)."""
+
+    trash_retention_days: int | None = Field(
+        default=None,
+        description=(
+            "Days a note stays in Trash before it is deleted permanently, counted from when it "
+            "went to Trash; null when the server does not delete notes from Trash on its own."
+        ),
+    )
+
+
 # A text search orders by relevance unless another sort is asked for (NL-07).
 NoteSearchSortBy = Literal["relevance", "last_modified", "created_at", "title"]
 

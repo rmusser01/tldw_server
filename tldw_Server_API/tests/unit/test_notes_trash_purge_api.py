@@ -397,3 +397,30 @@ def test_api_purge_and_empty_trash_clean_up_local_legacy_attachment_dirs(tmp_pat
     assert resp2.status_code == 200
     assert not dir2.exists()
 
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, 30),
+        ({"NOTES_TRASH_RETENTION_DAYS": "7"}, 7),
+        ({"NOTES_TRASH_RETENTION_DAYS": "0"}, None),
+        ({"NOTES_TRASH_PURGE_ENABLED": "false"}, None),
+    ],
+)
+def test_api_trash_list_reports_how_long_notes_stay_in_trash(tmp_path, monkeypatch, env, expected):
+    """Decision 28 of #3101: the Trash tells clients its retention window, or null when nothing expires."""
+    for key in ("NOTES_TRASH_PURGE_ENABLED", "NOTES_TRASH_RETENTION_DAYS"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    db = _make_notes_db(tmp_path)
+    app = _make_test_app(db)
+    _bypass_rbac(app)
+    client = TestClient(app)
+
+    response = client.get("/api/v1/notes/trash")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "trash_retention_days" in body
+    assert body["trash_retention_days"] == expected

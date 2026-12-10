@@ -120,6 +120,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NotesImportResponse,
     NotesListResponse,
     NotesSearchResponse,
+    NotesTrashListResponse,
     NoteUpdate,
     TitleSuggestRequest,
     TitleSuggestResponse,
@@ -195,6 +196,7 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
 from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
+from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
 from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
 from tldw_Server_API.app.core.Notes.trash_purge import (
     purge_sync_service_for_user as _purge_sync_service_for_user,
@@ -2785,7 +2787,7 @@ async def list_notes(
 
 @router.get(
     "/trash",
-    response_model=NotesListResponse,
+    response_model=NotesTrashListResponse,
     summary="List soft-deleted notes for the current user",
     tags=["notes"]
 )
@@ -2851,9 +2853,11 @@ async def list_deleted_notes(
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
 
-        return _notes_list_payload(
+        payload = _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
+        payload["trash_retention_days"] = notes_trash_retention_days()
+        return payload
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "deleted notes list")
 
