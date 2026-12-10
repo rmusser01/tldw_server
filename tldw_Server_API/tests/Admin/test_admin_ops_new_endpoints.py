@@ -334,6 +334,47 @@ class TestIncidentNotifications:
         timeline_msgs = [e["message"] for e in updated["timeline"]]
         assert sum("requested for 3" in msg for msg in timeline_msgs) == 1
 
+    async def test_delivery_outcomes_survive_replay_and_only_failures_are_retried(self, monkeypatch, tmp_path):
+        service, _ = _configure_store(monkeypatch, tmp_path)
+        incident = await _create_incident(service)
+        mail = mock.MagicMock()
+        mail.send_email = mock.AsyncMock(side_effect=[True, False, RuntimeError("provider"), False, False])
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.email_service.get_email_service", lambda: mail)
+        request = {"incident_id": incident["id"], "actor_id": "user:7", "actor": "operator"}
+        recipients = ["a@example.test", "b@example.test", "c@example.test"]
+        original = {**request, "recipients": recipients, "idempotency_key": "stakeholder-outcome-00001"}
+        result = await service.notify_incident_stakeholders(**original)
+        await service.notify_incident_stakeholders(**original)
+        failed = [row["email"] for row in result["notifications"] if row["status"] == "failed"]
+        await service.notify_incident_stakeholders(
+            **request, recipients=failed, idempotency_key="stakeholder-outcome-00002",
+        )
+        assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == recipients + recipients[1:]
+        timeline = service.get_incident(incident_id=incident["id"])["timeline"]
+        assert [event["message"] for event in timeline if event["message"].startswith("Stakeholder delivery")] == [
+            "Stakeholder delivery: 1 sent, 2 failed", "Stakeholder delivery: 0 sent, 2 failed",
+        ]
+
+    async def test_replay_repairs_interrupted_outcome_without_resending(self, monkeypatch, tmp_path):
+        service, _ = _configure_store(monkeypatch, tmp_path)
+        incident = await _create_incident(service)
+        mail = mock.MagicMock()
+        mail.send_email = mock.AsyncMock(return_value=True)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.email_service.get_email_service", lambda: mail)
+        request = {
+            "incident_id": incident["id"], "actor_id": 7, "recipients": ["ops@example.test"],
+            "idempotency_key": "stakeholder-interrupted-summary",
+        }
+        with monkeypatch.context() as context:
+            context.setattr(service, "_add_incident_event_prepared", mock.AsyncMock(side_effect=OSError("interrupted")))
+            with pytest.raises(OSError, match="interrupted"):
+                await service.notify_incident_stakeholders(**request)
+        replay = await service.notify_incident_stakeholders(**request)
+        assert replay["replayed"] is True
+        assert mail.send_email.await_count == 1
+        event = service.get_incident(incident_id=incident["id"])["timeline"][-1]
+        assert event["message"] == "Stakeholder delivery: 1 sent, 0 failed"
+
     async def test_notify_records_false_provider_result_as_failed(
         self,
         monkeypatch,

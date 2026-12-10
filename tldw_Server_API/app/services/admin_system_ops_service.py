@@ -1285,12 +1285,14 @@ async def _add_incident_event_prepared(
     actor: str | None,
     producer: AdminWebhookEventProducer | None,
     preparation: ProductionEventPreparation | None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     async with _incident_marker_publication_guard(producer, preparation):
         return await asyncio.to_thread(
             _add_incident_event_store,
             incident_id=incident_id,
             note=note,
+            event_id=event_id,
             actor=actor,
             producer=producer,
             preparation=preparation,
@@ -1304,6 +1306,7 @@ def _add_incident_event_store(
     actor: str | None,
     producer: AdminWebhookEventProducer | None,
     preparation: ProductionEventPreparation | None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     """Persist one timeline event and its prepared marker atomically."""
 
@@ -1314,8 +1317,10 @@ def _add_incident_event_store(
             if incident.get("id") != incident_id:
                 continue
             updated_incident = _normalize_incident_record(incident)
+            if event_id and any(event.get("id") == event_id for event in updated_incident.get("timeline", [])):
+                return updated_incident
             event = {
-                "id": f"evt_{uuid4().hex[:10]}",
+                "id": event_id or f"evt_{uuid4().hex[:10]}",
                 "message": note,
                 "created_at": now,
                 "actor": actor,
@@ -2132,6 +2137,37 @@ async def _load_or_create_stakeholder_notification_command(
         )
 
 
+async def _record_stakeholder_delivery_outcome(
+    command: dict[str, Any],
+    *,
+    actor: str | None,
+    webhook_event_producer: AdminWebhookEventProducer | None,
+    source_request_id: str | None,
+) -> None:
+    """Publish a terminal summary once, including a replay after interrupted publication."""
+    statuses = [recipient["status"] for recipient in command["recipients"]]
+    if any(status not in {"sent", "failed"} for status in statuses):
+        return
+    incident_id = command["incident_id"]
+    event_id = f"evt_delivery_{command['command_id'].removeprefix('sha256:')}"
+    try:
+        incident = await asyncio.to_thread(get_incident, incident_id=incident_id)
+        if any(event.get("id") == event_id for event in incident.get("timeline", [])):
+            return
+        producer, preparation = await _prepare_incident_capture(
+            webhook_event_producer=webhook_event_producer, source_request_id=source_request_id,
+        )
+        await _add_incident_event_prepared(
+            incident_id=incident_id, event_id=event_id, actor=actor or "system",
+            note=f"Stakeholder delivery: {statuses.count('sent')} sent, {statuses.count('failed')} failed",
+            producer=producer, preparation=preparation,
+        )
+    except ValueError as error:
+        # A later incident deletion does not invalidate a durable command result.
+        if str(error) != "not_found":
+            raise
+
+
 async def notify_incident_stakeholders(
     *,
     incident_id: str,
@@ -2230,6 +2266,10 @@ async def notify_incident_stakeholders(
         _read_stakeholder_notification_command,
         command_id=command_id,
         request_fingerprint=request_fingerprint,
+    )
+    await _record_stakeholder_delivery_outcome(
+        final_command, actor=actor, webhook_event_producer=webhook_event_producer,
+        source_request_id=source_request_id,
     )
     return _stakeholder_notification_response(final_command, replayed=replayed)
 
