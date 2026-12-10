@@ -1516,8 +1516,8 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  updateRole: (roleId: string, data: Record<string, unknown>) => requestJson(`/admin/roles/${roleId}`, {
-    method: 'PUT',
+  updateRole: (roleId: string, data: { description: string | null }) => requestJson(`/admin/roles/${encodeURIComponent(roleId)}`, {
+    method: 'PATCH',
     body: JSON.stringify(data),
   }),
   deleteRole: (roleId: string) => requestJson(`/admin/roles/${roleId}`, {
@@ -1530,7 +1530,10 @@ export const api = {
   removePermissionFromRole: (roleId: string, permissionId: string) => requestJson(`/admin/roles/${roleId}/permissions/${permissionId}`, {
     method: 'DELETE',
   }),
-  getRoleUsers: (roleId: string) => requestJson(`/admin/roles/${roleId}/users`),
+  getRoleUsers: (roleId: string, limit: number, offset: number) =>
+    requestJson<{ items: Pick<User, 'id' | 'username' | 'email'>[]; total: number }>(
+      `/admin/roles/${encodeURIComponent(roleId)}/users?limit=${limit}&offset=${offset}`
+    ),
   getPermissions: () => requestJson('/admin/permissions'),
   getPermission: (permId: string) => requestJson(`/admin/permissions/${permId}`),
   createPermission: (data: Record<string, unknown>) => requestJson('/admin/permissions', {

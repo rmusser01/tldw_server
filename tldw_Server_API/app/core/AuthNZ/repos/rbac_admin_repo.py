@@ -167,6 +167,36 @@ async def get_role(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, A
     return await fetch_one(conn, is_postgres, sql, (int(role_id),), ("id", "name"))
 
 
+async def role_detail(conn: Any, *, is_postgres: bool, role_id: int) -> dict[str, Any] | None:
+    """Read the role metadata shown in the admin catalog."""
+    return await fetch_one(
+        conn, is_postgres, "SELECT id, name, description, is_system FROM roles WHERE id = ?", (role_id,),
+        ("id", "name", "description", "is_system"),
+    )
+
+
+async def update_custom_role_description(conn: Any, *, is_postgres: bool, role_id: int, description: str | None) -> None:
+    """Guard the mutation in SQL as well as in the admin endpoint."""
+    await execute(
+        conn, is_postgres, "UPDATE roles SET description = ? WHERE id = ? AND NOT COALESCE(is_system, FALSE)",
+        (description, role_id),
+    )
+
+
+async def assigned_role_users(conn: Any, *, is_postgres: bool, role_id: int, limit: int, offset: int) -> tuple[int, list[dict[str, Any]]]:
+    """Page current RBAC assignments, independent of the account's legacy role label."""
+    query = (
+        " FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = ?"
+        " AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)"
+    )
+    total = await fetch_value(conn, is_postgres, "SELECT COUNT(*)" + query, (role_id,))  # nosec B608
+    rows = await fetch_all(
+        conn, is_postgres, "SELECT u.id, u.username, u.email" + query + " ORDER BY u.username, u.id LIMIT ? OFFSET ?",  # nosec B608
+        (role_id, limit, offset), ("id", "username", "email"),
+    )
+    return int(total or 0), rows
+
+
 async def roles_page(
     conn: Any,
     *,
