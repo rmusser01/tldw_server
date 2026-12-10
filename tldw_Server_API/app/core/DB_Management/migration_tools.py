@@ -160,6 +160,7 @@ _WORKFLOW_REQUIRED_COLUMNS = {
 # Older workflow databases predate these tables. Missing tables represent
 # empty history in a full replacement; schema version belongs to the target.
 _WORKFLOW_OPTIONAL_TABLES = {
+    "workflow_submission_reservations": ("run_id", "tenant_id", "user_id", "idempotency_key", "created_at", "owner_token", "lease_until"),
     "workflow_step_attempts": (
         "attempt_id", "tenant_id", "run_id", "step_run_id", "step_id", "attempt_number", "status", "started_at",
     ),
@@ -259,6 +260,7 @@ def migrate_workflows_sqlite_to_postgres(
         try:
             with backend.transaction() as pg_conn:
                 WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
+                backend.execute("SET LOCAL app.workflow_restore = 'on'", connection=pg_conn)
                 # Exclude concurrent replacements and ordinary writers while copying.
                 names = ", ".join(_WORKFLOW_TABLES)
                 backend.execute(f"LOCK TABLE {names} IN SHARE ROW EXCLUSIVE MODE", connection=pg_conn)
