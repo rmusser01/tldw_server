@@ -87,13 +87,13 @@ const binding = {
   updated_at: "2026-06-01T00:00:00Z"
 }
 
-const renderSettings = (onChanged = vi.fn()) => {
+const renderSettings = (onChanged = vi.fn(), localCalendars = calendars) => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } }
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <CalendarSyncSettings authorityKey="test-authority" calendars={calendars} onChanged={onChanged} />
+      <CalendarSyncSettings authorityKey="test-authority" calendars={localCalendars} onChanged={onChanged} />
     </QueryClientProvider>
   )
 }
@@ -157,6 +157,16 @@ describe("CalendarSyncSettings", () => {
     mocks.triggerCalendarSync.mockResolvedValue({ binding_id: 10, queued: true, status: "queued", job_id: 99 })
     mocks.revokeCalDavAccount.mockResolvedValue({ revoked: true })
     mocks.deleteCalDavAccount.mockResolvedValue({ deleted: true })
+  })
+
+  it("shows the design-system warning when a local calendar is required", async () => {
+    mocks.listCalDavAccounts.mockResolvedValue({ items: [], total: 0 })
+    renderSettings(undefined, [])
+
+    const warning = screen.getByRole("alert")
+    expect(warning).toHaveAttribute("data-ds-component", "Alert")
+    expect(warning).toHaveTextContent("Create a local calendar before binding remote calendars.")
+    expect(await screen.findByText("No CalDAV accounts")).toBeVisible()
   })
 
   it("adds a CalDAV account with atomic verification in the create request", async () => {
