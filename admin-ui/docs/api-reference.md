@@ -1036,8 +1036,8 @@ Update a plan.
 ### DELETE /billing/plans/{planId}
 Delete a plan.
 
-### GET /billing/subscriptions
-List all subscriptions.
+### GET /admin/billing/subscriptions
+List subscriptions with joined organization and plan details. Supply `status` or `plan_id` to narrow the ledger and `limit` and `offset` to page through it. The response contains `items` and the full matching `total`. The standalone list labels its current-page export, while the dashboard and organization directory account for all pages. Plan-deletion previews read the active and trialing totals for the selected plan.
 
 ### GET /billing/orgs/{orgId}/subscription
 Get an org's subscription.

@@ -35,10 +35,10 @@ vi.mock('@/components/ui/toast', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getPlans: vi.fn(),
-    getSubscriptions: vi.fn(),
     createPlan: vi.fn(),
     updatePlan: vi.fn(),
     deletePlan: vi.fn(),
+    getSubscriptionsPage: vi.fn(),
   },
 }));
 
@@ -50,10 +50,10 @@ vi.mock('@/lib/billing', () => ({
 
 type ApiMock = {
   getPlans: ReturnType<typeof vi.fn>;
-  getSubscriptions: ReturnType<typeof vi.fn>;
   createPlan: ReturnType<typeof vi.fn>;
   updatePlan: ReturnType<typeof vi.fn>;
   deletePlan: ReturnType<typeof vi.fn>;
+  getSubscriptionsPage: ReturnType<typeof vi.fn>;
 };
 
 const apiMock = api as unknown as ApiMock;
@@ -108,7 +108,7 @@ beforeEach(() => {
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
   apiMock.getPlans.mockResolvedValue(samplePlans);
-  apiMock.getSubscriptions.mockResolvedValue([]);
+  apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
   apiMock.createPlan.mockResolvedValue(samplePlans[0]);
   apiMock.updatePlan.mockResolvedValue(samplePlans[0]);
   apiMock.deletePlan.mockResolvedValue({});
@@ -176,7 +176,7 @@ describe('PlansPage', () => {
   });
 
   it('calls deletePlan when delete is confirmed (no subscribers)', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
     const user = userEvent.setup();
     render(<PlansPage />);
 
@@ -197,10 +197,11 @@ describe('PlansPage', () => {
   });
 
   it('warns about active subscribers before deletion', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([
-      { id: 'sub_1', plan_id: 'plan_free', org_id: 1, status: 'active' },
-      { id: 'sub_2', plan_id: 'plan_free', org_id: 2, status: 'active' },
-    ]);
+    apiMock.getSubscriptionsPage.mockImplementation(async ({ plan_id, status, limit }) => {
+      expect(plan_id).toBe('plan_free');
+      expect(limit).toBe(1);
+      return { items: [], total: status === 'active' ? 2 : 0 };
+    });
     const user = userEvent.setup();
     render(<PlansPage />);
 
@@ -216,7 +217,7 @@ describe('PlansPage', () => {
   });
 
   it('shows warning when subscriber check fails', async () => {
-    apiMock.getSubscriptions.mockRejectedValue(new Error('Network error'));
+    apiMock.getSubscriptionsPage.mockRejectedValue(new Error('Network error'));
     const user = userEvent.setup();
     render(<PlansPage />);
 

@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import SubscriptionsPage from '../page';
 import { api } from '@/lib/api-client';
 
@@ -42,12 +43,14 @@ vi.mock('@/lib/billing', () => ({
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    getSubscriptions: vi.fn(),
+    getSubscriptionsPage: vi.fn(),
+    getOrganizations: vi.fn(),
   },
 }));
 
 type ApiMock = {
-  getSubscriptions: ReturnType<typeof vi.fn>;
+  getSubscriptionsPage: ReturnType<typeof vi.fn>;
+  getOrganizations: ReturnType<typeof vi.fn>;
 };
 
 const apiMock = api as unknown as ApiMock;
@@ -155,8 +158,29 @@ describe('SubscriptionsPage', () => {
 
   afterEach(cleanup);
 
+  it('pages and filters the reporting ledger using joined names and matching totals', async () => {
+    const rows = Array.from({ length: 103 }, (_, i) => ({
+      ...sampleSubscription, id: String(i), org_id: i+1, org_name: 'Company '+(i+1),
+      status: i < 101 ? 'active' : 'trialing',
+    }));
+    apiMock.getSubscriptionsPage.mockImplementation(async ({ offset, limit, status }) => {
+      const matches = rows.filter(row => !status || row.status === status);
+      return { items: matches.slice(offset, offset+limit), total: matches.length };
+    });
+    const user = userEvent.setup();
+    render(<SubscriptionsPage />);
+    expect(await screen.findByText('Company 1')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Go to page 6' }));
+    expect(await screen.findByText('Company 103')).toBeInTheDocument();
+    expect(screen.queryByText('Company 1')).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Filter by status'), 'trialing');
+    expect(await screen.findByText('Company 102')).toBeInTheDocument();
+    expect(apiMock.getSubscriptionsPage).toHaveBeenLastCalledWith({ status: 'trialing', limit: 20, offset: 0 }, expect.any(AbortSignal));
+    expect(apiMock.getOrganizations).not.toHaveBeenCalled();
+  });
+
   it('renders subscriptions in the table with org name', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([sampleSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [sampleSubscription], total: 1 });
 
     render(<SubscriptionsPage />);
 
@@ -177,7 +201,7 @@ describe('SubscriptionsPage', () => {
 
   it('falls back to "Org {id}" when org_name is missing', async () => {
     const subWithoutName = { ...sampleSubscription, org_name: undefined };
-    apiMock.getSubscriptions.mockResolvedValue([subWithoutName]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [subWithoutName], total: 1 });
 
     render(<SubscriptionsPage />);
 
@@ -187,7 +211,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('shows empty state when no subscriptions', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
 
     render(<SubscriptionsPage />);
 
@@ -197,7 +221,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('shows error when fetch fails', async () => {
-    apiMock.getSubscriptions.mockRejectedValue(new Error('Network error'));
+    apiMock.getSubscriptionsPage.mockRejectedValue(new Error('Network error'));
 
     render(<SubscriptionsPage />);
 
@@ -206,10 +230,11 @@ describe('SubscriptionsPage', () => {
     });
 
     expect(toastErrorMock).toHaveBeenCalledWith('Network error');
+    expect(screen.queryByText('No subscriptions found')).toBeNull();
   });
 
   it('renders Needs Attention section for at-risk subscriptions', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([sampleSubscription, atRiskSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [sampleSubscription, atRiskSubscription], total: 2 });
 
     render(<SubscriptionsPage />);
 
@@ -223,7 +248,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('does not render Needs Attention section when no at-risk subscriptions', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([sampleSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [sampleSubscription], total: 1 });
 
     render(<SubscriptionsPage />);
 
@@ -235,7 +260,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('shows at-risk badges for past_due_extended subscriptions', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([atRiskSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [atRiskSubscription], total: 1 });
 
     render(<SubscriptionsPage />);
 
@@ -245,7 +270,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('shows cancelling badge for subscriptions set to cancel', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([cancellingSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [cancellingSubscription], total: 1 });
 
     render(<SubscriptionsPage />);
 
@@ -259,7 +284,7 @@ describe('SubscriptionsPage', () => {
   });
 
   it('highlights at-risk rows with background color', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([sampleSubscription, atRiskSubscription]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [sampleSubscription, atRiskSubscription], total: 2 });
 
     render(<SubscriptionsPage />);
 

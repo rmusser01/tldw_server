@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { CardSkeleton } from '@/components/ui/skeleton';
 import { Form, FormInput, FormSelect } from '@/components/ui/form';
@@ -51,7 +50,6 @@ export default function PlansPage() {
   const [compareMode, setCompareMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const { success, error: showError } = useToast();
-  const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
 
   const [showDialog, setShowDialog] = useState(false);
@@ -156,11 +154,12 @@ export default function PlansPage() {
 
     if (billingEnabled) {
       try {
-        const subs = await api.getSubscriptions({ plan_id: String(plan.id) });
-        const allSubs = Array.isArray(subs) ? subs : [];
-        subscriberCount = allSubs.filter(
-          (s) => s.status === 'active' || s.status === 'trialing'
-        ).length;
+        const [active, trialing] = await Promise.all(
+          ['active', 'trialing'].map(status => api.getSubscriptionsPage({
+            plan_id: String(plan.id), status, limit: 1,
+          }))
+        );
+        subscriberCount = active.total + trialing.total;
       } catch (err: unknown) {
         logger.error('Failed to check plan subscribers', { component: 'PlansPage', error: err instanceof Error ? err.message : String(err) });
         subscriberCheckFailed = true;

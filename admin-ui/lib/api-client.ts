@@ -1262,6 +1262,17 @@ export async function removeTeamMember(teamId: string, memberId: string | number
 /**
  * API client for tldw_server admin operations
  */
+async function getSubscriptionsPage(params: Record<string, QueryParamValue> = {}, signal?: AbortSignal) {
+  const query = buildQueryString(params);
+  const page = await requestJson<{ items: Subscription[]; total: number }>(
+    `/admin/billing/subscriptions${query ? `?${query}` : ''}`, { signal }
+  );
+  if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0) {
+    throw new Error('Invalid subscription ledger response');
+  }
+  return page;
+}
+
 export const api = {
   // ============================================
   // Dashboard & Stats
@@ -2630,9 +2641,17 @@ export const api = {
     requestJson(`/billing/plans/${encodeURIComponent(planId)}`, { method: 'DELETE' }),
 
   // Subscriptions
-  getSubscriptions: (params?: Record<string, QueryParamValue>) => {
-    const qs = buildQueryString(params);
-    return requestJson<Subscription[]>(`/billing/subscriptions${qs ? `?${qs}` : ''}`);
+  getSubscriptionsPage,
+  getSubscriptions: async (params: Record<string, QueryParamValue> = {}) => {
+    const subscriptions: Subscription[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await getSubscriptionsPage({ ...params, limit: 100, offset });
+      subscriptions.push(...page.items);
+      offset += page.items.length;
+      if (offset >= page.total) return subscriptions;
+      if (!page.items.length) throw new Error('Incomplete subscription ledger response');
+    }
   },
   getOrgSubscription: (orgId: number) =>
     requestJson<Subscription>(`/billing/orgs/${orgId}/subscription`),

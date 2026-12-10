@@ -24,7 +24,6 @@ import { useToast } from '@/components/ui/toast';
 import { Form, FormField } from '@/components/ui/form';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportOrganizations, ExportFormat } from '@/lib/export';
-import { exportData } from '@/lib/export';
 import { Plus, Eye, Search, BookmarkPlus, BookmarkX, Pencil, Trash2 } from 'lucide-react';
 import type { Organization, PlanTier, Subscription } from '@/types';
 import { api } from '@/lib/api-client';
@@ -76,7 +75,7 @@ function OrganizationsPageContent() {
   const [selectedOrgIds, setSelectedOrgIds] = useState<Set<number>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [totalItems, setTotalItems] = useState(0);
-  const [orgPlans, setOrgPlans] = useState<OrganizationPlanMap>({});
+  const [orgPlans, setOrgPlans] = useState<OrganizationPlanMap | null>(null);
   const [slugTouched, setSlugTouched] = useState(false);
   const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
   const [savedViews, setSavedViews] = useState<SavedOrgView[]>([]);
@@ -149,6 +148,7 @@ function OrganizationsPageContent() {
           }
           setOrgPlans(planMap);
         } catch (err) {
+          setOrgPlans(null);
           logger.warn('Failed to load subscription data for organizations', { component: 'OrganizationsPage', error: err instanceof Error ? err.message : String(err) });
         }
       }
@@ -754,12 +754,12 @@ function OrganizationsPageContent() {
                             <TableCell>{new Date(org.created_at).toLocaleDateString()}</TableCell>
                             {isBillingEnabled() && (
                               <TableCell>
-                                <PlanBadge tier={orgPlans[org.id]?.tier ?? 'free'} />
+                                {orgPlans ? <PlanBadge tier={orgPlans[org.id]?.tier ?? 'free'} /> : 'Unavailable'}
                               </TableCell>
                             )}
                             {isBillingEnabled() && (
                               <TableCell className="capitalize text-sm">
-                                {orgPlans[org.id]?.status ?? EMPTY_BILLING_CELL_PLACEHOLDER}
+                                {orgPlans ? orgPlans[org.id]?.status ?? EMPTY_BILLING_CELL_PLACEHOLDER : 'Unavailable'}
                               </TableCell>
                             )}
                             <TableCell className="text-right">
