@@ -32,6 +32,8 @@ type VirtualApiKey = {
   expires_at?: string;
 };
 
+type KeyReceipt = { id: number; owner: string; label: string; value: string; missing: string };
+
 const AVAILABLE_SCOPES = [
   'read:media',
   'write:media',
@@ -61,7 +63,8 @@ function SubjectKeys({ userId }: { userId: string }) {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newKeyValue, setNewKeyValue] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<KeyReceipt[]>([]);
+  const nextReceiptId = useRef(0);
   const [creatingKey, setCreatingKey] = useState(false);
   const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
@@ -76,10 +79,14 @@ function SubjectKeys({ userId }: { userId: string }) {
   const [virtualKeyName, setVirtualKeyName] = useState('');
   const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
   const [creatingVirtualKey, setCreatingVirtualKey] = useState(false);
-  const [newVirtualKeyValue, setNewVirtualKeyValue] = useState<string | null>(null);
   const [deletingVirtualKeyId, setDeletingVirtualKeyId] = useState<string | null>(null);
 
   const { user, apiKeys, loading, reload } = useUserApiKeys(userId, { onError: setError });
+
+  function recordKey(label: string, value: string | undefined, missing = 'key value') {
+    const receipt = { id: ++nextReceiptId.current, owner: `${user?.username || 'User'} (#${userId})`, label, value: value || '', missing };
+    setReceipts(previous => [...previous, receipt]);
+  }
 
   const loadVirtualKeys = async () => {
     const version = ++virtualRequest.current;
@@ -152,12 +159,8 @@ function SubjectKeys({ userId }: { userId: string }) {
       });
 
       if (!isMountedRef.current) return;
-      // The API returns the full key value only on creation
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-
-      setSuccess('API key created successfully');
+      recordKey(`API key “${data.name}”`, result.key);
+      if (result.key) setSuccess('API key created successfully');
       setShowCreateForm(false);
       void reload();
     } catch (err: unknown) {
@@ -179,11 +182,11 @@ function SubjectKeys({ userId }: { userId: string }) {
       });
       if (!confirmed || !isMountedRef.current) return;
       setError('');
+      setSuccess('');
       const result = await api.rotateApiKey(userId, keyId);
       if (!isMountedRef.current) return;
-      setNewKeyValue(result.key ?? null);
+      recordKey(`Replacement for key #${keyId}`, result.key, 'replacement value');
       if (result.key) setSuccess('API key rotated successfully');
-      else setError('The key was rotated, but the server returned no replacement value.');
       void reload();
     } catch (error) {
       if (isMountedRef.current) setError(error instanceof Error ? error.message : 'Failed to rotate API key');
@@ -254,19 +257,17 @@ function SubjectKeys({ userId }: { userId: string }) {
     try {
       setCreatingVirtualKey(true);
       setError('');
+      setSuccess('');
       const result = await api.createUserVirtualKey(userId, {
         name: virtualKeyName.trim(),
         scopes: selectedScopes,
       });
 
       if (!isMountedRef.current) return;
-      // Handle the key value if returned
       const keyResult = result as { key?: string; virtual_key?: string };
-      if (keyResult.key || keyResult.virtual_key) {
-        setNewVirtualKeyValue(keyResult.key || keyResult.virtual_key || null);
-      }
-
-      setSuccess('Virtual API key created successfully');
+      const value = keyResult.key || keyResult.virtual_key;
+      recordKey(`Virtual API key “${virtualKeyName.trim()}”`, value);
+      if (value) setSuccess('Virtual API key created successfully');
       setShowVirtualKeyForm(false);
       setVirtualKeyName('');
       setSelectedScopes([]);
@@ -279,20 +280,44 @@ function SubjectKeys({ userId }: { userId: string }) {
     }
   };
 
-  if (loading) {
+  const keyHandoffs = receipts.map(receipt => {
+    const dismiss = () => setReceipts(previous => previous.filter(entry => entry.id !== receipt.id));
     return (
-      <PermissionGuard variant="route" requireAuth role="admin">
-        <ResponsiveLayout>
-          <div className="p-4 lg:p-8">
-            <PageHeaderSkeleton />
-            <TableSkeleton rows={3} columns={4} />
-          </div>
-        </ResponsiveLayout>
-      </PermissionGuard>
+      <Alert key={receipt.id} className="mb-6 border-yellow-200 bg-yellow-50">
+        <AlertDescription className="space-y-2">
+          <p className="font-semibold text-yellow-800">
+            {receipt.value
+              ? `Save ${receipt.label} for ${receipt.owner} now. It will only be shown once.`
+              : `${receipt.label} for ${receipt.owner}. The server returned no ${receipt.missing}.`}
+          </p>
+          {receipt.value ? (
+            <>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 rounded bg-yellow-100 p-2 font-mono text-sm break-all">{receipt.value}</code>
+                <AccessibleIconButton icon={Copy} label={`Copy ${receipt.label} for ${receipt.owner}`} variant="outline"
+                  size="sm" onClick={() => copyToClipboard(receipt.value)} />
+              </div>
+              <DismissKeyButton onDismiss={dismiss} />
+            </>
+          ) : <Button variant="ghost" size="sm" onClick={dismiss}>Dismiss</Button>}
+        </AlertDescription>
+      </Alert>
+    );
+  });
+
+  if (loading || !user) {
+    return (
+      <ResponsiveLayout>
+        <div className="p-4 lg:p-8">
+          {keyHandoffs}
+          {loading ? <><PageHeaderSkeleton /><TableSkeleton rows={3} columns={4} /></> : (
+            <div role="alert">{error || 'User key inventory unavailable.'} <Button onClick={reload}>Retry</Button></div>
+          )}
+        </div>
+      </ResponsiveLayout>
     );
   }
 
-  if (!user) return <ResponsiveLayout><div role="alert" className="p-4">{error || 'User key inventory unavailable.'} <Button onClick={reload}>Retry</Button></div></ResponsiveLayout>;
   return (
       <ResponsiveLayout>
           <div className="p-4 lg:p-8">
@@ -330,31 +355,7 @@ function SubjectKeys({ userId }: { userId: string }) {
               </Alert>
             )}
 
-            {/* New Key Display */}
-            {newKeyValue && (
-              <Alert className="mb-6 bg-yellow-50 border-yellow-200">
-                <AlertDescription>
-                  <div className="space-y-2">
-                    <p className="font-semibold text-yellow-800">
-                      Save this API key for {user?.username} (#{userId}) now. It will only be shown once.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 bg-yellow-100 p-2 rounded font-mono text-sm break-all">
-                        {newKeyValue}
-                      </code>
-                      <AccessibleIconButton
-                        icon={Copy}
-                        label="Copy API key to clipboard"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => copyToClipboard(newKeyValue)}
-                      />
-                    </div>
-                    <DismissKeyButton key={newKeyValue} onDismiss={() => setNewKeyValue(null)} />
-                  </div>
-                </AlertDescription>
-              </Alert>
-            )}
+            {keyHandoffs}
 
             {/* Create Form */}
             {showCreateForm && (
@@ -405,32 +406,6 @@ function SubjectKeys({ userId }: { userId: string }) {
                 </div>
               </CardHeader>
               <CardContent>
-                {/* New Virtual Key Display */}
-                {newVirtualKeyValue && (
-                  <Alert className="mb-6 bg-yellow-50 border-yellow-200">
-                    <AlertDescription>
-                      <div className="space-y-2">
-                        <p className="font-semibold text-yellow-800">
-                          Save this virtual API key now - it won&apos;t be shown again!
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 bg-yellow-100 p-2 rounded font-mono text-sm break-all">
-                            {newVirtualKeyValue}
-                          </code>
-                          <AccessibleIconButton
-                            icon={Copy}
-                            label="Copy virtual API key to clipboard"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => copyToClipboard(newVirtualKeyValue)}
-                          />
-                        </div>
-                        <DismissKeyButton key={newVirtualKeyValue} onDismiss={() => setNewVirtualKeyValue(null)} />
-                      </div>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
                 {/* Create Virtual Key Form */}
                 {showVirtualKeyForm && (
                   <div className="mb-6 p-4 border rounded-lg space-y-4">

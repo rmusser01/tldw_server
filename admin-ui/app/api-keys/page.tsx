@@ -67,8 +67,9 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   const [createKeyName, setCreateKeyName] = useState('');
   const [createKeyScope, setCreateKeyScope] = useState('read');
   const [createKeyExpiresDays, setCreateKeyExpiresDays] = useState('90');
+  const createPending = useRef(false);
   const [creatingKey, setCreatingKey] = useState(false);
-  const [newKeyValue, setNewKeyValue] = useState<string | null>(null);
+  const [issuedKey, setIssuedKey] = useState<{ owner: string; value: string } | null>(null);
 
   const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
   const [ownerFilter, setOwnerFilter] = useUrlState<string>('owner', { defaultValue: '' });
@@ -246,16 +247,18 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   }
 
   const handleOpenCreateDialog = () => {
+    if (createPending.current || issuedKey) return;
     setCreateOwner(null);
     setCreateKeyName('');
     setCreateKeyScope('read');
     setCreateKeyExpiresDays('90');
-    setNewKeyValue(null);
     setCreateDialogOpen(true);
   };
 
   const handleCreateKey = async () => {
-    if (!createUserId || !createKeyName.trim()) return;
+    if (createPending.current || issuedKey || !createOwner || !createKeyName.trim()) return;
+    const owner = `${createOwner.username} (#${createUserId})`;
+    createPending.current = true;
     try {
       setCreatingKey(true);
       const result = await api.createApiKey(createUserId, {
@@ -264,17 +267,16 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
         expires_in_days: parseInt(createKeyExpiresDays) || 90,
       });
       if (!mounted.current) return;
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-      toastSuccess('API key created', `Key created for ${createOwner?.username || createUserId}.`);
-      await loadUnifiedApiKeys();
+      setIssuedKey({ owner, value: result.key || '' });
+      if (result.key) toastSuccess('API key created', `Key created for ${owner}.`);
+      void loadUnifiedApiKeys();
     } catch (err: unknown) {
       if (!mounted.current) return;
       const message = err instanceof Error && err.message ? err.message : 'Failed to create API key';
       toastError('Create key failed', message);
     } finally {
-      setCreatingKey(false);
+      createPending.current = false;
+      if (mounted.current) setCreatingKey(false);
     }
   };
 
@@ -557,10 +559,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
 
           {/* Create Key Dialog */}
           <Dialog open={createDialogOpen} onOpenChange={(open) => {
-            if (!open && newKeyValue) {
-              // Don't allow silent dismissal when secret is displayed — force confirmation via Done button
-              return;
-            }
+            if (!open && (createPending.current || issuedKey)) return;
             setCreateDialogOpen(open);
           }}>
             <DialogContent>
@@ -568,40 +567,42 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                 <DialogTitle>Create API Key</DialogTitle>
                 <DialogDescription>Select a user and configure the new API key.</DialogDescription>
               </DialogHeader>
-              {newKeyValue ? (
+              {issuedKey ? (
                 <div className="space-y-4 py-4">
                   <Alert className="border-yellow-300 bg-yellow-50">
                     <AlertDescription>
                       <p className="mb-2 font-semibold text-yellow-800">
-                        Save the API key for {createOwner?.username} (#{createUserId}) now. It will only be shown once.
+                        {issuedKey.value
+                          ? `Save the API key for ${issuedKey.owner} now. It will only be shown once.`
+                          : `Key created for ${issuedKey.owner}. The server returned no key value.`}
                       </p>
-                      <div className="flex items-center gap-2">
+                      {issuedKey.value && <div className="flex items-center gap-2">
                         <code className="flex-1 rounded bg-yellow-100 p-2 font-mono text-sm break-all">
-                          {newKeyValue}
+                          {issuedKey.value}
                         </code>
-                        <Button variant="outline" size="sm" onClick={() => copyToClipboard(newKeyValue)}>
+                        <Button variant="outline" size="sm" aria-label="Copy API key" onClick={() => copyToClipboard(issuedKey.value)}>
                           <Copy className="h-4 w-4" />
                         </Button>
-                      </div>
+                      </div>}
                     </AlertDescription>
                   </Alert>
                   <div className="flex justify-end">
                     <Button onClick={async () => {
-                      const confirmed = await confirm({
+                      const confirmed = !issuedKey.value || await confirm({
                         title: 'Dismiss API key',
                         message: 'Have you saved this API key? It will not be shown again.',
                         confirmText: 'Yes, I saved it',
                         variant: 'warning',
                       });
                       if (confirmed) {
-                        setNewKeyValue(null);
+                        setIssuedKey(null);
                         setCreateDialogOpen(false);
                       }
                     }}>Done</Button>
                   </div>
                 </div>
               ) : (
-                <div className="space-y-4 py-4">
+                <fieldset className="space-y-4 py-4" disabled={creatingKey}>
                   <div className="space-y-2">
                     <UserPicker label="User" orgId={orgId} value={createOwner} onSelect={setCreateOwner} onClear={() => setCreateOwner(null)} />
                   </div>
@@ -650,7 +651,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                       Create Key
                     </Button>
                   </div>
-                </div>
+                </fieldset>
               )}
             </DialogContent>
           </Dialog>

@@ -199,6 +199,47 @@ describe('ApiKeysPage', () => {
     expect(apiMock.getUsers).toHaveBeenCalledWith({ search: 'charlie', limit: '20' });
   });
 
+  it('keeps a pending creation open for its submitted owner until the key is saved', async () => {
+    const user = userEvent.setup();
+    const pending = createDeferred<{ key: string }>();
+    apiMock.createApiKey.mockReturnValueOnce(pending.promise);
+    render(<ApiKeysPage />);
+    await user.click(await screen.findByRole('button', { name: 'Create Key' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByPlaceholderText('Search by username or email'), 'charlie');
+    await user.click(await dialog.findByRole('button', { name: /charlie/ }));
+    await user.type(dialog.getByLabelText('Key Name'), 'Handoff');
+    await user.click(dialog.getByRole('button', { name: 'Create Key' }));
+    expect(apiMock.createApiKey).toHaveBeenCalledWith('3', { name: 'Handoff', scope: 'read', expires_in_days: 90 });
+    expect(dialog.getByRole('button', { name: 'Clear selected user' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => { pending.resolve({ key: 'fixture-issued-charlie' }); });
+    expect(await dialog.findByText(/Save.*charlie.*#3/)).toBeInTheDocument();
+    expect(dialog.getByText('fixture-issued-charlie')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(apiMock.createApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a completed creation with no returned value against its submitted owner', async () => {
+    const user = userEvent.setup();
+    apiMock.createApiKey.mockResolvedValueOnce({});
+    render(<ApiKeysPage />);
+    await user.click(await screen.findByRole('button', { name: 'Create Key' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByPlaceholderText('Search by username or email'), 'charlie');
+    await user.click(await dialog.findByRole('button', { name: /charlie/ }));
+    await user.type(dialog.getByLabelText('Key Name'), 'Handoff');
+    await user.click(dialog.getByRole('button', { name: 'Create Key' }));
+    expect(await dialog.findByText(/charlie.*#3.*server returned no key value/i)).toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: 'Create Key' })).toBeNull();
+    expect(toastSuccessMock).not.toHaveBeenCalledWith('API key created', expect.anything());
+  });
+
   it('uses scope-wide hygiene totals even when the expiring key is on another page', async () => {
     apiMock.getApiKeyInventory.mockResolvedValue({
       items: [], total: 0, summary: { active: 21, needs_rotation: 0, expiring_soon: 1, expiring_week: 1, inactive: 0 },

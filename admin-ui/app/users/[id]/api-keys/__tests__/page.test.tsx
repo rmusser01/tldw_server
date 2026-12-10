@@ -14,6 +14,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({ ResponsiveLayout: ({ children 
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => confirm }));
 vi.mock('@/lib/api-client', () => ({ api: {
   getUser: vi.fn(), getUserApiKeys: vi.fn(), getUserVirtualKeys: vi.fn(), rotateApiKey: vi.fn(), revokeApiKey: vi.fn(),
+  createApiKey: vi.fn(), createUserVirtualKey: vi.fn(),
 } }));
 const mock = vi.mocked(api);
 beforeEach(() => {
@@ -31,6 +32,62 @@ beforeEach(() => {
   mock.revokeApiKey.mockResolvedValue({});
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+it('retains each ordinary, virtual and replacement value until its own dismissal', async () => {
+  const user = userEvent.setup();
+  mock.createApiKey.mockResolvedValue({ key: 'fixture-ordinary' });
+  mock.createUserVirtualKey.mockResolvedValueOnce({ virtual_key: 'fixture-virtual-first' })
+    .mockResolvedValueOnce({ key: 'fixture-virtual-second' });
+  render(<UserApiKeysPage />);
+  await user.click(await screen.findByRole('button', { name: 'Create API Key' }));
+  await user.type(screen.getByPlaceholderText('e.g., Production API'), 'Desk');
+  await user.click(screen.getByRole('button', { name: 'Create Key' }));
+  await screen.findByText('fixture-ordinary');
+  for (const name of ['Chat', 'Notes']) {
+    await user.click(screen.getByRole('button', { name: 'Create Virtual Key' }));
+    await user.type(screen.getByPlaceholderText('e.g., Chat-only Access'), name);
+    await user.click(screen.getByRole('checkbox', { name: 'read:chat' }));
+    await user.click(screen.getAllByRole('button', { name: 'Create Virtual Key' }).at(-1)!);
+    await waitFor(() => expect(screen.queryByPlaceholderText('e.g., Chat-only Access')).toBeNull());
+  }
+  await user.click(within(screen.getByText('active-1').closest('tr')!).getByTitle('Rotate key'));
+  await screen.findByText('fixture-value');
+  const receipt = (value: string) => screen.getByText(value).closest('[role="alert"]') as HTMLElement;
+  expect(receipt('fixture-ordinary').textContent).toMatch(/Desk.*owner-1.*#1/);
+  expect(receipt('fixture-virtual-first').textContent).toMatch(/Chat.*owner-1.*#1/);
+  expect(receipt('fixture-virtual-second').textContent).toMatch(/Notes.*owner-1.*#1/);
+  expect(receipt('fixture-value').textContent).toMatch(/#11.*owner-1.*#1/);
+  await user.click(within(receipt('fixture-virtual-first')).getByRole('button', { name: 'Dismiss' }));
+  await user.click(within(receipt('fixture-virtual-first')).getByRole('button', { name: 'Yes, dismiss' }));
+  expect(screen.queryByText('fixture-virtual-first')).toBeNull();
+  for (const value of ['fixture-ordinary', 'fixture-virtual-second', 'fixture-value']) {
+    expect(screen.getByText(value)).toBeInTheDocument();
+  }
+});
+
+it('keeps an undismissed value when a subsequent rotation returns no replacement', async () => {
+  const user = userEvent.setup();
+  mock.rotateApiKey.mockResolvedValueOnce({ key: 'fixture-first-rotation' }).mockResolvedValueOnce({});
+  render(<UserApiKeysPage />);
+  const rotate = () => within(screen.getByText('active-1').closest('tr')!).getByTitle('Rotate key');
+  await screen.findByText('active-1');
+  await user.click(rotate());
+  await screen.findByText('fixture-first-rotation');
+  await user.click(rotate());
+  expect(await screen.findByText(/#11.*owner-1.*#1.*server returned no replacement value/i)).toBeInTheDocument();
+  expect(screen.getByText('fixture-first-rotation')).toBeInTheDocument();
+});
+
+it('preserves the submitted owner and key when its inventory refresh fails', async () => {
+  const user = userEvent.setup();
+  render(<UserApiKeysPage />);
+  const row = (await screen.findByText('active-1')).closest('tr')!;
+  mock.getUserApiKeys.mockRejectedValueOnce(new Error('Inventory offline'));
+  await user.click(within(row).getByTitle('Rotate key'));
+  await screen.findByText('Inventory offline');
+  expect(screen.getByText('fixture-value')).toBeInTheDocument();
+  expect(screen.getByText(/Save.*owner-1.*#1/)).toBeInTheDocument();
+});
 
 it('labels the replacement owner and distinguishes suspended, expired and revoked keys', async () => {
   const user = userEvent.setup();
