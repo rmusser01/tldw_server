@@ -109,18 +109,12 @@ class _ArmBuildManager:
         return []
 
 
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["arm_build", "vector_query", "hybrid_query"])
-async def test_abtest_job_fails_once_on_an_embeddings_refusal(tmp_path, monkeypatch, stage):
-    """An admin-denied model fails the run with its code; the job is not retried (TASK-13950.221)."""
+@pytest.fixture
+def denied_model_job_env(tmp_path, monkeypatch):
+    """Single-user Jobs and Evaluations DBs under tmp_path, a one-document media DB, and an admin denial."""
     from types import SimpleNamespace
 
-    from fastapi import HTTPException
-
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
-    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as unified_pipeline
-    from tldw_Server_API.app.core.Jobs.manager import JobManager as _JM
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
         LLMProviderOverride,
         set_llm_provider_overrides_cache_for_tests,
@@ -138,6 +132,23 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(tmp_path, monkeypa
     set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", denied_models=["text-embedding-3-small"])}, healthy=True
     )
+    monkeypatch.setattr(service, "get_collection_manager", lambda **_kwargs: _ArmBuildManager())
+    media_db = SimpleNamespace(get_media_by_id=lambda _media_id: {"content": "Alpha starts the alphabet."})
+    monkeypatch.setattr(worker, "_build_media_db", lambda user_id: media_db)
+    yield
+    reset_settings()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["arm_build", "vector_query", "hybrid_query"])
+async def test_abtest_job_fails_once_on_an_embeddings_refusal(denied_model_job_env, monkeypatch, stage):
+    """An admin-denied model fails the run with its code; the job is not retried (TASK-13950.221)."""
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as unified_pipeline
+    from tldw_Server_API.app.core.Jobs.manager import JobManager as _JM
 
     config = EmbeddingsABTestConfig(
         arms=[ABTestArm(provider="openai", model="text-embedding-3-small")],
@@ -166,10 +177,7 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(tmp_path, monkeypa
 
     if stage != "arm_build":
         monkeypatch.setattr(service, "build_collections_vector_only", built_collections)
-    monkeypatch.setattr(service, "get_collection_manager", lambda **_kwargs: _ArmBuildManager())
     monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", denied_pipeline)
-    media_db = SimpleNamespace(get_media_by_id=lambda _media_id: {"content": "Alpha starts the alphabet."})
-    monkeypatch.setattr(worker, "_build_media_db", lambda user_id: media_db)
 
     jm = JobManager()
     _JM.set_acquire_gate(False)
@@ -203,4 +211,3 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(tmp_path, monkeypa
         "failed", "model_denied: The selected model is disabled by administrator policy."
     )
     assert hybrid_queries == (["hello"] if stage == "hybrid_query" else [])
-    reset_settings()
