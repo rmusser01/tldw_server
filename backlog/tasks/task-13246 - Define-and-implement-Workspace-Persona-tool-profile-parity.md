@@ -59,4 +59,14 @@ ADR-121 remains Proposed. Strict owner-scoped profile lookup, revision evidence,
 ### Independent review follow-up
 
 Covered conditional posture with a mandatory confirmation, complete saved rule fields, alias-only matching, and valid skill selectors outside the MCP grammar. The re-review found no remaining issue. Final focused run: 59 passed, including 47 new evaluator cases and four existing Persona Live cases. Ruff, focused MyPy, bytecode-free compilation, and raw Bandit were rerun. Bandit reported 37 test assertions, no production findings, and no scan errors. The next slice still needs strict owner-scoped Hub and Persona reads, current revision evidence, and a caller inventory that supplies all aliases and one count per canonical tool.
+## Strict policy source reads (2026-12-02)
+
+Added a same-owner active Hub profile document read and an active owned Persona-rule read. The new paths distinguish unavailable, malformed, ambiguous, and genuinely empty policy. They do not change the current Workspace schema, legacy readers, tool dispatch, or approval and quota behavior. See [the source-read plan](../../Docs/superpowers/plans/2026-12-02-workspace-tool-policy-source-reads.md).
+
+RED: 10 Hub and 11 selected Persona cases failed at the missing readers. Final combined SQLite selection: 111 passed, 28 deselected, no failures. The PostgreSQL variant was not run because the previously used loopback test service refused the bounded probe. Bytecode-free compilation passed. Full touched-scope Ruff retained six inherited diagnostics with no new findings. Raw Bandit comparison found 25 additional test assertions and no new production findings or scan errors.
+
+ADR-121 remains Proposed. Preview stays unmounted until trusted caller-visible discovery and non-reused revision evidence are verified. No activation or Stage 3 completion is claimed.
+### Independent source-read review follow-up
+
+The exponent-overflow regression reproduced a non-finite decoded value and now passes. The Persona tombstone test independently proves that a deleted profile is refused even if it is marked active. The join uses the matched Persona identity as its presence marker. Re-review found no remaining issue. Final combined SQLite selection: 113 passed, 28 outside the selection. Fresh raw Bandit comparison: 27 additional test assertions, no new production findings or scan errors. PostgreSQL and public preview remain unverified and off.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
