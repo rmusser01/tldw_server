@@ -139,7 +139,7 @@ describe("VoiceMixer", () => {
     const user = userEvent.setup()
     renderMixer()
     await user.click(screen.getByRole("button", { name: "Delete Mine" }))
-    expect(await screen.findByText(/may switch to another voice/)).toBeTruthy()
+    expect(await screen.findByText(/keep working where it is already in use.*may switch to another voice/)).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "Delete" , hidden: false }))
     await waitFor(() => expect(mocks.deleteAudioPreset).toHaveBeenCalledWith("p1"))
   })
