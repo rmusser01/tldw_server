@@ -85,17 +85,40 @@ def test_versioning_and_soft_delete(client_with_wf: TestClient):
 
 def test_idempotent_runs(client_with_wf: TestClient):
     client = client_with_wf
+    db = app.dependency_overrides[wf_mod._get_db]()
     definition = {
         "name": "idem",
         "version": 1,
-        "steps": [{"id": "s1", "type": "prompt", "config": {"template": "X"}}],
+        "steps": [{"id": "s1", "type": "log", "config": {"message": "ok"}}],
     }
-    wid = client.post("/api/v1/workflows", json=definition).json()["id"]
-
-    body = {"inputs": {}, "idempotency_key": "key-1"}
-    r1 = client.post(f"/api/v1/workflows/{wid}/run", json=body).json()
-    r2 = client.post(f"/api/v1/workflows/{wid}/run", json=body).json()
-    assert r1["run_id"] == r2["run_id"]
+    saved_id = client.post("/api/v1/workflows", json=definition).json()["id"]
+    for kind in ("saved", "adhoc"):
+        for mode in ("sync", "async"):
+            body = {"inputs": {"value": 1}, "idempotency_key": f"{kind}-{mode}", "validation_mode": "non-block"}
+            if kind == "saved":
+                path = f"/api/v1/workflows/{saved_id}/run"
+            else:
+                path = "/api/v1/workflows/run"
+                body["definition"] = definition
+            first = client.post(path, params={"mode": mode}, json=body)
+            assert first.status_code == 200, first.text
+            run_id = first.json()["run_id"]
+            deadline = time.monotonic() + 5
+            while db.get_run(run_id).status != "succeeded" and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert db.get_run(run_id).status == "succeeded"
+            replay = client.post(path, params={"mode": mode}, json={**body, "inputs": {"value": 2}})
+            assert replay.status_code == 200, replay.text
+            result = replay.json()
+            assert result["id"] == result["run_id"] == run_id
+            assert result["workflow_id"] == (saved_id if kind == "saved" else None)
+            assert result["user_id"] == "1"
+            assert result["inputs"] == {"value": 1}
+            assert result["status"] == "succeeded"
+            assert result["definition_version"] == first.json()["definition_version"]
+            # The legacy replay response leaves this optional field unset.
+            assert result["validation_mode"] is None
+            assert len(db.get_events(run_id, types=["run_started"])) == 1
 
 
 def test_retry_from_failed_step(client_with_wf: TestClient):

@@ -712,6 +712,10 @@ def _sqlite_workflow_counts(path: Path) -> tuple[int, int, int, int]:
 @pytest.mark.integration
 def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, workflow_target: WorkflowTarget) -> None:
     config, backend = workflow_target
+    source_db = WorkflowsDatabase(str(sqlite_workflows_db))
+    receipt = source_db.reserve_submission("tenant", "owner", "in-flight")
+    source_db.release_submission(receipt, finished=False)
+    source_db.close()
     with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
         source.execute("ALTER TABLE workflow_runs DROP COLUMN status_reason")
         source.execute("UPDATE workflow_runs SET cancel_requested = 'FALSE'")
@@ -737,6 +741,8 @@ def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, workfl
     )
     assert cli.returncode == 0, cli.stderr  # nosec B101
     assert "Completed migration of workflows database (1 definitions, 1 runs)" in cli.stderr  # nosec B101
+    restored = WorkflowsDatabase(backend=backend).reserve_submission("tenant", "owner", "in-flight")
+    assert (restored.run_id, restored.created_at) == (receipt.run_id, receipt.created_at)  # nosec B101
     migrated = backend.execute("SELECT cancel_requested, status_reason FROM workflow_runs").one
     assert migrated == {"cancel_requested": False, "status_reason": None}  # nosec B101
 
