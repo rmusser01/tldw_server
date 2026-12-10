@@ -415,3 +415,78 @@ def test_gateway_tts_preset_rejects_route_authority_fields(
     )
 
     assert response.status_code == 422
+
+
+MIX = {
+    "kind": "voice_mix",
+    "name": "Grace",
+    "config": {
+        "provider": "kokoro",
+        "voices": [{"id": "af_nicole", "weight": 1}, {"id": "af_aoede", "weight": 0.2}],
+        "speed": 0.9,
+    },
+}
+
+
+def test_voice_mix_preset_round_trips(preset_client):
+    r = preset_client.client.post("/api/v1/audio/presets", json=MIX)
+    assert r.status_code == 201, r.text
+    assert r.json()["config"]["voices"][1] == {"id": "af_aoede", "weight": 0.2}
+    listed = preset_client.client.get("/api/v1/audio/presets", params={"kind": "voice_mix"}).json()
+    assert [p["name"] for p in listed["items"]] == ["Grace"]
+
+
+@pytest.mark.parametrize(
+    "voices",
+    [
+        [],
+        [{"id": "jf_alpha", "weight": 1}],
+        [{"id": "af_bella", "weight": 0}],
+        [{"id": "af_bella", "weight": 101}],
+        [{"id": "af_bella", "weight": 1}] * 2,
+    ],
+)
+def test_voice_mix_rejects_bad_voices(preset_client, voices):
+    body = {**MIX, "config": {**MIX["config"], "voices": voices}}
+    assert preset_client.client.post("/api/v1/audio/presets", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("speed", [0.4, 2.5, "fast"])
+def test_voice_mix_rejects_bad_speed(preset_client, speed):
+    body = {**MIX, "config": {**MIX["config"], "speed": speed}}
+    assert preset_client.client.post("/api/v1/audio/presets", json=body).status_code == 422
+
+
+def test_voice_mix_drops_unknown_keys_and_defaults_speed(preset_client):
+    cfg = {"voices": MIX["config"]["voices"], "junk": 1}
+    r = preset_client.client.post("/api/v1/audio/presets", json={**MIX, "config": cfg})
+    assert r.status_code == 201, r.text
+    assert r.json()["config"] == {
+        "provider": "kokoro",
+        "voices": [{"id": "af_nicole", "weight": 1.0}, {"id": "af_aoede", "weight": 0.2}],
+        "speed": 1.0,
+    }
+
+
+def test_voice_mix_cannot_be_default(preset_client):
+    assert preset_client.client.post("/api/v1/audio/presets", json={**MIX, "is_default": True}).status_code == 422
+
+
+def test_voice_mix_cannot_be_made_default_by_patch(preset_client):
+    c = preset_client.client
+    made = c.post("/api/v1/audio/presets", json=MIX).json()
+    assert c.patch(f"/api/v1/audio/presets/{made['id']}", json={"is_default": True}).status_code == 422
+
+
+def test_voice_mix_patch_config_is_validated(preset_client):
+    c = preset_client.client
+    made = c.post("/api/v1/audio/presets", json=MIX).json()
+    r = c.patch(f"/api/v1/audio/presets/{made['id']}", json={"config": {"voices": []}})
+    assert r.status_code == 422
+
+
+def test_voice_mix_rename_to_existing_name_conflicts(preset_client):
+    c = preset_client.client
+    c.post("/api/v1/audio/presets", json=MIX)
+    other = c.post("/api/v1/audio/presets", json={**MIX, "name": "Kate"}).json()
+    assert c.patch(f"/api/v1/audio/presets/{other['id']}", json={"name": "Grace"}).status_code == 409
