@@ -23,11 +23,11 @@
 
 ## Stage 2: Current Saved Persona Rules
 
-**Status:** Implemented; SQLite verified, PostgreSQL pending
+**Status:** Implemented and verified on SQLite and disposable PostgreSQL
 
 - [x] Add `PersonaStateStore.list_current_persona_policy_rules(*, persona_id: str, user_id: str) -> list[dict[str, object]] | None`. Read from an active owned profile with a single read-only join on both identity and owner. Accept `[]` only for a confirmed active profile with no current rules. Validate native backend flags and positive or explicitly null caps before projecting the five saved rule fields. Reject malformed values instead of coercing them. Keep backend access errors visible to callers.
 - [x] The 11 selected new SQLite cases failed at the missing method before implementation. The resulting store tests cover invalid flags, cap, name and owner, tombstones, loss of admission, and read failure. The owner fixture's SQLite case feeds the returned native fields into the evaluator.
-- [ ] Execute the live PostgreSQL owner fixture. The configured local test PostgreSQL port refused the bounded preflight, so its backend variant remains unverified. Do not infer parity from SQLite.
+- [x] Execute the live PostgreSQL owner fixture. The initial configured local port refused the preflight. On 2026-12-10, the recovered parent stack passed 145 selected tests without skips; the owned policy-read case passed on both SQLite and disposable PostgreSQL 18 using the official fixture. This does not qualify a serving worker.
 
 ## Stage 3: Review And Handoff
 
@@ -35,7 +35,7 @@
 
 - [x] The final combined SQLite selection passed 113 tests, including the evaluator and the reader-to-evaluator test, with 28 cases outside the selection. Compilation passed. Ruff reported six inherited diagnostics and no new findings. The complete raw Bandit comparison found 27 additional test assertions and no new production findings or scan errors.
 - [x] The final Docs/Backlog selection passed 229 checks. Configured pre-commit hooks passed.
-- [x] Record fresh results and preview/dispatch gates in TASK-13246. Independent re-review verified exponent-overflow rejection, the standalone active tombstone case, and the Persona join-presence marker. PostgreSQL remains unverified.
+- [x] Record results and preview/dispatch gates in TASK-13246. Independent re-review verified exponent-overflow rejection, the standalone active tombstone case, and the Persona join-presence marker. The PostgreSQL follow-up above covers the Persona owner fixture; the Hub source-read suite here remained SQLite-only. Preview exposure, binding writes, and live dispatch remain off.
 
 ## Preview Handoff
 
