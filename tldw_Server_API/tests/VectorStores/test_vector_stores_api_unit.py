@@ -229,3 +229,42 @@ def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch)
     r = _upsert_content(client, monkeypatch)
     assert r.status_code == 200, r.text
     assert seen == [(['hello'], 'huggingface', _DENIED_MODEL, {'user_id': '1'})]
+
+
+def _query_text(client, monkeypatch):
+    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
+
+    monkeypatch.setattr(vs, '_count_tokens', lambda _text, _model: 1)  # no tiktoken download
+    store = client.post('/api/v1/vector_stores', json={'name': 'Q', 'dimensions': 4}).json()
+    return client.post(f"/api/v1/vector_stores/{store['id']}/query", json={'query': 'hello', 'top_k': 1})
+
+
+def test_query_with_an_unimplemented_default_provider_is_a_400(client, monkeypatch):
+    from tldw_Server_API.app.core import config as cfg
+
+    monkeypatch.delenv('TESTING')  # TESTING pins the query's provider to openai
+    monkeypatch.setitem(cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'voyage', 'embedding_model': 'voyage-3'})
+    r = _query_text(client, monkeypatch)
+    assert r.status_code == 400, r.text
+    assert r.json()['detail'] == "Provider 'voyage' not implemented"
+
+
+def test_query_with_an_admin_denied_default_model_is_a_403(client, monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core import config as cfg
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    async def engine(*_a, **_k):
+        raise AssertionError('denied model ran')
+
+    monkeypatch.setattr(engine_execution, 'run_engine_embeddings', engine)
+    monkeypatch.setitem(cfg.settings, 'EMBEDDING_CONFIG', {'default_model_id': 'text-embedding-3-small'})
+    set_llm_provider_overrides_cache_for_tests(
+        {'openai': LLMProviderOverride(provider='openai', denied_models=['text-embedding-3-small'])}, healthy=True
+    )
+    r = _query_text(client, monkeypatch)
+    assert r.status_code == 403, r.text
+    assert r.json()['detail']['error_code'] == 'model_denied'
