@@ -33,11 +33,11 @@
 **Status:** In Progress
 
 - [ ] TASK-15643: Reproduce both excluded PostgreSQL history cases with the repo fixture. Repair the fixture or owner context without weakening production isolation. Run their SQLite and Postgres variants and remove the two exclusions from the workflow and classifier together.
-- [ ] TASK-16121: Check the saturation test and its historical PR result. Isolate unrelated cold usage database I/O while preserving actual capacity, dispatch, and release assertions. Verify the focused regression and the broader executor tests.
+- [x] TASK-16121: Reproduce the successful holder timing out on a controlled cold usage lookup, then stub the usage writer without touching production accounting. The isolated regression passes; the hosted check remains pending.
 
 ## Stage 4: Import Ownership and Close-out
 
-**Status:** Not Started
+**Status:** In Progress
 
 - [ ] TASK-13950.184: Inventory each moved module's `cs.` reads and every test patch that reaches them. Retarget to owners in small batches, exercise both import orders, and keep existing public imports used by consumers. Remove only the obsolete patch surface and Ruff exemption. Keep exception and worker lifetimes unchanged.
 - [ ] Run the executor golden, focused Chat tests, tooling and CI contract tests, the available full PostgreSQL-backed executor selection, and Bandit. Review the retained public contracts, module import direction, owner isolation, and exact settled responses. Record results using backlog-py, with any required but unavailable verification left pending.

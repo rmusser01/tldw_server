@@ -3471,11 +3471,20 @@ async def test_execute_non_stream_saturation_fails_closed_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Direct Chat work cannot queue credential-bearing calls without a bound."""
+    from tldw_Server_API.app.core.Usage import usage_tracker
 
     entered = threading.Event()
     release = threading.Event()
     extra_dispatched = threading.Event()
     pool = BoundedDaemonPool(capacity=1)
+
+    async def cold_usage_pool():
+        await asyncio.sleep(2)
+        pytest.fail("Saturation must not need the usage database")
+
+    monkeypatch.setattr(usage_tracker, "_enabled", lambda: True)
+    monkeypatch.setattr(usage_tracker, "get_db_pool", cold_usage_pool)
+    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)

@@ -1,7 +1,7 @@
 ---
 id: TASK-15643
 title: Two chat history [postgres] tests fail with Conversation not found
-status: To Do
+status: In Progress
 labels:
 - bug
 - chat
@@ -23,6 +23,7 @@ Found by TASK-13950.25 Task 1 baselining the chat-executors gate at dev ed7a55b6
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Plan: Docs/superpowers/plans/2026-12-10-chat-executor-followups.md. ADR required: no; preserve production owner isolation and the existing CI gate. dev commit 9231dbad59 already seeds the other owner's test records through their store. SQLite: 44 passed. CI contracts: 147 passed. PostgreSQL fixture setup was unavailable and Docker did not respond; preserve both deselections until the PostgreSQL cases pass.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
