@@ -403,7 +403,8 @@ class PostgreSQLBackend(QueueBackend):
                 UPDATE tasks
                 SET status = CASE
                         WHEN $3 = FALSE THEN 'failed'
-                        WHEN retry_count >= max_retries THEN 'failed'
+                        -- retry_count counts claims, including the initial attempt.
+                        WHEN retry_count > max_retries THEN 'failed'
                         ELSE 'queued'
                     END,
                     error = $1,
@@ -411,7 +412,7 @@ class PostgreSQLBackend(QueueBackend):
                     lease_expires_at = NULL,
                     worker_id = NULL,
                     scheduled_at = CASE
-                        WHEN $3 = TRUE AND retry_count < max_retries
+                        WHEN $3 = TRUE AND retry_count <= max_retries
                         THEN NOW() + INTERVAL '1 second' * retry_delay
                         ELSE NULL
                     END
