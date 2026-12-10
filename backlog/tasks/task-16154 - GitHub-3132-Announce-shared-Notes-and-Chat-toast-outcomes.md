@@ -11,6 +11,7 @@ labels:
 references:
 - https://github.com/rmusser01/tldw_server/issues/3132
 - Docs/Design/2026-10-02-notes-chat-ux-review.md
+- https://github.com/rmusser01/tldw_server/pull/4446
 ---
 
 ## Description
