@@ -32,6 +32,7 @@ The owner answered decisions 28 to 31 as recommended; the plan's decisions secti
 - **29:** 10B is REST only. The Sync v2 pin domain lands with #3182.
 - **30:** 10A and 10B go first. 10C to 10E wait for the #3132 drafts and build on them.
 - **31:** XP-04 starts a new chat with the note attached as a chip.
+- **32** (12-10, after the backend review): the first auto-purge gives existing Trash 30 days from that run, instead of deleting it at once.
 
 Defaults taken without asking, since each follows an existing rule or the shipped behaviour:
 - A purge on a blocked dataset deletes locally and publishes nothing (Q8: never block).

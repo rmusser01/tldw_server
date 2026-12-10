@@ -336,6 +336,10 @@ question below ("go with your recommendations"):
     #4332, #4202), which edit the same files, and build on them.
 31. XP-04: "Chat about this note" starts a new chat with the note attached
     through decision 4's note chip. The note's text never goes in the URL.
+32. NL-06 (answered after the backend review): the first auto-purge after
+    the upgrade doesn't delete Trash that already exists. The server
+    records when auto-purge first ran, and notes already in Trash get 30
+    days from then. Notes trashed later follow the normal 30 days.
 
 The original questions:
 
