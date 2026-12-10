@@ -524,7 +524,7 @@ def test_bare_read_scan_sees_a_seeded_read() -> None:
 
 def test_every_rcfg_read_names_a_config_field() -> None:
     fields = _config_fields()
-    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 246
+    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 248
     bad: list[str] = []
     files = [PIPELINE_FILE, *sorted(p for p in PIPELINE_PKG.rglob("*.py") if p != CONFIG_FILE)]
     for path in files:
@@ -620,6 +620,7 @@ UNIFIED_DOTTED = UNIFIED_MODULE
 PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
     ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "clustering"): "batch",
     ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "test_rag_batch_refusal_fails_the_batch"): "batch",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_batch_billing_decision_precedes_query_execution"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_checkpoint_records_errors"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_creates_checkpoint"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_ownerless_checkpoint_persists_no_credential_scope"): "batch",
