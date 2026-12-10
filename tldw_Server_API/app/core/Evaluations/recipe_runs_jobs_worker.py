@@ -804,7 +804,7 @@ def _score_retrieval_tuning(
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
-        candidate_index = indexes.resolve(plan, candidate)
+        candidate_index = indexes.index_for(plan, candidate)
         serialized_index_plans[candidate_id].update(
             storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
             source_modes={

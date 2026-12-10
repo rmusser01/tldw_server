@@ -29,6 +29,7 @@ These weights can be customized via environment variables:
 - KANBAN_SEARCH_VECTOR_WEIGHT
 - KANBAN_SEARCH_VECTOR_ONLY_WEIGHT
 """
+import asyncio
 import os
 from typing import Any, Optional
 
@@ -447,7 +448,9 @@ async def search_cards_get(
 
         limit, offset = resolve_limit_offset(limit=limit, offset=offset, page=page, per_page=per_page)
 
-        return _execute_search(
+        # Vector and hybrid modes embed through the runtime's blocking bridge: off the event loop.
+        return await asyncio.to_thread(
+            _execute_search,
             db=db,
             query=q,
             board_id=board_id,
@@ -486,7 +489,8 @@ async def search_cards_post(
     Useful for complex queries or when query parameters are too long.
     """
     try:
-        return _execute_search(
+        return await asyncio.to_thread(
+            _execute_search,
             db=db,
             query=request.query,
             board_id=request.board_id,

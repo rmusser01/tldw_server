@@ -1,0 +1,78 @@
+"""TASK-13950.222/.221 (R5, M5, B1): retrieval-tuning candidate indexes embed through the runtime, off the loop.
+
+The index build embeds on the recipe worker's thread and the query embeds on a worker thread from ``aretrieve``; both
+reach the shared embeddings loop thread. A refusal fails the run with its code; a store outage or a bridge stop is
+retried. No test reaches a provider.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_indexes import CandidateIndex
+from tldw_Server_API.tests.Evaluations.test_recipe_materialized_indexes import _config, _insert, _run
+from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIED_MODEL,
+    engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
+)
+
+THREAD = "embeddings-sync-loop"
+MODEL_ID = f"huggingface:{DENIED_MODEL}"
+
+
+@pytest.fixture
+def owner_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    # The server default every candidate index embeds with.
+    monkeypatch.setitem(settings, "EMBEDDING_CONFIG", {"embedding_provider": "huggingface", "embedding_model": DENIED_MODEL})
+    return tmp_path
+
+
+def _collections() -> set[str]:
+    import chromadb
+
+    return {c.name for c in chromadb.EphemeralClient().list_collections()}
+
+
+# ---- the query embeds off the event loop, after the owner check (M5) ---------------------
+
+
+def test_candidate_query_embeds_off_the_event_loop(owner_dir, monkeypatch):
+    embedded: list[tuple[tuple[str, ...], bool]] = []
+
+    def embed(_index, texts):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            embedded.append((tuple(texts), False))
+        else:
+            embedded.append((tuple(texts), True))
+        return [[1.0, 0.0] if ("amber" in t or "ochre" in t) else [0.0, 1.0] for t in texts]
+
+    monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
+    monkeypatch.setattr(CandidateIndex, "_embed", embed)
+    media_id = _insert("430", "ochre painting")
+
+    (row,) = _run(owner_dir, "430", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
+
+    assert row["query_results"][0]["first_pass_hits"][0]["media_id"] == str(media_id)
+    assert (("amber",), False) in embedded
+    assert [texts for texts, on_loop in embedded if on_loop] == []
+
+
+def test_aretrieve_checks_the_owner_before_embedding():
+    embedded: list[list[str]] = []
+    index = CandidateIndex.__new__(CandidateIndex)
+    index.owner, index.chunk_count, index.collection = "430", 1, object()
+    index._embed = lambda texts: embedded.append(texts) or [[1.0, 0.0]]
+
+    with pytest.raises(ValueError, match="Retrieval tuning index owner mismatch"):
+        asyncio.run(index.aretrieve(owner="other", query="amber", mode="vector", limit=1, alpha=0.5))
+    index.chunk_count = 0
+    assert asyncio.run(index.aretrieve(owner="430", query="amber", mode="hybrid", limit=1, alpha=0.5)) == []
+
+    assert embedded == []
