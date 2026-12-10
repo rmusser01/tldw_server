@@ -990,6 +990,7 @@ Detailed LLM usage records.
 Top LLM spenders.
 
 ### GET /admin/router-analytics/{subpath}
+All usage tabs and their filter choices accept the active organization through `org_id`. Omitting it uses the principal’s authorized aggregate. The standalone page reloads metadata on an organization switch or explicit refresh.
 Router analytics. Subpaths: `status`, `status/breakdowns`, `quota`, `providers`, `access`, `network`, `models`, `conversations`, `log`, `meta`.
 
 ---

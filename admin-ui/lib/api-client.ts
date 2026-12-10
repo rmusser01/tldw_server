@@ -1093,9 +1093,9 @@ export const canonicalWebhookApi = Object.freeze({
   redeliverWebhook: redeliverCanonicalWebhook,
 });
 
-function requestRouterAnalytics(path: string, params?: Record<string, string>) {
+function requestRouterAnalytics(path: string, params?: Record<string, string>, signal?: AbortSignal) {
   const queryParams = params ? new URLSearchParams(params).toString() : '';
-  return requestJson(`/admin/router-analytics/${path}${queryParams ? `?${queryParams}` : ''}`);
+  return requestJson(`/admin/router-analytics/${path}${queryParams ? `?${queryParams}` : ''}`, { signal });
 }
 
 const isIncidentWebhookNotifyResponse = (
@@ -2033,17 +2033,17 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/admin/llm-usage/top-spenders${queryParams ? `?${queryParams}` : ''}`);
   },
-  getRouterAnalyticsStatus: (params?: Record<string, string>) => requestRouterAnalytics('status', params),
-  getRouterAnalyticsStatusBreakdowns: (params?: Record<string, string>) =>
-    requestRouterAnalytics('status/breakdowns', params),
-  getRouterAnalyticsQuota: (params?: Record<string, string>) => requestRouterAnalytics('quota', params),
-  getRouterAnalyticsProviders: (params?: Record<string, string>) => requestRouterAnalytics('providers', params),
-  getRouterAnalyticsAccess: (params?: Record<string, string>) => requestRouterAnalytics('access', params),
-  getRouterAnalyticsNetwork: (params?: Record<string, string>) => requestRouterAnalytics('network', params),
-  getRouterAnalyticsModels: (params?: Record<string, string>) => requestRouterAnalytics('models', params),
-  getRouterAnalyticsConversations: (params?: Record<string, string>) => requestRouterAnalytics('conversations', params),
-  getRouterAnalyticsLog: (params?: Record<string, string>) => requestRouterAnalytics('log', params),
-  getRouterAnalyticsMeta: (params?: Record<string, string>) => requestRouterAnalytics('meta', params),
+  getRouterAnalyticsStatus: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('status', params, signal),
+  getRouterAnalyticsStatusBreakdowns: (params?: Record<string, string>, signal?: AbortSignal) =>
+    requestRouterAnalytics('status/breakdowns', params, signal),
+  getRouterAnalyticsQuota: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('quota', params, signal),
+  getRouterAnalyticsProviders: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('providers', params, signal),
+  getRouterAnalyticsAccess: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('access', params, signal),
+  getRouterAnalyticsNetwork: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('network', params, signal),
+  getRouterAnalyticsModels: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('models', params, signal),
+  getRouterAnalyticsConversations: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('conversations', params, signal),
+  getRouterAnalyticsLog: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('log', params, signal),
+  getRouterAnalyticsMeta: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('meta', params, signal),
 
   // ============================================
   // Resource Governor
