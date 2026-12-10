@@ -637,8 +637,12 @@ class NotesTrashListResponse(NotesListResponse):
     trash_retention_days: int | None = Field(
         default=None,
         description=(
-            "Days a note stays in Trash before it is deleted permanently, counted from when it "
-            "went to Trash; null when the server does not delete notes from Trash on its own."
+            "Days a note stays in Trash before the server deletes it permanently, counted from when "
+            "it went to Trash: the configured NOTES_TRASH_RETENTION_DAYS. Null exactly when "
+            "NOTES_TRASH_PURGE_ENABLED is false or NOTES_TRASH_RETENTION_DAYS is 0 or less. It reports "
+            "the policy, not whether this process runs the retention worker, and does not count the "
+            "grace period after upgrade: notes already in Trash when the worker first ran get the full "
+            "window from that first run."
         ),
     )
 

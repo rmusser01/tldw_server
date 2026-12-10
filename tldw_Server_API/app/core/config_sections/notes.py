@@ -66,9 +66,12 @@ def load_notes_trash_purge_config(env: Mapping[str, str] | None = None) -> Notes
 def notes_trash_retention_days(config: NotesTrashPurgeConfig | None = None) -> int | None:
     """Return how many days a note stays in Trash, or ``None`` when the retention job is off.
 
-    This reports the configured policy with the flag's runtime default (on); it
-    does not know whether this process runs the worker, and under pytest, where
-    the worker is off unless enabled, it still reports the policy.
+    ``None`` exactly when ``NOTES_TRASH_PURGE_ENABLED`` is false or
+    ``NOTES_TRASH_RETENTION_DAYS`` is 0 or less. Otherwise this reports the
+    configured policy, with an unset flag counted as on: it does not know whether
+    this process runs the worker (under pytest the worker is off unless enabled,
+    and the policy is still reported), and it does not count the grace period
+    after upgrade (``services/notes_trash_purge_service.py``).
     """
     resolved = config if config is not None else load_notes_trash_purge_config()
     return resolved.retention_days if resolved.job_enabled(default=True) else None
