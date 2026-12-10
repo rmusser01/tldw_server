@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 import pytest
@@ -9,8 +10,11 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_engine import (
     Claim,
     ClaimVerification,
     ExtractionResult,
+    HybridClaimVerifier,
     VerificationResult,
 )
+from tldw_Server_API.app.core.Moderation.async_execution import _run_moderation_offload
+from tldw_Server_API.app.core.Moderation.execution_models import ExecutionBounds, execution_scope
 from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
 
 
@@ -74,6 +78,62 @@ def _patch_engine(monkeypatch: pytest.MonkeyPatch, statuses: list[VerificationSt
 
     monkeypatch.setattr(artifact_verification, "ClaimsEngine", _factory)
     return ref  # type: ignore[return-value]
+
+
+@pytest.mark.asyncio
+async def test_one_flashcard_batch_fits_moderation_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationUnit,
+        verify_generated_artifact_against_sources,
+    )
+    from tldw_Server_API.app.core.config import settings
+
+    release = threading.Event()
+    checks: list[asyncio.Task[None]] = []
+    launch_wave = True
+    loop = asyncio.get_running_loop()
+
+    def check() -> None:
+        if not release.wait(ExecutionBounds().timeout_s):
+            raise TimeoutError("Test moderation worker was not released")
+
+    async def admit() -> None:
+        nonlocal launch_wave
+        if launch_wave:
+            launch_wave = False
+            # Release the first wave after the already scheduled admission tasks.
+            loop.call_soon(release.set)
+        with execution_scope() as scope:
+            await _run_moderation_offload(check, scope=scope)
+
+    async def verify(_self: Any, *, claim: Claim, **_kwargs: Any) -> ClaimVerification:
+        check_task = asyncio.create_task(admit())
+        checks.append(check_task)
+        await asyncio.shield(check_task)
+        return ClaimVerification(claim=claim, status=VerificationStatus.VERIFIED, confidence=1.0)
+
+    monkeypatch.setattr(HybridClaimVerifier, "verify", verify)
+    monkeypatch.setitem(settings, "CLAIMS_ADAPTIVE_THROTTLE_ENABLED", False)
+    units = [
+        ArtifactVerificationUnit(unit_id=f"card:{i}", text=f"Fact {i}.", claims=[f"Fact {i}."])
+        for i in range(5)
+    ]
+    try:
+        result = await verify_generated_artifact_against_sources(
+            artifact_type="flashcards",
+            units=units,
+            source_documents=[Document(id="source", content=" ".join(unit.text for unit in units), metadata={})],
+            generation_provider="openai",
+            generation_model="test-model",
+            analyze_fn=_noop_analyze,
+        )
+    finally:
+        # The batch may cancel verifiers; the test still owns their admitted threads.
+        release.set()
+        await asyncio.gather(*checks, return_exceptions=True)
+
+    assert result.verdict == "grounded"
+    assert [unit.claim_ids for unit in result.unit_results] == [[f"card:{i}:c1"] for i in range(5)]
 
 
 def test_verification_fails_without_selected_source_documents() -> None:

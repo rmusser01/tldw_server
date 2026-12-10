@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_verification_llm_config,
 )
 from tldw_Server_API.app.core.Claims_Extraction.verification_report import generate_verification_report
+from tldw_Server_API.app.core.Moderation.execution_models import ExecutionBounds
 from tldw_Server_API.app.core.RAG.rag_service.types import Document, VerificationStatus
 
 
@@ -440,6 +441,8 @@ async def verify_generated_artifact_against_sources(
         claims=claims,
         query=query,
         documents=source_documents,
+        # A single artifact must not overrun moderation admission on its own.
+        claims_concurrency=ExecutionBounds().max_workers,
         retrieve_fn=None,
         doc_only_mode=True,
     )
