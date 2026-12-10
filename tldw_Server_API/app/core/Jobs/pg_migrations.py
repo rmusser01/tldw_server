@@ -2013,7 +2013,8 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
     try:
         with _jobs_schema_session(_dsn, _connection) as conn, conn.cursor() as cur:
             role = str(os.getenv("JOBS_PG_RLS_ROLE", "")).strip()
-            if role and _re.match(r"^[A-Za-z0-9_]+$", role):
+            role_identifier = _sql.Identifier(role) if _re.fullmatch(r"[A-Za-z0-9_]+", role) else None
+            if role_identifier is not None:
                 try:
                     cur.execute("SELECT current_schema()")
                     schema_row = cur.fetchone()
@@ -2137,7 +2138,6 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                 "job_queue_controls",
                 "job_sla_policies",
                 "job_attachments",
-                "job_dependencies",
                 "job_idempotency_receipts",
                 "job_resource_heads",
                 "job_resource_request_receipts",
@@ -2295,41 +2295,34 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
             except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
                 pass
             # job_dependencies policies (join to jobs for domain/owner)
-            try:
+            # Edges belong to their child. Its terminal prerequisite snapshot survives pruning.
+            child_filter = _sql.SQL("child.uuid = job_dependencies.job_uuid AND {} AND {}").format(
+                _sql.SQL(domain_filter), _sql.SQL(owner_filter)
+            )
+            dependency_read = _sql.SQL("({} OR EXISTS (SELECT 1 FROM jobs child WHERE {}))").format(
+                _sql.SQL(admin_expr), child_filter
+            )
+            dependency_write = _sql.SQL("""({} OR EXISTS (
+                SELECT 1 FROM jobs child WHERE {} AND EXISTS (
+                    SELECT 1 FROM jobs prerequisite
+                    WHERE prerequisite.uuid = job_dependencies.depends_on_job_uuid
+                      AND prerequisite.owner_user_id = child.owner_user_id
+                      AND prerequisite.domain = child.domain
+                )
+            ))""").format(_sql.SQL(admin_expr), child_filter)
+            with conn.transaction():
+                cur.execute("ALTER TABLE job_dependencies ENABLE ROW LEVEL SECURITY")
+                cur.execute("ALTER TABLE job_dependencies FORCE ROW LEVEL SECURITY")
                 cur.execute("DROP POLICY IF EXISTS job_dependencies_select ON job_dependencies")
-                job_dependencies_select_policy_template = """
-                        CREATE POLICY job_dependencies_select ON job_dependencies FOR SELECT
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.uuid = job_dependencies.job_uuid
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_dependencies_select_policy_sql = job_dependencies_select_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_dependencies_select_policy_sql
-                )
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_dependencies_select ON job_dependencies FOR SELECT USING {}"
+                ).format(dependency_read))
                 cur.execute("DROP POLICY IF EXISTS job_dependencies_modify ON job_dependencies")
-                job_dependencies_modify_policy_template = """
-                        CREATE POLICY job_dependencies_modify ON job_dependencies FOR ALL
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.uuid = job_dependencies.job_uuid
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_dependencies_modify_policy_sql = job_dependencies_modify_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_dependencies_modify_policy_sql
-                )
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-                pass
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_dependencies_modify ON job_dependencies FOR ALL USING {} WITH CHECK {}"
+                ).format(dependency_write, dependency_write))
+                if role_identifier is not None:
+                    cur.execute(_sql.SQL("GRANT INSERT ON TABLE job_dependencies TO {}").format(role_identifier))
             # job_sla_policies policies (domain only)
             try:
                 cur.execute("DROP POLICY IF EXISTS job_sla_policies_select ON job_sla_policies")

@@ -173,6 +173,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - To scope a connection/session, set the allowlist before issuing queries/updates (example):
     - `SELECT set_config('app.domain_allowlist', 'chatbooks,prompt_studio', true);`
     - The policies will then allow access only to rows where `domain` is in that list.
+  - A non-admin Jobs role can add dependencies between jobs that share its current owner and the same allowed domain. The child owner can still read the saved prerequisite status after pruning removes the prerequisite job.
 - Metrics/Tracing buckets:
   - `JOBS_DURATION_BUCKETS`: CSV of float seconds for `duration_seconds` histogram buckets.
   - `JOBS_QUEUE_LATENCY_BUCKETS`: CSV of float seconds for `queue_latency_seconds` histogram buckets.
