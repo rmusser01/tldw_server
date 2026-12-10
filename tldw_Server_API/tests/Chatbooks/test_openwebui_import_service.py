@@ -843,6 +843,47 @@ def test_import_openwebui_json_rolls_back_conversation_when_chat_fails_after_cre
     ) is None
 
 
+@pytest.mark.parametrize("source_format", ["json", "db"])
+def test_failed_openwebui_import_keeps_same_id_replacement(openwebui_service, monkeypatch, source_format):
+    service = openwebui_service
+    db = service.db
+    replaced = []
+    store_settings = service._store_openwebui_conversation_settings
+
+    def reject_after_replacement(conversation_id, *args, **kwargs):
+        if replaced:
+            return store_settings(conversation_id, *args, **kwargs)
+        original = db.get_conversation_by_id(conversation_id)
+        assert db.hard_delete_conversation(conversation_id)
+        assert db.add_conversation({"id": conversation_id, "title": "Replacement"}) == conversation_id
+        message_id = db.add_message(
+            {"conversation_id": conversation_id, "sender": "user", "content": "Preserve replacement history"},
+        )
+        replaced.append((conversation_id, original["source_incarnation_id"], message_id))
+        return False
+
+    monkeypatch.setattr(service, "_store_openwebui_conversation_settings", reject_after_replacement)
+    if source_format == "json":
+        first = _branched_export()[0]
+        second = {**first, "id": "subsequent-chat"}
+        success, _, result = service.import_openwebui_json(_write_export(service, [first, second]))
+    else:
+        source = _write_openwebui_db(service)
+        with sqlite3.connect(source) as conn:
+            conn.execute("UPDATE chat SET user_id = ? WHERE id = ?", ("user-a", "chat-b"))
+        success, _, result = service.import_openwebui_db(source, selected_user_id="user-a")
+
+    assert not success and result["failed_chats"] == 1
+    assert result["imported_chats"] == 1
+    assert result["imported_messages"] == 3
+    (conversation_id, old_incarnation, message_id), = replaced
+    replacement = db.get_conversation_by_id(conversation_id)
+    assert replacement is not None
+    assert replacement["title"] == "Replacement"
+    assert replacement["source_incarnation_id"] != old_incarnation
+    assert db.get_message_by_id(message_id)["content"] == "Preserve replacement history"
+
+
 def test_openwebui_copy_title_lookup_uses_db_title_abstraction():
     class FakeDB:
         client_id = "postgres-client"

@@ -112,6 +112,27 @@ describe("TldwApiClient chat trash operations", () => {
     expect(call.method).toBe("DELETE")
   })
 
+  it("surfaces a permanent delete conflict without refreshing or retrying", async () => {
+    const conflict = Object.assign(new Error("Chat changed"), { status: 409 })
+    mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      if (request.method === "GET") {
+        return {
+          id: "abc",
+          title: "Replacement",
+          created_at: "2026-02-18T00:00:00Z",
+          updated_at: "2026-02-18T00:01:00Z",
+          version: 7
+        }
+      }
+      if (request.path?.includes("expected_version=4")) throw conflict
+      return undefined
+    })
+
+    const client = new TldwApiClient()
+    await expect(client.deleteChat("abc", { expectedVersion: 4, hardDelete: true })).rejects.toBe(conflict)
+    expect(mocks.bgRequest).toHaveBeenCalledTimes(1)
+  })
+
   it("restores a chat from trash", async () => {
     mocks.bgRequest.mockResolvedValue({
       id: "abc",

@@ -867,20 +867,22 @@ describe("acknowledged Server history device cache cleanup", () => {
     expect(antdMessage.error).not.toHaveBeenCalled()
     expect(mocks.deleteChat).toHaveBeenCalledTimes(1)
   })
-  it("cleans only the acknowledged subset after partial bulk Trash", async () => {
+  it.each([false, true])("cleans only successful bulk delete items with permanent=%s", async (permanent) => {
     historyState.value.data = [
       createChat(),
       createChat({ id: "failed", title: "Keep failed" })
     ]
     historyState.value.total = 2
     mocks.deleteChat.mockImplementation(async (id: string) => {
-      if (id === "failed") throw new Error("HTTP 500")
+      if (id === "failed") throw Object.assign(new Error("Chat changed"), { status: 409 })
     })
-    await deleteFromList(true, false)
-    await waitFor(() => expect(mocks.removeMirror).toHaveBeenCalledTimes(1))
-    expect(mocks.removeMirror.mock.calls[0][0].chatId).toBe("chat-1")
-    expect(antdMessage.error).toHaveBeenCalledWith(
-      "Some chats could not be moved to trash."
+    await deleteFromList(true, permanent)
+    await waitFor(() =>
+      expect(antdMessage.error).toHaveBeenCalledWith(
+        permanent ? "Some chats could not be deleted." : "Some chats could not be moved to trash."
+      )
     )
+    expect(mocks.removeMirror).toHaveBeenCalledTimes(1)
+    expect(mocks.removeMirror.mock.calls[0][0].chatId).toBe("chat-1")
   })
 })

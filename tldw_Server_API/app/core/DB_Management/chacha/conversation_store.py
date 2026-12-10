@@ -120,6 +120,10 @@ class _ReceiptAdmissionChanged(ConflictError):
     """A stale preflight may retry only after its independently owned rollback."""
 
 
+class _NativePurgeBindingsChanged(ConflictError):
+    """The whole purge must acquire a new native operation lock set."""
+
+
 _SHA256_HEX_CHARS = frozenset("0123456789abcdef")
 
 
@@ -2268,21 +2272,100 @@ class ConversationStore:
         except CharactersRAGDBError:
             raise
 
-    def hard_delete_conversation(self, conversation_id: str) -> bool:
-        """Burn native and Workspace receipts in their shared lock order before deletion."""
+    def hard_delete_conversation(
+        self,
+        conversation_id: str,
+        *,
+        expected_incarnation_id: str | None = None,
+        expected_scope: tuple[str, str | None] | None = None,
+        require_deleted: bool = False,
+        expected_version: int | None = None,
+    ) -> bool:
+        """Purge a verified owned conversation and atomically retain cleanup work."""
+        from .native_fork_store import NativeForkStoreError
+        from .workspace_chat_startup_store import WorkspaceStartupError
+
+        db, client_id = self._ctx.db, self._ctx.client_id
         try:
-            with self._ctx.transaction() as conn:
-                self._ctx.db.native_forks.mark_child_gone(self._ctx.client_id, conversation_id, conn=conn)
-                self._ctx.db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
-                self._ctx.db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
-                rowcount = conn.execute(
-                    "DELETE FROM conversations WHERE id = ?",
-                    (conversation_id,),
-                ).rowcount
-                return bool(rowcount and rowcount > 0)
-        except CharactersRAGDBError as exc:
-            logger.error(f"Database error hard-deleting conversation ID {conversation_id}: {exc}", exc_info=True)
-            raise
+            db.workspace_chat_startups.require_outermost()
+        except WorkspaceStartupError:
+            outermost = False
+        else:
+            outermost = True
+        target = self._ctx.execute_query(
+            "SELECT scope_type, workspace_id, source_incarnation_id FROM conversations WHERE id = ? AND client_id = ?",
+            (conversation_id, client_id), read_only=True,
+        ).fetchone()
+        if target is None:
+            return False
+        if (
+            expected_incarnation_id is not None and target["source_incarnation_id"] != expected_incarnation_id
+        ) or (
+            expected_scope is not None and (target["scope_type"] or "global", target["workspace_id"]) != expected_scope
+        ):
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        for attempt in range(3):
+            try:
+                with self._ctx.savepoint_transaction() as conn:
+                    return self._purge_owned_conversation(
+                        conversation_id, target, outermost=outermost, require_deleted=require_deleted,
+                        expected_version=expected_version, conn=conn,
+                    )
+            except _NativePurgeBindingsChanged as exc:
+                if not outermost or attempt == 2:
+                    raise
+                try:
+                    db.workspace_chat_startups.require_outermost()
+                except WorkspaceStartupError:
+                    raise exc from None
+            except NativeForkStoreError as exc:
+                raise ConflictError(exc.code, entity="conversations", entity_id=conversation_id) from exc
+        raise AssertionError("Native purge retry exhausted")
+
+    def _purge_owned_conversation(
+        self, conversation_id: str, target: Any, *, outermost: bool, require_deleted: bool,
+        expected_version: int | None, conn: Any,
+    ) -> bool:
+        """Acquire operation, owner, workspace, conversation, then asset graph locks."""
+        db, client_id = self._ctx.db, self._ctx.client_id
+        operations = db.native_forks.hard_purge_operation_bindings(
+            client_id, conversation_id, conn=conn, lock=outermost,
+        )
+        native = bool(operations) or db.native_assets.has_conversation_assets(conversation_id, conn=conn)
+        if native:
+            if not outermost:
+                raise ConflictError("native_purge_transaction_required", entity="conversations")
+            namespaces = {namespace for _, _, namespace in operations}
+            # Legacy graph cleanup can establish a discovery namespace without
+            # claiming that it owns any historical files or quota.
+            lifecycle = db.native_owners.lock(client_id, conn=conn, create=namespaces == {None})
+            if namespaces - {None, lifecycle["owner_namespace_id"]}:
+                raise ConflictError("native_owner_namespace_stale", entity="conversations")
+
+        if target["workspace_id"] is not None:
+            db.workspace_chat_startups.lock_receipt_workspace(target["workspace_id"], conn=conn)
+        current = db.workspace_chat_startups.lock_conversation(conversation_id, conn=conn)
+        if current is None or current["client_id"] != client_id:
+            return False
+        if any(current[field] != target[field] for field in ("scope_type", "workspace_id", "source_incarnation_id")):
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        if require_deleted and not current["deleted"]:
+            raise ConflictError("native_purge_target_restored", entity="conversations", entity_id=conversation_id)
+        if expected_version is not None and current["version"] != expected_version:
+            raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
+        if operations != db.native_forks.hard_purge_operation_bindings(client_id, conversation_id, conn=conn) or (
+            not native and db.native_assets.has_conversation_assets(conversation_id, conn=conn)
+        ):
+            raise _NativePurgeBindingsChanged("native_purge_operation_bindings_changed", entity="conversations")
+        if native:
+            released = db.native_assets.release_conversation(client_id, conversation_id, conn=conn)
+            for candidate_id, generation in released.candidates:
+                db.native_erasure.ensure_candidate_work(candidate_id, generation, conn=conn)
+            db.native_forks.mark_child_gone(client_id, conversation_id, conn=conn)
+        db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
+        return conn.execute(
+            "DELETE FROM conversations WHERE id = ? AND client_id = ?", (conversation_id, client_id),
+        ).rowcount == 1
 
     def search_conversations_by_title(
         self,

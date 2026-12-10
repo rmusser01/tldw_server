@@ -142,20 +142,16 @@ def test_soft_cascade_second_page_failure_preserves_progress_and_retries(
 def test_admission_closure_commits_before_conversation_enumeration(db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, hard: bool) -> None:
     enumerating = threading.Event()
     allow_enumeration = threading.Event()
-    original = db.execute_query
     results: dict[str, bool | Exception] = {}
-    enumeration_prefix = (
-        "SELECT id FROM conversations WHERE workspace_id"
-        if hard else "SELECT id, version FROM conversations WHERE workspace_id"
-    )
+    method = "_cascade_and_finish_hard_workspace_delete" if hard else "_cascade_and_finish_soft_workspace_delete"
+    original = getattr(db.workspace_store, method)
 
-    def pause_at_enumeration(query: str, params: tuple[Any, ...] = (), **kwargs: Any) -> Any:
-        if query.startswith(enumeration_prefix):
-            enumerating.set()
-            assert allow_enumeration.wait(timeout=10)
-        return original(query, params, **kwargs)
+    def pause_at_cascade(*args: Any, **kwargs: Any) -> Any:
+        enumerating.set()
+        assert allow_enumeration.wait(timeout=10)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(db, "execute_query", pause_at_enumeration)
+    monkeypatch.setattr(db.workspace_store, method, pause_at_cascade)
 
     def delete() -> None:
         try:
@@ -213,7 +209,7 @@ def test_hard_delete_closure_survives_cascade_failure_and_retry(db: CharactersRA
     db.add_conversation({"character_id": 1, "title": "Child", "scope_type": "workspace", "workspace_id": "workspace-one"})
     original = db.hard_delete_conversation
 
-    def fail_once(conversation_id: str) -> None:
+    def fail_once(conversation_id: str, **_preconditions: Any) -> None:
         monkeypatch.setattr(db, "hard_delete_conversation", original)
         raise RuntimeError("injected cascade failure")
 
@@ -224,6 +220,36 @@ def test_hard_delete_closure_survives_cascade_failure_and_retry(db: CharactersRA
     assert workspace is not None and bool(workspace["native_chat_admission_closed"])
     db.workspace_store.hard_delete_workspace("workspace-one")
     assert db.workspace_store.get_workspace("workspace-one", include_deleted=True) is None
+
+
+def test_workspace_hard_delete_preserves_replacement_after_enumeration(
+    db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat_id = db.add_conversation(
+        {"title": "Original Workspace chat", "scope_type": "workspace", "workspace_id": "workspace-one"},
+    )
+    with db.transaction():
+        original_chat = db.get_conversation_by_id(chat_id)
+    purge = db.hard_delete_conversation
+
+    def replace_enumerated_chat(conversation_id: str, **kwargs: Any) -> bool:
+        monkeypatch.setattr(db, "hard_delete_conversation", purge)
+        assert purge(conversation_id)
+        assert db.add_conversation({"id": conversation_id, "title": "Replacement global chat"}) == conversation_id
+        return purge(conversation_id, **kwargs)
+
+    monkeypatch.setattr(db, "hard_delete_conversation", replace_enumerated_chat)
+    with pytest.raises(ConflictError, match="workspace_delete_incomplete"):
+        db.workspace_store.hard_delete_workspace("workspace-one")
+
+    with db.transaction():
+        replacement = db.get_conversation_by_id(chat_id)
+        assert replacement["title"] == "Replacement global chat"
+        assert replacement["source_incarnation_id"] != original_chat["source_incarnation_id"]
+        workspace = db.workspace_store.get_workspace("workspace-one")
+        assert workspace["native_chat_admission_closed"]
+    db.workspace_store.hard_delete_workspace("workspace-one")
+    assert db.get_conversation_by_id(chat_id) == replacement
 
 
 @pytest.mark.parametrize(("hard", "failure_at"), [(False, "messages"), (False, "conversation"), (True, "conversation")])

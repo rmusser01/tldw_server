@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import DsrExecutionReceipt
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
-from .native_erasure_types import PHASES, ChatErasureEpoch, _counter, _identity
+from .native_erasure_types import PHASES, ChatCleanupWork, ChatErasureEpoch, _counter, _identity
 from .native_fork_store import NativeForkStoreError
 
 if TYPE_CHECKING:
@@ -67,6 +68,87 @@ class NativeErasureStore:
             "INSERT INTO native_chat_cleanup_work (work_id, client_id, owner_namespace_id, kind, phase, delivery_generation, candidate_id, attempt_generation, closed_epoch, state, attempts, created_at, updated_at) VALUES (?, ?, ?, 'epoch_phase', ?, 1, NULL, NULL, ?, 'pending', 0, ?, ?)",
             (uuid4().hex, epoch.client_id, epoch.owner_namespace_id, epoch.phase, epoch.closed_epoch, now, now),
         )
+
+    @staticmethod
+    def _work(row: Any) -> ChatCleanupWork:
+        return ChatCleanupWork(**{name: row[name] for name in ChatCleanupWork.__dataclass_fields__})
+
+    def ensure_candidate_work(self, candidate_id: str, attempt_generation: int, *, conn: Any) -> ChatCleanupWork:
+        """Record one cleanup item for an unclaimed candidate generation."""
+        _identity(candidate_id)
+        _counter(attempt_generation, 1)
+        namespace = self._lock(conn=conn)["owner_namespace_id"]
+        client_id = self._db.client_id
+        lookup = (
+            "SELECT * FROM native_chat_cleanup_work WHERE client_id = ? AND owner_namespace_id = ? "
+            "AND kind = 'candidate_generation' AND phase = 'settle_assets' AND candidate_id = ? "
+            "AND attempt_generation = ?"
+        )
+        identity = (client_id, namespace, candidate_id, attempt_generation)
+        existing = conn.execute(lookup, identity).fetchone()
+        if existing is not None:
+            return self._work(existing)
+        candidate = conn.execute(
+            "SELECT op.admission_namespace_id FROM native_chat_asset_candidates AS candidate "
+            "JOIN native_chat_operations AS op ON op.client_id = candidate.client_id "
+            "AND op.operation_kind = candidate.operation_kind AND op.operation_id = candidate.operation_id "
+            "AND op.owner_key = candidate.owner_key WHERE candidate.client_id = ? "
+            "AND candidate.candidate_id = ? AND candidate.attempt_generation = ? "
+            "AND candidate.state = 'adopted' AND op.state IN ('committed', 'gone')",
+            (client_id, candidate_id, attempt_generation),
+        ).fetchone()
+        if candidate is None or candidate["admission_namespace_id"] not in (None, namespace):
+            raise NativeForkStoreError("native_cleanup_candidate_stale")
+        if conn.execute(
+            "SELECT 1 FROM native_chat_asset_claims WHERE client_id = ? AND candidate_id = ? AND state = 'live' LIMIT 1",
+            (client_id, candidate_id),
+        ).fetchone() is not None:
+            raise NativeForkStoreError("candidate_still_claimed")
+        now = self._db._get_current_utc_timestamp_iso()
+        work_id = uuid4().hex
+        # Retain historical cleanup debt without issuing work that can touch bytes.
+        blocker = "native_ownership_repair_required" if candidate["admission_namespace_id"] is None else None
+        conn.execute(
+            "INSERT INTO native_chat_cleanup_work "
+            "(work_id, client_id, owner_namespace_id, kind, phase, delivery_generation, candidate_id, "
+            "attempt_generation, closed_epoch, state, attempts, blocker_code, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'candidate_generation', 'settle_assets', 1, ?, ?, NULL, ?, 0, ?, ?, ?)",
+            (work_id, *identity, "blocked" if blocker else "pending", blocker, now, now),
+        )
+        row = conn.execute(lookup, identity).fetchone()
+        if row is None:
+            raise NativeForkStoreError("native_cleanup_work_missing")
+        return self._work(row)
+
+    def get_work(self, work_id: str, *, conn: Any) -> ChatCleanupWork:
+        """Resolve work in the current handle's original owner namespace."""
+        _identity(work_id)
+        namespace = self._lock(conn=conn)["owner_namespace_id"]
+        row = conn.execute(
+            "SELECT * FROM native_chat_cleanup_work WHERE client_id = ? AND owner_namespace_id = ? AND work_id = ?",
+            (self._db.client_id, namespace, work_id),
+        ).fetchone()
+        if row is None:
+            raise NativeForkStoreError("native_cleanup_work_missing")
+        return self._work(row)
+
+    def list_due_work(
+        self, *, after_work_id: str, limit: int, now: datetime, conn: Any,
+    ) -> tuple[ChatCleanupWork, ...]:
+        """Find pending work without relying on the original conversation."""
+        if after_work_id != "":
+            _identity(after_work_id)
+        _counter(limit, 1)
+        if limit > 1000 or not isinstance(now, datetime) or now.utcoffset() is None:
+            raise ValueError("invalid_native_cleanup_page")
+        namespace = self._lock(conn=conn)["owner_namespace_id"]
+        rows = conn.execute(
+            "SELECT * FROM native_chat_cleanup_work WHERE client_id = ? AND owner_namespace_id = ? "
+            "AND state = 'pending' AND work_id > ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+            "ORDER BY work_id LIMIT ?",
+            (self._db.client_id, namespace, after_work_id, now.astimezone(timezone.utc).isoformat(), limit),
+        ).fetchall()
+        return tuple(self._work(row) for row in rows)
 
     def bind_request(self, receipt: DsrExecutionReceipt, *, conn: Any) -> ChatErasureEpoch:
         """Join or close under only the owner row lock, atomically persisting work."""

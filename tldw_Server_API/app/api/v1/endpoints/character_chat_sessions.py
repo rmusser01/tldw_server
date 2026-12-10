@@ -8724,7 +8724,16 @@ async def delete_chat_session(
             if _active_chat_sync_service(current_user, scope) is not None:
                 raise _chat_hard_delete_sync_unsupported_error()
 
-            deleted_ok = db.hard_delete_conversation(chat_id)
+            incarnation_id = conversation.get("source_incarnation_id")
+            if not isinstance(incarnation_id, str) or not incarnation_id:
+                raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=chat_id)
+            deleted_ok = db.hard_delete_conversation(
+                chat_id,
+                expected_incarnation_id=incarnation_id,
+                expected_scope=(scope.scope_type, scope.workspace_id),
+                require_deleted=True,
+                expected_version=expected_version,
+            )
             if not deleted_ok:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,

@@ -318,7 +318,7 @@ def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
     soft_operation_locked, hard_operation_attempted, hard_chat_locked, release = Event(), Event(), Event(), Event()
     pids: list[int | None] = [None, None]
     soft_mark = soft.native_forks.mark_child_gone
-    hard_mark = hard.native_forks.mark_child_gone
+    hard_operations = hard.native_forks.hard_purge_operation_bindings
     hard_lock = hard.workspace_chat_startups.lock_conversation
 
     def hold_soft_operation(*args: Any, **kwargs: Any) -> None:
@@ -327,10 +327,11 @@ def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
         soft_operation_locked.set()
         assert release.wait(20)
 
-    def observe_hard_operation(*args: Any, **kwargs: Any) -> None:
+    def observe_hard_operation(*args: Any, **kwargs: Any) -> Any:
         """Signal immediately before the real native operation FOR UPDATE."""
-        hard_operation_attempted.set()
-        hard_mark(*args, **kwargs)
+        if kwargs.get("lock"):
+            hard_operation_attempted.set()
+        return hard_operations(*args, **kwargs)
 
     def observe_hard_chat(*args: Any, **kwargs: Any) -> Any:
         """A hard delete must not hold this lock while blocked on operation."""
@@ -350,7 +351,7 @@ def test_postgres_hard_delete_waits_for_native_operation_before_chat_lock(
             assert db.hard_delete_conversation(cid)
 
     monkeypatch.setattr(soft.native_forks, "mark_child_gone", hold_soft_operation)
-    monkeypatch.setattr(hard.native_forks, "mark_child_gone", observe_hard_operation)
+    monkeypatch.setattr(hard.native_forks, "hard_purge_operation_bindings", observe_hard_operation)
     monkeypatch.setattr(hard.workspace_chat_startups, "lock_conversation", observe_hard_chat)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting_soft, deleting_hard = executor.submit(run, 0), executor.submit(run, 1)

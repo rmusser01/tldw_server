@@ -1150,7 +1150,7 @@ export const chatRagMethods = {
           method: "DELETE"
         })
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        if (options?.hardDelete || hasRetried || !this.isVersionConflictError(error)) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)

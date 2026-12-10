@@ -1152,6 +1152,43 @@ class NativeForkStore:
             "context_enabled": bool(context_enabled),
         }
 
+    def hard_purge_operation_bindings(
+        self, client_id: str, conversation_id: str, *, conn: Any, lock: bool = False,
+    ) -> tuple[tuple[str, str, str | None], ...]:
+        """Find ordered operation identities and original namespaces for purge."""
+        if client_id != self._db.client_id:
+            raise NativeForkStoreError("operation_owner_mismatch")
+        self._require_active_transaction(conn)
+        suffix = " FOR UPDATE OF op" if lock and self._db.backend_type == BackendType.POSTGRESQL else ""
+        rows = conn.execute(
+            """
+            SELECT op.operation_kind, op.operation_id, op.admission_namespace_id
+            FROM native_chat_operations AS op
+            WHERE op.client_id = ? AND (
+                (op.child_conversation_id = ? AND op.state = 'committed')
+                OR EXISTS (
+                    SELECT 1 FROM conversations AS chat
+                    WHERE chat.id = ? AND chat.client_id = op.client_id
+                      AND chat.native_creation_operation_kind = op.operation_kind
+                      AND chat.native_creation_operation_id = op.operation_id
+                )
+                OR EXISTS (
+                    SELECT 1 FROM native_chat_asset_claims AS claim
+                    JOIN native_chat_asset_candidates AS candidate
+                      ON candidate.client_id = claim.client_id AND candidate.candidate_id = claim.candidate_id
+                    WHERE claim.client_id = op.client_id AND claim.conversation_id = ? AND claim.state = 'live'
+                      AND candidate.operation_kind = op.operation_kind
+                      AND candidate.operation_id = op.operation_id
+                )
+            )
+            ORDER BY op.operation_kind, op.operation_id
+            """ + suffix,  # nosec B608 - fixed backend-only lock suffix.
+            (client_id, conversation_id, conversation_id, conversation_id),
+        ).fetchall()
+        return tuple(
+            (row["operation_kind"], row["operation_id"], row["admission_namespace_id"]) for row in rows
+        )
+
     def mark_child_gone(self, client_id: str, child_id: str, *, conn: Any) -> None:
         """Burn a child's creation receipt before deleting the child row."""
         query = (

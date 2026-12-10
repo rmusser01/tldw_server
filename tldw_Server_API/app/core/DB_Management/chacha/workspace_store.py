@@ -1491,13 +1491,19 @@ class WorkspaceStore:
     def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str) -> None:
         """Purge scoped chats before deleting their workspace row."""
         conversations = self._ctx.execute_query(
-            "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = ?",
+            "SELECT id, source_incarnation_id FROM conversations WHERE workspace_id = ? AND scope_type = ?",
             (workspace_id, "workspace"),
             read_only=True,
         ).fetchall()
         for conversation in conversations:
-            conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            self._ctx.db.hard_delete_conversation(str(conversation_id))
+            incarnation_id = conversation["source_incarnation_id"]
+            if not isinstance(incarnation_id, str) or not incarnation_id:
+                raise self._workspace_delete_incomplete(workspace_id)
+            self._ctx.db.hard_delete_conversation(
+                str(conversation["id"]),
+                expected_incarnation_id=incarnation_id,
+                expected_scope=("workspace", workspace_id),
+            )
         with self._ctx.transaction() as conn:
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))

@@ -1145,7 +1145,15 @@ class CharactersRAGDB:
 
         def get_notes_for_keyword(self, keyword_id: int, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]: ...
 
-        def hard_delete_conversation(self, conversation_id: str) -> bool: ...
+        def hard_delete_conversation(
+            self,
+            conversation_id: str,
+            *,
+            expected_incarnation_id: str | None = None,
+            expected_scope: tuple[str, str | None] | None = None,
+            require_deleted: bool = False,
+            expected_version: int | None = None,
+        ) -> bool: ...
 
         def link_collection_to_keyword(self, collection_id: int, keyword_id: int) -> bool: ...
 

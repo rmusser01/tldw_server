@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
 
+from .native_fork_store import NativeForkStoreError
+
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.native_fork_schemas import (
         NativeAssetContextUpdateV1,
@@ -42,6 +44,13 @@ class NativeReclaimCandidate:
     expected_hash: str
     size_bytes: int
     storage_key: str | None
+
+
+@dataclass(frozen=True)
+class NativeReleasedCandidates:
+    """Exact candidate generations that no longer have live claims."""
+
+    candidates: tuple[tuple[str, int], ...]
 
 
 class NativeQuotaReleasePendingError(ValueError):
@@ -1111,6 +1120,63 @@ class NativeChatAssetStore:
             conn.execute("ROLLBACK TO SAVEPOINT native_asset_context_remove")
             conn.execute("RELEASE SAVEPOINT native_asset_context_remove")
             raise
+
+    def has_conversation_assets(self, conversation_id: str, *, conn: Any) -> bool:
+        """Detect asset references or live claims that require native purge fences."""
+        identity = (self._db.client_id, conversation_id)
+        return conn.execute(
+            "SELECT 1 FROM native_chat_asset_claims WHERE client_id = ? AND conversation_id = ? AND state = 'live' "
+            "UNION ALL SELECT 1 FROM native_chat_asset_references WHERE client_id = ? AND conversation_id = ? LIMIT 1",
+            (*identity, *identity),
+        ).fetchone() is not None
+
+    def release_conversation(self, client_id: str, conversation_id: str, *, conn: Any) -> NativeReleasedCandidates:
+        """Release the chat's references and claims under the shared purge fences."""
+        if client_id != self._db.client_id:
+            raise NativeForkStoreError("operation_owner_mismatch")
+        self._db.native_forks._require_active_transaction(conn)
+        linked = conn.execute(
+            "SELECT DISTINCT candidate_id FROM native_chat_asset_claims "
+            "WHERE client_id = ? AND conversation_id = ? AND state = 'live' AND candidate_id IS NOT NULL "
+            "ORDER BY candidate_id",
+            (client_id, conversation_id),
+        ).fetchall()
+        candidates = {
+            row["candidate_id"]: self._candidate_row(client_id, row["candidate_id"], conn=conn)
+            for row in linked
+        }
+        lock = " FOR UPDATE" if self._db.backend_type == BackendType.POSTGRESQL else ""
+        claims = conn.execute(
+            "SELECT candidate_id, owner_key FROM native_chat_asset_claims "
+            "WHERE client_id = ? AND conversation_id = ? AND state = 'live' "
+            "ORDER BY claim_id" + lock,  # nosec B608 - fixed backend-only lock suffix.
+            (client_id, conversation_id),
+        ).fetchall()
+        for claim in claims:
+            if claim["candidate_id"] is not None:
+                candidate = candidates.get(claim["candidate_id"])
+                if candidate is None or candidate["owner_key"] != claim["owner_key"] or candidate["state"] != "adopted":
+                    raise NativeForkStoreError("native_purge_claim_binding_invalid")
+
+        conn.execute(
+            "DELETE FROM native_chat_asset_references WHERE client_id = ? AND conversation_id = ?",
+            (client_id, conversation_id),
+        )
+        changed = conn.execute(
+            "UPDATE native_chat_asset_claims SET state = 'released', updated_at = ? "
+            "WHERE client_id = ? AND conversation_id = ? AND state = 'live'",
+            (self._db._get_current_utc_timestamp_iso(), client_id, conversation_id),
+        ).rowcount
+        if changed != len(claims):
+            raise NativeForkStoreError("native_purge_claims_changed")
+        released = []
+        for candidate_id, candidate in candidates.items():
+            if conn.execute(
+                "SELECT 1 FROM native_chat_asset_claims WHERE client_id = ? AND candidate_id = ? AND state = 'live' LIMIT 1",
+                (client_id, candidate_id),
+            ).fetchone() is None:
+                released.append((candidate_id, candidate["attempt_generation"]))
+        return NativeReleasedCandidates(tuple(released))
 
     def _locked_candidate_for_operation(
         self, owner: Any, kind: str, operation_id: str, request_digest: str,

@@ -536,9 +536,11 @@ Task2 owns the loader prerequisite: add `async get_chacha_db_for_owner(owner_use
 **Goal:** Preserve immediate logical deletion while making cleanup discoverable and descriptor erasure physically safe.
 **Success Criteria:** Graph/claims/cleanup work commit atomically; last-claim cleanup survives removed chats/workspaces; qualified terminal metadata transitions retain non-reuse authority.
 **Tests:** Tasks9–10 real deletion/lock interleavings, physical roots, quota backends and restricted-role guards.
-**Status:** Not Started.
+**Status:** In Progress. Task 9 persists cleanup work with logical deletion. Task 10 is qualifying the physical and quota settlement paths.
 
 ### Task 9: Shared purge emits durable candidate cleanup work
+
+**December 10 checkpoint.** Shared hard purge releases only the verified chat's claims and references. The last live claim records one durable cleanup item in the same transaction. Existing assets without original authority create a blocked item for repair when their chat is removed. The normal API and the Workspace and OpenWebUI callers retain the original incarnation. The shared client stops on a permanent-delete conflict. Permanent deletion can still accept a version-only request, so the WebUI and extension must send the original Trash selection's incarnation when available.
 
 **Files:** `chacha/conversation_store.py:1401–1495,1716`, `native_chat_asset_store.py:178–242`, `native_erasure_store.py`, workspace lifecycle in `ChaChaNotes_DB.py:28559–28762`. Extend `tests/DB_Management/test_native_ownership_release.py`, `test_native_fork_workspace_lifecycle.py`; create `test_native_cleanup_delivery.py`. Existing normal DELETE/bulk fanout/failed-import call paths need only tests unless a confirmed bypass appears after restack.
 

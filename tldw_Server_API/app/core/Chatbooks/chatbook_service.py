@@ -4518,24 +4518,39 @@ class ChatbookService:
             operation="import mapping",
         )
 
+    def _create_openwebui_conversation(self, fields: dict[str, Any]) -> tuple[str, str] | None:
+        """Capture the created chat incarnation on the insert's transaction."""
+        with self.db.savepoint_transaction() as conn:
+            conversation_id = self.db.add_conversation(fields, conn=conn)
+            if not conversation_id:
+                return None
+            conversation = self.db.get_conversation_by_id(conversation_id)
+            incarnation_id = conversation.get("source_incarnation_id") if conversation else None
+            if not isinstance(incarnation_id, str) or not incarnation_id:
+                raise DatabaseError("OpenWebUI import could not identify the newly created conversation.")
+            return conversation_id, incarnation_id
+
     def _rollback_openwebui_conversation(
         self,
-        conversation_id: str,
+        created_chat: tuple[str, str],
         external_ref: str,
         warnings: list[str],
     ) -> None:
-        """Remove a partially-created OpenWebUI conversation after a chat-level failure."""
+        """Remove the chat created for this import attempt."""
+        conversation_id, incarnation_id = created_chat
         try:
             if not hasattr(self.db, "hard_delete_conversation"):
                 warnings.append(
                     f"OpenWebUI chat {external_ref} failed after conversation creation; rollback is unavailable."
                 )
                 return
-            if not self.db.hard_delete_conversation(conversation_id):
+            if not self.db.hard_delete_conversation(
+                conversation_id, expected_incarnation_id=incarnation_id, expected_scope=("global", None),
+            ):
                 warnings.append(
                     f"OpenWebUI chat {external_ref} failed after conversation creation; partial conversation cleanup did not remove a row."
                 )
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as exc:
             warnings.append(
                 f"OpenWebUI chat {external_ref} failed after conversation creation; rollback failed: {exc}"
             )
@@ -4585,7 +4600,7 @@ class ChatbookService:
 
         for chat in parsed.chats:
             import_external_ref = chat.external_ref
-            conversation_id: str | None = None
+            created_chat: tuple[str, str] | None = None
             chat_imported_messages = 0
             chat_skipped_messages = 0
             chat_warnings: list[str] = []
@@ -4626,7 +4641,7 @@ class ChatbookService:
                     result["warnings"].append(f"OpenWebUI chat {chat.external_ref} has no importable messages.")
                     continue
 
-                conversation_id = self.db.add_conversation(
+                created_chat = self._create_openwebui_conversation(
                     {
                         "title": conversation_title,
                         "character_id": fallback_character_id,
@@ -4635,12 +4650,13 @@ class ChatbookService:
                         "client_id": getattr(self.db, "client_id", None),
                     }
                 )
-                if not conversation_id:
+                if created_chat is None:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
                     result["warnings"].append(f"OpenWebUI chat {chat.external_ref} could not create a conversation.")
                     continue
+                conversation_id, _ = created_chat
 
                 if not self._store_openwebui_conversation_settings(conversation_id, chat, import_external_ref):
                     raise DatabaseError(
@@ -4698,7 +4714,7 @@ class ChatbookService:
                         )
 
                 if chat_imported_messages == 0:
-                    self._rollback_openwebui_conversation(conversation_id, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4712,8 +4728,8 @@ class ChatbookService:
                 result["warnings"].extend(chat_warnings)
                 result["imported_chats"] += 1
             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                if conversation_id:
-                    self._rollback_openwebui_conversation(conversation_id, chat.external_ref, chat_warnings)
+                if created_chat is not None:
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
                 result["failed_chats"] += 1
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
@@ -4787,7 +4803,7 @@ class ChatbookService:
 
         for chat in extracted.chats:
             import_external_ref = chat.external_ref
-            conversation_id: str | None = None
+            created_chat: tuple[str, str] | None = None
             chat_imported_messages = 0
             chat_skipped_messages = 0
             chat_warnings: list[str] = []
@@ -4828,7 +4844,7 @@ class ChatbookService:
                     result["warnings"].append(f"OpenWebUI chat {chat.external_ref} has no importable messages.")
                     continue
 
-                conversation_id = self.db.add_conversation(
+                created_chat = self._create_openwebui_conversation(
                     {
                         "title": conversation_title,
                         "character_id": fallback_character_id,
@@ -4837,12 +4853,13 @@ class ChatbookService:
                         "client_id": getattr(self.db, "client_id", None),
                     }
                 )
-                if not conversation_id:
+                if created_chat is None:
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
                     result["warnings"].append(f"OpenWebUI chat {chat.external_ref} could not create a conversation.")
                     continue
+                conversation_id, _ = created_chat
 
                 folder_plan = extracted.folder_plans_by_external_ref.get(chat.external_ref)
                 folder_metadata: dict[str, Any] = {}
@@ -4916,7 +4933,7 @@ class ChatbookService:
                         )
 
                 if chat_imported_messages == 0:
-                    self._rollback_openwebui_conversation(conversation_id, chat.external_ref, chat_warnings)
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
                     result["failed_chats"] += 1
                     result["skipped_messages"] += chat_skipped_messages
                     result["warnings"].extend(chat_warnings)
@@ -4959,8 +4976,8 @@ class ChatbookService:
                 result["warnings"].extend(chat_warnings)
                 result["imported_chats"] += 1
             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                if conversation_id:
-                    self._rollback_openwebui_conversation(conversation_id, chat.external_ref, chat_warnings)
+                if created_chat is not None:
+                    self._rollback_openwebui_conversation(created_chat, chat.external_ref, chat_warnings)
                 result["failed_chats"] += 1
                 result["skipped_messages"] += chat_skipped_messages
                 result["warnings"].extend(chat_warnings)
