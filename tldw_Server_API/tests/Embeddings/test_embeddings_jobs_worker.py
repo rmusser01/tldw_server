@@ -663,6 +663,31 @@ async def test_worker_fails_an_admin_denied_model_without_the_fallback(monkeypat
     assert root_calls == []  # nosec B101
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_a_denied_tagged_local_api_model(monkeypatch, job_type):
+    """An Ollama-style tag is part of the model id: the denial applies to local_api, not to a provider named by it."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    tagged = "nomic-embed-text:latest"
+    set_llm_provider_overrides_cache_for_tests(
+        {"local_api": LLMProviderOverride(provider="local_api", denied_models=[tagged])}
+    )
+
+    error, root_calls = await _run_a_refused_job(monkeypatch, job_type, tagged, "local_api")
+
+    assert error.retryable is False
+    assert str(error) == DENIED_MESSAGE
+    assert root_calls == []  # nosec B101
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "job_type",

@@ -20,7 +20,6 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from difflib import SequenceMatcher
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
 from collections import OrderedDict
@@ -57,13 +56,10 @@ from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 from .hyde import (
+    _embed_texts_via_runtime,
     _embedding_model_from_config,
     _embedding_model_spec_from_config,
     _embedding_provider_from_config,
-    _mark_runtime_used_for_embeddings,
-    _resolve_runtime_embedding_call,
-    _run_sync_embedding_call,
-    _runtime_local_embedding_call_kwargs,
 )
 from .retrieval_plan import RetrievalPlan
 from .types import DataSource, Document
@@ -2361,12 +2357,9 @@ class MediaDBRetriever(BaseRetriever):
         self,
         query: str,
         *,
-        create_embeddings_batch: Any,
         user_app_config: Any,
         model_id_override: Any,
-        call_kwargs: dict[str, Any],
         credential_runtime: Any = None,
-        handle: Any = None,
     ) -> list[Any]:
         """The query's embedding, served from the process-wide memo when it has one.
 
@@ -2378,23 +2371,11 @@ class MediaDBRetriever(BaseRetriever):
         """
 
         async def embed() -> list[Any]:
-            return await _run_sync_embedding_call(
-                partial(
-                    create_embeddings_batch,
-                    [query],
-                    user_app_config,
-                    model_id_override,
-                    **call_kwargs,
-                ),
-                on_success=(
-                    partial(
-                        _mark_runtime_used_for_embeddings,
-                        credential_runtime=credential_runtime,
-                        handle=handle,
-                    )
-                    if handle is not None
-                    else None
-                ),
+            return await _embed_texts_via_runtime(
+                [query],
+                user_app_config,
+                credential_runtime=credential_runtime,
+                model_id_override=model_id_override,
             )
 
         if credential_runtime is not None:
@@ -2402,7 +2383,6 @@ class MediaDBRetriever(BaseRetriever):
         provider, effective_model_id, base_url, dimension = _resolve_query_embedding_cache_scope(
             user_app_config,
             model_id_override,
-            call_kwargs,
         )
         cached_vector = get_cached_query_embedding(
             query,
@@ -2412,6 +2392,13 @@ class MediaDBRetriever(BaseRetriever):
             dimension=dimension,
         )
         if cached_vector is not None:
+            # The memo must not outlive an admin denial: check the policy the runtime would apply before its cache.
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+            if provider:
+                canonical = "local_api" if provider == "local" else provider
+                model = _embedding_model_from_config(user_app_config, model_id_override)
+                _refuse_admin_denied_provider(canonical, f"{canonical}:{model}" if model else None)
             return [cached_vector]
         embeddings = await embed()
         if embeddings and embeddings[0]:
@@ -2480,7 +2467,6 @@ class MediaDBRetriever(BaseRetriever):
                     # Import only when we actually need to generate embeddings to avoid
                     # side effects (e.g., duplicate Prometheus collectors in tests)
                     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                        create_embeddings_batch,
                         get_embedding_config,
                     )
 
@@ -2494,38 +2480,17 @@ class MediaDBRetriever(BaseRetriever):
                         model_id_override,
                     )
                     credential_runtime = getattr(self, "credential_runtime", None)
-                    handle = None
-                    call_kwargs: dict[str, Any] = {}
-                    if credential_runtime is not None:
-                        if provider == "openai":
-                            handle, call_kwargs = await _resolve_runtime_embedding_call(
-                                credential_runtime,
-                                provider,
-                                _embedding_model_from_config(
-                                    user_app_config,
-                                    model_id_override,
-                                ),
-                            )
-                        else:
-                            call_kwargs = _runtime_local_embedding_call_kwargs(
-                                user_app_config,
-                                provider,
-                                model_id_override,
-                            )
                     embeddings = await self._memoized_query_embedding(
                         query,
-                        create_embeddings_batch=create_embeddings_batch,
                         user_app_config=user_app_config,
                         model_id_override=model_id_override,
-                        call_kwargs=call_kwargs,
                         credential_runtime=credential_runtime,
-                        handle=handle,
                     )
 
                     if not embeddings or not embeddings[0]:
                         if self.config.require_existing_index:
                             raise ValueError("Fixed vector retrieval received no query embedding")
-                        if handle is not None:
+                        if credential_runtime is not None and provider == "openai":  # ran on the caller's handle
                             raise ChatProviderError(
                                 "Embedding provider returned no query vector.",
                                 provider=provider,
@@ -5309,12 +5274,15 @@ class MultiDatabaseRetriever:
         # Filter out failures, keeping each source's results in their own list. The
         # grouping is what makes rank-based fusion possible below; flattening first
         # throws away the only information that tells the two scales apart.
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
         per_source: list[list[Document]] = []
         for source, res in zip(task_sources, results):
             if (
                 getattr(self, "credential_runtime", None) is not None
                 and isinstance(res, (ByokResolutionError, ChatAPIError))
-            ):
+            ) or is_embeddings_refusal(res):
+                # An embeddings refusal (admin policy, bad configuration) is the request's answer, not a source outage.
                 raise res
             if isinstance(res, Exception):
                 if config is not None and config.require_existing_index:

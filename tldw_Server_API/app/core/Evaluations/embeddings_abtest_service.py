@@ -17,6 +17,7 @@ from sqlite3 import Error as SQLiteError
 from typing import Any, get_args
 
 import numpy as np
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
@@ -90,6 +91,27 @@ class EmbeddingsABTestPolicyError(EmbeddingsABTestRunError):
         self.policy_type = policy_type
         self.status_code = status_code
         self.details = details or {}
+
+
+def _raise_if_embeddings_refusal(exc: HTTPException) -> None:
+    """Fail the run once with the refusal's code: a retry cannot change admin policy or the configuration.
+
+    An unreadable override store is the exception: that run is retried, as every queued embeddings job retries it.
+    """
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    if not is_embeddings_refusal(exc):
+        return
+    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+    code = str(detail.get("error_code") or "provider_request_invalid")
+    if code == "credential_store_unavailable":
+        raise EmbeddingsABTestRunError(f"{code}: {detail.get('message') or ''}".rstrip(), retryable=True) from None
+    raise EmbeddingsABTestPolicyError(
+        f"{code}: {detail.get('message') or ''}".rstrip(),
+        policy_type="embeddings_runtime",
+        status_code=exc.status_code,
+        details={"error_code": code},
+    ) from None
 
 
 def _parse_abtest_quota(raw: object) -> int | None:
@@ -252,12 +274,16 @@ async def _embed_texts(
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
-    vectors = await create_embeddings_batch_async(
-        texts=texts,
-        provider=provider,
-        model_id=model,
-        metadata=metadata,
-    )
+    try:
+        vectors = await create_embeddings_batch_async(
+            texts=texts,
+            provider=provider,
+            model_id=model,
+            metadata=metadata,
+        )
+    except HTTPException as exc:  # the arm build and the vector queries (TASK-13950.221)
+        _raise_if_embeddings_refusal(exc)
+        raise
     out: list[list[float]] = []
     for v in vectors:
         arr = np.array(v, dtype=np.float32)
@@ -671,6 +697,9 @@ async def run_vector_search_and_score(
                         documents[0].append(str(getattr(d, "content", "")))
                         score = getattr(d, "score", None)
                         distances[0].append(1.0 - float(score) if score is not None else 0.0)
+                except HTTPException as exc:  # the hybrid query's Media DB vector search (TASK-13950.221)
+                    _raise_if_embeddings_refusal(exc)
+                    raise
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                     raise EmbeddingsABTestRunError(f"Hybrid retrieval failed for arm {arm_id}, query {qid}") from e
             else:

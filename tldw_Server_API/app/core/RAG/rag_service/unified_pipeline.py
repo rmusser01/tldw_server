@@ -29,7 +29,6 @@ from collections import Counter  # noqa: F401 - kept only for verify's unchanged
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from functools import partial
 from numbers import Real
 from types import SimpleNamespace  # noqa: F401  # no longer read here; kept so rag_split verify sees the same top-level imports as its base
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, TypedDict, cast, overload
@@ -68,14 +67,7 @@ from tldw_Server_API.app.core.testing import (
 )
 
 from .generation_executor import execute_generation_phase  # noqa: F401  # read as up.execute_generation_phase
-from .hyde import (
-    _embedding_model_from_config,
-    _embedding_provider_from_config,
-    _mark_runtime_used_for_embeddings,
-    _resolve_runtime_embedding_call,
-    _run_sync_embedding_call,
-    _runtime_local_embedding_call_kwargs,
-)
+from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan
 
@@ -2686,6 +2678,8 @@ async def unified_batch_pipeline(
     Returns:
         List of results in the same order as queries
     """
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
     if credential_runtime is not None:
         kwargs["credential_runtime"] = credential_runtime
     semaphore = asyncio.Semaphore(max_concurrent)
@@ -2728,42 +2722,14 @@ async def unified_batch_pipeline(
     else:
         try:
             from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                create_embeddings_batch,
                 get_embedding_config,
             )
 
             # Get embeddings for representative texts
-            cfg = get_embedding_config()
-            provider = _embedding_provider_from_config(cfg)
-            effective_model = _embedding_model_from_config(cfg)
-            handle = None
-            call_kwargs: dict[str, Any] = {}
-            if credential_runtime is not None:
-                if provider == "openai":
-                    handle, call_kwargs = await _resolve_runtime_embedding_call(
-                        credential_runtime,
-                        provider,
-                        effective_model,
-                    )
-                else:
-                    call_kwargs = _runtime_local_embedding_call_kwargs(cfg, provider)
-            vectors = await _run_sync_embedding_call(
-                partial(
-                    create_embeddings_batch,
-                    rep_texts,
-                    cfg,
-                    None,
-                    **call_kwargs,
-                ),
-                on_success=(
-                    partial(
-                        _mark_runtime_used_for_embeddings,
-                        credential_runtime=credential_runtime,
-                        handle=handle,
-                    )
-                    if handle is not None
-                    else None
-                ),
+            vectors = await _embed_texts_via_runtime(
+                rep_texts,
+                get_embedding_config(),
+                credential_runtime=credential_runtime,
             )
 
             # Normalize vectors to unit length for cosine
@@ -2901,7 +2867,7 @@ async def unified_batch_pipeline(
                         result = await task
                         head_results[head_idx] = result
                     except BaseException as exc:  # noqa: BLE001 - surface as error
-                        if isinstance(exc, _RAG_PROVIDER_FAILURES):
+                        if isinstance(exc, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(exc):
                             raise
                         err = exc
                         head_results[head_idx] = exc
@@ -2960,7 +2926,7 @@ async def unified_batch_pipeline(
             head_results = await asyncio.gather(*fallback_coroutines, return_exceptions=True)
 
     for head_result in head_results:
-        if isinstance(head_result, _RAG_PROVIDER_FAILURES):
+        if isinstance(head_result, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(head_result):
             raise head_result
 
     # Build final results in original order, reusing unique results

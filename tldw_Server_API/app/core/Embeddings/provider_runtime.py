@@ -14,7 +14,7 @@ from contextlib import suppress
 from enum import Enum
 from fnmatch import fnmatch
 from functools import lru_cache
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeGuard
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, status
@@ -58,10 +58,17 @@ from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     registry as circuit_breaker_registry,
 )
+from tldw_Server_API.app.core.LLM_Calls.openai_credentials import provider_credential_base_url
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+    is_runtime_issued_provider_call_credentials,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
+from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE
 
 # One tuple for every embeddings module; engine_execution holds it because it imports none of them.
 _EMBEDDINGS_NONCRITICAL_EXCEPTIONS = _engine_execution._EMBEDDINGS_NONCRITICAL_EXCEPTIONS
@@ -212,6 +219,13 @@ class _EmbeddingProviderAuthenticationHTTPException(HTTPException):
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Embedding provider authentication failed",
         )
+
+
+class _EmbeddingsRequestRefused(HTTPException):
+    """A 400 raised before any provider call: the request is refused, not failed upstream."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
 def _provider_auth_status_code(exc: BaseException) -> int | None:
@@ -615,7 +629,7 @@ def _validate_dimensions_request(provider: str, model: str, dimensions: int | No
     try:
         return embedding_policy_core.validate_dimensions_request(provider, model, dimensions)
     except EmbeddingPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+        raise _EmbeddingsRequestRefused(exc.message) from exc
 
 
 # Models that require trust_remote_code=True for HuggingFace loading
@@ -896,7 +910,7 @@ async def create_embeddings_with_circuit_breaker(
 def _refuse_unimplemented_provider(provider: str) -> None:
     message = embedding_policy_core.unimplemented_provider_message(provider)
     if message:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+        raise _EmbeddingsRequestRefused(message)
 
 
 _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
@@ -926,6 +940,16 @@ def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
     )
 
 
+def is_embeddings_refusal(exc: BaseException) -> TypeGuard[HTTPException]:
+    """Return whether the runtime refused the request itself: a pre-call 400, or a credential or policy error.
+
+    An upstream 400 (the adapter mapping a provider's rejection) is not a refusal.
+    """
+    return isinstance(exc, _EmbeddingsRequestRefused) or (
+        isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc)
+    )
+
+
 def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     """Map a typed credential-resolution failure to a bounded public response."""
     code = getattr(exc, "policy_code", exc.code)
@@ -943,20 +967,46 @@ def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPExcep
     )
 
 
-def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
+def _embeddings_provider_name(provider: str) -> str:
+    """The runtime's spelling of a provider: lower case, with ``local`` naming local_api (as the RAG helpers map it)."""
+    name = (provider or "").strip().lower()
+    return "local_api" if name == "local" else name
+
+
+def _refuse_admin_denied_provider(provider: str, model: str | None, *, allowlist: bool = True) -> None:
     """Refuse a provider the admin disabled or a model the override denies, as POST /embeddings does (ADR-086).
 
-    Every caller but POST /embeddings runs on the server's credential, so ``allowed_models`` applies. An override
-    store that cannot be read fails closed with 503 ``credential_store_unavailable``.
+    ``allowed_models`` applies unless ``allowlist`` is False, which only a call on the user's own key passes (the
+    rule its credential was resolved under). An override store that cannot be read fails closed with 503
+    ``credential_store_unavailable``.
+
+    The policy is always ``provider``'s. A ``provider:`` prefix on ``model`` is dropped only when it names that same
+    provider; any other colon is part of the model id (``nomic-embed-text:latest``), which is checked whole. A
+    mismatched prefix cannot run another provider's model: the batch function refuses it with a 400 first.
     """
     if model:
         prefix_provider, stripped_model = _split_provider_model(model)
-        if prefix_provider:
-            provider, model = prefix_provider, stripped_model
+        if prefix_provider and _embeddings_provider_name(prefix_provider) == _embeddings_provider_name(provider):
+            model = stripped_model
     try:
-        _overrides.capture_provider_override_call_snapshot(provider).enforce(model)
+        _overrides.capture_provider_override_call_snapshot(provider).enforce(model, allowlist=allowlist)
     except ByokResolutionError as exc:
         raise _embeddings_credential_http_exception(exc) from None
+
+
+def _refuse_invalid_credentials(credentials: object, provider: str) -> None:
+    """Fail closed on a handle the credential runtime did not issue for this provider, or one with no key."""
+    api_key = getattr(credentials, "api_key", None)
+    if (
+        not is_runtime_issued_provider_call_credentials(credentials, provider=provider)
+        or not isinstance(api_key, str)
+        or not api_key.strip()
+    ):
+        code = "invalid_provider_credentials"
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error_code": code, "message": _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]},
+        )
 
 
 async def create_embeddings_batch_async(
@@ -968,8 +1018,14 @@ async def create_embeddings_batch_async(
     api_url: str | None = None,
     metadata: dict[str, Any] | None = None,
     cache_scope_sensitive: bool = False,
+    *,
+    credentials: ProviderCallCredentials | None = None,
 ) -> list[list[float]]:
-    """Async wrapper for embeddings with caching and circuit breaker"""
+    """Async wrapper for embeddings with caching and circuit breaker.
+
+    ``credentials`` is a runtime-issued handle: its key and endpoint replace the caller's (which must then be None),
+    and the call bypasses the shared cache and circuit breaker.
+    """
     # Compatibility shim: orchestrator owns request execution after legacy path removal.
     provider = (provider or "").strip().lower()
 
@@ -977,11 +1033,8 @@ async def create_embeddings_batch_async(
         prefix_provider, stripped_model = _split_provider_model(model_id)
         if prefix_provider:
             if provider and prefix_provider != provider.lower():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Model provider prefix '{prefix_provider}' does not match provider '{provider}'"
-                    ),
+                raise _EmbeddingsRequestRefused(
+                    f"Model provider prefix '{prefix_provider}' does not match provider '{provider}'"
                 )
             provider = prefix_provider
             model_id = stripped_model
@@ -993,12 +1046,24 @@ async def create_embeddings_batch_async(
     try:
         provider_enum = EmbeddingProvider(provider)
     except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown provider: {provider}"
-        ) from None
+        raise _EmbeddingsRequestRefused(f"Unknown provider: {provider}") from None
     _refuse_unimplemented_provider(provider)
-    _refuse_admin_denied_provider(provider, model_id)
+    if credentials is not None:
+        _refuse_invalid_credentials(credentials, provider)
+        if api_key is not None or api_url is not None:
+            # Key and endpoint both come from the handle, so a server key never meets a caller URL.
+            raise _EmbeddingsRequestRefused("Invalid embedding provider configuration")
+    _refuse_admin_denied_provider(
+        provider,
+        # Re-qualified: the prefix was stripped above, so the policy must not strip a second one from the name.
+        f"{provider}:{model_id}" if model_id else model_id,
+        allowlist=credentials is None or credentials.credential_source != USER_KEY_SOURCE,
+    )
+    if credentials is not None:
+        api_key = credentials.api_key
+        # The engine binds an OpenAI handle's endpoint itself; other providers take it here.
+        api_url = None if provider == EmbeddingProvider.OPENAI.value else provider_credential_base_url(credentials)
+        cache_scope_sensitive = True
 
     try:
         _validate_dimensions_request(provider, model_id or "", dimensions)
@@ -1012,11 +1077,10 @@ async def create_embeddings_batch_async(
         if cache_scope_sensitive:
             config["_runtime_credentials_resolved"] = True
             config["_runtime_credentials_private"] = True
+        if credentials is not None and provider == EmbeddingProvider.OPENAI.value:
+            config[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = credentials
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid embedding provider configuration",
-        ) from exc
+        raise _EmbeddingsRequestRefused("Invalid embedding provider configuration") from exc
 
     cache_enabled = cache_scope_sensitive is not True
     backend_identity = _normalize_cache_backend_identity(config, provider)
