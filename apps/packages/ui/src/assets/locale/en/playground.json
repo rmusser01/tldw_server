@@ -462,6 +462,7 @@
     "emptyHistory": "Start a recording to see transcripts here. You can save any item into Notes.",
     "saveToNotes": "Save to Notes",
     "delete": "Delete",
+      "deleteFailed": "Could not delete the mix",
     "durationTag": "Duration",
     "modelTag": "Model",
     "currentTranscriptTitle": "Current session transcript",

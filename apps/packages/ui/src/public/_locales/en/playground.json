@@ -5300,5 +5300,8 @@
   },
   "tts_mixer_mine": {
     "message": "My mixes"
+  },
+  "stt_deleteFailed": {
+    "message": "Could not delete the mix"
   }
 }
