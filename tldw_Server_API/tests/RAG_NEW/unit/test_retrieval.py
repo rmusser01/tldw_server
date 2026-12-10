@@ -1326,7 +1326,7 @@ async def test_evaluation_corpus_retrieval_uses_the_effective_top_k_and_alpha() 
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
-        def retrieve(self, **kwargs):
+        async def aretrieve(self, **kwargs):
             self.calls.append(kwargs)
             return []
 
