@@ -515,7 +515,7 @@ def acquire_job(
         if command.single_update:
             update_sql = "".join(
                 [
-                    "UPDATE jobs SET status='processing', ",
+                    "UPDATE jobs SET status='processing', claim_count = claim_count + 1, ",
                     "retry_count = CASE WHEN status='processing' THEN retry_count + 1 ELSE retry_count END, ",
                     "started_at = COALESCE(started_at, DATETIME(?)), ",
                     "acquired_at = COALESCE(acquired_at, DATETIME(?)), ",
@@ -551,7 +551,7 @@ def acquire_job(
             job_id = int(candidate[0])
             changed = conn.execute(
                 (
-                    "UPDATE jobs SET status = 'processing', "
+                    "UPDATE jobs SET status = 'processing', claim_count = claim_count + 1, "
                     "retry_count = CASE WHEN status = 'processing' THEN retry_count + 1 ELSE retry_count END, "
                     "started_at = COALESCE(started_at, DATETIME(?)), "
                     "acquired_at = COALESCE(acquired_at, DATETIME(?)), "

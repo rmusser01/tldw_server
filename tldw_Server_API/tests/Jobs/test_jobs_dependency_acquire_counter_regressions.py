@@ -2070,3 +2070,212 @@ def test_reschedule_candidates_are_grouped_inside_each_adapter(
         set_now=False,
         delta_seconds=60,
     ) == 1
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
+@pytest.mark.parametrize("policy", ["breached", "under", "disabled"])
+def test_queue_latency_sla_belongs_to_first_claim(
+    backend: str, single_update: bool, policy: str,
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="first-latency")
+    _configure_acquire(monkeypatch, backend=backend, single_update=single_update)
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    manager.upsert_sla_policy(
+        **scope, max_queue_latency_seconds=7200 if policy == "under" else 1,
+        enabled=policy != "disabled",
+    )
+    lookups = []
+    lookup = manager._get_sla_policy
+
+    def trace_lookup(*args):
+        lookups.append(args)
+        return lookup(*args)
+
+    metrics = []
+    samples = []
+    monkeypatch.setattr(manager, "_get_sla_policy", trace_lookup)
+    monkeypatch.setattr("tldw_Server_API.app.core.Jobs.manager.increment_sla_breach", lambda labels, kind: metrics.append(kind))
+    monkeypatch.setattr("tldw_Server_API.app.core.Jobs.manager.observe_queue_latency", lambda job, *args: samples.append(job["id"]))
+
+    queued = manager.create_job(**scope, payload={}, owner_user_id="owner")
+    assert lookups == []
+    with closing(manager._connect()) as conn, conn:
+        if backend == "postgres":
+            with manager._pg_cursor(conn) as cur:
+                cur.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+        else:
+            conn.execute("UPDATE jobs SET created_at=DATETIME('now','-1 hour') WHERE id=?", (queued["id"],))
+
+    first = manager.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert first and first["id"] == queued["id"]
+    assert manager.release_job(queued["id"], worker_id="one", lease_id=first["lease_id"], enforce=True)
+    # The first measurement was conclusive even if a policy changes before work resumes.
+    manager.upsert_sla_policy(**scope, max_queue_latency_seconds=0, enabled=True)
+    second = manager.acquire_next_job(**scope, worker_id="two", lease_seconds=30)
+    assert second and second["lease_id"] != first["lease_id"]
+    expected = 1 if policy == "breached" else 0
+    assert len(lookups) == 1
+    tags = manager.list_job_attachments(queued["id"], job_uuid=queued["uuid"])
+    assert len([tag for tag in tags if "SLA breach: queue_latency=" in (tag.get("content_text") or "")]) == expected
+    assert metrics == ["queue_latency"] * expected
+    assert samples == [queued["id"]]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_latency_upgrade_recognizes_live_job_claim_history(
+    backend: str, request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seed only known claims, and retry a failed upgrade without losing its history."""
+    from tldw_Server_API.app.core.DB_Management.jobs_workflow_migrations import table_statements
+    from tldw_Server_API.app.core.Jobs import migrations, pg_migrations
+
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="upgrade-latency")
+    scope = {"domain": "upgrade", "queue": "default", "job_type": "work"}
+    jobs = [manager.create_job(**scope, payload={}, owner_user_id="owner") for _ in range(9)]
+    fresh, released, active, annotated, recovered, prepared, failed, workflow, cancelled = jobs
+    with closing(manager._connect()) as conn, conn:
+        def sql(statement, params=()):
+            if backend == "postgres":
+                with manager._pg_cursor(conn) as cur:
+                    cur.execute(statement.replace("?", "%s"), params)
+            else:
+                conn.execute(statement, params)
+
+        sql("ALTER TABLE jobs DROP COLUMN claim_count")
+        sql("UPDATE jobs SET created_at='2024-01-01T12:00:00+00:00'")
+        sql("UPDATE jobs SET status='processing', acquired_at=CURRENT_TIMESTAMP WHERE id=?", (active["id"],))
+        sql("UPDATE jobs SET status='cancelled' WHERE id=?", (cancelled["id"],))
+        sql("UPDATE jobs SET no_attempt_recovery_fingerprint=? WHERE id=?", ("a" * 64, recovered["id"]))
+        sql("UPDATE jobs SET prepared_disposition_fingerprint=? WHERE id=?", ("a" * 64, prepared["id"]))
+        sql("""UPDATE jobs SET failure_timeline='[{"error":"previous attempt"}]' WHERE id=?""", (failed["id"],))
+        # An older job with the same numeric ID is not evidence for the current one.
+        for job, stamp in [(fresh, "2024-01-01T14:00:00+03:00"), (released, "2024-01-01 12:00:10+00:00")]:
+            sql(
+                "INSERT INTO job_events (job_id,domain,queue,job_type,event_type,created_at) "
+                "VALUES (?,'upgrade','default','work','job.acquired',?)", (job["id"], stamp),
+            )
+        sql(
+            "INSERT INTO job_attachments (job_id,kind,content_text,created_at) "
+            "VALUES (?,'tag','SLA breach: queue_latency=1.000s > 0.100s', '2024-01-01 12:00:10+00:00')",
+            (annotated["id"],),
+        )
+        sql(table_statements(backend)["job_workflow_roots"])
+        sql(
+            "INSERT INTO job_workflow_roots "
+            "(owner_user_id,job_uuid,domain,queue,job_type,payload_field,reference_id,idempotency_key,"
+            "max_retries,expired_lease_policy,no_progress_limit,current_epoch) "
+            "VALUES ('owner',?,'upgrade','default','work','ref',?,'work',2,'requeue_no_attempt',1,1)",
+            (workflow["uuid"], workflow["uuid"]),
+        )
+
+    def upgrade():
+        if backend == "postgres":
+            pg_migrations.ensure_jobs_tables_pg(manager.db_url)
+        else:
+            migrations.ensure_jobs_tables(manager.db_path)
+
+    source = pg_migrations if backend == "postgres" else migrations
+    with monkeypatch.context() as patch:
+        patch.setattr(source, "SEED_PRIOR_CLAIMS_SQL", "UPDATE jobs SET claim_count = missing_historical_marker")
+        with pytest.raises((RuntimeError, sqlite3.OperationalError)):
+            upgrade()
+    assert "claim_count" not in manager.get_job(fresh["id"])
+    for _ in range(2):
+        upgrade()
+        assert [manager.get_job(job["id"])["claim_count"] for job in jobs] == [0, 1, 1, 1, 1, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("outbox", ["enabled", "disabled", "failing"])
+def test_first_claim_breach_uses_bound_store_and_committed_observers(
+    backend, outbox, request, tmp_path, monkeypatch,
+):
+    import json
+
+    from tldw_Server_API.app.core.Jobs import manager as manager_module
+
+    jm = _manager(backend, request=request, tmp_path=tmp_path, name="observed")
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "ambient.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "0" if outbox == "disabled" else "1")
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    jm.upsert_sla_policy(**scope, max_queue_latency_seconds=1, enabled=True)
+    queued = jm.create_job(**scope, payload={}, owner_user_id="owner", request_id="request", trace_id="trace")
+    with closing(jm._connect()) as conn, conn:
+        if backend == "postgres":
+            with jm._pg_cursor(conn) as cur:
+                cur.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+        else:
+            conn.execute("UPDATE jobs SET created_at=DATETIME('now','-1 hour') WHERE id=?", (queued["id"],))
+
+    filters = {"after_id": 0, "job_id": queued["id"], "event_types": ["job.sla_breached"]}
+    seen = []
+    metrics = []
+
+    def observe(event, *, job, attrs):
+        if event == "job.sla_breached":
+            # Read on separate connections, which can see only the committed annotation and outbox.
+            seen.append((job["owner_user_id"], attrs["kind"], len(jm.list_job_events_after(**filters)),
+                         len(jm.list_job_attachments(queued["id"]))))
+
+    monkeypatch.setattr(manager_module, "observe_job_event", observe)
+    monkeypatch.setattr(manager_module, "increment_sla_breach", lambda labels, kind: metrics.append(kind))
+    if outbox == "failing":
+        insert = manager_module._insert_lifecycle_event
+
+        def fail_event(executor, **kwargs):
+            if kwargs["event_type"] == "job.sla_breached":
+                executor.execute("INSERT INTO missing_sla_test_table VALUES (1)")
+            return insert(executor, **kwargs)
+
+        monkeypatch.setattr(manager_module, "_insert_lifecycle_event", fail_event)
+
+    first = jm.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert first and jm.release_job(queued["id"], worker_id="one", lease_id=first["lease_id"], enforce=True)
+    assert jm.acquire_next_job(**scope, worker_id="two", lease_seconds=30)
+    events = jm.list_job_events_after(**filters)
+    assert len(events) == (1 if outbox == "enabled" else 0)
+    if events:
+        event = events[0]
+        assert (event["owner_user_id"], event["request_id"], event["trace_id"]) == ("owner", "request", "trace")
+        attrs = event["attrs_json"]
+        attrs = json.loads(attrs) if isinstance(attrs, str) else attrs
+        assert attrs["kind"] == "queue_latency" and attrs["value"] > attrs["threshold"] == 1
+    assert len(jm.list_job_attachments(queued["id"])) == (0 if outbox == "failing" else 1)
+    assert seen == ([] if outbox == "failing" else [("owner", "queue_latency", len(events), 1)])
+    assert metrics == ([] if outbox == "failing" else ["queue_latency"])
+    assert JobManager(tmp_path / "ambient.db").list_job_events_after(**filters) == []
+
+
+def test_first_claim_unrepresentable_utc_observation_returns_committed_lease(tmp_path):
+    jm = JobManager(tmp_path / "legacy.db")
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    job = jm.create_job(**scope, payload={}, owner_user_id="owner")
+    with closing(jm._connect()) as conn, conn:
+        conn.execute("UPDATE jobs SET created_at=? WHERE id=?", ("0001-01-01T00:00:00+01:00", job["id"]))
+    acquired = jm.acquire_next_job(**scope, worker_id="one", lease_seconds=30)
+    assert acquired and acquired["lease_id"] == jm.get_job(job["id"])["lease_id"]
+
+
+@pytest.mark.pg_jobs
+def test_first_claim_breach_respects_postgres_runtime_owner(workflow_pg_case, monkeypatch):
+    installer = workflow_pg_case.installer
+    runtime = workflow_pg_case.manager
+    scope = {"domain": "latency", "queue": "default", "job_type": "work"}
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1")
+    installer.upsert_sla_policy(**scope, max_queue_latency_seconds=1, enabled=True)
+    queued = installer.create_job(**scope, payload={}, owner_user_id="owner")
+    with closing(installer._connect()) as conn, conn:
+        conn.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
+    filters = {"after_id": 0, "job_id": queued["id"], "event_types": ["job.sla_breached"]}
+    with runtime.scoped_rls_context(is_admin=False, domain_allowlist="latency", owner_user_id="owner"):
+        assert runtime.acquire_next_job(**scope, owner_user_id="owner", worker_id="reader", lease_seconds=30)
+        assert len(runtime.list_job_attachments(queued["id"])) == 1
+        events = runtime.list_job_events_after(**filters)
+        assert len(events) == 1 and events[0]["owner_user_id"] == "owner"
+    for owner, domain in (("other", "latency"), (None, "latency"), ("owner", "other-domain")):
+        with runtime.scoped_rls_context(is_admin=False, domain_allowlist=domain, owner_user_id=owner):
+            assert runtime.list_job_events_after(**filters) == []
+            assert runtime.list_job_attachments(queued["id"]) == []

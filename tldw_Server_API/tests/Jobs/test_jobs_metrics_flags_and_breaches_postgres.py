@@ -34,7 +34,8 @@ def test_sla_breaches_metrics_postgres(monkeypatch, jobs_pg_dsn):
     reg.values["jobs.sla_breaches_total"].clear()
     jm = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
     # Directly exercise internal breach recorder (unit-level)
-    jm._record_sla_breach(1, "ps", "default", "slow", "queue_latency", 10.0, 0.0)
-    jm._record_sla_breach(1, "ps", "default", "slow", "duration", 20.0, 0.0)
+    job = {"id": 1, "domain": "ps", "queue": "default", "job_type": "slow"}
+    jm._record_sla_breach(job, "queue_latency", 10.0, 0.0)
+    jm._record_sla_breach(job, "duration", 20.0, 0.0)
     vals = list(reg.values["jobs.sla_breaches_total"])  # counters include labels
     assert len(vals) >= 2

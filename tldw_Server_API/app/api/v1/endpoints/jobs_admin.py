@@ -1388,6 +1388,7 @@ async def get_job_detail(
     job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid is not None else None)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    job.pop("claim_count", None)
     return JobDetailResponse(**job)
 
 
