@@ -160,8 +160,16 @@ export const installAdminApiRoutes = async (page: Page) => {
       return;
     }
 
-    if (path === '/api/proxy/admin/orgs') {
-      await toJsonResponse(route, [{ id: 100, name: 'Acme Org', slug: 'acme-org' }]);
+    if (url.pathname === '/api/proxy/admin/orgs' && route.request().method() === 'GET') {
+      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const org = { id: 100, name: 'Acme Org', slug: 'acme-org' };
+      const pagination = { total: 1, limit, offset, has_more: false, next_offset: null };
+      await toJsonResponse(route, {
+        items: offset === 0 ? [org] : [],
+        ...pagination,
+        pagination: { mode: 'offset', ...pagination },
+      });
       return;
     }
 
