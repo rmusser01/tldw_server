@@ -1114,28 +1114,12 @@ async def get_key_age_stats(db) -> dict:
 
 async def debug_resolve_permissions(user_id: int, db) -> dict:
     """Resolve effective permissions for a user by querying roles + overrides."""
-    try:
-        is_pg = _is_postgres_connection(db)
-        if is_pg:
-            roles_row = await db.fetch(
-                "SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.user_id = $1",
-                user_id,
-            )
-            perms_row = await db.fetch("""
-                SELECT DISTINCT p.name
-                FROM user_roles ur
-                JOIN role_permissions rp ON ur.role_id = rp.role_id
-                JOIN permissions p ON rp.permission_id = p.id
-                WHERE ur.user_id = $1
-            """, user_id)
-        else:
-            cursor = await db.execute(
-                "SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.user_id = ?",
-                (user_id,),
-            )
-            roles_row = await cursor.fetchall()
+    from tldw_Server_API.app.core.AuthNZ.repos.rbac_admin_repo import get_subject_role_names
 
-        roles = [r["name"] if isinstance(r, dict) else r[0] for r in (roles_row or [])]
+    try:
+        roles = await get_subject_role_names(db, is_postgres=_is_postgres_connection(db), user_id=user_id)
+        if roles is None:
+            raise HTTPException(status_code=404, detail="User not found")
         loop = asyncio.get_running_loop()
         permissions = await loop.run_in_executor(None, get_effective_permissions, int(user_id))
         normalized_permissions = sorted({str(permission) for permission in permissions if str(permission).strip()})
@@ -1146,7 +1130,9 @@ async def debug_resolve_permissions(user_id: int, db) -> dict:
             "effective_permissions": normalized_permissions,
             "permission_count": len(normalized_permissions),
         }
-    except Exception as exc:
+    except HTTPException:
+        raise
+    except Exception:
         logger.warning(f"Failed to resolve permissions for user {user_id}")
         return {
             "user_id": user_id,

@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DebugPage from './page';
 import { api } from '@/lib/api-client';
 
@@ -23,6 +23,7 @@ vi.mock('@/lib/api-client', () => ({
     debugGetBudgetSummary: vi.fn(),
     getUser: vi.fn(),
     debugResolvePermissions: vi.fn(),
+    debugValidateToken: vi.fn(),
   },
 }));
 
@@ -31,6 +32,8 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 describe('DebugPage', () => {
+  afterEach(cleanup);
+
   beforeEach(() => {
     vi.clearAllMocks();
     isSingleUserModeMock.mockReturnValue(false);
@@ -68,7 +71,8 @@ describe('DebugPage', () => {
     const user = userEvent.setup();
     render(<DebugPage />);
 
-    const [lookupInput, resolveInput] = screen.getAllByLabelText('User ID');
+    const lookupInput = screen.getByLabelText('User ID', { selector: '#debug-user-id' });
+    const resolveInput = screen.getByLabelText('Permission subject user ID');
 
     await user.type(lookupInput, '12abc{enter}');
 
@@ -77,5 +81,30 @@ describe('DebugPage', () => {
     expect(screen.getAllByText('Enter a valid positive user ID')).toHaveLength(2);
     expect(api.getUser).not.toHaveBeenCalled();
     expect(api.debugResolvePermissions).not.toHaveBeenCalled();
+  });
+  it('resolves a permitted subject once and exposes a denied lookup', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.debugResolvePermissions).mockResolvedValueOnce({ user_id: 17, roles: ['member'], effective_permissions: ['fixture.read'] }).mockRejectedValueOnce(new Error('Subject unavailable'));
+    render(<DebugPage />);
+    expect(screen.getAllByText('Permission Resolver')).toHaveLength(1);
+    const input = screen.getByLabelText('Permission subject user ID');
+    await user.type(input, '17{enter}');
+    expect(await screen.findByText('fixture.read')).toBeTruthy();
+    await user.clear(input);
+    await user.type(input, '77{enter}');
+    expect(await screen.findByText('Subject unavailable')).toBeTruthy();
+    expect(screen.queryByText('fixture.read')).toBeNull();
+  });
+
+  it('decodes a synthetic token without implying signature verification', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.debugValidateToken).mockResolvedValue({ decoded: true, signature_verified: false, subject: 'fixture-user' });
+    render(<DebugPage />);
+    const input = screen.getByLabelText('JWT Token') as HTMLInputElement;
+    await user.type(input, 'synthetic-token');
+    await user.click(screen.getByRole('button', { name: 'Decode token' }));
+    expect(await screen.findByText('Decoded · signature unverified')).toBeTruthy();
+    expect(screen.getByText('fixture-user')).toBeTruthy();
+    expect(input.value).toBe('');
   });
 });

@@ -2432,14 +2432,14 @@ export const api = {
     requestJson('/authnz/debug/budget-summary', {
       headers: { 'X-API-KEY': apiKey },
     }),
-  debugResolvePermissions: (userId: string) =>
-    requestJson(`/authnz/debug/permissions?user_id=${encodeURIComponent(userId)}`),
+  debugResolvePermissions: (userId: number) =>
+    requestJson<{ user_id: number; roles: string[]; effective_permissions: string[]; error?: string }>(
+      '/admin/debug/resolve-permissions', { method: 'POST', body: JSON.stringify({ user_id: userId }) },
+    ),
   debugValidateToken: (token: string) =>
-    requestJson('/authnz/debug/validate-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    }),
+    requestJson<{ decoded: boolean; signature_verified: boolean; subject?: string; issuer?: string; expires_at?: string; error?: string }>(
+      '/admin/debug/validate-token', { method: 'POST', body: JSON.stringify({ token }) },
+    ),
 
   // ============================================
   // ACP Sessions (Admin)

@@ -260,6 +260,17 @@ async def role_permission_grants(
 # --- users ----------------------------------------------------------------------------------
 
 
+async def get_subject_role_names(conn: Any, *, is_postgres: bool, user_id: int) -> list[str] | None:
+    """Return current role names, preserving the distinction between no grants and no user."""
+    rows = await fetch_all(
+        conn, is_postgres,
+        "SELECT r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id "
+        "LEFT JOIN roles r ON r.id = ur.role_id WHERE u.id = ? ORDER BY r.name",
+        (user_id,), ("name",),
+    )
+    return [row["name"] for row in rows if row["name"]] if rows else None
+
+
 async def add_user_role(conn: Any, *, is_postgres: bool, user_id: int, role_id: int) -> None:
     await execute(
         conn, is_postgres,

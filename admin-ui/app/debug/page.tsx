@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Bug, Gauge, Key, Wallet, Search, Shield, FileKey } from 'lucide-react';
+import { Bug, Gauge, Key, Wallet, Search } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { api } from '@/lib/api-client';
 import { isSingleUserMode } from '@/lib/auth';
@@ -59,18 +59,6 @@ export default function DebugPage() {
   const [budgetLoading, setBudgetLoading] = useState(false);
   const [budgetError, setBudgetError] = useState('');
 
-  // Permission resolver state (8.3)
-  const [permUserIdInput, setPermUserIdInput] = useState('');
-  const [permResult, setPermResult] = useState<Record<string, unknown> | null>(null);
-  const [permLoading, setPermLoading] = useState(false);
-  const [permError, setPermError] = useState('');
-
-  // Token validator state (8.3)
-  const [tokenInput, setTokenInput] = useState('');
-  const [tokenResult, setTokenResult] = useState<Record<string, unknown> | null>(null);
-  const [tokenLoading, setTokenLoading] = useState(false);
-  const [tokenError, setTokenError] = useState('');
-
   const getApiKeyPlaceholder = () => {
     if (apiKeyLookupMode === 'key_id') return 'e.g., 42';
     if (apiKeyLookupMode === 'user_id') return 'e.g., 7';
@@ -107,44 +95,6 @@ export default function DebugPage() {
       setApiKeyError(message);
     } finally {
       setApiKeyLoading(false);
-    }
-  };
-
-  const handleResolvePermissions = async () => {
-    if (!permUserIdInput.trim()) {
-      setPermError('Please enter a user ID');
-      return;
-    }
-    try {
-      setPermLoading(true);
-      setPermError('');
-      setPermResult(null);
-      const result = await api.debugResolvePermissions(permUserIdInput.trim());
-      setPermResult(result as Record<string, unknown>);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to resolve permissions';
-      setPermError(message);
-    } finally {
-      setPermLoading(false);
-    }
-  };
-
-  const handleValidateToken = async () => {
-    if (!tokenInput.trim()) {
-      setTokenError('Please enter a JWT token');
-      return;
-    }
-    try {
-      setTokenLoading(true);
-      setTokenError('');
-      setTokenResult(null);
-      const result = await api.debugValidateToken(tokenInput.trim());
-      setTokenResult(result as Record<string, unknown>);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to validate token';
-      setTokenError(message);
-    } finally {
-      setTokenLoading(false);
     }
   };
 
@@ -376,160 +326,6 @@ export default function DebugPage() {
               </CardContent>
             </Card>
 
-            {/* Permission Resolver */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Shield className="h-5 w-5" />
-                  Permission Resolver
-                </CardTitle>
-                <CardDescription>
-                  Look up effective permissions for a user ID
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="perm-user-id-input">User ID</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="perm-user-id-input"
-                      placeholder="e.g., 42"
-                      value={permUserIdInput}
-                      onChange={(e) => setPermUserIdInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleResolvePermissions()}
-                    />
-                    <Button onClick={handleResolvePermissions} disabled={permLoading} loading={permLoading} loadingText="Resolving...">
-                      <Search className="mr-2 h-4 w-4" />
-                      Resolve
-                    </Button>
-                  </div>
-                </div>
-
-                {permError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{permError}</AlertDescription>
-                  </Alert>
-                )}
-
-                {permResult && (
-                  <div className="rounded-lg border p-4 space-y-2">
-                    <div className="grid grid-cols-2 gap-2 text-sm">
-                      <div className="text-muted-foreground">User ID:</div>
-                      <div className="font-medium">{String(permResult.user_id ?? permUserIdInput)}</div>
-
-                      <div className="text-muted-foreground">Role:</div>
-                      <div className="font-medium">{String(permResult.role ?? permResult.roles ?? '—')}</div>
-
-                      <div className="text-muted-foreground">Permissions:</div>
-                      <div className="font-medium text-xs">
-                        {Array.isArray(permResult.permissions)
-                          ? permResult.permissions.join(', ')
-                          : String(permResult.permissions ?? '—')}
-                      </div>
-
-                      {Boolean(permResult.scopes) && (
-                        <>
-                          <div className="text-muted-foreground">Scopes:</div>
-                          <div className="font-medium text-xs">
-                            {Array.isArray(permResult.scopes)
-                              ? permResult.scopes.join(', ')
-                              : String(permResult.scopes)}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            {/* Token Validator */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <FileKey className="h-5 w-5" />
-                  Token Validator
-                </CardTitle>
-                <CardDescription>
-                  Decode and validate a JWT token to inspect its claims
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="token-input">JWT Token</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="token-input"
-                      type="password"
-                      placeholder="eyJhbG..."
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleValidateToken()}
-                    />
-                    <Button onClick={handleValidateToken} disabled={tokenLoading} loading={tokenLoading} loadingText="Validating...">
-                      <Search className="mr-2 h-4 w-4" />
-                      Validate
-                    </Button>
-                  </div>
-                </div>
-
-                {tokenError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{tokenError}</AlertDescription>
-                  </Alert>
-                )}
-
-                {tokenResult && (
-                  <div className="rounded-lg border p-4 space-y-2">
-                    <div className="grid grid-cols-2 gap-2 text-sm">
-                      <div className="text-muted-foreground">Valid:</div>
-                      <div className="font-medium">
-                        {tokenResult.valid === true ? 'Yes' : tokenResult.valid === false ? 'No' : '—'}
-                      </div>
-
-                      {Boolean(tokenResult.sub) && (
-                        <>
-                          <div className="text-muted-foreground">Subject:</div>
-                          <div className="font-medium">{String(tokenResult.sub)}</div>
-                        </>
-                      )}
-
-                      {Boolean(tokenResult.exp) && (
-                        <>
-                          <div className="text-muted-foreground">Expires:</div>
-                          <div className="font-medium">{formatDate(String(tokenResult.exp))}</div>
-                        </>
-                      )}
-
-                      {Boolean(tokenResult.iat) && (
-                        <>
-                          <div className="text-muted-foreground">Issued at:</div>
-                          <div className="font-medium">{formatDate(String(tokenResult.iat))}</div>
-                        </>
-                      )}
-
-                      {Boolean(tokenResult.scopes) && (
-                        <>
-                          <div className="text-muted-foreground">Scopes:</div>
-                          <div className="font-medium text-xs">
-                            {Array.isArray(tokenResult.scopes)
-                              ? tokenResult.scopes.join(', ')
-                              : String(tokenResult.scopes)}
-                          </div>
-                        </>
-                      )}
-
-                      {Boolean(tokenResult.error) && (
-                        <>
-                          <div className="text-muted-foreground">Error:</div>
-                          <div className="font-medium text-destructive">{String(tokenResult.error)}</div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">
@@ -560,17 +356,17 @@ export default function DebugPage() {
               </CardContent>
             </Card>
 
-            {/* Token Validator */}
+            {/* Token Decoder */}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <Search className="h-5 w-5" />
-                  Token Validator
+                  Token Decoder
                 </CardTitle>
-                <CardDescription>Decode and validate a JWT token</CardDescription>
+                <CardDescription>Inspect decoded claims and signature verification status</CardDescription>
               </CardHeader>
               <CardContent>
-                <TokenValidatorTool />
+                <TokenDecoderTool />
               </CardContent>
             </Card>
 
@@ -596,69 +392,77 @@ export default function DebugPage() {
 
 function PermissionResolverTool() {
   const [userId, setUserId] = useState('');
-  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.debugResolvePermissions>> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleResolve = async () => {
-    const parsedUserId = parsePositiveUserId(userId);
-    if (parsedUserId === null) { setError('Enter a valid positive user ID'); return; }
-    setLoading(true); setError(''); setResult(null);
+  const resolve = async () => {
+    const target = parsePositiveUserId(userId);
+    setResult(null);
+    if (target === null) { setError('Enter a valid positive user ID'); return; }
+    setLoading(true);
+    setError('');
     try {
-      const data = await api.debugResolvePermissions(String(parsedUserId));
-      setResult(data as unknown as Record<string, unknown>);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Failed'); }
-    finally { setLoading(false); }
+      const response = await api.debugResolvePermissions(target);
+      if (response.error) setError(response.error);
+      else setResult(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Permission resolution failed');
+    } finally { setLoading(false); }
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex gap-2">
-        <div className="flex-1">
-          <Label htmlFor="perm-user-id">User ID</Label>
-          <Input id="perm-user-id" placeholder="e.g., 42" value={userId}
-            onChange={(e) => setUserId(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleResolve()} />
-        </div>
-        <Button onClick={handleResolve} disabled={loading} className="self-end" loading={loading}>Resolve</Button>
-      </div>
+    <form aria-label="Permission resolver" className="space-y-4" onSubmit={event => { event.preventDefault(); void resolve(); }}>
+      <Label htmlFor="perm-user-id">Permission subject user ID</Label>
+      <Input id="perm-user-id" inputMode="numeric" disabled={loading} value={userId}
+        onChange={event => { setUserId(event.target.value); setResult(null); setError(''); }} />
+      <Button type="submit" disabled={loading} loading={loading}>Resolve permissions</Button>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-      {result && (
-        <pre className="bg-muted p-3 rounded text-xs overflow-auto max-h-64">{JSON.stringify(result, null, 2)}</pre>
-      )}
-    </div>
+      {result && <dl className="space-y-1 text-sm">
+        <dt>User ID</dt><dd>{result.user_id}</dd>
+        <dt>Roles</dt><dd>{result.roles.join(', ') || 'None'}</dd>
+        <dt>Effective permissions</dt><dd>{result.effective_permissions.join(', ') || 'None'}</dd>
+      </dl>}
+    </form>
   );
 }
 
-function TokenValidatorTool() {
+function TokenDecoderTool() {
   const [token, setToken] = useState('');
-  const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof api.debugValidateToken>> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleValidate = async () => {
-    if (!token.trim()) { setError('Paste a JWT token'); return; }
-    setLoading(true); setError(''); setResult(null);
+  const decode = async () => {
+    const target = token.trim();
+    setResult(null);
+    if (!target) { setError('Paste a JWT token'); return; }
+    setToken('');
+    setLoading(true);
+    setError('');
     try {
-      const data = await api.debugValidateToken(token.trim());
-      setResult(data as unknown as Record<string, unknown>);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Failed'); }
-    finally { setLoading(false); }
+      const response = await api.debugValidateToken(target);
+      if (!response.decoded) setError(response.error || 'Unable to decode token');
+      else setResult(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Token decoding failed');
+    } finally { setLoading(false); }
   };
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        <Label htmlFor="debug-token">JWT Token</Label>
-        <Input id="debug-token" type="password" placeholder="eyJhbG..." value={token}
-          onChange={(e) => setToken(e.target.value)} />
-      </div>
-      <Button onClick={handleValidate} disabled={loading} loading={loading}>Validate</Button>
+    <form aria-label="Token decoder" className="space-y-4" onSubmit={event => { event.preventDefault(); void decode(); }}>
+      <Label htmlFor="debug-token">JWT Token</Label>
+      <Input id="debug-token" type="password" autoComplete="off" disabled={loading} value={token}
+        onChange={event => { setToken(event.target.value); setError(''); setResult(null); }} />
+      <Button type="submit" disabled={loading} loading={loading}>Decode token</Button>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-      {result && (
-        <pre className="bg-muted p-3 rounded text-xs overflow-auto max-h-64">{JSON.stringify(result, null, 2)}</pre>
-      )}
-    </div>
+      {result && <div className="space-y-1 text-sm">
+        <p>{result.signature_verified ? 'Decoded · signature verified' : 'Decoded · signature unverified'}</p>
+        <dl>{result.subject && <><dt>Subject</dt><dd>{result.subject}</dd></>}
+          {result.issuer && <><dt>Issuer</dt><dd>{result.issuer}</dd></>}
+          {result.expires_at && <><dt>Expires</dt><dd>{formatDateTime(result.expires_at)}</dd></>}</dl>
+      </div>}
+    </form>
   );
 }
 
