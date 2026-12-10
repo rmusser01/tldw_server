@@ -367,14 +367,14 @@ async def test_watchlists_groups_lifecycle_isolation_cycles_and_tags_list(tmp_pa
     assert unnested["name"] == "World Root"
 
     # Duplicate rename collides cleanly without leaking SQL or DB paths
-    with pytest.raises(ValueError, match="group_name_already_exists") as dup_exc:
+    with pytest.raises(ValueError, match="group_name_already_exists") as exc:
         await mod.execute_tool(
             "watchlists.groups.update",
             {"group_id": child["id"], "name": "News"},
             ctx1,
         )
-    assert "sqlite" not in str(dup_exc.value).lower()
-    assert "UPDATE " not in str(dup_exc.value)
+    assert "sqlite" not in str(exc.value).lower()
+    assert "UPDATE " not in str(exc.value)
 
     deleted = await mod.execute_tool("watchlists.groups.delete", {"group_id": child["id"]}, ctx1)
     assert deleted == {"deleted": True, "group_id": child["id"]}
