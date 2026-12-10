@@ -1312,3 +1312,33 @@ class TestCrossSourceFusion:
         assert sum(1 for d in docs if d.id.startswith("n")) >= 4
         scores = [d.score for d in docs]
         assert scores == sorted(scores, reverse=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_evaluation_corpus_retrieval_uses_the_effective_top_k_and_alpha() -> None:
+    """The corpus index gets the run's mutated knobs (state), not the request's (rcfg)."""
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.retrieval import run_retrieval
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import RagRunConfig
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def retrieve(self, **kwargs):
+            self.calls.append(kwargs)
+            return []
+
+    recorder = Recorder()
+    rcfg = RagRunConfig.from_kwargs(query="q", top_k=10, hybrid_alpha=0.7, evaluation_corpus_index=recorder)
+    state = PipelineState(rcfg)
+    state.top_k = 3
+    state.hybrid_alpha = 0.2
+    state.retrieval_query = "q"
+    state.result = SimpleNamespace(documents=None)
+
+    await run_retrieval(rcfg, state)
+
+    assert recorder.calls == [{"owner": None, "query": "q", "mode": "hybrid", "limit": 3, "alpha": 0.2}]
+    assert state.base_retrieval_executed is True
