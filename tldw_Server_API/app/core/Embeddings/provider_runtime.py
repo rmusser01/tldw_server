@@ -32,8 +32,13 @@ import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.Embeddings import embedding_policy as embedding_policy_core
+from tldw_Server_API.app.core.Embeddings import sync_loop_thread as _sync_bridge
 from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError as RuntimeEmbeddingProviderError
-from tldw_Server_API.app.core.Embeddings.provider_resolution import split_provider_model
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_spec_from_config,
+    embedding_call_target,
+    split_provider_model,
+)
 from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
 from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingPolicyError
 from tldw_Server_API.app.core.Embeddings.vector_validation import (
@@ -529,6 +534,11 @@ class ConnectionPoolManager:
         with self._loops_lock:
             return list(self._loops)
 
+    def reset_after_fork(self) -> None:
+        """A forked child has none of the parent's loop threads: forget their clients and take a fresh lock."""
+        self._loops_lock = threading.Lock()
+        self._loops = weakref.WeakKeyDictionary()
+
 
 def get_or_create_circuit_breaker(provider: str) -> CircuitBreaker:
     """Get or create circuit breaker for provider"""
@@ -982,6 +992,14 @@ def is_embeddings_refusal(exc: BaseException) -> TypeGuard[HTTPException]:
     )
 
 
+def embeddings_refusal_code(exc: HTTPException) -> str:
+    """The code a refusal carries: its ``error_code``, else ``provider_request_invalid`` (a pre-call 400)."""
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("error_code"):
+        return str(detail["error_code"])
+    return "provider_request_invalid"
+
+
 def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     """Map a typed credential-resolution failure to a bounded public response."""
     code = getattr(exc, "policy_code", exc.code)
@@ -1247,3 +1265,133 @@ async def create_embeddings_batch_async(
             detail="Embedding provider returned invalid embedding vectors",
         )
     return validated
+
+
+def create_embeddings_batch_blocking(
+    texts: list[str],
+    provider: str,
+    model_id: str | None = None,
+    dimensions: int | None = None,
+    *,
+    metadata: dict[str, Any] | None = None,
+    api_key: str | None = None,
+    api_url: str | None = None,
+    cache_scope_sensitive: bool = False,
+    credentials: ProviderCallCredentials | None = None,
+    timeout: float | None = None,
+) -> list[list[float]]:
+    """``create_embeddings_batch_async`` for synchronous code, run on the shared embeddings loop thread (TASK-13950.222).
+
+    Raises ``EmbeddingsBridgeError("on_event_loop")`` on a thread with a running loop and ``("reentrant")`` on the
+    bridge's own executor, both before anything is scheduled. A refusal (``is_embeddings_refusal``) is raised as the
+    runtime raised it; any other runtime ``HTTPException`` becomes ``EmbeddingsBridgeError("upstream")``.
+    ``metadata["user_id"]`` is dropped: per-user token budgets do not apply to synchronous callers.
+    """
+    _sync_bridge.refuse_if_on_event_loop()
+    if api_url and not api_key:
+        effective = (provider or "").strip() or (_split_provider_model(model_id or "")[0] or "")
+        if _embeddings_provider_name(effective) != EmbeddingProvider.LOCAL_API.value:
+            # build_provider_config would attach the server's key to the caller's URL.
+            raise _EmbeddingsRequestRefused("Invalid embedding provider configuration")
+    if metadata:
+        metadata = {key: value for key, value in metadata.items() if key != "user_id"}
+    try:
+        return _sync_bridge.run(
+            (list(texts), provider, model_id, dimensions),
+            {
+                "api_key": api_key,
+                "api_url": api_url,
+                "metadata": metadata,
+                "cache_scope_sensitive": cache_scope_sensitive,
+                "credentials": credentials,
+            },
+            timeout,
+        )
+    except HTTPException as exc:
+        if is_embeddings_refusal(exc):
+            raise
+        raise _sync_bridge.EmbeddingsBridgeError(
+            "upstream",
+            status_code=getattr(exc, "upstream_status_code", exc.status_code),
+            detail=exc.detail,
+        ) from None
+
+
+def _spec_field(spec: Any, name: str) -> Any:
+    return spec.get(name) if isinstance(spec, dict) else getattr(spec, name, None)
+
+
+def _refuse_a_spec_the_runtime_would_not_run(
+    spec: Any,
+    provider: str,
+    model: str | None,
+    api_key: str | None,
+    api_url: str | None,
+) -> None:
+    """Refuse a model spec whose provider, model, endpoint or key differs from what the runtime would use.
+
+    The runtime builds its config from the server's (``build_provider_config``), not from the caller's per-user copy,
+    so a differing field would run a different model or send a different key. ``trust_remote_code``, ``dimensions``
+    and storage dirs are not compared: the admin list owns remote code, and K's async path ignores the others.
+    """
+    try:
+        runtime = build_provider_config(EmbeddingProvider(provider), _split_provider_model(model or "")[1], api_key, api_url)
+    except ValueError:
+        return  # the runtime refuses this call by itself
+    differing = []
+    spec_provider = _spec_field(spec, "provider")
+    if spec_provider and _embeddings_provider_name(str(spec_provider)) != provider:
+        differing.append("provider")
+    spec_model = _spec_field(spec, "model_name_or_path")
+    if spec_model and str(spec_model) != runtime.get("model_name_or_path"):
+        differing.append("model_name_or_path")
+    spec_url = _spec_field(spec, "api_url")
+    if provider != EmbeddingProvider.LOCAL_API.value and spec_url and str(spec_url) != runtime.get("api_url"):
+        differing.append("api_url")
+    spec_key = _spec_field(spec, "api_key")
+    if isinstance(spec_key, str) and spec_key.strip() and not api_key and spec_key.strip() != runtime.get("api_key"):
+        differing.append("api_key")
+    if differing:
+        # Field names only: never a value.
+        raise _sync_bridge.refuse(
+            "config_mismatch", "the model spec differs from the runtime's config in " + ", ".join(differing)
+        )
+
+
+def create_embeddings_batch_for_config_blocking(
+    texts: list[str],
+    user_app_config: dict[str, Any],
+    model_id_override: str | None = None,
+    *,
+    timeout: float | None = None,
+) -> list[list[float]]:
+    """The engine's ``create_embeddings_batch(texts, user_app_config, model_id_override)`` on the runtime (TASK-13950.222).
+
+    The config selects the model (``embedding_call_target``; an unconfigured override is a ``ValueError``), and a spec
+    the runtime would run differently is refused with ``EmbeddingsBridgeError("config_mismatch")``.
+    """
+    provider, model, api_key, api_url = embedding_call_target(user_app_config, model_id_override)
+    if api_url:
+        try:
+            configured_url = build_provider_config(EmbeddingProvider(provider), model).get("api_url")
+        except ValueError:
+            configured_url = None
+        if configured_url == api_url:
+            # Unlike the Workflows and K paths, which send the spec URL explicitly, this hands the server's own URL back
+            # to config, so any server key it attaches goes only to the server's own endpoint.
+            api_url = None
+    spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
+    if spec is not None:
+        _refuse_a_spec_the_runtime_would_not_run(spec, provider, model, api_key, api_url)
+    return create_embeddings_batch_blocking(texts, provider, model, api_key=api_key, api_url=api_url, timeout=timeout)
+
+
+def create_embedding_for_config_blocking(
+    text: str,
+    user_app_config: dict[str, Any],
+    model_id_override: str | None = None,
+    *,
+    timeout: float | None = None,
+) -> list[float]:
+    """The engine's ``create_embedding(text, user_app_config, model_id_override)`` on the runtime: one vector."""
+    return create_embeddings_batch_for_config_blocking([text], user_app_config, model_id_override, timeout=timeout)[0]

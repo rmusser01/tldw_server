@@ -6,6 +6,13 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIED,
+    DENIED_MODEL,
+    POLICY_CASES,
+    _set_huggingface_override,
+    engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
+)
 
 
 @pytest.fixture(autouse=True)
@@ -187,45 +194,12 @@ def test_batch_unknown_provider_is_classified_before_invalid_dimensions(client):
 
 # ---- admin denials (TASK-13950.221) --------------------------------------------------------------
 
-DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-DENIED = {"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."}
-POLICY_CASES = {
-    "model_denied": ({"denied_models": [DENIED_MODEL]}, DENIED),
-    "provider_disabled": (
-        {"is_enabled": False},
-        {"error_code": "provider_disabled", "message": "The selected provider is disabled by administrator policy."},
-    ),
-    "model_not_allowed": (
-        {"allowed_models": ["org/other-model"]},
-        {"error_code": "model_not_allowed", "message": "The selected model is not allowed for this provider."},
-    ),
-}
-
-
-def _set_huggingface_override(*, healthy: bool = True, **fields) -> None:
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
-        LLMProviderOverride,
-        set_llm_provider_overrides_cache_for_tests,
-    )
-
-    overrides = {"huggingface": LLMProviderOverride(provider="huggingface", **fields)} if fields else {}
-    set_llm_provider_overrides_cache_for_tests(overrides, healthy=healthy)
-
-
-@pytest.fixture
-def engine_must_not_run(monkeypatch):
-    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
-
-    async def _engine(*_args, **_kwargs):
-        raise AssertionError("denied model ran")
-
-    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
-
 
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(POLICY_CASES))
-async def test_batch_function_refuses_an_admin_denied_model(engine_must_not_run, case):
+@pytest.mark.usefixtures("engine_must_not_run")
+async def test_batch_function_refuses_an_admin_denied_model(case):
     from fastapi import HTTPException
 
     from tldw_Server_API.app.core.Embeddings import request_execution
@@ -246,7 +220,8 @@ async def test_batch_function_refuses_an_admin_denied_model(engine_must_not_run,
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_batch_function_fails_closed_when_the_override_store_is_unreadable(engine_must_not_run):
+@pytest.mark.usefixtures("engine_must_not_run")
+async def test_batch_function_fails_closed_when_the_override_store_is_unreadable():
     from fastapi import HTTPException
 
     from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
@@ -263,7 +238,8 @@ async def test_batch_function_fails_closed_when_the_override_store_is_unreadable
 
 
 @pytest.mark.unit
-def test_create_collection_refuses_an_admin_denied_model(client, monkeypatch, engine_must_not_run):
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_create_collection_refuses_an_admin_denied_model(client, monkeypatch):
     manager = MagicMock()
     manager.client.get_collection.side_effect = ValueError("missing")
     manager.client.create_collection.side_effect = AssertionError("collection must not be created")

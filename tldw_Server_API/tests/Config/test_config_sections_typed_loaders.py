@@ -454,6 +454,25 @@ def test_embeddings_section_loader_prefers_env_and_parses_bool() -> None:
     assert cfg.enable_contextual_chunking is True
 
 
+def test_embeddings_section_loader_reads_the_sync_bridge_settings() -> None:
+    """The bridge settings take ``EMBEDDINGS_SYNC_BRIDGE_*`` env keys over ``[Embeddings]``, then defaults."""
+    parser = ConfigParser()
+    parser.add_section("Embeddings")
+    parser.set("Embeddings", "sync_bridge_timeout_seconds", "120")
+    parser.set("Embeddings", "sync_bridge_workers", "2")
+    parser.set("Embeddings", "sync_bridge_max_inflight", "not-a-number")
+
+    cfg = load_embeddings_config(parser, env={"EMBEDDINGS_SYNC_BRIDGE_WORKERS": "6", "EMBEDDING_SYNC_BRIDGE_WORKERS": "9"})
+    defaults = load_embeddings_config(ConfigParser(), env={})
+
+    assert (cfg.sync_bridge_timeout_seconds, cfg.sync_bridge_workers, cfg.sync_bridge_max_inflight) == (120, 6, 8)
+    assert (defaults.sync_bridge_timeout_seconds, defaults.sync_bridge_workers, defaults.sync_bridge_max_inflight) == (
+        300,
+        4,
+        8,
+    )
+
+
 def test_embeddings_section_loader_uses_canonical_api_url_env() -> None:
     parser = ConfigParser()
     parser.add_section("Embeddings")

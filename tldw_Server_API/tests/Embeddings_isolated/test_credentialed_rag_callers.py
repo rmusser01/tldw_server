@@ -20,55 +20,17 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Embeddings import provider_runtime
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as ec
 from tldw_Server_API.app.core.exceptions import ChatBadRequestError
-from tldw_Server_API.app.core.Provider_Credentials.byok_config import build_app_config_overrides
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
-    ByokResolutionStatus,
-    ResolvedByokCredentials,
-)
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     LLMProviderOverride,
     set_llm_provider_overrides_cache_for_tests,
 )
-from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
+from tldw_Server_API.tests.helpers.embedding_policy import MODEL, USER_URL, issue
 
 pytestmark = pytest.mark.unit
 
-MODEL = "text-embedding-3-small"
-USER_URL = "https://user.embedding.example/v1"
 VENDOR_URL = "https://api.openai.com/v1"
 SERVER_EMBEDDING_KEY = "server-embedding-key-must-not-leave"
 INVALID = {"error_code": "invalid_provider_credentials", "message": "The selected provider credentials are invalid."}
-
-
-def credential_runtime(source: str = "user", base_url: str | None = USER_URL, key: str = "key-user") -> ProviderCredentialRuntime:
-    """A real runtime whose stub resolver answers one credential, so its handles are runtime-issued."""
-    fields = {"base_url": base_url} if base_url else {}
-
-    async def resolver(provider: str, **_kwargs: Any) -> ResolvedByokCredentials:
-        return ResolvedByokCredentials(
-            provider=provider,
-            api_key=key,
-            app_config=build_app_config_overrides(provider, fields),
-            credential_fields=dict(fields),
-            source=source,
-            allowlisted=True,
-            status=ByokResolutionStatus.RESOLVED,
-            auth_source="api_key",
-        )
-
-    return ProviderCredentialRuntime(
-        user_id=7,
-        team_ids=(),
-        org_ids=(),
-        trusted_base_url_override=True,
-        server_config_snapshot={},
-        resolver=resolver,
-    )
-
-
-async def issue(provider: str = "openai", **kwargs: Any):
-    runtime = credential_runtime(**kwargs)
-    return await runtime.resolve(provider, model=MODEL)
 
 
 @pytest.fixture(autouse=True)

@@ -1010,6 +1010,15 @@ def _healthy_empty_llm_provider_override_store(request):
         request.getfixturevalue("healthy_no_override_tts_credential_snapshot")
 
 
+@pytest.fixture(autouse=True)
+def _reset_embeddings_sync_bridge():
+    """Stop any embeddings bridge a test started and clear its atexit latch (TASK-13950.222)."""
+    yield
+    bridge = sys.modules.get("tldw_Server_API.app.core.Embeddings.sync_loop_thread")
+    if bridge is not None:
+        bridge.reset_for_tests()
+
+
 @pytest.fixture()
 def billing_repo_wired(monkeypatch):
     """Simulate the hosted product: a billing repository is wired into SubscriptionService."""
