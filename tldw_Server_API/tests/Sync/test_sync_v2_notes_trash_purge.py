@@ -342,3 +342,36 @@ def test_a_note_another_dataset_holds_is_purged_and_not_published(
     assert _state(sync_service, NOTE, "from-elsewhere") is None
     assert _blocker(sync_service) is None
 
+
+# ---------------------------------------------------------------------------
+# The Trash retention job
+# ---------------------------------------------------------------------------
+
+
+def test_the_retention_job_publishes_its_purge_as_retention_purged(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
+
+    _trashed_outside_sync(chacha_db, "expired-legacy")
+    synced = _create_through_the_log(notes_client, "Expired synced")
+    version = int(chacha_db.get_note_by_id(synced)["version"])
+    assert notes_client.delete(f"/api/v1/notes/{synced}", headers={"expected-version": str(version)}).status_code == 204
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE notes SET last_modified = ? WHERE deleted = 1", ("2026-01-01T00:00:00.000Z",))
+    recent = _create_through_the_log(notes_client, "Recently trashed")
+    recent_version = int(chacha_db.get_note_by_id(recent)["version"])
+    assert notes_client.delete(f"/api/v1/notes/{recent}", headers={"expected-version": str(recent_version)}).status_code == 204
+
+    result = purge_owner_trash(
+        chacha_db, owner_id=USER, cutoff="2026-06-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
+    )
+
+    assert sorted(result.purged_ids) == sorted(["expired-legacy", synced])
+    assert result.published_ids == ["expired-legacy"]
+    assert chacha_db.get_note_by_id(recent, include_deleted=True) is not None
+    head = sync_service.store.get_current_head(_dataset_id(sync_service), NOTE, "expired-legacy")
+    assert head.payload["reason"] == "retention_purged"
+    assert set(head.payload) == {"deleted_at", "reason"}
+    assert len(_note_entries(sync_service, synced)) == 2
+    assert _blocker(sync_service) is None

@@ -1,0 +1,221 @@
+"""The Notes Trash retention job (NL-06, decision 28 of #3101).
+
+Notes that stayed in Trash longer than ``NOTES_TRASH_RETENTION_DAYS`` are
+deleted permanently, owner by owner, through the shared purge, so Sync v2
+devices are told under the #3198 rule. Live notes and recently trashed notes
+are never touched, and one owner's failure does not stop the others.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.core.config_sections.notes import (
+    load_notes_trash_purge_config,
+    notes_trash_retention_days,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.services import notes_trash_purge_service as service
+
+pytestmark = pytest.mark.unit
+
+NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _db(tmp_path: Path, owner: int) -> CharactersRAGDB:
+    return CharactersRAGDB(db_path=str(tmp_path / f"owner-{owner}" / "ChaChaNotes.db"), client_id=str(owner))
+
+
+def _trashed(db: CharactersRAGDB, title: str, trashed_at: str) -> str:
+    note_id = db.add_note(title=title, content=f"{title} body")
+    assert db.soft_delete_note(note_id=note_id, expected_version=1) is True
+    _stamp(db, note_id, trashed_at)
+    return note_id
+
+
+def _stamp(db: CharactersRAGDB, note_id: str, value: str) -> None:
+    with db.transaction() as conn:
+        conn.execute("UPDATE notes SET last_modified = ? WHERE id = ?", (value, note_id))
+
+
+def _owner_pages(owners: list[int]):
+    async def page(after_id: int | None, limit: int) -> list[int]:
+        remaining = [owner for owner in owners if after_id is None or owner < after_id]
+        return remaining[:limit]
+
+    return page
+
+
+async def _pass(owner_dbs: dict[int, Any], **overrides: Any) -> service.NotesTrashPurgePassResult:
+    async def open_owner_db(owner: int) -> Any:
+        value = owner_dbs[owner]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    options: dict[str, Any] = {
+        "now": NOW,
+        "retention_days": 30,
+        "batch_size": 200,
+        "list_owner_page": _owner_pages(sorted(owner_dbs, reverse=True)),
+        "open_owner_db": open_owner_db,
+        "resolve_sync_service": lambda _owner: None,
+    }
+    options.update(overrides)
+    return await service.run_notes_trash_purge_pass(**options)
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+
+def test_defaults_keep_notes_thirty_days_and_run_daily() -> None:
+    config = load_notes_trash_purge_config(env={})
+
+    assert (config.enabled, config.retention_days, config.interval_sec, config.batch_size) == (None, 30, 86400, 200)
+    assert config.job_enabled(default=True) is True
+    assert config.job_enabled(default=False) is False
+    assert notes_trash_retention_days(config) == 30
+
+
+@pytest.mark.parametrize("days", ["0", "-3"])
+def test_zero_or_fewer_retention_days_disables_the_job(days: str) -> None:
+    config = load_notes_trash_purge_config(env={"NOTES_TRASH_PURGE_ENABLED": "true", "NOTES_TRASH_RETENTION_DAYS": days})
+
+    assert config.job_enabled(default=True) is False
+    assert notes_trash_retention_days(config) is None
+
+
+def test_the_enabled_flag_overrides_the_default() -> None:
+    off = load_notes_trash_purge_config(env={"NOTES_TRASH_PURGE_ENABLED": "false"})
+    on = load_notes_trash_purge_config(env={"NOTES_TRASH_PURGE_ENABLED": "1", "NOTES_TRASH_RETENTION_DAYS": "7"})
+
+    assert off.job_enabled(default=True) is False
+    assert notes_trash_retention_days(off) is None
+    assert on.job_enabled(default=False) is True
+    assert notes_trash_retention_days(on) == 7
+
+
+def test_unparsable_numbers_fall_back_to_defaults_and_batches_stay_bounded() -> None:
+    config = load_notes_trash_purge_config(
+        env={"NOTES_TRASH_RETENTION_DAYS": "soon", "NOTES_TRASH_PURGE_INTERVAL_SEC": "5", "NOTES_TRASH_PURGE_BATCH": "0"}
+    )
+
+    assert (config.retention_days, config.interval_sec, config.batch_size) == (30, 60, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_loop_returns_at_once_when_retention_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOTES_TRASH_RETENTION_DAYS", "0")
+
+    async def _unexpected(**_kwargs: Any) -> Any:
+        raise AssertionError("a disabled job must not run a pass")
+
+    monkeypatch.setattr(service, "run_notes_trash_purge_pass", _unexpected)
+
+    await asyncio.wait_for(service.run_notes_trash_purge_loop(asyncio.Event()), timeout=2)
+
+
+# ---------------------------------------------------------------------------
+# One pass
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pass_purges_only_notes_in_trash_past_the_cutoff(tmp_path: Path) -> None:
+    db = _db(tmp_path, 1)
+    expired = _trashed(db, "Expired", "2026-10-01T00:00:00.000Z")
+    expired_plain = _trashed(db, "Expired, CURRENT_TIMESTAMP format", "2026-11-09 23:59:59")
+    recent = _trashed(db, "Recent", "2026-11-20T00:00:00.000Z")
+    live = db.add_note(title="Live", content="old but not in Trash")
+    _stamp(db, live, "2025-01-01T00:00:00.000Z")
+
+    result = await _pass({1: db})
+
+    assert (result.owners, result.purged, result.published, result.failed_owners) == (1, 2, 0, 0)
+    assert db.get_note_by_id(expired, include_deleted=True) is None
+    assert db.get_note_by_id(expired_plain, include_deleted=True) is None
+    assert db.get_note_by_id(recent, include_deleted=True) is not None
+    assert db.get_note_by_id(live) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_pass_works_through_more_notes_than_one_batch(tmp_path: Path) -> None:
+    db = _db(tmp_path, 1)
+    expired = [_trashed(db, f"Expired {index}", "2026-01-01T00:00:00.000Z") for index in range(5)]
+
+    result = await _pass({1: db}, batch_size=2)
+
+    assert result.purged == 5
+    assert all(db.get_note_by_id(note_id, include_deleted=True) is None for note_id in expired)
+
+
+@pytest.mark.asyncio
+async def test_one_owners_failure_does_not_stop_the_others(tmp_path: Path) -> None:
+    first, last = _db(tmp_path, 3), _db(tmp_path, 1)
+    first_note = _trashed(first, "Owner 3", "2026-01-01T00:00:00.000Z")
+    last_note = _trashed(last, "Owner 1", "2026-01-01T00:00:00.000Z")
+
+    result = await _pass({3: first, 2: RuntimeError("database unavailable"), 1: last})
+
+    assert (result.owners, result.purged, result.failed_owners) == (3, 2, 1)
+    assert first.get_note_by_id(first_note, include_deleted=True) is None
+    assert last.get_note_by_id(last_note, include_deleted=True) is None
+
+
+@pytest.mark.asyncio
+async def test_an_owner_whose_sync_lookup_fails_is_left_for_the_next_pass(tmp_path: Path) -> None:
+    """Purging without knowing whether Sync is active could leave devices holding the note; wait instead."""
+    db = _db(tmp_path, 1)
+    kept = _trashed(db, "Waits", "2026-01-01T00:00:00.000Z")
+
+    def broken_lookup(_owner: str) -> Any:
+        raise RuntimeError("sync storage unavailable")
+
+    result = await _pass({1: db}, resolve_sync_service=broken_lookup)
+
+    assert (result.purged, result.failed_owners) == (0, 1)
+    assert db.get_note_by_id(kept, include_deleted=True) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_pass_pages_through_owners(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "_OWNER_PAGE_SIZE", 2)
+    dbs = {owner: _db(tmp_path, owner) for owner in (5, 4, 3, 2, 1)}
+    notes = {owner: _trashed(db, f"Owner {owner}", "2026-01-01T00:00:00.000Z") for owner, db in dbs.items()}
+
+    result = await _pass(dbs)
+
+    assert (result.owners, result.purged) == (5, 5)
+    assert all(dbs[owner].get_note_by_id(note_id, include_deleted=True) is None for owner, note_id in notes.items())
+
+
+@pytest.mark.asyncio
+async def test_the_loop_runs_a_pass_and_stops_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOTES_TRASH_RETENTION_DAYS", "14")
+    monkeypatch.setenv("NOTES_TRASH_PURGE_BATCH", "50")
+    stop = asyncio.Event()
+    calls: list[dict[str, Any]] = []
+
+    async def _fake_pass(**kwargs: Any) -> service.NotesTrashPurgePassResult:
+        calls.append(kwargs)
+        stop.set()
+        return service.NotesTrashPurgePassResult(owners=0, purged=0, published=0, failed_owners=0)
+
+    async def _fake_owner_page_source() -> Any:
+        return _owner_pages([])
+
+    monkeypatch.setattr(service, "run_notes_trash_purge_pass", _fake_pass)
+    monkeypatch.setattr(service, "_authnz_owner_page", _fake_owner_page_source)
+
+    await asyncio.wait_for(service.run_notes_trash_purge_loop(stop), timeout=2)
+
+    assert len(calls) == 1
+    assert (calls[0]["retention_days"], calls[0]["batch_size"]) == (14, 50)
+    assert calls[0]["stop_event"] is stop
