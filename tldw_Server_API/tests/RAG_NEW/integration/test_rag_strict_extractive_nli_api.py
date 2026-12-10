@@ -72,3 +72,5 @@ def test_unified_endpoint_strict_extractive_with_nli_gate(monkeypatch):
         # Basic shape checks to ensure endpoint runs with strict_extractive + post-verification enabled
         assert data.get("query") == payload["query"]
         assert isinstance(data.get("documents"), list)
+        # The patched retriever is the only document source
+        assert [doc.get("id") for doc in data["documents"]] == ["m1"]
