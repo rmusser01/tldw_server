@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dia
 import { useToast } from '@/components/ui/toast';
 import { Form, FormCheckbox, FormInput, FormSelect } from '@/components/ui/form';
 import { api } from '@/lib/api-client';
+import { ApiError } from '@/lib/http';
 import { formatDateTime } from '@/lib/format';
 import { parseOptionalInt } from '@/lib/number';
 import { RateLimitEvent, normalizeRateLimitEventsPayload, parseRateLimitEventsFromMetricsText } from '@/lib/rate-limit-events';
@@ -251,6 +252,7 @@ export default function ResourceGovernorPage() {
   const [rateLimitEventsLoading, setRateLimitEventsLoading] = useState(false);
   const [rateLimitEventsError, setRateLimitEventsError] = useState('');
   const [rateLimitEventsSource, setRateLimitEventsSource] = useState<RateLimitEventsSource>('unavailable');
+  const eventsRouteSupported = useRef(true);
   const [rateLimitSummary, setRateLimitSummary] = useState<{
     total_throttle_events: number;
     period: string;
@@ -377,16 +379,16 @@ export default function ResourceGovernorPage() {
       setRateLimitEventsLoading(true);
       setRateLimitEventsError('');
 
-      try {
-        const endpointPayload = await api.getRateLimitEvents({
-          hours: String(USAGE_LOOKBACK_HOURS),
-        });
-        const endpointEvents = normalizeRateLimitEventsPayload(endpointPayload);
-        setRateLimitEvents(endpointEvents);
-        setRateLimitEventsSource('endpoint');
-        return;
-      } catch {
-        // Endpoint may be unavailable in older backends. Fall back to metrics parsing.
+      if (eventsRouteSupported.current) {
+        try {
+          const payload = await api.getRateLimitEvents({ hours: String(USAGE_LOOKBACK_HOURS) });
+          setRateLimitEvents(normalizeRateLimitEventsPayload(payload));
+          setRateLimitEventsSource('endpoint');
+          return;
+        } catch (error) {
+          if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+          eventsRouteSupported.current = false;
+        }
       }
 
       const metricsText = await api.getMetricsText();
@@ -827,7 +829,7 @@ export default function ResourceGovernorPage() {
   const rateLimitEventsSourceLabel = rateLimitEventsSource === 'endpoint'
     ? 'Endpoint data'
     : rateLimitEventsSource === 'metrics_text'
-      ? 'Metrics fallback'
+      ? 'Metrics counters'
       : 'Unavailable';
 
   return (
@@ -1238,15 +1240,17 @@ export default function ResourceGovernorPage() {
             <CardHeader>
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <CardTitle>Rate Limit Events</CardTitle>
+                  <CardTitle>{rateLimitEventsSource === 'metrics_text' ? 'Rate Limit Counters' : 'Rate Limit Events'}</CardTitle>
                   <CardDescription>
-                    Recent rate-limit rejections by user/role and policy over the last {USAGE_LOOKBACK_HOURS} hours.
+                    {rateLimitEventsSource === 'metrics_text'
+                      ? 'Cumulative rejection counts from the current metrics scrape. Counters reset with the reporting process.'
+                      : `Rate-limit rejections by user/role and policy over the last ${USAGE_LOOKBACK_HOURS} hours.`}
                   </CardDescription>
                 </div>
                 <div className="flex items-center gap-2">
-                  {!rateLimitEventsLoading && rateLimitEvents.length > 0 ? (
+                  {!rateLimitEventsLoading && rateLimitEventsSource === 'endpoint' && rateLimitEvents.length > 0 ? (
                     <Badge variant="destructive" className="text-xs" data-testid="throttle-event-count">
-                      {rateLimitEvents.reduce((sum, e) => sum + (e.rejections24h ?? 0), 0)} rejections
+                      {rateLimitEvents.reduce((sum, e) => sum + e.rejections, 0)} rejections
                     </Badge>
                   ) : null}
                   <Badge variant="outline" className="text-xs">
@@ -1275,9 +1279,9 @@ export default function ResourceGovernorPage() {
                 </Alert>
               ) : null}
 
-              {!rateLimitEventsLoading && rateLimitEvents.length === 0 ? (
+              {!rateLimitEventsLoading && !rateLimitEventsError && rateLimitEvents.length === 0 ? (
                 <div className="text-sm text-muted-foreground">
-                  No rate limit rejections were found for the current data source.
+                  {rateLimitEventsSource === 'metrics_text' ? 'No rejection counters were reported.' : 'No rate limit rejections were found for the current data source.'}
                 </div>
               ) : null}
 
@@ -1287,8 +1291,8 @@ export default function ResourceGovernorPage() {
                     <TableRow>
                       <TableHead>User/Role</TableHead>
                       <TableHead>Policy</TableHead>
-                      <TableHead className="text-right">Rejections (24h)</TableHead>
-                      <TableHead>Last Rejection</TableHead>
+                      <TableHead className="text-right">{rateLimitEventsSource === 'metrics_text' ? 'Cumulative rejections' : 'Rejections (24h)'}</TableHead>
+                      {rateLimitEventsSource === 'endpoint' && <TableHead>Last Rejection</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1303,10 +1307,10 @@ export default function ResourceGovernorPage() {
                             </div>
                           ) : null}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">{event.rejections24h}</TableCell>
-                        <TableCell className="text-sm text-muted-foreground">
-                          {formatPolicyDate(event.lastRejectedAt)}
-                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{event.rejections}</TableCell>
+                        {rateLimitEventsSource === 'endpoint' && (
+                          <TableCell className="text-sm text-muted-foreground">{formatPolicyDate(event.lastRejectedAt)}</TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>

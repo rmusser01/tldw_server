@@ -6,6 +6,7 @@ import { renderWithConfirmations as render } from '@/test-utils/render-with-conf
 import userEvent from '@testing-library/user-event';
 import ResourceGovernorPage from '../page';
 import { api } from '@/lib/api-client';
+import { ApiError } from '@/lib/http';
 
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
@@ -116,6 +117,32 @@ afterEach(() => {
 });
 
 describe('ResourceGovernor policy form', () => {
+  it('remembers an unsupported event stream and labels the metrics as cumulative across refreshes', async () => {
+    apiMock.getRateLimitEvents.mockRejectedValue(new ApiError(404, 'Unavailable route'));
+    apiMock.getMetricsText.mockResolvedValue('rg_denials_total{category="llm",policy_id="fixture.limit"} 77');
+    const user = userEvent.setup();
+    render(<ResourceGovernorPage />);
+    expect(await screen.findByRole('columnheader', { name: 'Cumulative rejections' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '77' })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Last Rejection' })).not.toBeInTheDocument();
+    for (let i = 0; i < 3; i += 1) {
+      await user.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(apiMock.getMetricsText).toHaveBeenCalledTimes(i + 2));
+    }
+    expect(apiMock.getRateLimitEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a transient event service failure visible after a successful time-windowed read', async () => {
+    const user = userEvent.setup();
+    render(<ResourceGovernorPage />);
+    expect(await screen.findByRole('columnheader', { name: 'Rejections (24h)' })).toBeInTheDocument();
+    apiMock.getRateLimitEvents.mockRejectedValueOnce(new ApiError(503, 'Event service temporarily unavailable'));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Event service temporarily unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('No rate limit rejections were found for the current data source.')).not.toBeInTheDocument();
+    expect(apiMock.getMetricsText).not.toHaveBeenCalled();
+  });
+
   it('keeps a policy when the operator cancels its deletion', async () => {
     apiMock.getResourceGovernorPolicy.mockResolvedValue({
       policies: [{ id: 'fixture-policy', name: 'Fixture policy', scope: 'global', resource_type: 'llm', enabled: true }],

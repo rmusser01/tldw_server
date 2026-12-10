@@ -399,7 +399,7 @@ Set rate limits for a user.
 Aggregated rate-limit summary.
 
 ### GET /admin/rate-limit-events
-Recent rate-limit violation events.
+Optional time-windowed rate-limit events endpoint. On deployments without this route, Resource Governor displays cumulative rejection counters from the metrics scrape.
 
 ---
 
