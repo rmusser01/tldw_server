@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Security.crypto import (
     decrypt_json_blob_with_key,
     encrypt_json_blob,
     encrypt_json_blob_with_key,
+    rotation_changes_key,
 )
 from tldw_Server_API.app.core.testing import (
     is_test_mode as _is_test_mode,
@@ -11915,16 +11916,40 @@ class JobManager:
         limit: int = 1000,
         dry_run: bool = False,
     ) -> int:
-        """Re-encrypt live envelopes without changing admitted resource contracts.
+        """Return the affected row count for a single bounded maintenance operation."""
+        affected, _ = self.rotate_encryption_keys_page(
+            domain=domain, queue=queue, job_type=job_type, old_key_b64=old_key_b64,
+            new_key_b64=new_key_b64, fields=fields, limit=limit, dry_run=dry_run,
+        )
+        return affected
 
-        The explicit old/new keys support rotation independently of configured
-        read keys. Archive rewrites use replace_archived_job_payload instead.
+    def rotate_encryption_keys_page(
+        self,
+        *,
+        domain: str | None = None,
+        queue: str | None = None,
+        job_type: str | None = None,
+        old_key_b64: str,
+        new_key_b64: str,
+        fields: list[str],
+        limit: int = 1000,
+        dry_run: bool = False,
+        after_id: int | None = None,
+    ) -> tuple[int, int | None]:
+        """Rotate one ID-ordered page of live Jobs and return its count and continuation.
+
+        The explicit keys are independent of the configured read keys. A full
+        page returns its last scanned ID, even when every field was ineligible.
         """
-        fields = [field for field in (fields or []) if field in {"payload", "result"}]
+        if not 1 <= limit <= 100_000:
+            raise ValueError("limit must be between 1 and 100000")
+        if after_id is not None and not -(2**63) <= after_id < 2**63:
+            raise ValueError("after_id must be a signed 64-bit integer")
+        fields = list(dict.fromkeys(field for field in (fields or []) if field in {"payload", "result"}))
         if not fields:
             raise ValueError("fields must include at least one of: payload, result")
-        if not old_key_b64 or not new_key_b64:
-            raise ValueError("old_key_b64 and new_key_b64 are required")
+        if not rotation_changes_key(old_key_b64, new_key_b64):
+            return 0, None
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"
         where = ["1=1"]
@@ -11933,9 +11958,12 @@ class JobManager:
             if value:
                 where.append(f"{column}={p}")
                 params.append(value)
+        if after_id is not None:
+            where.append(f"id>{p}")
+            params.append(after_id)
         where_sql = " AND ".join(where)
 
-        def rotate_rows(executor: Any, rows: list[dict[str, Any]], *, count_only: bool = False) -> int:
+        def rotate_rows(executor: Any, rows: list[dict[str, Any]]) -> int:
             """Rotate already-locked rows, validating resource plaintext before writes."""
             affected = 0
             for row in rows:
@@ -11947,15 +11975,12 @@ class JobManager:
                     envelope = value if value.get("_enc") == "aesgcm:v1" else value.get("_encrypted")
                     if not isinstance(envelope, dict):
                         continue
-                    if count_only:
-                        affected += 1
-                        break
                     plaintext = decrypt_json_blob_with_key(envelope, old_key_b64)
                     if plaintext is None:
                         continue
                     replacement = encrypt_json_blob_with_key(plaintext, new_key_b64)
                     if not replacement:
-                        continue
+                        raise ValueError("Could not encrypt a Jobs field with the supplied new key")
                     if field == "payload":
                         decoded = {**row, "payload": plaintext}
                         self._validate_resource_payload_replacement(
@@ -11965,38 +11990,33 @@ class JobManager:
                     updates[field] = json.dumps({"_encrypted": replacement})
                 if not updates:
                     continue
+                affected += 1
+                if dry_run:
+                    continue
                 assignments = ",".join(f"{field}={p}" + ("::jsonb" if postgres else "") for field in updates)
                 executor.execute(
                     f"UPDATE jobs SET {assignments} WHERE id={p}",  # nosec B608 - closed field names/backend syntax; values bound.
                     (*updates.values(), row["id"]),
                 )
-                affected += 1
             return affected
 
         conn = self._connect()
         try:
-            if postgres:
-                with conn, self._pg_cursor(conn) as cur:
-                    if dry_run:
-                        cur.execute(
-                            f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - internal predicate/placeholders; values bound.
-                            (*params, int(limit)),
-                        )
-                        return rotate_rows(cur, [dict(row) for row in cur.fetchall()], count_only=True)
-                    with self._resource_mutation(
-                        cur, postgres=True, where=where_sql, params=tuple(params), limit=int(limit), read_only=True
-                    ) as mutation:
-                        return rotate_rows(cur, list(mutation.rows.values()))
-            if dry_run:
-                rows = conn.execute(
-                    f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - internal predicate/placeholders; values bound.
-                    (*params, int(limit)),
-                ).fetchall()
-                return rotate_rows(conn, [dict(row) for row in rows], count_only=True)
-            with self._resource_sqlite_transaction(
-                conn, where=where_sql, params=tuple(params), limit=int(limit), read_only=True
-            ) as mutation:
-                return rotate_rows(conn, list(mutation.rows.values()))
+            with conn, (self._pg_cursor(conn) if postgres else contextlib.nullcontext(conn)) as executor:
+                if dry_run:
+                    rows = executor.execute(
+                        f"SELECT * FROM jobs WHERE {where_sql} ORDER BY id LIMIT {p}",  # nosec B608 - closed predicates and bound values
+                        (*params, limit),
+                    ).fetchall()
+                    next_after_id = rows[-1]["id"] if len(rows) == limit else None
+                    return rotate_rows(executor, [dict(row) for row in rows]), next_after_id
+
+                if not postgres:
+                    conn.execute("BEGIN IMMEDIATE")
+                with self._resource_mutation(
+                    executor, postgres=postgres, where=where_sql, params=tuple(params), limit=limit, read_only=True
+                ) as mutation:
+                    return rotate_rows(executor, list(mutation.rows.values())), mutation.next_after_id
         finally:
             conn.close()
 

@@ -117,6 +117,16 @@ def _decode_key_b64(key_b64: str) -> bytes | None:
     return raw if len(raw) == 32 else None
 
 
+def rotation_changes_key(old_key_b64: str, new_key_b64: str) -> bool:
+    """Check explicit AES-256 keys before a scan and compare their decoded values."""
+    old_key, new_key = _decode_key_b64(old_key_b64), _decode_key_b64(new_key_b64)
+    if old_key is None or new_key is None:
+        raise ValueError("Rotation keys must be base64-encoded 32-byte AES keys")
+    if not _HAS_CRYPTO:
+        raise RuntimeError("AES-GCM is unavailable for key rotation")
+    return old_key != new_key
+
+
 def encrypt_json_blob_with_key(data: dict[str, Any], key_b64: str) -> dict[str, Any] | None:
     """Encrypt using an explicit base64-encoded key (AES-GCM)."""
     if not _HAS_CRYPTO:

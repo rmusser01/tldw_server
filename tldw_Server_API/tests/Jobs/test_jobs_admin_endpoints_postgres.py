@@ -115,12 +115,12 @@ def test_crypto_rotate_postgres(monkeypatch, jobs_pg_dsn):
     app, headers = _client_pg(monkeypatch)
     # Configure encryption for domain and set ENV key (old)
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
     jm = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
     # Create a job so payload is stored encrypted with old key
     jm.create_job(domain="ps", queue="default", job_type="cipher", payload={"x": 1}, owner_user_id="u")
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     with TestClient(app, headers=headers) as client:
         body = {"old_key_b64": old_key, "new_key_b64": new_key, "domain": "ps", "fields": ["payload"], "dry_run": True}
         r = client.post("/api/v1/jobs/crypto/rotate", json=body)

@@ -146,8 +146,8 @@ def test_crypto_rotate_endpoint_sqlite(monkeypatch, tmp_path):
     # Seed a job with payload to be encrypted
     j = jm.create_job(domain="ps", queue="default", job_type="t", payload={"a": 1}, owner_user_id="u")
     # Rotate keys: use two random-ish fixed keys (base64 32-byte strings)
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     with TestClient(app, headers=headers) as client:
         # Dry-run (no-op if key doesn't match envelopes yet)
         body = {"old_key_b64": old_key, "new_key_b64": new_key, "domain": "ps", "fields": ["payload"], "dry_run": True}

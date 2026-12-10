@@ -549,10 +549,12 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
   - Set `JOBS_CRYPTO_SECONDARY_KEY` to the previous key to allow reads during rotation
 - Rotating stored rows (admin)
   - `POST /api/v1/jobs/crypto/rotate` (admin-only)
-    - Body: `{ old_key_b64, new_key_b64, domain?, queue?, job_type?, fields?: ["payload","result"], limit?: 1000, dry_run?: true }`
-    - Dry run counts candidates; execution requires `X-Confirm: true` header
+    - Supply `old_key_b64`, `new_key_b64` and optional `domain`, `queue`, `job_type`, and `fields` (default `["payload","result"]`). Both keys must decode to 32 bytes. Execution requires `X-Confirm: true`.
+    - Each request examines up to `limit` live Jobs in ID order (1–100,000, default 1000). With `dry_run: true`, `affected` counts each Job once when a selected field can be rotated from the old key. Plaintext, fields already under the new key and unreadable envelopes are skipped. Dry runs preserve stored values.
+    - Pass a non-null `next_after_id` back as `after_id` with the same keys, filters and mode, even when `affected` is zero. A null continuation ends the pass. Start execution at the beginning after a preview.
+    - The periodic rotation service advances one page per tick and starts another pass after reaching the end. A failed page rolls back and the next tick retries it. Restarting the service starts at the beginning. Rows already readable with the new key retain their ciphertext.
 - After rotation
-  - Update `WORKFLOWS_ARTIFACT_ENC_KEY` to the new key and remove `JOBS_CRYPTO_SECONDARY_KEY`
+  - Set the new key as the primary writer during rotation and keep the previous key as the secondary reader. Verify readability with the new key across the intended scope before retiring the old key. Archives are outside this live Jobs operation.
 
 ### Deterministic Clock (Testing)
 

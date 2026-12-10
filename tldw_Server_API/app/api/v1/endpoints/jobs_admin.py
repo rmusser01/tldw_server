@@ -640,16 +640,18 @@ class CryptoRotateRequest(BaseModel):
     queue: str | None = None
     job_type: str | None = None
     fields: list[str] = Field(default_factory=lambda: ["payload", "result"])
-    limit: int = 1000
+    limit: int = Field(default=1000, ge=1, le=100000)
+    after_id: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
     dry_run: bool = False
 
 
 class CryptoRotateResponse(BaseModel):
     affected: int
+    next_after_id: int | None = None
 
 
 @router.post("/jobs/crypto/rotate", response_model=CryptoRotateResponse)
-async def rotate_crypto_endpoint(
+def rotate_crypto_endpoint(
     request: Request,
     body: CryptoRotateRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -666,19 +668,20 @@ async def rotate_crypto_endpoint(
         _set_pg_rls_for_user(admin_user, body.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     try:
-        n = jm.rotate_encryption_keys(
+        affected, next_after_id = jm.rotate_encryption_keys_page(
             domain=body.domain,
             queue=body.queue,
             job_type=body.job_type,
             old_key_b64=body.old_key_b64,
             new_key_b64=body.new_key_b64,
             fields=body.fields,
-            limit=int(body.limit),
+            limit=body.limit,
+            after_id=body.after_id,
             dry_run=bool(body.dry_run),
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
-    return CryptoRotateResponse(affected=int(n))
+    return CryptoRotateResponse(affected=affected, next_after_id=next_after_id)
 
 
 class TTLSweepRequest(BaseModel):
