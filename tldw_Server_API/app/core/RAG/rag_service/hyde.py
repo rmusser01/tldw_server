@@ -19,6 +19,11 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_sync_call,
     await_owned_worker,
 )
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_from_config,
+    _embedding_model_spec_from_config,
+    embedding_call_target,
+)
 from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
     provider_credential_base_url as _credential_base_url,  # agentic_execution imports this name from here
 )
@@ -173,93 +178,6 @@ async def generate_hypothetical_answer_async(
     return _heuristic_hypothetical_answer(query)
 
 
-def _embedding_provider_from_config(
-    user_app_config: dict[str, Any],
-    model_id_override: str | None = None,
-) -> str | None:
-    """Return the provider for the exact embedding model selected by a call."""
-    raw_config = user_app_config.get("embedding_config") or user_app_config.get("EMBEDDING_CONFIG") or {}
-    selected = str(model_id_override or raw_config.get("default_model_id") or "").strip()
-    model_spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
-    provider = (
-        model_spec.get("provider")
-        if isinstance(model_spec, dict)
-        else getattr(model_spec, "provider", None)
-    )
-    if provider:
-        return str(provider).strip().lower()
-    if ":" in selected:
-        return selected.split(":", 1)[0].strip().lower() or None
-    return None
-
-
-def _embedding_model_from_config(
-    user_app_config: dict[str, Any],
-    model_id_override: str | None = None,
-) -> str | None:
-    """Return the user-facing model name selected by an embedding call."""
-    raw_config = user_app_config.get("embedding_config") or user_app_config.get("EMBEDDING_CONFIG") or {}
-    selected = str(model_id_override or raw_config.get("default_model_id") or "").strip()
-    return selected.split(":", 1)[-1] or None
-
-
-def _embedding_model_spec_from_config(
-    user_app_config: dict[str, Any],
-    model_id_override: str | None = None,
-) -> Any:
-    """Return the exact embedding model configuration selected by a call."""
-    raw_config = user_app_config.get("embedding_config") or user_app_config.get("EMBEDDING_CONFIG") or {}
-    models = raw_config.get("models") or {}
-    selected = str(model_id_override or raw_config.get("default_model_id") or "").strip()
-    if not selected:
-        return None
-
-    model_spec = models.get(selected)
-    if model_spec is None and ":" in selected:
-        model_spec = models.get(selected.split(":", 1)[1])
-    if model_spec is None:
-        bare = selected.split(":", 1)[-1]
-        guessed_providers = (["huggingface"] if "/" in bare else []) + [
-            "openai",
-            "local_api",
-        ]
-        for guessed_provider in guessed_providers:
-            model_spec = models.get(f"{guessed_provider}:{bare}")
-            if model_spec is not None:
-                break
-        if model_spec is None:
-            matches = [
-                spec for key, spec in models.items() if str(key).endswith(f":{bare}")
-            ]
-            if len(matches) == 1:
-                model_spec = matches[0]
-
-    return model_spec
-
-
-def _runtime_local_embedding_call_kwargs(
-    user_app_config: dict[str, Any],
-    provider: str | None,
-    model_id_override: str | None = None,
-) -> dict[str, Any]:
-    """Build the exact selected local embedding deployment boundary."""
-    normalized = str(provider or "").strip().lower()
-    if normalized not in {"local", "local_api"}:
-        return {}
-    call_kwargs: dict[str, Any] = {"api_key_override": None, "credentials_resolved": True}
-    model_spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
-    endpoint = model_spec.get("api_url") if isinstance(model_spec, dict) else getattr(model_spec, "api_url", None)
-    api_key = model_spec.get("api_key") if isinstance(model_spec, dict) else getattr(model_spec, "api_key", None)
-    if normalized == "local_api" and (not isinstance(endpoint, str) or not endpoint.strip()):
-        from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingEndpointError
-
-        raise EmbeddingEndpointError(normalized)
-    if isinstance(endpoint, str) and endpoint.strip():
-        call_kwargs["base_url_override"] = endpoint.strip()
-        call_kwargs["api_key_override"] = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
-    return call_kwargs
-
-
 async def _resolve_runtime_embedding_call(
     credential_runtime: Any,
     provider: str,
@@ -409,21 +327,14 @@ async def _embed_texts_via_runtime(
     from tldw_Server_API.app.core.Embeddings import provider_runtime as _rt
     from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
 
-    if model_id_override and _embedding_model_spec_from_config(user_app_config, model_id_override) is None:
-        # An override can come from user-writable collection metadata: only a configured model may run (as the engine
-        # required before), so no request can name a model, repository or provider the server never configured.
-        raise ValueError("The selected embedding model is not configured")
-    configured = _embedding_provider_from_config(user_app_config, model_id_override) or ""
-    provider = "local_api" if configured == "local" else configured
-    model = _embedding_model_from_config(user_app_config, model_id_override)
-    api_key = api_url = handle = None
-    if provider == "local_api":
-        local_kwargs = _runtime_local_embedding_call_kwargs(user_app_config, configured, model_id_override)
-        api_key, api_url = local_kwargs.get("api_key_override"), local_kwargs.get("base_url_override")
-    elif credential_runtime is not None and provider in hosted_providers:
+    provider, model_id, api_key, api_url = embedding_call_target(user_app_config, model_id_override)
+    handle = None
+    if provider != "local_api" and credential_runtime is not None and provider in hosted_providers:
         spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
         endpoint = spec.get("api_url") if isinstance(spec, dict) else getattr(spec, "api_url", None)
         if provider != "huggingface" or endpoint:
+            # The credential resolves for the bare model name.
+            model = _embedding_model_from_config(user_app_config, model_id_override)
             handle, _ = await _resolve_runtime_embedding_call(credential_runtime, provider, model)
     explicit = credential_runtime is not None and provider in {"openai", "local_api"}
     mark = partial(_mark_runtime_used_for_embeddings, credential_runtime=credential_runtime, handle=handle)
@@ -432,8 +343,7 @@ async def _embed_texts_via_runtime(
             _rt.create_embeddings_batch_async(
                 list(texts),
                 provider,
-                # Qualified, so a colon in the model name is not read as a provider prefix.
-                f"{provider}:{model}" if provider and model else model,
+                model_id,
                 api_key=api_key,
                 api_url=api_url,
                 metadata=metadata,
