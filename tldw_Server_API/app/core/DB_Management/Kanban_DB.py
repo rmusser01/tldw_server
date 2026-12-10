@@ -33,7 +33,7 @@ import uuid as uuid_module  # noqa: E402
 from collections.abc import Callable, Iterator  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import Any, NoReturn  # noqa: E402
+from typing import TYPE_CHECKING, Any, NoReturn  # noqa: E402
 
 from loguru import logger  # noqa: E402
 
@@ -41,6 +41,10 @@ from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
+
+if TYPE_CHECKING:
+    # Typed so the embeddings call-graph scan follows get_vector_search().search() to the embedding seam.
+    from tldw_Server_API.app.core.Kanban.vector_search import KanbanVectorSearch
 
 # Builds the vector index from (user_id, embedding_config); the openers pass core.Kanban's factory.
 KanbanVectorSearchFactory = Callable[[str, dict[str, Any]], Any]
@@ -3867,7 +3871,7 @@ END;
             "metadata": json.loads(row["metadata"]) if row["metadata"] else None
         }
 
-    def _get_vector_search(self) -> Any | None:
+    def _get_vector_search(self) -> KanbanVectorSearch | None:
         """Return a cached KanbanVectorSearch instance when available."""
         with self._lock:
             if self._vector_search_initialized:
@@ -3894,7 +3898,7 @@ END;
             self._vector_search_initialized = True
             return self._vector_search
 
-    def get_vector_search(self) -> Any | None:
+    def get_vector_search(self) -> KanbanVectorSearch | None:
         """Expose vector search for API use."""
         return self._get_vector_search()
 
