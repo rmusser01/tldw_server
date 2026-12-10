@@ -27,11 +27,12 @@ type ExportSliceProps = {
   endpoint: string;
   query: string;
   format: string;
+  scopeLoading: boolean;
   previewLabel: string;
   downloadLabel: string;
 };
 
-function ExportSlice({ endpoint, query, format, previewLabel, downloadLabel }: ExportSliceProps) {
+function ExportSlice({ endpoint, query, format, scopeLoading, previewLabel, downloadLabel }: ExportSliceProps) {
   const [total, setTotal] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [limit, setLimit] = useState(1000);
@@ -71,7 +72,7 @@ function ExportSlice({ endpoint, query, format, previewLabel, downloadLabel }: E
   const remaining = total === null ? 0 : total - offset - selected;
   return (
     <div className="space-y-2">
-      <Button onClick={preview} disabled={loading} loading={loading} loadingText="Counting rows…">{previewLabel}</Button>
+      <Button onClick={preview} disabled={loading || scopeLoading} loading={loading} loadingText="Counting rows…">{previewLabel}</Button>
       {loading && <Button variant="outline" onClick={() => { active.current?.abort(); setLoading(false); }}>Cancel preview</Button>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {total === 0 && <p role="status">No matching rows.</p>}
@@ -109,7 +110,8 @@ export function ExportsSection({ refreshSignal }: ExportsSectionProps) {
 }
 
 function ExportForms() {
-  const { selectedOrg } = useOrgContext();
+  const { selectedOrg, organizations, isOrgScoped, loading } = useOrgContext();
+  const scopeLoading = loading || (isOrgScoped && organizations.length > 0 && !selectedOrg);
 
   const [auditStart, setAuditStart] = useState('');
   const [auditEnd, setAuditEnd] = useState('');
@@ -184,7 +186,7 @@ function ExportForms() {
               </Field>
             </div>
             <ExportSlice key={`${auditQuery}:${auditFormat}`} endpoint="/admin/audit-log/export"
-              query={auditQuery} format={auditFormat} previewLabel="Preview audit log export" downloadLabel="Download audit logs" />
+              query={auditQuery} scopeLoading={scopeLoading} format={auditFormat} previewLabel="Preview audit log export" downloadLabel="Download audit logs" />
           </div>
 
           <div className="space-y-3 rounded-lg border p-4">
@@ -225,7 +227,7 @@ function ExportForms() {
               </Field>
             </div>
             <ExportSlice key={`${userQuery}:${userFormat}`} endpoint="/admin/users/export"
-              query={userQuery} format={userFormat} previewLabel="Preview user export" downloadLabel="Download users" />
+              query={userQuery} scopeLoading={scopeLoading} format={userFormat} previewLabel="Preview user export" downloadLabel="Download users" />
           </div>
         </div>
       </CardContent>

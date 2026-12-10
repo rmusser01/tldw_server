@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ExportsSection } from './ExportsSection';
 
-const scope = vi.hoisted(() => ({ selectedOrg: { id: 41 } }));
+const scope = vi.hoisted(() => ({ selectedOrg: { id: 41 } as { id: number } | null, organizations: [{ id: 41 }], isOrgScoped: true, loading: false }));
 vi.mock('@/components/OrgContextSwitcher', () => ({ useOrgContext: () => scope }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); scope.selectedOrg = { id: 41 }; });
@@ -51,4 +51,13 @@ it('aborts an obsolete preview and preserves the server error and current user f
   fireEvent.click(screen.getByRole('button', { name: 'Preview user export' }));
   const url = new URL((await screen.findByRole('link', { name: 'Download users' })).getAttribute('href')!, 'http://localhost');
   expect(Object.fromEntries(url.searchParams)).toMatchObject({ org_id: '42', search: 'case', format: 'json', limit: '4' });
+});
+
+it('waits for the automatic organization selection before enabling a preview', () => {
+  scope.selectedOrg = null;
+  const page = render(<ExportsSection refreshSignal={0} />);
+  expect(screen.getByRole('button', { name: 'Preview user export' })).toBeDisabled();
+  scope.selectedOrg = scope.organizations[0];
+  page.rerender(<ExportsSection refreshSignal={0} />);
+  expect(screen.getByRole('button', { name: 'Preview user export' }).hasAttribute('disabled')).toBe(false);
 });
