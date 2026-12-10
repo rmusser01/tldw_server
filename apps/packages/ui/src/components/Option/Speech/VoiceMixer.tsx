@@ -56,6 +56,14 @@ export function VoiceMixer({ model, voices, onUseVoice }: Props) {
   const [previewing, setPreviewing] = React.useState(false)
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null)
 
+  const previewUrlRef = React.useRef<string | null>(null)
+  React.useEffect(
+    () => () => {
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
+    },
+    []
+  )
+
   const baseVoices = voices.filter((v) => !isMixVoiceId(voiceId(v)))
   const mixEntries = voices.filter((v) => isMixVoiceId(voiceId(v)))
   const starters = mixEntries.filter((v) => v.starter)
@@ -101,11 +109,12 @@ export function VoiceMixer({ model, voices, onUseVoice }: Props) {
         { model, voice: formatRecipe(mix), speed, responseFormat: "mp3" }
       )
       const url = URL.createObjectURL(new Blob([result.buffer], { type: "audio/mpeg" }))
-      if (previewUrl) {
+      if (previewUrlRef.current) {
         try {
-          URL.revokeObjectURL(previewUrl)
+          URL.revokeObjectURL(previewUrlRef.current)
         } catch {}
       }
+      previewUrlRef.current = url
       setPreviewUrl(url)
     } catch {
       notification.error({
@@ -126,7 +135,8 @@ export function VoiceMixer({ model, voices, onUseVoice }: Props) {
       if (editingId && !asNew) {
         await tldwClient.updateAudioPreset(editingId, { name: trimmed, config })
       } else {
-        await tldwClient.createAudioPreset({ kind: "voice_mix", name: trimmed, config })
+        const created = await tldwClient.createAudioPreset({ kind: "voice_mix", name: trimmed, config })
+        if (created?.id) setEditingId(created.id)
       }
       await refreshVoiceLists()
       notification.success({ message: t("playground:tts.mixer.saved", "Mix saved") })
@@ -151,8 +161,20 @@ export function VoiceMixer({ model, voices, onUseVoice }: Props) {
       okText: t("playground:tts.mixer.delete", "Delete"),
       okButtonProps: { danger: true },
       onOk: async () => {
-        await tldwClient.deleteAudioPreset(presetId)
-        if (editingId === presetId) setEditingId(null)
+        try {
+          await tldwClient.deleteAudioPreset(presetId)
+        } catch {
+          notification.error({
+            message: t("playground:tts.mixer.deleteFailed", "Could not delete the mix")
+          })
+          return
+        }
+        if (editingId === presetId) {
+          setEditingId(null)
+          setName("")
+          setMix([])
+          setSpeed(DEFAULT_SPEED)
+        }
         await refreshVoiceLists()
       }
     })

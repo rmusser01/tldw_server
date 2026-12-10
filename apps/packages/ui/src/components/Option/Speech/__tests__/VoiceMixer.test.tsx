@@ -10,11 +10,23 @@ import type { TldwTtsVoiceInfo } from "@/services/tldw/audio-providers"
 import { VoiceMixer } from "../VoiceMixer"
 
 const mocks = vi.hoisted(() => ({
+  notificationError: vi.fn(),
   synthesizeSpeechDetailed: vi.fn(),
   createAudioPreset: vi.fn(),
   updateAudioPreset: vi.fn(),
   deleteAudioPreset: vi.fn()
 }))
+
+vi.mock("antd", async () => {
+  const actual = await vi.importActual<typeof import("antd")>("antd")
+  return {
+    ...actual,
+    notification: {
+      ...actual.notification,
+      error: (...a: unknown[]) => mocks.notificationError(...a)
+    }
+  }
+})
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -63,7 +75,8 @@ describe("VoiceMixer", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.synthesizeSpeechDetailed.mockResolvedValue({ buffer: new ArrayBuffer(4) })
-    mocks.createAudioPreset.mockResolvedValue({})
+    mocks.createAudioPreset.mockResolvedValue({ id: "new1" })
+    mocks.updateAudioPreset.mockResolvedValue({})
     mocks.deleteAudioPreset.mockResolvedValue({})
     URL.createObjectURL = vi.fn(() => "blob:preview")
     URL.revokeObjectURL = vi.fn()
@@ -129,5 +142,39 @@ describe("VoiceMixer", () => {
     expect(await screen.findByText(/may switch to another voice/)).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "Delete" , hidden: false }))
     await waitFor(() => expect(mocks.deleteAudioPreset).toHaveBeenCalledWith("p1"))
+  })
+
+  it("a second save updates the created preset instead of creating again", async () => {
+    const user = userEvent.setup()
+    renderMixer()
+    await user.click(screen.getByRole("button", { name: "Duplicate Grace · starter" }))
+    await user.type(screen.getByRole("textbox", { name: "Mix name" }), "Blend")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(mocks.createAudioPreset).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save as new" })).toBeTruthy())
+    await user.click(screen.getByText("Save"))
+    await waitFor(() =>
+      expect(mocks.updateAudioPreset).toHaveBeenCalledWith("new1", expect.any(Object))
+    )
+    expect(mocks.createAudioPreset).toHaveBeenCalledTimes(1)
+  })
+
+  it("unmount revokes the preview URL", async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderMixer()
+    await user.click(screen.getByRole("button", { name: "Duplicate Grace · starter" }))
+    await user.click(screen.getByRole("button", { name: "Preview" }))
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled())
+    unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview")
+  })
+
+  it("a rejected delete shows an error", async () => {
+    const user = userEvent.setup()
+    mocks.deleteAudioPreset.mockRejectedValue(new Error("nope"))
+    renderMixer()
+    await user.click(screen.getByRole("button", { name: "Delete Mine" }))
+    await user.click(await screen.findByRole("button", { name: "Delete" }))
+    await waitFor(() => expect(mocks.notificationError).toHaveBeenCalled())
   })
 })
