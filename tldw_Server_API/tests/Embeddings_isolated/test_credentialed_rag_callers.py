@@ -328,6 +328,21 @@ def test_the_policy_drops_only_the_providers_own_prefix(model):
 
     assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, "model_denied")
 
+
+@pytest.mark.asyncio
+async def test_a_model_named_after_its_provider_keeps_its_name(engine):
+    """The runtime strips one provider prefix; the policy must not strip a second one that is part of the name."""
+    _local_store(denied_models=["local:foo"])
+
+    with pytest.raises(HTTPException) as exc:
+        await provider_runtime.create_embeddings_batch_async(
+            ["named after its provider"], "local_api", "local_api:local:foo", api_url=LOCAL_URL
+        )
+
+    assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, "model_denied")
+    assert engine == []
+
+
 @pytest.mark.asyncio
 async def test_an_upstream_400_is_not_a_refusal(monkeypatch):
     class _Rejecting:

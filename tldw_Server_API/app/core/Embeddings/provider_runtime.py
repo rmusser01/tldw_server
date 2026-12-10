@@ -1055,7 +1055,8 @@ async def create_embeddings_batch_async(
             raise _EmbeddingsRequestRefused("Invalid embedding provider configuration")
     _refuse_admin_denied_provider(
         provider,
-        model_id,
+        # Re-qualified: the prefix was stripped above, so the policy must not strip a second one from the name.
+        f"{provider}:{model_id}" if model_id else model_id,
         allowlist=credentials is None or credentials.credential_source != USER_KEY_SOURCE,
     )
     if credentials is not None:
