@@ -278,3 +278,31 @@ def test_migrate_sqlite_to_postgres_does_not_log_sensitive_label(
     log_text = "\n".join(messages)
     assert sensitive_label not in log_text
     assert "super-secret" not in log_text
+
+
+def test_migration_excludes_fts_storage_and_keeps_ordinary_content(tmp_path, monkeypatch):
+    source = tmp_path / "searchable-content.sqlite"
+    conn = sqlite3.connect(source)
+    try:
+        conn.executescript("""
+            CREATE VIRTUAL TABLE keyword_fts USING fts5(keyword);
+            INSERT INTO keyword_fts VALUES ('title');
+            CREATE VIRTUAL TABLE alternate_search USING fts5(keyword);
+            INSERT INTO alternate_search VALUES ('note');
+            CREATE TABLE notes_fts_content (id INTEGER PRIMARY KEY, body TEXT);
+            INSERT INTO notes_fts_content VALUES (2, 'Preserve this ordinary table');
+            CREATE TABLE intentionally_skipped (id INTEGER PRIMARY KEY);
+        """)
+    finally:
+        conn.close()
+
+    target = _StubBackend()
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", lambda _config: target)
+    config = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pg_database="migration-test")
+    migration_tools.migrate_sqlite_to_postgres(source, config, skip_tables=["intentionally_skipped"])
+    (insert, rows), = target.executed_many
+    assert 'INSERT INTO "notes_fts_content"' in insert
+    assert rows == [(2, "Preserve this ordinary table")]
+    assert [sql for sql, _ in target.executed if sql.startswith("DELETE FROM")] == [
+        'DELETE FROM "notes_fts_content"'
+    ]
