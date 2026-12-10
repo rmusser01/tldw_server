@@ -750,7 +750,7 @@ List email delivery records.
 ### GET /admin/audit-log
 Paginated audit log entries.
 
-**Query:** `page`, `limit`, `action`, `user_id`, `resource`
+Use `limit` (up to 1,000) and `offset` for pagination. Filter by `org_id`, `user_id`, `resource`, `start`, `end`, or `action` (exact or trailing `*` prefix). The `action_group` presets are `destructive`, `login`, `security`, and `admin`. Use `admin_users_only=true` for actions by an administrator. Counts and pages apply the same filters and organization scope.
 
 **Response:** `{ entries: AuditLog[], total, limit, offset }`
 

@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     AdminPermissionDebugResponse,
     AdminTokenDecodeRequest,
     AdminTokenDecodeResponse,
+    AuditActionGroup,
     AuditLogResponse,
     ErrorBreakdownResponse,
     RateLimitSummaryResponse,
@@ -133,6 +134,8 @@ async def get_dashboard_activity(
 async def get_audit_log(
     user_id: int | None = None,
     action: str | None = None,
+    action_group: AuditActionGroup | None = None,
+    admin_users_only: bool = False,
     resource: str | None = Query(None, description="Filter by resource type or type:id"),
     start: str | None = Query(None, description="ISO date or datetime (start)"),
     end: str | None = Query(None, description="ISO date or datetime (end)"),
@@ -146,6 +149,8 @@ async def get_audit_log(
     return await admin_system_service.get_audit_log(
         user_id=user_id,
         action=action,
+        action_group=action_group,
+        admin_users_only=admin_users_only,
         resource=resource,
         start=start,
         end=end,

@@ -640,6 +640,9 @@ class SecurityAlertStatusResponse(BaseModel):
 # Audit Log Schemas
 
 
+AuditActionGroup = Literal["admin", "destructive", "login", "security"]
+
+
 class AuditLogEntry(BaseModel):
     """Single audit log entry"""
 

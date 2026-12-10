@@ -10,6 +10,7 @@ import { getScopedItem, setScopedItem } from '@/lib/scoped-storage';
 
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const routerMock = vi.hoisted(() => ({ replace: vi.fn(), realUrl: false, query: '' }));
 const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null }));
 
 vi.mock('@/components/PermissionGuard', () => ({
@@ -30,10 +31,10 @@ vi.mock('@/components/OrgContextSwitcher', () => ({
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/audit',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(routerMock.query),
   useRouter: () => ({
     push: vi.fn(),
-    replace: vi.fn(),
+    replace: routerMock.replace,
     prefetch: vi.fn(),
   }),
 }));
@@ -47,19 +48,22 @@ vi.mock('@/components/ui/toast', () => ({
 
 vi.mock('@/lib/use-url-state', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<typeof import('@/lib/use-url-state')>('@/lib/use-url-state');
   return {
     useUrlMultiState: <T extends Record<string, string>>(defaults: T) => {
+      const urlState = actual.useUrlMultiState(defaults);
       const [value, setValue] = React.useState<T>(defaults);
       const update = (updates: Partial<T>) => {
         setValue((previous) => ({ ...previous, ...updates }));
       };
       const clear = () => setValue(defaults);
-      return [value, update, clear] as const;
+      return routerMock.realUrl ? urlState : [value, update, clear] as const;
     },
     useUrlPagination: () => {
+      const pagination = actual.useUrlPagination();
       const [page, setPage] = React.useState(1);
       const [pageSize, setPageSize] = React.useState(20);
-      return {
+      return routerMock.realUrl ? pagination : {
         page,
         pageSize,
         setPage,
@@ -100,6 +104,8 @@ const baseEntry = {
 
 beforeEach(() => {
   document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
+  routerMock.realUrl = false;
+  routerMock.query = '';
   orgContext.selectedOrg = null;
   window.localStorage.clear();
   toastSuccessMock.mockReset();
@@ -235,6 +241,74 @@ describe('AuditPage', () => {
       );
     });
     expect(apiMock.testNotification).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Destructive Actions', { action_group: 'destructive' }],
+    ['Login Events', { action_group: 'login' }],
+    ['Admin Actions Only', { action_group: 'admin' }],
+    ['Admin Users', { admin_users_only: 'true' }],
+    ['API Key Activity', { resource: 'api_key' }],
+  ])('requests the server-filtered page and count for %s', async (label, filter) => {
+    orgContext.selectedOrg = { id: 41 };
+    apiMock.getAuditLogs.mockResolvedValue({ entries: [baseEntry], total: 45 });
+    render(<AuditPage />);
+    fireEvent.click(await screen.findByRole('button', { name: String(label) }));
+    await waitFor(() => expect(apiMock.getAuditLogs).toHaveBeenLastCalledWith({
+      ...filter as object, limit: '20', offset: '0', org_id: '41',
+    }));
+    expect(await screen.findByText(/45 records found/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
+    await waitFor(() => expect(apiMock.getAuditLogs).toHaveBeenLastCalledWith({
+      ...filter as object, limit: '20', offset: '20', org_id: '41',
+    }));
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
+  });
+
+  it('writes the preset and page reset in one real router navigation', async () => {
+    routerMock.realUrl = true;
+    routerMock.query = 'page=3&resource=key';
+    render(<AuditPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Destructive Actions' }));
+    expect(routerMock.replace).toHaveBeenCalledTimes(1);
+    const [url] = routerMock.replace.mock.calls[0];
+    const query = new URL(String(url), 'http://fixture.invalid').searchParams;
+    expect(query.get('actionPrefix')).toBe('destructive');
+    expect(query.get('resource')).toBe('key');
+    expect(query.has('page')).toBe(false);
+  });
+
+  it('notifies once for a new scoped destructive match while ignoring unrelated newer events', async () => {
+    orgContext.selectedOrg = { id: 41 };
+    setScopedItem('admin.audit.saved-searches.v1', JSON.stringify([{
+      id: 'deletions', name: 'Deletions', filters: { actionPrefix: 'destructive' },
+      alertOnPattern: true, lastMatchedEventId: 'old-match', lastMatchedOrgId: 41,
+    }]));
+    let latest = 'old-match';
+    apiMock.getAuditLogs.mockImplementation(async (params = {}) => {
+      const filtered = params.org_id === '41' && params.action_group === 'destructive';
+      return { total: 2, entries: [{ ...baseEntry, id: filtered ? latest : 'unrelated' }] };
+    });
+    const timer = vi.spyOn(window, 'setInterval');
+    try {
+      render(<AuditPage />);
+      await waitFor(() => expect(apiMock.getAuditLogs).toHaveBeenCalledWith({
+        org_id: '41', action_group: 'destructive', limit: '1', offset: '0',
+      }));
+      expect(apiMock.testNotification).not.toHaveBeenCalled();
+      const poll = () => {
+        const callback = timer.mock.calls.filter(([, interval]) => interval === 60000).at(-1)?.[0];
+        if (typeof callback !== 'function') throw new Error('Missing pattern poll');
+        callback();
+      };
+      latest = 'new-match';
+      await act(async () => poll());
+      await waitFor(() => expect(apiMock.testNotification).toHaveBeenCalledTimes(1));
+      await act(async () => poll());
+      expect(apiMock.testNotification).toHaveBeenCalledTimes(1);
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   it('clears rows, detail and export on organization change and ignores a stale failure', async () => {

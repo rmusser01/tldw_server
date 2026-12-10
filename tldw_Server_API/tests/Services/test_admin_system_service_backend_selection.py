@@ -397,3 +397,46 @@ async def test_explicit_zero_audit_user_filter_is_scoped_and_parameterized(monke
     assert selected and all(
         ("a.user_id = $1" if postgres else "a.user_id = ?") in query and params[0] == 0 for query, params in selected
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({"action_group": "destructive"}, ["user.DELETE", "token.revoke"]),
+        ({"action_group": "login"}, ["auth.login_failed", "login.success"]),
+        ({"action_group": "security"}, ["auth.security_lock"]),
+        ({"action_group": "admin"}, ["feature_flag.changed", "maintenance.run"]),
+        ({"admin_users_only": True}, ["featureXflag.changed", "token.revoke"]),
+        ({"action": "maintenance.*"}, ["maintenance.run"]),
+        ({"action": "user.DELETE"}, ["user.DELETE"]),
+    ],
+)
+async def test_audit_presets_filter_the_full_scoped_population_before_paging(monkeypatch, filters, expected):
+    import aiosqlite
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(svc.admin_scope_service, "get_admin_org_ids", AsyncMock(return_value=[41, 42]))
+    async with aiosqlite.connect(":memory:") as db:
+        await db.executescript("""
+            CREATE TABLE users(id INTEGER, username TEXT, role TEXT, is_superuser BOOLEAN);
+            CREATE TABLE roles(id INTEGER, name TEXT);
+            CREATE TABLE user_roles(user_id INTEGER, role_id INTEGER);
+            CREATE TABLE org_members(user_id INTEGER, org_id INTEGER);
+            CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, resource_type TEXT,
+                resource_id INTEGER, details TEXT, ip_address TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+            INSERT INTO users VALUES (1, 'member', 'user', 0), (2, 'other', 'user', 0), (3, 'owner', 'user', 0);
+            INSERT INTO roles VALUES (1, 'owner');
+            INSERT INTO user_roles VALUES (3, 1);
+            INSERT INTO org_members VALUES (1, 41), (1, 42), (2, 99), (3, 41);
+        """)
+        events = [(1, 'maintenance.run'), (3, 'token.revoke'), (1, 'login.success'), (1, 'auth.security_lock'),
+                  (1, 'auth.login_failed'), (1, 'user.DELETE'), (1, 'feature_flag.changed'),
+                  (3, 'featureXflag.changed'), (2, 'admin.delete'), (2, 'login.denied')]
+        await db.executemany("INSERT INTO audit_logs(user_id, action) VALUES (?, ?)", events + [(1, 'read')] * 1001)
+        for offset in range(len(expected) + 1):
+            args = {"user_id": None, "action": None, "resource": None, "start": None, "end": None,
+                    "days": 7, "limit": 1, "offset": offset, "org_id": None, **filters}
+            page = await svc.get_audit_log(principal=_admin_principal(), db=db, **args)
+            assert page.total == len(expected)
+            assert [entry.action for entry in page.entries] == expected[offset:offset + 1]

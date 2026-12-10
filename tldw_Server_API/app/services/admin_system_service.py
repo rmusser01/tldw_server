@@ -11,6 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ActivitySummaryResponse,
+    AuditActionGroup,
     AuditLogResponse,
     ErrorBreakdownItem,
     ErrorBreakdownResponse,
@@ -445,10 +446,22 @@ async def get_dashboard_activity(
     )
 
 
+# SQL LIKE expressions for the named audit presets. "!" escapes literal underscores.
+_AUDIT_ACTION_GROUPS: dict[AuditActionGroup, tuple[str, ...]] = {
+    "destructive": ("%delete%", "%revoke%", "%disable%", "%reset%"),
+    "login": ("login%", "%.login%"),
+    "security": ("security%", "%.security%"),
+    "admin": ("maintenance.%", "monitoring.%", "backup.%", "backup!_schedule.%", "config.%",
+              "incident.%", "webhook.%", "feature!_flag.%", "data!_subject!_request.%", "admin.%"),
+}
+
+
 async def get_audit_log(
     *,
     user_id: int | None,
     action: str | None,
+    action_group: AuditActionGroup | None = None,
+    admin_users_only: bool = False,
     resource: str | None,
     start: str | None,
     end: str | None,
@@ -503,6 +516,25 @@ async def get_audit_log(
                 conditions.append(f"a.action = ${param_count}" if is_pg else "a.action = ?")
                 params.append(action)
 
+        if action_group:
+            terms = []
+            for pattern in _AUDIT_ACTION_GROUPS[action_group]:
+                param_count += 1
+                placeholder = f"${param_count}" if is_pg else "?"
+                terms.append(f"LOWER(a.action) LIKE {placeholder} ESCAPE '!'")
+                params.append(pattern)
+            conditions.append("(" + " OR ".join(terms) + ")")
+
+        if admin_users_only:
+            conditions.append("""EXISTS (
+                SELECT 1 FROM users actor WHERE actor.id = a.user_id AND (
+                    actor.is_superuser OR LOWER(actor.role) IN ('admin', 'owner', 'super_admin') OR EXISTS (
+                        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+                        WHERE ur.user_id = actor.id AND LOWER(r.name) IN ('admin', 'owner', 'super_admin')
+                    )
+                )
+            )""")
+
         if resource:
             resource_filter = resource.strip()
             if resource_filter:
@@ -543,17 +575,17 @@ async def get_audit_log(
                 conditions.append("datetime(a.created_at) > datetime('now', ? || ' days')")
                 params.append(f"-{days}")
 
-        join_clause = ""
         if org_ids is not None:
-            join_clause = " JOIN org_members om ON om.user_id = a.user_id"
             if is_pg:
                 param_count += 1
-                conditions.append(f"om.org_id = ANY(${param_count})")
+                org_filter = f"om.org_id = ANY(${param_count})"
                 params.append(org_ids)
             else:
                 placeholders = ",".join("?" for _ in org_ids)
-                conditions.append(f"om.org_id IN ({placeholders})")
+                org_filter = f"om.org_id IN ({placeholders})"
                 params.extend(org_ids)
+            membership = "EXISTS (SELECT 1 FROM org_members om WHERE om.user_id = a.user_id AND {org_filter})"
+            conditions.append(membership.format(org_filter=org_filter))
 
         where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -572,7 +604,6 @@ async def get_audit_log(
             count_query_template = """
                 SELECT COUNT(*)
                 FROM audit_logs a
-                {join_clause}
                 {where_clause}
             """
             count_query = count_query_template.format_map(locals())  # nosec B608
@@ -582,9 +613,8 @@ async def get_audit_log(
                        a.ip_address, a.created_at
                 FROM audit_logs a
                 LEFT JOIN users u ON a.user_id = u.id
-                {join_clause}
                 {where_clause}
-                ORDER BY a.created_at DESC
+                ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ${limit_pos}
                 OFFSET ${offset_pos}
             """
@@ -597,7 +627,6 @@ async def get_audit_log(
             count_query_template = """
                 SELECT COUNT(*)
                 FROM audit_logs a
-                {join_clause}
                 {where_clause}
             """
             count_query = count_query_template.format_map(locals())  # nosec B608
@@ -609,9 +638,8 @@ async def get_audit_log(
                        a.ip_address, a.created_at
                 FROM audit_logs a
                 LEFT JOIN users u ON a.user_id = u.id
-                {join_clause}
                 {where_clause}
-                ORDER BY a.created_at DESC
+                ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ?
                 OFFSET ?
             """

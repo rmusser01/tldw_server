@@ -16,7 +16,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Pagination } from '@/components/ui/pagination';
 import { FileText, RefreshCw, Filter, Eye, Clipboard, Trash2, Bell, ExternalLink, ShieldAlert } from 'lucide-react';
 import { api } from '@/lib/api-client';
-import type { AuditLog, UserWithKeyCount } from '@/types';
+import type { AuditLog } from '@/types';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportAuditLogs, ExportFormat } from '@/lib/export';
 import { triggerBlobDownload } from '@/lib/export-download';
@@ -33,6 +33,7 @@ type AuditFilters = {
   user: string;
   action: string;
   actionPrefix: string;
+  adminUsersOnly: string;
   resource: string;
   start: string;
   end: string;
@@ -47,6 +48,7 @@ type SavedAuditSearch = {
   updatedAt: string;
   lastCheckedAt?: string;
   lastMatchedEventId?: string;
+  lastMatchedOrgId?: number | null;
   lastMatchCount?: number;
 };
 
@@ -58,44 +60,13 @@ type ComplianceReportSummary = {
   anomalies: string[];
 };
 
-type AdminUserCandidate = UserWithKeyCount & {
-  is_superuser?: boolean;
-};
-
 const SAVED_SEARCHES_STORAGE_KEY = 'admin.audit.saved-searches.v1';
 const ALERT_CHECK_INTERVAL_MS = 60_000;
 const COMPLIANCE_REPORT_LIMIT = 5000;
 const AUDIT_PAGE_LIMIT = 1000;
 
-/**
- * Action prefix used for the "Admin Actions Only" quick filter.
- * Matches dotted-namespace admin actions: maintenance.*, monitoring.*,
- * backup.*, config.*, incident.*, webhook.*, feature_flag.*, etc.
- * The trailing `*` triggers prefix matching on the backend.
- */
-const ADMIN_ACTIONS_FILTER_PREFIXES = [
-  'maintenance.',
-  'monitoring.',
-  'backup.',
-  'backup_schedule.',
-  'config.',
-  'incident.',
-  'webhook.',
-  'feature_flag.',
-  'data_subject_request.',
-  'admin.',
-] as const;
-
-/**
- * Client-side predicate to check whether an audit log entry looks like an
- * admin-originated action, based on well-known action name prefixes.
- */
-const ADMIN_ACTIONS_GLOB = ADMIN_ACTIONS_FILTER_PREFIXES.map((p) => `${p}*`).join(',');
-
-const isAdminAction = (action: string): boolean => {
-  const lower = action.toLowerCase();
-  return ADMIN_ACTIONS_FILTER_PREFIXES.some((prefix) => lower.startsWith(prefix));
-};
+// Older shared URLs and saved filters encoded this preset as a list of globs.
+const LEGACY_ADMIN_ACTIONS = 'maintenance.*,monitoring.*,backup.*,backup_schedule.*,config.*,incident.*,webhook.*,feature_flag.*,data_subject_request.*,admin.*';
 
 const COMPLIANCE_REPORT_TYPE_LABELS: Record<ComplianceReportType, string> = {
   activity_summary: 'Activity Summary',
@@ -134,23 +105,14 @@ const normalizeAuditFilters = (filters: AuditFilters): AuditFilters => ({
   user: filters.user.trim(),
   action: filters.action.trim(),
   actionPrefix: filters.actionPrefix.trim(),
+  adminUsersOnly: filters.adminUsersOnly === 'true' ? 'true' : '',
   resource: filters.resource.trim(),
   start: filters.start.trim(),
   end: filters.end.trim(),
 });
 
 const hasAnyFilterValue = (filters: AuditFilters) =>
-  Boolean(filters.user || filters.action || filters.actionPrefix || filters.resource || filters.start || filters.end);
-
-const matchesActionPrefix = (action: string, actionPrefix: string) => {
-  const normalizedAction = action.trim().toLowerCase();
-  const normalizedPrefix = actionPrefix.trim().toLowerCase();
-  if (!normalizedAction || !normalizedPrefix) return true;
-  if (normalizedPrefix === 'destructive') {
-    return ['delete', 'revoke', 'disable', 'reset'].some((keyword) => normalizedAction.includes(keyword));
-  }
-  return normalizedAction.startsWith(normalizedPrefix) || normalizedAction.includes(`.${normalizedPrefix}`);
-};
+  Boolean(filters.user || filters.action || filters.actionPrefix || filters.adminUsersOnly || filters.resource || filters.start || filters.end);
 
 const escapeHtml = (value: string) =>
   value
@@ -325,7 +287,18 @@ const buildAuditParams = (
 
   const userIdParam = parseUserFilter(normalized.user);
   if (userIdParam) params.user_id = userIdParam;
-  if (normalized.action && !normalized.actionPrefix) params.action = normalized.action;
+  if (normalized.actionPrefix) {
+    if (['admin', 'destructive', 'login', 'security'].includes(normalized.actionPrefix)) {
+      params.action_group = normalized.actionPrefix;
+    } else {
+      params.action = `${normalized.actionPrefix}*`;
+    }
+  } else if (normalized.action === LEGACY_ADMIN_ACTIONS) {
+    params.action_group = 'admin';
+  } else if (normalized.action) {
+    params.action = normalized.action;
+  }
+  if (normalized.adminUsersOnly) params.admin_users_only = 'true';
   if (normalized.resource) params.resource = normalized.resource;
   if (normalized.start) params.start = normalized.start;
   if (normalized.end) params.end = normalized.end;
@@ -353,6 +326,7 @@ const parseSavedSearches = (value: string | null): SavedAuditSearch[] => {
         user: String(candidate.filters?.user ?? ''),
         action: String(candidate.filters?.action ?? ''),
         actionPrefix: String(candidate.filters?.actionPrefix ?? ''),
+        adminUsersOnly: String(candidate.filters?.adminUsersOnly ?? ''),
         resource: String(candidate.filters?.resource ?? ''),
         start: String(candidate.filters?.start ?? ''),
         end: String(candidate.filters?.end ?? ''),
@@ -366,6 +340,7 @@ const parseSavedSearches = (value: string | null): SavedAuditSearch[] => {
         updatedAt: String(candidate.updatedAt ?? candidate.createdAt ?? new Date().toISOString()),
         lastCheckedAt: candidate.lastCheckedAt ? String(candidate.lastCheckedAt) : undefined,
         lastMatchedEventId: candidate.lastMatchedEventId ? String(candidate.lastMatchedEventId) : undefined,
+        lastMatchedOrgId: typeof candidate.lastMatchedOrgId === 'number' ? candidate.lastMatchedOrgId : null,
         lastMatchCount: candidate.lastMatchCount !== undefined ? Number(candidate.lastMatchCount) : undefined,
       });
       return acc;
@@ -395,17 +370,15 @@ function AuditPageContent() {
   });
   const [reportEndDate, setReportEndDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [reportGenerating, setReportGenerating] = useState(false);
-  const [adminUserIds, setAdminUserIds] = useState<Set<number> | null>(null);
-  const [adminUsersFilterActive, setAdminUsersFilterActive] = useState(false);
-  const [adminUsersLoading, setAdminUsersLoading] = useState(false);
   const storageHydratedRef = useRef(false);
   const savedSearchesRef = useRef<SavedAuditSearch[]>([]);
 
   // URL state for filters
-  const [filters, setFilters, clearFilters] = useUrlMultiState<AuditFilters>({
+  const [filters, setFilters, clearFilters] = useUrlMultiState<AuditFilters & { page?: string; pageSize?: string }>({
     user: '',
     action: '',
     actionPrefix: '',
+    adminUsersOnly: '',
     resource: '',
     start: '',
     end: '',
@@ -418,7 +391,7 @@ function AuditPageContent() {
   const orgId = selectedOrg?.id;
 
   // URL state for pagination
-  const { page: currentPage, pageSize, setPage: setCurrentPage, setPageSize, resetPagination } = useUrlPagination();
+  const { page: currentPage, pageSize, setPage: setCurrentPage } = useUrlPagination();
 
   useLayoutEffect(() => {
     setLogs([]);
@@ -441,6 +414,7 @@ function AuditPageContent() {
           prev.user === filters.user
           && prev.action === filters.action
           && prev.actionPrefix === filters.actionPrefix
+          && prev.adminUsersOnly === filters.adminUsersOnly
           && prev.resource === filters.resource
           && prev.start === filters.start
           && prev.end === filters.end
@@ -479,26 +453,12 @@ function AuditPageContent() {
         return;
       }
 
-      const normalizedFilters = normalizeAuditFilters(activeFilters);
-      const prefixFiltering = Boolean(normalizedFilters.actionPrefix);
-      const params = buildAuditParams(
-        activeFilters,
-        prefixFiltering ? 1 : page,
-        prefixFiltering ? COMPLIANCE_REPORT_LIMIT : size,
-        orgId
-      );
+      const params = buildAuditParams(activeFilters, page, size, orgId);
       const data = await api.getAuditLogs(params);
       if (version !== listVersion.current) return;
-      const rawItems = Array.isArray(data) ? data : data.entries ?? [];
-      if (prefixFiltering) {
-        const matchingItems = rawItems.filter((item) => matchesActionPrefix(item.action ?? '', normalizedFilters.actionPrefix));
-        const startIndex = (page - 1) * size;
-        setLogs(matchingItems.slice(startIndex, startIndex + size));
-        setTotalItems(matchingItems.length);
-      } else {
-        setLogs(rawItems);
-        setTotalItems(Number(data.total ?? rawItems.length ?? 0));
-      }
+      const entries = Array.isArray(data) ? data : data.entries ?? [];
+      setLogs(entries);
+      setTotalItems(Number(data.total ?? entries.length));
     } catch (err: unknown) {
       if (version !== listVersion.current) return;
       logger.error('Failed to load audit logs', { component: 'AuditPage', error: err instanceof Error ? err.message : String(err) });
@@ -515,58 +475,13 @@ function AuditPageContent() {
   }, [currentPage, debouncedFilters, debouncedKey, filterKey, loadLogs, pageSize]);
 
   const handleFilterChange = (updates: Partial<AuditFilters>) => {
-    setFilters(updates);
-    resetPagination();
+    setFilters({ ...updates, page: '' });
   };
 
   const handleClearFilters = () => {
     clearFilters();
     setActiveSavedSearchId(null);
-    setAdminUsersFilterActive(false);
-    resetPagination();
   };
-
-  const loadAdminUserIds = useCallback(async (): Promise<Set<number>> => {
-    if (adminUserIds !== null) return adminUserIds;
-    try {
-      setAdminUsersLoading(true);
-      const response = await api.getUsersPage({ limit: '200' });
-      const items: AdminUserCandidate[] = Array.isArray(response?.items) ? response.items : [];
-      const ids = new Set<number>();
-      for (const user of items) {
-        const role = user.role.toLowerCase();
-        const roles = Array.isArray(user.roles) ? user.roles.map((r) => String(r).toLowerCase()) : [];
-        if (
-          role === 'admin' || role === 'owner' || role === 'super_admin'
-          || roles.includes('admin') || roles.includes('owner') || roles.includes('super_admin')
-          || user.is_superuser === true
-        ) {
-          const id = Number(user.id);
-          if (Number.isFinite(id)) ids.add(id);
-        }
-      }
-      setAdminUserIds(ids);
-      return ids;
-    } catch {
-      return new Set();
-    } finally {
-      setAdminUsersLoading(false);
-    }
-  }, [adminUserIds]);
-
-  const handleToggleAdminUsersFilter = useCallback(async () => {
-    if (adminUsersFilterActive) {
-      setAdminUsersFilterActive(false);
-      return;
-    }
-    await loadAdminUserIds();
-    setAdminUsersFilterActive(true);
-  }, [adminUsersFilterActive, loadAdminUserIds]);
-
-  const displayedLogs = useMemo(() => {
-    if (!adminUsersFilterActive || !adminUserIds) return logs;
-    return logs.filter((log) => adminUserIds.has(Number(log.user_id)));
-  }, [logs, adminUsersFilterActive, adminUserIds]);
 
   const dateRangeError = useMemo(() => getDateRangeError(filters.start, filters.end), [filters.end, filters.start]);
   const complianceDateRangeError = useMemo(
@@ -621,10 +536,9 @@ function AuditPageContent() {
   };
 
   const handleApplySavedSearch = (search: SavedAuditSearch) => {
-    setFilters(search.filters);
+    setFilters({ ...search.filters, page: '' });
     setDebouncedFilters(search.filters);
     setActiveSavedSearchId(search.id);
-    resetPagination();
   };
 
   const handleDeleteSavedSearch = (searchId: string) => {
@@ -665,16 +579,18 @@ function AuditPageContent() {
 
   useEffect(() => {
     let cancelled = false;
+    let checking = false;
 
     const checkSavedSearches = async () => {
       const enabledSearches = savedSearchesRef.current.filter((entry) => entry.alertOnPattern);
-      if (enabledSearches.length === 0) return;
+      if (checking || enabledSearches.length === 0) return;
+      checking = true;
 
       const updates = new Map<string, Partial<SavedAuditSearch>>();
 
       await Promise.all(enabledSearches.map(async (search) => {
         try {
-          const params = buildAuditParams(search.filters, 1, 1, selectedOrg?.id);
+          const params = buildAuditParams(search.filters, 1, 1, orgId);
           const result = await api.getAuditLogs(params);
           if (cancelled) return;
           const entries = Array.isArray(result) ? result : result.entries ?? [];
@@ -691,9 +607,10 @@ function AuditPageContent() {
             return;
           }
 
-          if (!search.lastMatchedEventId) {
+          if (!search.lastMatchedEventId || (search.lastMatchedOrgId ?? null) !== (orgId ?? null)) {
             updates.set(search.id, {
               lastMatchedEventId: latestId,
+              lastMatchedOrgId: orgId ?? null,
               lastCheckedAt: checkedAt,
               lastMatchCount: totalMatches,
             });
@@ -710,6 +627,7 @@ function AuditPageContent() {
             });
             updates.set(search.id, {
               lastMatchedEventId: latestId,
+              lastMatchedOrgId: orgId ?? null,
               lastCheckedAt: checkedAt,
               lastMatchCount: totalMatches,
             });
@@ -725,6 +643,7 @@ function AuditPageContent() {
         }
       }));
 
+      checking = false;
       if (cancelled || updates.size === 0) return;
 
       setSavedSearches((previous) =>
@@ -749,7 +668,7 @@ function AuditPageContent() {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [alertSearchDependencyKey, selectedOrg, success]);
+  }, [alertSearchDependencyKey, orgId, success]);
 
   const handleExport = (format: ExportFormat) => {
     exportAuditLogs(logs, format);
@@ -1123,27 +1042,23 @@ function AuditPageContent() {
                     Clear Filters
                   </Button>
                   <Button
-                    variant={filters.action === ADMIN_ACTIONS_GLOB ? 'default' : 'outline'}
-                    onClick={() => {
-                      if (filters.action === ADMIN_ACTIONS_GLOB) {
-                        handleFilterChange({ action: '' });
-                      } else {
-                        handleFilterChange({ action: ADMIN_ACTIONS_GLOB });
-                      }
-                    }}
+                    variant={filters.actionPrefix === 'admin' || filters.action === LEGACY_ADMIN_ACTIONS ? 'default' : 'outline'}
+                    onClick={() => handleFilterChange({
+                      action: '',
+                      actionPrefix: filters.actionPrefix === 'admin' || filters.action === LEGACY_ADMIN_ACTIONS ? '' : 'admin',
+                    })}
                     data-testid="admin-actions-filter"
                   >
                     <ShieldAlert className="mr-1.5 h-4 w-4" />
                     Admin Actions Only
                   </Button>
                   <Button
-                    variant={adminUsersFilterActive ? 'default' : 'outline'}
-                    onClick={() => void handleToggleAdminUsersFilter()}
-                    disabled={adminUsersLoading}
+                    variant={filters.adminUsersOnly ? 'default' : 'outline'}
+                    onClick={() => handleFilterChange({ adminUsersOnly: filters.adminUsersOnly ? '' : 'true' })}
                     data-testid="admin-users-filter"
                   >
                     <Filter className="mr-1.5 h-4 w-4" />
-                    {adminUsersLoading ? 'Loading...' : 'Admin Users'}
+                    Admin Users
                   </Button>
                   <Button
                     variant="secondary"
@@ -1263,7 +1178,6 @@ function AuditPageContent() {
                 <CardTitle>Activity Log</CardTitle>
                 <CardDescription>
                   {totalItems} record{totalItems !== 1 ? 's' : ''} found
-                  {adminUsersFilterActive ? ` (showing ${displayedLogs.length} from admin users)` : ''}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -1271,11 +1185,9 @@ function AuditPageContent() {
                   <div className="py-4">
                     <TableSkeleton rows={5} columns={5} />
                   </div>
-                ) : displayedLogs.length === 0 ? (
+                ) : logs.length === 0 ? (
                   <div className="text-center text-muted-foreground py-8">
-                    {adminUsersFilterActive && logs.length > 0
-                      ? 'No audit logs from admin-role users in current results.'
-                      : 'No audit logs found for the selected filters.'}
+                    No audit logs found for the selected filters.
                   </div>
                 ) : (
                   <>
@@ -1292,7 +1204,7 @@ function AuditPageContent() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {displayedLogs.map((log) => (
+                          {logs.map((log) => (
                             <TableRow key={log.id}>
                               <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                                 {formatTimestamp(log.timestamp)}
@@ -1352,10 +1264,7 @@ function AuditPageContent() {
                       totalItems={totalItems}
                       pageSize={pageSize}
                       onPageChange={setCurrentPage}
-                      onPageSizeChange={(size) => {
-                        setPageSize(size);
-                        resetPagination();
-                      }}
+                      onPageSizeChange={(size) => setFilters({ pageSize: String(size), page: '' })}
                     />
                   </>
                 )}
