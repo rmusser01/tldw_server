@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
     DatabaseLockError,
+    DuplicateOrganizationError,
     DuplicateUserError,
 )
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
@@ -81,6 +82,8 @@ async def provision_tenant(
     1. Create user account
     2. Create organisation
     3. Add user as org member with requested role
+
+    An existing username, email address, or organization name returns HTTP 409.
     """
     if type(principal.user_id) is not int or principal.user_id <= 0:
         raise HTTPException(
@@ -107,7 +110,12 @@ async def provision_tenant(
         except DuplicateUserError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Username '{payload.username}' already exists",
+                detail=f"Username '{payload.username}' already exists" if exc.field == "username" else str(exc),
+            ) from exc
+        except DuplicateOrganizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Organization name already exists",
             ) from exc
 
         logger.info(
