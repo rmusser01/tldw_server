@@ -482,7 +482,7 @@ Get a single validation run.
 List org budgets.
 
 ### PUT /admin/budgets/{orgId}
-Update a budget. Falls back to POST if 404/405.
+Update a budget. `budgets.provider_budgets` maps a provider to optional `day_usd` and `month_usd` caps. A null provider entry removes its cap. Omitted providers retain their settings. Falls back to POST if 404/405.
 
 ---
 

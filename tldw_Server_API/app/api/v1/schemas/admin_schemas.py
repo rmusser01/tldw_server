@@ -1978,6 +1978,18 @@ class BudgetEnforcementMode(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class ProviderBudgetCaps(BaseModel):
+    """Daily and monthly USD caps for one provider within an organization."""
+
+    day_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+    month_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+
+    @field_validator("day_usd", "month_usd")
+    @classmethod
+    def validate_usd_precision(cls, value: float | None) -> float | None:
+        return _validate_usd_precision(value)
+
+
 class BudgetSettings(BaseModel):
     """Budget configuration for an organization."""
 
@@ -1985,6 +1997,7 @@ class BudgetSettings(BaseModel):
     budget_month_usd: float | None = Field(None, ge=0)
     budget_day_tokens: int | None = Field(None, ge=0)
     budget_month_tokens: int | None = Field(None, ge=0)
+    provider_budgets: dict[str, ProviderBudgetCaps | None] | None = None
     alert_thresholds: BudgetAlertThresholds | None = None
     enforcement_mode: BudgetEnforcementMode | None = None
 

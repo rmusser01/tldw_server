@@ -1589,9 +1589,9 @@ export const api = {
   // ============================================
   // Budgets
   // ============================================
-  getBudgets: (params?: Record<string, string>) => {
+  getBudgets: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/budgets${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/admin/budgets${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
   updateBudget: async (orgId: string, data: Record<string, unknown>) => {
     const normalizedOrgId = Number(orgId);
