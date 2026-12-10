@@ -1622,6 +1622,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.note_attachment_store import (
             NoteAttachmentStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.note_clipper_store import NoteClipperStore
         from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store import (
             NoteGraphProjectionStore,
         )
@@ -1673,6 +1674,7 @@ class CharactersRAGDB:
         self.writing_store = WritingStore(self)
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
+        self.note_clipper_store = NoteClipperStore(self)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -2964,24 +2966,6 @@ class CharactersRAGDB:
             row,
             ["capture_metadata_json", "analysis_json", "content_budget_json"],
         ) if row else None
-
-    def lock_note_clipper_state(self, clip_id: str, *, conn: Any) -> tuple[dict, dict] | None:
-        """Lock the live owner note before its sidecar, as note delete/restore also do."""
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        owner = "client_id = ? AND " if postgres else ""
-        params = (self.client_id,) if postgres else ()
-        lock = " FOR UPDATE" if postgres else ""
-        query = (
-            f"SELECT * FROM notes WHERE {owner}deleted = ? AND id = "  # nosec B608 - fixed owner predicate and lock
-            f"(SELECT note_id FROM note_clipper_documents WHERE {owner}clip_id = ? AND deleted = ?){lock}"
-        )
-        note = conn.execute(query, (*params, False, *params, clip_id, False)).fetchone()
-        if note is None:
-            return None
-        document = self._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn)
-        if document is None or document["note_id"] != note["id"]:
-            return None
-        return dict(note), document
 
     def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
         """Return the active clipper document for a clip id."""
