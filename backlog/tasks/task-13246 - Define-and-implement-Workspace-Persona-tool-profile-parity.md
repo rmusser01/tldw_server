@@ -51,4 +51,12 @@ Reconcile Chatbook string/local permission profiles with MCP Hub-owned server pr
 Compared Chatbook dev b6af34c6f14b47b3b315a9c203ad9334fbcd57a8 with server dev 2c2b659ce8fb06acff592fcd2d7da918c6dc50d9. Console ships local binding and provisioning. Server chat has owned conversation scope but does not yet enforce a Workspace-bound Hub profile at dispatch. The design proposes same-owner Hub profiles, an independent Workspace restriction, and current-policy revalidation. Approval and runtime verification are open. The delivered Stage 2 subtasks replace dependency on closing the parent, which needs Stage 4 provisioning acceptance.
 
 ADR required: yes. Proposed ADR path: Docs/ADR/121-workspace-tool-profile-admission.md. The binding creates a durable persistence and admission rule.
+## Read-only evaluator slice (2026-12-01)
+
+Implemented and locally verified the side-effect-free tool constraint calculation in [the evaluator plan](../../Docs/superpowers/plans/2026-12-01-workspace-tool-policy-evaluator.md). It preserves upper deny/ask, rejects malformed or unsupported profile data, and carries the tightest Persona call cap without consuming it. The initial RED was 37 expected missing-evaluator failures. A later malformed-name RED caught an ignored deny. GREEN: 50 tests, including 38 new cases and four existing Live regressions. Ruff, formatting and bytecode-free compilation pass. Raw Bandit on both Python files found 34 test-only B101 assertions, zero production findings and zero scan errors.
+
+ADR-121 remains Proposed. Strict owner-scoped profile lookup, revision evidence, preview, binding writes and dispatch are not enabled. Acceptance and DoD remain open.
+### Independent review follow-up
+
+Covered conditional posture with a mandatory confirmation, complete saved rule fields, alias-only matching, and valid skill selectors outside the MCP grammar. The re-review found no remaining issue. Final focused run: 59 passed, including 47 new evaluator cases and four existing Persona Live cases. Ruff, focused MyPy, bytecode-free compilation, and raw Bandit were rerun. Bandit reported 37 test assertions, no production findings, and no scan errors. The next slice still needs strict owner-scoped Hub and Persona reads, current revision evidence, and a caller inventory that supplies all aliases and one count per canonical tool.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
