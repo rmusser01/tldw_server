@@ -657,6 +657,7 @@ const gotoPersonaBuddy = async (
   page: Page,
   expectedMode: AmbientMode
 ): Promise<ReturnType<Page["getByTestId"]>> => {
+  await page.clock.install({ time: new Date("2026-08-24T11:59:00.000Z") })
   await page.goto(`/persona?persona_id=${VISUAL_PERSONA_ID}`, {
     waitUntil: "domcontentloaded"
   })
@@ -673,6 +674,8 @@ const gotoPersonaBuddy = async (
     "src",
     /^blob:/
   )
+  // Let the UI start with running timers, then pause at a known future instant.
+  await page.clock.pauseAt(new Date("2026-08-24T12:00:00.000Z"))
   return dock
 }
 
@@ -714,11 +717,6 @@ const connectPersonaPageStream = async (page: Page): Promise<void> => {
         )
     )
     .toContainEqual(expect.stringContaining("/api/v1/persona/stream"))
-}
-
-const pauseBrowserClock = async (page: Page): Promise<void> => {
-  const now = await page.evaluate(() => Date.now())
-  await page.clock.pauseAt(now)
 }
 
 const setDocumentHidden = async (
@@ -846,13 +844,9 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, { globalMode: "off" })
     const dock = await gotoPersonaBuddy(authedPage, "off")
-    await pauseBrowserClock(authedPage)
 
     await authedPage.clock.runFor(90_000)
     await expect(dock).toHaveAttribute("data-companion-phase", "idle")
@@ -877,13 +871,9 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, { globalMode: "off" })
     await gotoPersonaBuddy(authedPage, "off")
-    await pauseBrowserClock(authedPage)
 
     const buddyButton = authedPage.getByRole("button", {
       name: "Avatar for Visual Persona"
@@ -895,13 +885,9 @@ test.describe("Persona Buddy interaction", () => {
   })
 
   test("opens controls with Enter", async ({ authedPage, diagnostics }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, { globalMode: "off" })
     await gotoPersonaBuddy(authedPage, "off")
-    await pauseBrowserClock(authedPage)
 
     const keyboardBuddyButton = authedPage.getByRole("button", {
       name: "Avatar for Visual Persona"
@@ -916,16 +902,12 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       globalMode: "expressive",
       ambientState: "look"
     })
     const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
 
     await authedPage.getByRole("button", { name: "Open avatar controls" }).click()
     await expect(dock).toHaveAttribute("data-companion-suspension", "controls")
@@ -958,13 +940,9 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, { globalMode: "off" })
     const dock = await gotoPersonaBuddy(authedPage, "off")
-    await pauseBrowserClock(authedPage)
     const buddyButton = authedPage.getByRole("button", {
       name: "Avatar for Visual Persona"
     })
@@ -1027,16 +1005,12 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       globalMode: "expressive",
       ambientState: "look"
     })
     const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
     await connectPersonaPageStream(authedPage)
 
     await emitVisualState(authedPage, "speaking")
@@ -1087,16 +1061,12 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       globalMode: "expressive",
       ambientState: "look"
     })
     const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
 
     await setDocumentHidden(authedPage, true)
     await expect(dock).toHaveAttribute("data-companion-suspension", "hidden")
@@ -1131,16 +1101,12 @@ test.describe("Persona Buddy interaction", () => {
     diagnostics
   }) => {
     await authedPage.emulateMedia({ reducedMotion: "reduce" })
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       globalMode: "expressive",
       ambientState: "look"
     })
     const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
     const frame = authedPage.getByTestId("persona-visual-frame")
     const idleBlobUrl = await frame.getAttribute("src")
     expect(idleBlobUrl).toMatch(/^blob:/)
@@ -1161,9 +1127,6 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       globalMode: "roaming",
@@ -1171,7 +1134,6 @@ test.describe("Persona Buddy interaction", () => {
       ambientState: "walk"
     })
     const dock = await gotoPersonaBuddy(authedPage, "off")
-    await pauseBrowserClock(authedPage)
     await authedPage.clock.runFor(90_000)
     await expect(dock).toHaveAttribute("data-companion-phase", "idle")
     await expect(dock).toHaveAttribute("data-companion-requested-state", "idle")
@@ -1183,9 +1145,6 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       ambientState: "look",
@@ -1194,7 +1153,6 @@ test.describe("Persona Buddy interaction", () => {
       includeSecondPersona: true
     })
     const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
     await authedPage
       .getByRole("button", { name: "Connect", exact: true })
       .click()
@@ -1214,7 +1172,10 @@ test.describe("Persona Buddy interaction", () => {
     })
     await expect(disconnectButton).toBeVisible()
     await disconnectButton.click()
-    await expect(authedPage.getByTitle("Visual Persona")).toBeVisible()
+    const personaPicker = authedPage.getByRole("combobox", {
+      name: "Editing persona"
+    })
+    await expect(personaPicker).toHaveValue(VISUAL_PERSONA_ID)
     await setDocumentHidden(authedPage, true)
     await expect(dock).toHaveAttribute("data-companion-suspension", "hidden")
     await setDocumentHidden(authedPage, false)
@@ -1225,11 +1186,7 @@ test.describe("Persona Buddy interaction", () => {
       await dock.getAttribute("data-companion-generation")
     )
 
-    await authedPage.getByTitle("Visual Persona").click()
-    await authedPage
-      .locator(".ant-select-dropdown:visible .ant-select-item-option-content")
-      .filter({ hasText: "Second Persona" })
-      .click()
+    await personaPicker.selectOption(SECOND_PERSONA_ID)
     await expect(
       authedPage.getByRole("button", {
         name: "Avatar for Second Persona"
@@ -1268,18 +1225,15 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await installDeterministicRandom(authedPage, [0])
     await installBuddyInteractionApiMocks(authedPage, {
       failAssetState: "speaking",
-      globalMode: "expressive"
+      globalMode: "off"
     })
-    const dock = await gotoPersonaBuddy(authedPage, "expressive")
-    await pauseBrowserClock(authedPage)
+    const dock = await gotoPersonaBuddy(authedPage, "off")
     await connectPersonaPageStream(authedPage)
     const frame = authedPage.getByTestId("persona-visual-frame")
+    await expect(frame).toHaveAttribute("data-visual-state", "idle")
     const idleBlobUrl = await frame.getAttribute("src")
     expect(idleBlobUrl).toMatch(/^blob:/)
 
@@ -1299,9 +1253,6 @@ test.describe("Persona Buddy interaction", () => {
     authedPage,
     diagnostics
   }) => {
-    await authedPage.clock.install({
-      time: new Date("2026-08-24T12:00:00.000Z")
-    })
     await authedPage.addInitScript(() => {
       localStorage.setItem(
         "tldw-persona-buddy-shell",
@@ -1310,7 +1261,7 @@ test.describe("Persona Buddy interaction", () => {
             firstUseHintDismissed: true,
             positions: {
               "web-desktop": { x: 320, y: 240 },
-              "sidepanel-desktop": { x: 320, y: 240 }
+              "sidepanel-desktop": { x: 160, y: 120 }
             }
           },
           version: 0
@@ -1323,16 +1274,20 @@ test.describe("Persona Buddy interaction", () => {
       ambientState: "walk"
     })
     const dock = await gotoPersonaBuddy(authedPage, "roaming")
-    await pauseBrowserClock(authedPage)
     await setDocumentHidden(authedPage, true)
     await expect(dock).toHaveAttribute("data-companion-suspension", "hidden")
     await setDocumentHidden(authedPage, false)
     await expect(dock).toHaveAttribute("data-companion-suspension", "none")
-    const activePositionBucket = "sidepanel-desktop" as const
+    const activePositionBucket = "web-desktop" as const
+    const sidepanelPosition = await readPersistedPosition(
+      authedPage,
+      "sidepanel-desktop"
+    )
     const persistedBeforeAmbient = await readPersistedPosition(
       authedPage,
       activePositionBucket
     )
+    expect(persistedBeforeAmbient).toEqual({ x: 320, y: 240 })
     const boxBeforeAmbient = await dock.boundingBox()
     expect(boxBeforeAmbient).not.toBeNull()
 
@@ -1384,7 +1339,15 @@ test.describe("Persona Buddy interaction", () => {
       name: "Avatar for Visual Persona"
     })
     const dragBox = await buddyButton.boundingBox()
-    if (!dragBox) throw new Error("expected visible Buddy button")
+    const dockBeforeDrag = await dock.boundingBox()
+    if (!dragBox || !dockBeforeDrag) throw new Error("expected visible Buddy dock")
+    // A drag starts from the displayed position, including the roaming offset.
+    const deltaX = 96
+    const deltaY = 32
+    const expectedDropPosition = {
+      x: dockBeforeDrag.x + deltaX,
+      y: dockBeforeDrag.y + deltaY
+    }
     const startX = dragBox.x + dragBox.width / 2
     const startY = dragBox.y + dragBox.height / 2
     const pointerId = 41
@@ -1420,7 +1383,7 @@ test.describe("Persona Buddy interaction", () => {
           })
         )
       },
-      { id: pointerId, x: startX + 96, y: startY + 32 }
+      { id: pointerId, x: startX + deltaX, y: startY + deltaY }
     )
     await expect(dock).toHaveAttribute("data-companion-suspension", "drag")
     await authedPage.evaluate(
@@ -1437,20 +1400,24 @@ test.describe("Persona Buddy interaction", () => {
           })
         )
       },
-      { id: pointerId, x: startX + 96, y: startY + 32 }
+      { id: pointerId, x: startX + deltaX, y: startY + deltaY }
     )
     await expect
       .poll(
         async () =>
           await readPersistedPosition(authedPage, activePositionBucket)
       )
-      .not.toEqual(persistedBeforeAmbient)
+      .toEqual(expectedDropPosition)
     const persistedAfterDrag = await readPersistedPosition(
       authedPage,
       activePositionBucket
     )
     const boxAfterDrag = await dock.boundingBox()
     expect(boxAfterDrag?.x).toBe(persistedAfterDrag?.x)
+    expect(boxAfterDrag?.y).toBe(persistedAfterDrag?.y)
+    expect(await readPersistedPosition(authedPage, "sidepanel-desktop")).toEqual(
+      sidepanelPosition
+    )
     await expect(dock).toHaveAttribute("data-companion-transient-offset-x", "0")
     await expect(dock).toHaveAttribute(
       "data-companion-requested-state",
