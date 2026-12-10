@@ -11,6 +11,9 @@ references:
 - tldw_Server_API/app/core/Prompt_Management/prompt_studio/comparison_scores.py
 - Docs/ADR/055-prompt-studio-db-single-implementation.md
 - Docs/ADR/133-evaluation-recipe-dataset-snapshots.md
+- Docs/Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/ADR/154-prompt-studio-held-out-bootstrap-scoring.md
 ---
 
 ## Description
@@ -32,6 +35,7 @@ The bootstrap optimizer currently derives demonstrations and evaluates the resul
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The user selected an automatic reproducible split with a preview for the first release. Start with BootstrapOptimizer.optimize and the durable optimization result. Derive and display membership before provider work. Reuse the frozen membership and inputs for both versions and for a retry. Record the seed or split rule, metric and case fingerprints. When too few cases remain, explain what is missing and leave single-input comparisons available. ADR required: yes for durable split provenance and score interpretation. ADR-055 governs Studio persistence. ADR-133 provides a related Evaluations precedent.
+Design and implementation plan drafted on 2026-12-10. Stages 3 and 4 cover automatic preview, snapshot admission, execution and paired reporting. The server work can start alongside TASK-16152. ADR required: yes. Proposed ADR-154 records the held-out scoring contract. Implementation is pending.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
