@@ -102,6 +102,13 @@ def _handle_error(e: Exception) -> HTTPException:
     return handle_kanban_db_error(e)
 
 
+def _is_embeddings_refusal(exc: BaseException) -> bool:
+    """A refusal is the answer in vector and hybrid modes (owner decision 8); only other failures fall back to FTS."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    return is_embeddings_refusal(exc)
+
+
 def _card_to_search_result(card: dict) -> SearchResultCard:
     """Convert a card dict to SearchResultCard schema."""
     return SearchResultCard(
@@ -283,6 +290,8 @@ def _perform_vector_search(
         return cards, total, "vector"
 
     except Exception as e:
+        if _is_embeddings_refusal(e):
+            raise
         logger.warning("Vector search failed, falling back to FTS")
         cards, total = _perform_fts_search(
             db, query, board_id, label_ids, priority, include_archived, limit, offset
@@ -401,6 +410,8 @@ def _perform_hybrid_search(
         return paginated, total, "hybrid"
 
     except Exception as e:
+        if _is_embeddings_refusal(e):
+            raise
         logger.warning("Hybrid search failed, using FTS only")
         return fts_cards[offset:offset + limit], fts_total, "fts"
 
@@ -469,6 +480,8 @@ async def search_cards_get(
         ) from e
     except KanbanDBError as e:
         raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
+    except HTTPException:
+        raise  # an embeddings refusal from vector or hybrid mode
     except Exception as e:
         raise _handle_error(e) from e
 @router.post(
@@ -503,6 +516,8 @@ async def search_cards_post(
         )
     except KanbanDBError as e:
         raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
+    except HTTPException:
+        raise  # an embeddings refusal from vector or hybrid mode
     except Exception as e:
         raise _handle_error(e) from e
 @router.get(

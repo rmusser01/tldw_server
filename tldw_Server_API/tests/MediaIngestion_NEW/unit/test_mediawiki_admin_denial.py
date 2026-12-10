@@ -11,10 +11,13 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.Ingestion_Media_Processing.MediaWiki import Media_Wiki
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
     DENIED_MODEL,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     provider_503,
     record_runtime_calls,
+    set_provider_override,
 )
 from tldw_Server_API.tests.MediaIngestion_NEW.unit.test_mediawiki_checkpoint_resume import _dump, _import
 
@@ -95,3 +98,27 @@ def test_mediawiki_degrades_on_a_provider_503_as_before(tmp_path, writer, monkey
     for item in items:
         assert item["status"] == "Warning"
         assert "Skipped vector storage (Embedding generation failed: upstream" in item["message"], item["message"]
+
+
+# ---- each item records the refusal; a raw request key keeps the allowlist (O2) -----------
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_every_item_records_the_refusal_and_the_stream_finishes(case, tmp_path, writer):
+    deny(case)
+
+    items = _items(tmp_path, writer)
+
+    assert len(items) == 2
+    for item in items:
+        assert item["status"] == "Warning"
+        assert f"Skipped vector storage (Embedding refused: {case})." in item["message"], item["message"]
+
+
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_request_key_keeps_the_allowlist():
+    # A raw request key is not a runtime-issued handle on the user's own key, so allowed_models applies (O2).
+    set_provider_override("openai", allowed_models=["some-other-model"])
+
+    assert _store(OPENAI_ID, "request-key") == (False, "Embedding refused: model_not_allowed")

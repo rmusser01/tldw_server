@@ -114,4 +114,10 @@ def deliver(owner: str, claim_uuid: str, db_path: str | None) -> None:
         ):
             reconcile_claim(db, owner, claim_uuid)
     except Exception as exc:  # noqa: BLE001 - leave committed work for the next recovery pass.
-        logger.bind(error_type=type(exc).__name__).warning("Claim vector reconciliation remains pending")
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+        fields = {"error_type": type(exc).__name__}
+        if provider_runtime.is_embeddings_refusal(exc):
+            # Not rate-limited: while a denial lasts the 60-s sweep logs this once per pending claim (M10).
+            fields["error_code"] = provider_runtime.embeddings_refusal_code(exc)
+        logger.bind(**fields).warning("Claim vector reconciliation remains pending")

@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 import numpy as np
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
@@ -662,6 +663,7 @@ class AgenticToolbox:
                             self.cache_updates[key] = (self.query, self._query_vecs[doc.id], self._para_vecs[doc.id])
                         continue
                     except (
+                        HTTPException,  # an admin denial: recorded with its code, never swallowed silently
                         ImportError,
                         AttributeError,
                         ConnectionError,
@@ -730,7 +732,16 @@ class AgenticToolbox:
                 if candidate.shape != vectors[0].shape:
                     raise ValueError("Embedding query and paragraph dimensions differ")
                 query_vector = candidate
-            except (ImportError, AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            except (
+                HTTPException,
+                ImportError,
+                AttributeError,
+                ConnectionError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 _record_embedding_degraded(self.stage_metadata, exc)
                 self.provider_embeddings_allowed = False
         if query_vector is None:

@@ -324,6 +324,9 @@ class RAGEvaluator:
                 cache_scope_sensitive=key is not None,
             )
             return bool(result) and len(result[0]) > 0
+        except HTTPException as exc:
+            logger.warning("embedding_refused code={}", provider_runtime.embeddings_refusal_code(exc))
+            return False
         except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Embeddings test failed error_type={}", type(e).__name__)
             return False
@@ -774,6 +777,13 @@ class RAGEvaluator:
 
             except DaemonCapacityError:
                 raise
+            except HTTPException as exc:
+                # Only refusals reach here (other runtime errors arrive as RuntimeError). A refusal is never turned
+                # into a synthetic vector (M4): it falls through to the LLM judge below.
+                from tldw_Server_API.app.core.Embeddings.provider_runtime import embeddings_refusal_code
+
+                self._embedding_available = False
+                logger.warning("embedding_refused code={}", embeddings_refusal_code(exc))
             except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
                 # A later pair may succeed. Only explicit disablement suppresses future calls.
                 self._embedding_available = False

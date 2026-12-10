@@ -12,7 +12,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_da
 from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as chroma
 from tldw_Server_API.tests.DB_Management.test_claim_cluster_rebuild_snapshot import seed
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
     DENIED_MODEL,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     provider_503,
     record_runtime_calls,
@@ -561,3 +563,18 @@ async def test_claims_degrades_on_a_provider_503_as_before(hf_storage, monkeypat
     assert response.status_code == 200, response.text
     assert repair.work.pending_claims(db, "42") == [uuid]
     assert [(r.get("error_type"), r.get("error_code")) for r in pending_warnings] == [("EmbeddingsBridgeError", None)]
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+async def test_admin_denied_claim_embedding_stays_pending_and_logs_the_code(case, hf_storage, pending_warnings):
+    from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation as repair
+
+    _, db, _media, cid, uuid = hf_storage
+    deny(case)
+
+    response = await _patch_item(db, cid, "changed")
+
+    assert response.status_code == 200, response.text
+    assert [record.get("error_code") for record in pending_warnings] == [case]
+    assert repair.work.pending_claims(db, "42") == [uuid]

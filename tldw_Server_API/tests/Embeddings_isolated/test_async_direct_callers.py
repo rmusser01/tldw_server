@@ -199,6 +199,12 @@ def test_tree_segmenter_degrades_on_a_provider_503_as_before(monkeypatch):
     assert attempts == ["huggingface", "huggingface"]  # the existing two attempts
 
 
+def test_sync_tree_segmenter_refuses_an_admin_denied_model(denied_model):
+    with pytest.raises(HTTPException) as exc:
+        _segmenter_embedding()
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+
+
 def _segmenter_embedding():
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import TreeSegmenter
 

@@ -498,10 +498,12 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
         return {"cache_hit": False, "query": query}
 
     except HTTPException as exc:
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-        if is_embeddings_refusal(exc):
-            raise
+        if provider_runtime.is_embeddings_refusal(exc):
+            code = provider_runtime.embeddings_refusal_code(exc)
+            logger.warning("Semantic cache embedding refused code={}", code)
+            return {"cache_hit": False, "query": query, "error": "embedding_refused", "error_code": code}
         logger.warning("Semantic cache check error status={}", exc.status_code)
         return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}
     except _QUERY_ADAPTER_EXCEPTIONS:

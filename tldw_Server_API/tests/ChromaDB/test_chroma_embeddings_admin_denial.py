@@ -13,7 +13,9 @@ from fastapi import HTTPException
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.sync_loop_thread import EmbeddingsBridgeError
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
     DENIED_MODEL,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     provider_503,
     record_runtime_calls,
@@ -55,6 +57,23 @@ def test_vector_search_reaches_the_batch_function(manager, monkeypatch):
     assert [(c["texts"], c["provider"], c["model_id"], c["thread"]) for c in runtime_calls] == [
         (["calm"], "huggingface", MODEL_ID, "embeddings-sync-loop")
     ]
+
+
+# ---- a denial reaches the caller (class P) -----------------------------------------------
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_vector_search_and_store_refuse_a_denied_model(case, manager):
+    status, detail = deny(case)
+
+    with pytest.raises(HTTPException) as searched:
+        manager.vector_search("calm", collection_name="denial", k=1)
+    with pytest.raises(HTTPException) as stored:
+        _store(manager)
+
+    for refused in (searched.value, stored.value):
+        assert (refused.status_code, refused.detail) == (status, detail)
 
 
 # ---- a provider outage degrades as before ------------------------------------------------

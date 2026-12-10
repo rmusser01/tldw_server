@@ -18,7 +18,9 @@ from tldw_Server_API.app.core.RAG.rag_service import agentic_execution
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import AgenticConfig, AgenticToolbox
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
     DENIED_MODEL,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     issue,
     provider_503,
@@ -106,3 +108,17 @@ def test_agentic_degrades_on_a_provider_503_as_before(monkeypatch):
 
     assert toolbox.provider_embeddings_allowed is False
     assert stage_metadata["failure_code"] == "provider_unavailable"
+
+
+# ---- a denial disables provider embeddings and records its code --------------------------
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_agentic_denial_disables_provider_embeddings_and_records_the_code(case):
+    deny(case)
+
+    toolbox, stage_metadata = _toolbox(HF_ID, _config(HF_ID))
+
+    assert toolbox.provider_embeddings_allowed is False
+    assert stage_metadata == {"embedding_coverage": "degraded", "failure_code": case}

@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_emb
 from tldw_Server_API.tests.helpers.embedding_policy import (
     DENIAL_CASES,
     DENIED_MODEL,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     provider_503,
     record_runtime_calls,
@@ -333,3 +334,16 @@ def test_sync_callers_send_no_url_with_openai(caller, tmp_path, monkeypatch):
 
     assert runtime_calls, "the caller never reached the batch function"
     assert [(c["provider"], c["api_url"]) for c in runtime_calls] == [("openai", None)] * len(runtime_calls)
+
+
+# ---- persona refuses quietly, with the code in its WARNING (R15) --------------------------------------
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_persona_scoring_and_upsert_refuse_quietly_with_the_code(case, warnings_log):
+    deny(case)
+
+    assert persona.upsert_character_exemplar_embeddings("7", 3, CANDIDATES, chroma_manager=_Index(), embedding_config=HF_CONFIG) == 0
+    assert persona.score_exemplars_with_embeddings("calm", CANDIDATES, embedding_config=HF_CONFIG) == {}
+    assert len([m for m in warnings_log if case in m]) == 2, warnings_log

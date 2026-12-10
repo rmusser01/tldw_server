@@ -27,6 +27,8 @@ import yaml
 # 3rd-Party Imports
 from loguru import logger as _base_logger
 
+from fastapi import HTTPException
+
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
@@ -38,7 +40,10 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 
 try:  # Optional embeddings dependencies
     from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
-    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_blocking
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embeddings_batch_blocking,
+        embeddings_refusal_code,
+    )
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
     create_embeddings_batch_blocking = None  # type: ignore
@@ -702,6 +707,9 @@ def _store_mediawiki_chunks_in_vector_db(
                 api_url=model_cfg.get("api_url") if provider == "local_api" else None,
                 cache_scope_sensitive=bool(api_key_vector_db),
             )
+        except HTTPException as exc:
+            # The blocking function raises only refusals as HTTPException (R8).
+            return False, f"Embedding refused: {embeddings_refusal_code(exc)}"
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Embedding generation failed: {exc}"
 

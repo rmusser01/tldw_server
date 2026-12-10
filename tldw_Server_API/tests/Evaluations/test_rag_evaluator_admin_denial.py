@@ -17,9 +17,12 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations import rag_evaluator as rag
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     provider_503,
     record_runtime_calls,
+    set_provider_override,
 )
 
 pytestmark = pytest.mark.unit
@@ -150,3 +153,32 @@ def test_rag_evaluator_degrades_on_a_provider_503_as_before(monkeypatch, server_
 
     assert result["method"] != "embeddings"
     judge.assert_awaited_once()
+
+
+# ---- a refusal falls back to the LLM judge, never to a synthetic vector (M4, I8) ---------
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_answer_similarity_falls_back_to_the_llm_judge_on_a_refusal(case, monkeypatch, server_config, judge, warnings_log):
+    monkeypatch.setenv("TEST_MODE", "true")  # with a key, a swallowed refusal would synthesize test-mode vectors
+    server_config(HF_ONLY)
+    deny(case, "openai", MODEL)
+
+    result = _similarity(rag.RAGEvaluator(api_key="eval-key"))
+
+    assert result["method"] != "embeddings"
+    judge.assert_awaited_once()
+    assert f"embedding_refused code={case}" in warnings_log
+
+
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_raw_key_keeps_the_allowlist(server_config, judge, warnings_log):
+    # A raw request key is not the user's own stored key, so allowed_models still applies (O2).
+    server_config(HF_ONLY)
+    set_provider_override("openai", allowed_models=["some-other-model"])
+
+    result = _similarity(rag.RAGEvaluator(api_key="eval-key"))
+
+    assert result["method"] != "embeddings"
+    assert "embedding_refused code=model_not_allowed" in warnings_log

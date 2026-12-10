@@ -8,15 +8,21 @@ retried. No test reaches a provider.
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Embeddings import provider_runtime
 from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import RecipeRunJobError, handle_recipe_run_job
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_indexes import CandidateIndex
-from tldw_Server_API.tests.Evaluations.test_recipe_materialized_indexes import _config, _insert, _run
+from tldw_Server_API.tests.Evaluations.test_recipe_materialized_indexes import _claim, _config, _insert, _run, _submit
 from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
     DENIED_MODEL,
+    UNREADABLE_STORE,
+    deny,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
     record_runtime_calls,
 )
@@ -92,3 +98,56 @@ def test_candidate_index_build_and_query_reach_the_batch_function(owner_dir, mon
         (["ochre painting"], "huggingface", MODEL_ID, THREAD),
         (["amber"], "huggingface", MODEL_ID, THREAD),
     ]
+
+
+# ---- a refusal fails the run with its code; a store outage or a bridge stop is retried ---
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_recipe_refusal_fails_the_run_with_the_code(case, owner_dir):
+    deny(case)
+    media_id = _insert("432", "ochre painting")
+    before = _collections()
+
+    with pytest.raises(RecipeRunJobError) as error:
+        _run(owner_dir, "432", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
+
+    assert str(error.value) == case
+    assert error.value.retryable is (case == UNREADABLE_STORE)
+    assert _collections() == before  # the private collection is removed
+
+
+def test_recipe_run_caught_by_a_bridge_stop_is_retried(owner_dir, monkeypatch):
+    from tldw_Server_API.app.core.Embeddings import sync_loop_thread
+
+    started = threading.Event()
+
+    async def blocked(*_args, **_kwargs):
+        started.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", blocked)
+    media_id = _insert("433", "ochre painting")
+    db, jobs, _run_record, _job_id = _submit(
+        owner_dir, "433", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]}
+    )
+    job = _claim(jobs)
+    outcome: dict[str, BaseException] = {}
+
+    def work() -> None:
+        try:
+            handle_recipe_run_job(job, db=db)
+        except BaseException as exc:  # noqa: BLE001 - the test inspects what the job raised
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    assert started.wait(10)
+    sync_loop_thread.stop()
+    worker.join(10)
+
+    error = outcome["error"]
+    assert isinstance(error, RecipeRunJobError)
+    assert error.retryable is True
+    assert str(error) == "shutdown"

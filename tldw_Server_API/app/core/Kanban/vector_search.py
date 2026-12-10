@@ -461,6 +461,10 @@ class KanbanVectorSearch:
             return search_results
 
         except Exception as e:
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+            if is_embeddings_refusal(e):
+                raise  # owner decision 8: the search answers with the refusal, not with keyword results
             logger.warning(f"Vector search failed for user {self.user_id}: {e}")
             return []
 
