@@ -127,20 +127,24 @@ const computeUserStats = (users: User[]) => ({
 });
 
 export default function DashboardPage() {
-  const { selectedOrg } = useOrgContext();
+  const { selectedOrg, loading: scopeLoading } = useOrgContext();
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
   return (
     <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
-        <OrganizationDashboard
-          key={selectedOrg?.id ?? 'all'}
-          orgId={selectedOrg?.id}
-          autoRefreshEnabled={autoRefreshEnabled}
-          onToggleAutoRefresh={() => setAutoRefreshEnabled((enabled) => !enabled)}
-          activityRange={activityRange}
-          setActivityRange={setActivityRange}
-        />
+        {scopeLoading ? (
+          <p role="status" className="p-4 lg:p-8">Loading dashboard…</p>
+        ) : (
+          <OrganizationDashboard
+            key={selectedOrg?.id ?? 'all'}
+            orgId={selectedOrg?.id}
+            autoRefreshEnabled={autoRefreshEnabled}
+            onToggleAutoRefresh={() => setAutoRefreshEnabled((enabled) => !enabled)}
+            activityRange={activityRange}
+            setActivityRange={setActivityRange}
+          />
+        )}
       </ResponsiveLayout>
     </PermissionGuard>
   );

@@ -49,16 +49,19 @@ interface OrgContextProviderProps {
 export function OrgContextProvider({ children }: OrgContextProviderProps) {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedUserId, setLoadedUserId] = useState<number | null>(null);
+  const selection = useRef<Organization | null>(null);
   const { isSuperAdmin, isAdmin, user, loading: permLoading } = usePermissions();
   const directoryAllowed = isAdmin();
   const userId = user?.id;
+  const loading = permLoading || (directoryAllowed && userId != null && loadedUserId !== userId);
   const activeRequest = useRef<symbol | null>(null);
 
   // Org-scoped means the user is NOT a super admin but might be an org admin
   const isOrgScoped = !permLoading && !isSuperAdmin() && user !== null;
 
   const handleSetSelectedOrg = useCallback((org: Organization | null) => {
+    selection.current = org;
     setSelectedOrg(org);
     try {
       if (org) {
@@ -76,61 +79,39 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
     const request = Symbol();
     activeRequest.current = request;
     try {
-      setLoading(true);
+      setLoadedUserId(null);
       const orgs = await api.getOrganizations();
       if (activeRequest.current !== request) return;
       const orgList = Array.isArray(orgs) ? orgs : [];
+      let preferredId = selection.current?.id;
+      if (preferredId == null) {
+        try {
+          const saved = getScopedItem(ORG_SELECTION_STORAGE_KEY);
+          if (saved) preferredId = Number.parseInt(saved, 10);
+        } catch (error) {
+          logger.warn('Failed to load persisted org selection', { component: 'OrgContextProvider', error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      const preferred = orgList.find(org => org.id === preferredId);
+      const firstScopedOrg = isOrgScoped ? orgList[0] : undefined;
       setOrganizations(orgList);
+      handleSetSelectedOrg(preferred ?? firstScopedOrg ?? null);
     } catch (error) {
       if (activeRequest.current !== request) return;
       logger.error('Failed to load organizations', { component: 'OrgContextProvider', error: error instanceof Error ? error.message : String(error) });
       setOrganizations([]);
     } finally {
-      if (activeRequest.current === request) setLoading(false);
+      if (activeRequest.current === request) setLoadedUserId(userId);
     }
-  }, [userId, permLoading, directoryAllowed]);
-
-  useEffect(() => {
-    if (organizations.length === 0 || selectedOrg) {
-      return;
-    }
-    let storedId: number | null = null;
-    try {
-      const stored = getScopedItem(ORG_SELECTION_STORAGE_KEY);
-      if (stored) {
-        const parsed = Number.parseInt(stored, 10);
-        if (!Number.isNaN(parsed)) {
-          storedId = parsed;
-        }
-      }
-    } catch (error) {
-      logger.warn('Failed to load persisted org selection', { component: 'OrgContextProvider', error: error instanceof Error ? error.message : String(error) });
-    }
-
-    if (storedId !== null) {
-      const storedOrg = organizations.find((org) => org.id === storedId);
-      if (storedOrg) {
-        handleSetSelectedOrg(storedOrg);
-        return;
-      }
-      try {
-        removeScopedItem(ORG_SELECTION_STORAGE_KEY);
-      } catch (error) {
-        logger.warn('Failed to clear invalid org selection', { component: 'OrgContextProvider', error: error instanceof Error ? error.message : String(error) });
-      }
-    }
-
-    if (isOrgScoped) {
-      handleSetSelectedOrg(organizations[0]);
-    }
-  }, [handleSetSelectedOrg, isOrgScoped, organizations, selectedOrg]);
+  }, [userId, permLoading, directoryAllowed, isOrgScoped, handleSetSelectedOrg]);
 
   useEffect(() => {
     const clear = () => {
       activeRequest.current = null;
       setOrganizations([]);
+      selection.current = null;
       setSelectedOrg(null);
-      setLoading(false);
+      setLoadedUserId(null);
     };
     clear();
     const unsubscribe = subscribeAuthChange(clear);

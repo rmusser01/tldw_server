@@ -8,7 +8,7 @@ import { api } from '@/lib/api-client';
 import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-utils/axe';
 import { getScopedItem } from '@/lib/scoped-storage';
 
-const orgScope = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null }));
+const orgScope = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null, loading: false }));
 const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
@@ -137,6 +137,7 @@ const makeUser = (overrides: Partial<Record<string, unknown>> = {}) => ({
 beforeEach(() => {
   document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
   orgScope.selectedOrg = null;
+  orgScope.loading = false;
   confirmMock.mockResolvedValue(true);
   privilegedActionMock.mockResolvedValue({
     reason: 'Customer requested this change',
@@ -431,8 +432,13 @@ describe('UsersPage', () => {
   it('drops an outstanding confirmation after the organization changes', async () => {
     let finish!: (value: { reason: string; adminPassword: string }) => void;
     privilegedActionMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-    orgScope.selectedOrg = { id: 12, name: 'First' };
+    orgScope.loading = true;
     const tree = render(<UsersPage />);
+    expect(screen.queryByRole('button', { name: 'Save view' })).toBeNull();
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
+    orgScope.selectedOrg = { id: 12, name: 'First' };
+    orgScope.loading = false;
+    tree.rerender(<UsersPage />);
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Select user Bob' }));
     await userEvent.click(screen.getByRole('button', { name: 'Activate' }));
     orgScope.selectedOrg = { id: 13, name: 'Second' };

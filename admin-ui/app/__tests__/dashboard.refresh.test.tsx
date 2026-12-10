@@ -1,12 +1,13 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
+import Link from 'next/link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import DashboardPage from '../page';
 import { api } from '@/lib/api-client';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
-const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null }));
+const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null, loading: false }));
 
 const createDeferred = <T,>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -41,7 +42,7 @@ vi.mock('@/components/PermissionGuard', () => ({
 vi.mock('@/components/ResponsiveLayout', () => ({
   ResponsiveLayout: ({ children }: { children: ReactNode }) => (
     <div data-testid="layout">
-      <a href="/users/registration">Registration</a>
+      <Link href="/users/registration">Registration</Link>
       {children}
     </div>
   ),
@@ -167,6 +168,7 @@ const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
   orgContext.selectedOrg = null;
+  orgContext.loading = false;
   apiMock.getDashboardStats.mockResolvedValue({});
   apiMock.getUsers.mockResolvedValue([]);
   apiMock.getOrganizations.mockResolvedValue([]);
@@ -209,12 +211,16 @@ afterEach(() => {
 describe('DashboardPage refresh behavior', () => {
   it('fetches the new organization immediately while paused and ignores a late earlier response', async () => {
     const pending = createDeferred<unknown>();
-    orgContext.selectedOrg = { id: 12 };
+    orgContext.loading = true;
     apiMock.getAuditLogs.mockImplementation(({ org_id: orgId }) => {
       if (orgId === '12') return pending.promise;
       return { items: [{ id: 1, username: orgId ? 'operator-B' : 'all-operator', action: 'read', created_at: '2026-02-17T12:00:00Z' }] };
     });
     const view = render(<DashboardPage />);
+    expect(apiMock.getAuditLogs).not.toHaveBeenCalled();
+    orgContext.selectedOrg = { id: 12 };
+    orgContext.loading = false;
+    view.rerender(<DashboardPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Pause auto-refresh' }));
     const navigationLink = screen.getByRole('link', { name: 'Registration', exact: true });
     navigationLink.focus();

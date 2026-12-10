@@ -782,747 +782,746 @@ function UsersPageContent() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
-      <ResponsiveLayout>
-          <div className="p-4 lg:p-8">
-            <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h1 className="text-3xl font-bold">Users</h1>
-                <p className="text-muted-foreground">Manage system users and their access</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <ExportMenu
-                  label="Export current page"
-                  onExport={handleExport}
-                  disabled={users.length === 0}
-                />
-                <Dialog open={showCreateUserDialog} onOpenChange={setShowCreateUserDialog}>
-                  <DialogTrigger asChild>
-                    <Button>
-                      <Plus className="mr-2 h-4 w-4" />
-                      Create User
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Create user</DialogTitle>
-                      <DialogDescription>Create a user with a temporary password.</DialogDescription>
-                    </DialogHeader>
-                    {createUserError && (
-                      <Alert variant="destructive">
-                        <AlertDescription>{createUserError}</AlertDescription>
-                      </Alert>
-                    )}
-                    <FormProvider {...createUserForm}>
-                      <Form onSubmit={handleCreateUserSubmit}>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <FormInput<CreateUserFormData>
-                            name="username"
-                            label="Username"
-                            required
-                          />
-                          <FormInput<CreateUserFormData>
-                            name="email"
-                            label="Email"
-                            type="email"
-                            required
-                          />
-                        </div>
-                        <FormInput<CreateUserFormData>
-                          name="password"
-                          label="Password"
-                          type="password"
-                          description="Minimum 10 characters."
-                          required
-                        />
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                          <FormSelect<CreateUserFormData>
-                            name="role"
-                            label="Role"
-                            options={[
-                              { value: 'user', label: 'User' },
-                              { value: 'admin', label: 'Admin' },
-                              { value: 'service', label: 'Service' },
-                            ]}
-                          />
-                          <div className="space-y-2">
-                            <Label className="block">Status</Label>
-                            <div className="space-y-2">
-                              <FormCheckbox<CreateUserFormData>
-                                name="is_active"
-                                label="Active"
-                              />
-                              <FormCheckbox<CreateUserFormData>
-                                name="is_verified"
-                                label="Verified"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                        <DialogFooter className="gap-2 sm:gap-0">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setShowCreateUserDialog(false)}
-                            disabled={creatingUser}
-                          >
-                            Cancel
-                          </Button>
-                          <Button type="submit" loading={creatingUser} loadingText="Creating...">
-                            Create user
-                          </Button>
-                        </DialogFooter>
-                      </Form>
-                    </FormProvider>
-                  </DialogContent>
-                </Dialog>
-                <Dialog open={showInviteUserDialog} onOpenChange={setShowInviteUserDialog}>
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      <Mail className="mr-2 h-4 w-4" />
-                      Invite User
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Invite user</DialogTitle>
-                      <DialogDescription>Send an invitation email to a new user.</DialogDescription>
-                    </DialogHeader>
-                    {inviteUserError && (
-                      <Alert variant="destructive">
-                        <AlertDescription>{inviteUserError}</AlertDescription>
-                      </Alert>
-                    )}
-                    <div className="space-y-4">
+    <div className="p-4 lg:p-8">
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Users</h1>
+          <p className="text-muted-foreground">Manage system users and their access</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <ExportMenu
+            label="Export current page"
+            onExport={handleExport}
+            disabled={users.length === 0}
+          />
+          <Dialog open={showCreateUserDialog} onOpenChange={setShowCreateUserDialog}>
+            <DialogTrigger asChild>
+              <Button>
+                <Plus className="mr-2 h-4 w-4" />
+                Create User
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Create user</DialogTitle>
+                <DialogDescription>Create a user with a temporary password.</DialogDescription>
+              </DialogHeader>
+              {createUserError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{createUserError}</AlertDescription>
+                </Alert>
+              )}
+              <FormProvider {...createUserForm}>
+                <Form onSubmit={handleCreateUserSubmit}>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <FormInput<CreateUserFormData>
+                      name="username"
+                      label="Username"
+                      required
+                    />
+                    <FormInput<CreateUserFormData>
+                      name="email"
+                      label="Email"
+                      type="email"
+                      required
+                    />
+                  </div>
+                  <FormInput<CreateUserFormData>
+                    name="password"
+                    label="Password"
+                    type="password"
+                    description="Minimum 10 characters."
+                    required
+                  />
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <FormSelect<CreateUserFormData>
+                      name="role"
+                      label="Role"
+                      options={[
+                        { value: 'user', label: 'User' },
+                        { value: 'admin', label: 'Admin' },
+                        { value: 'service', label: 'Service' },
+                      ]}
+                    />
+                    <div className="space-y-2">
+                      <Label className="block">Status</Label>
                       <div className="space-y-2">
-                        <Label htmlFor="invite-email">Email address</Label>
-                        <Input
-                          id="invite-email"
-                          type="email"
-                          placeholder="user@example.com"
-                          value={inviteEmail}
-                          onChange={(e) => setInviteEmail(e.target.value)}
-                          disabled={invitingUser}
+                        <FormCheckbox<CreateUserFormData>
+                          name="is_active"
+                          label="Active"
                         />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="invite-role">Role</Label>
-                        <Select
-                          id="invite-role"
-                          value={inviteRole}
-                          onChange={(e) => setInviteRole(e.target.value)}
-                          disabled={invitingUser}
-                        >
-                          <option value="user">User</option>
-                          <option value="admin">Admin</option>
-                          <option value="viewer">Viewer</option>
-                          <option value="service">Service</option>
-                        </Select>
+                        <FormCheckbox<CreateUserFormData>
+                          name="is_verified"
+                          label="Verified"
+                        />
                       </div>
                     </div>
-                    <DialogFooter className="gap-2 sm:gap-0">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setShowInviteUserDialog(false)}
-                        disabled={invitingUser}
-                      >
+                  </div>
+                  <DialogFooter className="gap-2 sm:gap-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setShowCreateUserDialog(false)}
+                      disabled={creatingUser}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" loading={creatingUser} loadingText="Creating...">
+                      Create user
+                    </Button>
+                  </DialogFooter>
+                </Form>
+              </FormProvider>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={showInviteUserDialog} onOpenChange={setShowInviteUserDialog}>
+            <DialogTrigger asChild>
+              <Button variant="outline">
+                <Mail className="mr-2 h-4 w-4" />
+                Invite User
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Invite user</DialogTitle>
+                <DialogDescription>Send an invitation email to a new user.</DialogDescription>
+              </DialogHeader>
+              {inviteUserError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{inviteUserError}</AlertDescription>
+                </Alert>
+              )}
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="invite-email">Email address</Label>
+                  <Input
+                    id="invite-email"
+                    type="email"
+                    placeholder="user@example.com"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    disabled={invitingUser}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="invite-role">Role</Label>
+                  <Select
+                    id="invite-role"
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value)}
+                    disabled={invitingUser}
+                  >
+                    <option value="user">User</option>
+                    <option value="admin">Admin</option>
+                    <option value="viewer">Viewer</option>
+                    <option value="service">Service</option>
+                  </Select>
+                </div>
+              </div>
+              <DialogFooter className="gap-2 sm:gap-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowInviteUserDialog(false)}
+                  disabled={invitingUser}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleInviteUser}
+                  loading={invitingUser}
+                  loadingText="Sending..."
+                >
+                  Send invitation
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </div>
+
+      {error && (
+        <Alert variant="destructive" className="mb-6">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
+      {/* Search */}
+      <Card className="mb-6">
+        <CardContent className="pt-6">
+          <div className="space-y-4">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative max-w-md w-full">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                <label htmlFor="users-search" className="sr-only">
+                  Search users by username or email
+                </label>
+                <Input
+                  id="users-search"
+                  placeholder="Search by username or email..."
+                  value={searchQuery || ''}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  className="pl-10"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  id="users-saved-view-filter"
+                  value={activeViewId}
+                  onChange={(event) => handleApplySavedView(event.target.value)}
+                  className="min-w-[200px]"
+                  aria-label="Saved views"
+                  disabled={savedViews.length === 0}
+                >
+                  <option value="">Saved views</option>
+                  {savedViews.map((view) => (
+                    <option key={view.id} value={view.id}>
+                      {view.name}
+                    </option>
+                  ))}
+                </Select>
+                <Dialog open={showSaveViewDialog} onOpenChange={(open) => {
+                  setShowSaveViewDialog(open);
+                  if (!open) {
+                    clearSaveViewForm();
+                  }
+                }}>
+                  <DialogTrigger asChild>
+                    <Button variant="outline">
+                      <BookmarkPlus className="mr-2 h-4 w-4" />
+                      Save view
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>Save view</DialogTitle>
+                      <DialogDescription>Store the current search for quick reuse.</DialogDescription>
+                    </DialogHeader>
+                    {saveViewError && (
+                      <Alert variant="destructive">
+                        <AlertDescription>{saveViewError}</AlertDescription>
+                      </Alert>
+                    )}
+                    <div className="space-y-2">
+                      <Label htmlFor="saved-view-name">View name</Label>
+                      <Input
+                        id="saved-view-name"
+                        value={saveViewName}
+                        onChange={(event) => setSaveViewName(event.target.value)}
+                        placeholder="e.g., Inactive admins"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        Current search: {searchQuery || 'All users'}
+                      </p>
+                    </div>
+                    <DialogFooter>
+                      <Button variant="outline" onClick={() => setShowSaveViewDialog(false)}>
                         Cancel
                       </Button>
-                      <Button
-                        onClick={handleInviteUser}
-                        loading={invitingUser}
-                        loadingText="Sending..."
-                      >
-                        Send invitation
+                      <Button onClick={handleSaveView}>
+                        Save view
                       </Button>
                     </DialogFooter>
                   </DialogContent>
                 </Dialog>
+                <Button
+                  variant="outline"
+                  onClick={handleDeleteView}
+                  disabled={!activeViewId}
+                >
+                  <BookmarkX className="mr-2 h-4 w-4" />
+                  Delete view
+                </Button>
               </div>
             </div>
-
-            {error && (
-              <Alert variant="destructive" className="mb-6">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-
-            {/* Search */}
-            <Card className="mb-6">
-              <CardContent className="pt-6">
-                <div className="space-y-4">
-                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="relative max-w-md w-full">
-                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                      <label htmlFor="users-search" className="sr-only">
-                        Search users by username or email
-                      </label>
-                      <Input
-                        id="users-search"
-                        placeholder="Search by username or email..."
-                        value={searchQuery || ''}
-                        onChange={(e) => handleSearchChange(e.target.value)}
-                        className="pl-10"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        id="users-saved-view-filter"
-                        value={activeViewId}
-                        onChange={(event) => handleApplySavedView(event.target.value)}
-                        className="min-w-[200px]"
-                        aria-label="Saved views"
-                        disabled={savedViews.length === 0}
-                      >
-                        <option value="">Saved views</option>
-                        {savedViews.map((view) => (
-                          <option key={view.id} value={view.id}>
-                            {view.name}
-                          </option>
-                        ))}
-                      </Select>
-                      <Dialog open={showSaveViewDialog} onOpenChange={(open) => {
-                        setShowSaveViewDialog(open);
-                        if (!open) {
-                          clearSaveViewForm();
-                        }
-                      }}>
-                        <DialogTrigger asChild>
-                          <Button variant="outline">
-                            <BookmarkPlus className="mr-2 h-4 w-4" />
-                            Save view
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Save view</DialogTitle>
-                            <DialogDescription>Store the current search for quick reuse.</DialogDescription>
-                          </DialogHeader>
-                          {saveViewError && (
-                            <Alert variant="destructive">
-                              <AlertDescription>{saveViewError}</AlertDescription>
-                            </Alert>
-                          )}
-                          <div className="space-y-2">
-                            <Label htmlFor="saved-view-name">View name</Label>
-                            <Input
-                              id="saved-view-name"
-                              value={saveViewName}
-                              onChange={(event) => setSaveViewName(event.target.value)}
-                              placeholder="e.g., Inactive admins"
-                            />
-                            <p className="text-xs text-muted-foreground">
-                              Current search: {searchQuery || 'All users'}
-                            </p>
-                          </div>
-                          <DialogFooter>
-                            <Button variant="outline" onClick={() => setShowSaveViewDialog(false)}>
-                              Cancel
-                            </Button>
-                            <Button onClick={handleSaveView}>
-                              Save view
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
-                      </Dialog>
-                      <Button
-                        variant="outline"
-                        onClick={handleDeleteView}
-                        disabled={!activeViewId}
-                      >
-                        <BookmarkX className="mr-2 h-4 w-4" />
-                        Delete view
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Label htmlFor="users-status-filter" className="sr-only">Filter by user status</Label>
-                    <Select
-                      id="users-status-filter"
-                      className="min-w-[160px]"
-                      value={statusFilter || 'all'}
-                      onChange={(event) => handleStatusFilterChange(event.target.value as UserStatusFilter)}
-                    >
-                      <option value="all">Status: All</option>
-                      <option value="active">Status: Active</option>
-                      <option value="inactive">Status: Inactive</option>
-                    </Select>
-                    <Label htmlFor="users-verified-filter" className="sr-only">Filter by verification state</Label>
-                    <Select
-                      id="users-verified-filter"
-                      className="min-w-[160px]"
-                      value={verifiedFilter || 'all'}
-                      onChange={(event) => handleVerifiedFilterChange(event.target.value as UserVerifiedFilter)}
-                    >
-                      <option value="all">Verified: All</option>
-                      <option value="verified">Verified: Yes</option>
-                      <option value="unverified">Verified: No</option>
-                    </Select>
-                    <Label htmlFor="users-mfa-filter" className="sr-only">Filter by MFA status</Label>
-                    <Select
-                      id="users-mfa-filter"
-                      className="min-w-[160px]"
-                      value={mfaFilter || 'all'}
-                      onChange={(event) => handleMfaFilterChange(event.target.value as UserMfaFilter)}
-                    >
-                      <option value="all">MFA: All</option>
-                      <option value="enabled">MFA: Enabled</option>
-                      <option value="disabled">MFA: Disabled</option>
-                    </Select>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleClearFilters}
-                      disabled={!hasActiveFilters}
-                    >
-                      Clear filters
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Pending Invitations</CardTitle>
-                <CardDescription>
-                  Direct email invitations sent to prospective users.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {directInvitesError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{directInvitesError}</AlertDescription>
-                  </Alert>
-                )}
-                {directInvitesLoading ? (
-                  <div className="text-sm text-muted-foreground">Loading invitations...</div>
-                ) : directInvitations.length === 0 ? (
-                  <EmptyState
-                    icon={Mail}
-                    title="No invitations"
-                    description="Use the Invite User button to send email invitations."
-                  />
-                ) : (
-                  <div className="rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Status</TableHead>
-                          <TableHead>Email</TableHead>
-                          <TableHead>Role</TableHead>
-                          <TableHead>Invited by</TableHead>
-                          <TableHead>Email Sent</TableHead>
-                          <TableHead>Created</TableHead>
-                          <TableHead>Expires</TableHead>
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {directInvitations.map((inv) => (
-                          <TableRow key={inv.id} data-testid={`direct-invitation-row-${inv.id}`}>
-                            <TableCell>
-                              <Badge variant={
-                                inv.status === 'accepted' ? 'default'
-                                : inv.status === 'revoked' || inv.status === 'expired' ? 'destructive'
-                                : 'secondary'
-                              }>
-                                {inv.status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>{inv.email}</TableCell>
-                            <TableCell>{inv.role}</TableCell>
-                            <TableCell>{inv.invited_by || '\u2014'}</TableCell>
-                            <TableCell>
-                              {inv.email_sent ? (
-                                <Badge variant="default">Sent</Badge>
-                              ) : (
-                                <Badge variant="destructive" title={inv.email_error || 'Not sent'}>
-                                  Not sent
-                                </Badge>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              {inv.created_at ? new Date(inv.created_at).toLocaleDateString() : '\u2014'}
-                            </TableCell>
-                            <TableCell>
-                              {inv.expires_at ? new Date(inv.expires_at).toLocaleDateString() : '\u2014'}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              {inv.status === 'pending' && (
-                                <span className="inline-flex gap-1">
-                                  <AccessibleIconButton
-                                    icon={RefreshCw}
-                                    label="Resend invitation"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleResendInvitation(inv)}
-                                    disabled={resendingInviteIds.has(inv.id) || (inv.resend_count ?? 0) >= 3}
-                                    loading={resendingInviteIds.has(inv.id)}
-                                    title={(inv.resend_count ?? 0) >= 3 ? 'Resend limit reached (3)' : `Resend (${inv.resend_count ?? 0}/3)`}
-                                  />
-                                  <AccessibleIconButton
-                                    icon={XCircle}
-                                    label="Revoke invitation"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleRevokeInvitation(inv.id)}
-                                    disabled={revokingInviteIds.has(inv.id)}
-                                    loading={revokingInviteIds.has(inv.id)}
-                                    className="text-destructive hover:text-destructive"
-                                  />
-                                </span>
-                              )}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Organization Invitations</CardTitle>
-                <CardDescription>
-                  Onboarding invitation visibility across organizations.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {invitesError && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{invitesError}</AlertDescription>
-                  </Alert>
-                )}
-                <div className="grid gap-3 sm:grid-cols-4">
-                  <div className="rounded-lg border p-3">
-                    <p className="text-xs uppercase text-muted-foreground">Total Sent</p>
-                    <p className="text-2xl font-semibold" data-testid="invitation-total-sent">
-                      {invitationFunnel.totalSent}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border p-3">
-                    <p className="text-xs uppercase text-muted-foreground">Accepted</p>
-                    <p className="text-2xl font-semibold" data-testid="invitation-total-accepted">
-                      {invitationFunnel.totalAccepted}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border p-3">
-                    <p className="text-xs uppercase text-muted-foreground">Pending</p>
-                    <p className="text-2xl font-semibold">{invitationFunnel.totalPending}</p>
-                  </div>
-                  <div className="rounded-lg border p-3">
-                    <p className="text-xs uppercase text-muted-foreground">Conversion Rate</p>
-                    <p className="text-2xl font-semibold" data-testid="invitation-conversion-rate">
-                      {invitationFunnel.conversionRate.toFixed(1)}%
-                    </p>
-                  </div>
-                </div>
-
-                {invitesLoading ? (
-                  <div className="text-sm text-muted-foreground">Loading invitations…</div>
-                ) : invitationRows.length === 0 ? (
-                  <div className="text-sm text-muted-foreground">No invitations found.</div>
-                ) : (
-                  <div className="rounded-md border">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Status</TableHead>
-                          <TableHead>Email</TableHead>
-                          <TableHead>Invited by</TableHead>
-                          <TableHead>Role</TableHead>
-                          <TableHead>Org</TableHead>
-                          <TableHead>Sent</TableHead>
-                          <TableHead>Expires</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {invitationRows.map((invite) => (
-                          <TableRow key={invite.id} data-testid={`invitation-row-${invite.id}`}>
-                            <TableCell>
-                              <Badge variant={invitationStatusBadgeVariant(invite.status)}>
-                                {invite.status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>{invite.email}</TableCell>
-                            <TableCell>{invite.invitedBy}</TableCell>
-                            <TableCell>{invite.role}</TableCell>
-                            <TableCell>{invite.org}</TableCell>
-                            <TableCell>
-                              {invite.sentAt ? new Date(invite.sentAt).toLocaleDateString() : '—'}
-                            </TableCell>
-                            <TableCell>
-                              {invite.expiresAt ? new Date(invite.expiresAt).toLocaleDateString() : '—'}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Users List</CardTitle>
-                <CardDescription>
-                  {totalItems} user{totalItems !== 1 ? 's' : ''} found
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {bulkFailures.length > 0 && (
-                  <Alert variant="destructive">
-                    <AlertDescription>
-                      <p>These updates failed. The affected users remain selected for retry.</p>
-                      <ul>{bulkFailures.map((failure) => <li key={failure}>{failure}</li>)}</ul>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                <UserBulkActions
-                  selectedCount={selectedCount}
-                  bulkRole={bulkRole}
-                  bulkRoleOptions={bulkRoleOptions}
-                  bulkBusy={bulkBusy}
-                  bulkAction={bulkAction}
-                  onBulkRoleChange={setBulkRole}
-                  onAssignRole={() => handleBulkAction('assign-role')}
-                  onActivate={() => handleBulkAction('activate')}
-                  onDeactivate={() => handleBulkAction('deactivate')}
-                  onRequireMfa={() => handleBulkAction('mfa-require')}
-                  onClearMfa={() => handleBulkAction('mfa-clear')}
-                  onDelete={() => handleBulkAction('delete')}
-                  onClearSelection={handleClearSelection}
-                />
-                {loading ? (
-                  <div className="py-4">
-                    <TableSkeleton rows={5} columns={10} />
-                  </div>
-                ) : users.length === 0 ? (
-                  <EmptyState
-                    icon={UserCheck}
-                    title={searchQuery || hasActiveFilters ? 'No users match your filters' : 'No users found'}
-                    description={
-                      searchQuery || hasActiveFilters
-                        ? 'Try adjusting search terms or clearing filters.'
-                        : 'Create your first user to start onboarding.'
-                    }
-                    actions={[
-                      searchQuery || hasActiveFilters
-                        ? {
-                            label: 'Clear filters',
-                            onClick: () => {
-                              clearSearchAndFilters();
-                            },
-                          }
-                        : {
-                            label: 'Create user',
-                            onClick: () => setShowCreateUserDialog(true),
-                          },
-                    ]}
-                  />
-                ) : (
-                  <>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="w-10">
-                            <Checkbox
-                              checked={allVisibleSelected}
-                              onCheckedChange={handleToggleSelectAllVisible}
-                              disabled={bulkBusy}
-                              aria-label="Select all visible users"
-                            />
-                          </TableHead>
-                          <TableHead>ID</TableHead>
-                          <TableHead>Username</TableHead>
-                          <TableHead>Email</TableHead>
-                          <TableHead>Role</TableHead>
-                          <TableHead>Status</TableHead>
-                          <TableHead>MFA</TableHead>
-                          <TableHead>Storage</TableHead>
-                          <TableHead>Created</TableHead>
-                          <TableHead>Last Login</TableHead>
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {users.map((user) => {
-                          const storage = formatStorageUsage(
-                            user.storage_used_mb || 0,
-                            user.storage_quota_mb || 0
-                          );
-                          const lastLogin = user.last_login ? Date.parse(user.last_login) : NaN;
-                          const lastLoginLabel = !user.last_login ? 'Never' : Number.isFinite(lastLogin)
-                            ? new Date(lastLogin).toLocaleDateString() : 'Unknown';
-                          const isDormant = Date.now() - lastLogin > 90 * 24 * 60 * 60 * 1000;
-                          const isCurrentUser = currentUserId === user.id;
-                          const isDeleting = deletingUserIds.has(user.id);
-                          return (
-                            <TableRow key={user.id}>
-                              <TableCell>
-                                <Checkbox
-                                  checked={selectedUserIds.has(user.id)}
-                                  onCheckedChange={(checked) => handleToggleSelectUser(user.id, checked)}
-                                  aria-label={`Select user ${user.username || user.email || user.id}`}
-                                  disabled={isCurrentUser || bulkBusy}
-                                />
-                              </TableCell>
-                              <TableCell className="font-mono text-sm">{user.id}</TableCell>
-                              <TableCell className="font-medium">{user.username}</TableCell>
-                              <TableCell>{user.email}</TableCell>
-                              <TableCell>
-                                <Badge variant={getRoleBadgeVariant(user.role)}>
-                                  {user.role}
-                                </Badge>
-                              </TableCell>
-                              <TableCell>
-                                <Badge variant={user.is_active ? 'default' : 'destructive'}>
-                                  {user.is_active ? 'Active' : 'Inactive'}
-                                </Badge>
-                                {user.is_verified && (
-                                  <Badge variant="outline" className="ml-1">
-                                    Verified
-                                  </Badge>
-                                )}
-                                {user.security_locked_at && (
-                                  <Badge variant="destructive" className="ml-1">
-                                    Locked
-                                  </Badge>
-                                )}
-                              </TableCell>
-                              <TableCell>
-                                {user.mfa_enabled ? (
-                                  <span className="text-green-600" title="MFA enabled" aria-label="MFA enabled">&#10003;</span>
-                                ) : (
-                                  <span className="text-gray-400" title="MFA disabled" aria-label="MFA disabled">&#8212;</span>
-                                )}
-                              </TableCell>
-                              <TableCell>
-                                <div className="space-y-1">
-                                  <div className="text-xs">{storage.text}</div>
-                                  <div
-                                    className="w-20 bg-gray-200 rounded-full h-1.5"
-                                    role="progressbar"
-                                    aria-valuenow={Math.round(storage.percentage)}
-                                    aria-valuemin={0}
-                                    aria-valuemax={100}
-                                    aria-label={`Storage usage: ${Math.round(storage.percentage)}%${
-                                      storage.percentage > 90 ? ', critical' :
-                                      storage.percentage > 70 ? ', warning' : ''
-                                    }`}
-                                  >
-                                    <div
-                                      className={`h-1.5 rounded-full ${
-                                        storage.percentage > 90 ? 'bg-red-500' :
-                                        storage.percentage > 70 ? 'bg-yellow-500' :
-                                        'bg-green-500'
-                                      }`}
-                                      style={{ width: `${storage.percentage}%` }}
-                                    />
-                                  </div>
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-muted-foreground text-sm">
-                                {user.created_at
-                                  ? new Date(user.created_at).toLocaleDateString()
-                                  : '—'}
-                              </TableCell>
-                              <TableCell className="text-muted-foreground text-sm">
-                                <div className="flex items-center gap-1.5">
-                                  <span>{lastLoginLabel}</span>
-                                  {isDormant && (
-                                    <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
-                                      Dormant
-                                    </Badge>
-                                  )}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex justify-end gap-1">
-                                  <AccessibleIconButton
-                                    icon={Eye}
-                                    label="View user details"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => router.push(`/users/${user.id}`)}
-                                  />
-                                  <AccessibleIconButton
-                                    icon={Key}
-                                    label="Manage API keys"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => router.push(`/users/${user.id}/api-keys`)}
-                                  />
-                                  <AccessibleIconButton
-                                    icon={user.is_active ? UserX : UserCheck}
-                                    label={user.is_active ? 'Deactivate user' : 'Activate user'}
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleToggleActive(user)}
-                                  />
-                                  {user.security_locked_at && (
-                                    <UnlockAccountButton user={user} onRefresh={loadUsers} compact />
-                                  )}
-                                  <AccessibleIconButton
-                                    icon={Trash2}
-                                    label={isDeleting ? 'Deleting user' : isCurrentUser ? 'Cannot delete yourself' : 'Delete user'}
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleDeleteUser(user)}
-                                    disabled={isCurrentUser || isDeleting}
-                                    loading={isDeleting}
-                                    className="text-destructive hover:text-destructive"
-                                  />
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-
-                    <Pagination
-                      currentPage={currentPage}
-                      totalPages={totalPages}
-                      totalItems={totalItems}
-                      pageSize={pageSize}
-                      onPageChange={handlePageChange}
-                      onPageSizeChange={handlePageSizeChange}
-                    />
-                  </>
-                )}
-              </CardContent>
-            </Card>
+            <div className="flex flex-wrap items-center gap-2">
+              <Label htmlFor="users-status-filter" className="sr-only">Filter by user status</Label>
+              <Select
+                id="users-status-filter"
+                className="min-w-[160px]"
+                value={statusFilter || 'all'}
+                onChange={(event) => handleStatusFilterChange(event.target.value as UserStatusFilter)}
+              >
+                <option value="all">Status: All</option>
+                <option value="active">Status: Active</option>
+                <option value="inactive">Status: Inactive</option>
+              </Select>
+              <Label htmlFor="users-verified-filter" className="sr-only">Filter by verification state</Label>
+              <Select
+                id="users-verified-filter"
+                className="min-w-[160px]"
+                value={verifiedFilter || 'all'}
+                onChange={(event) => handleVerifiedFilterChange(event.target.value as UserVerifiedFilter)}
+              >
+                <option value="all">Verified: All</option>
+                <option value="verified">Verified: Yes</option>
+                <option value="unverified">Verified: No</option>
+              </Select>
+              <Label htmlFor="users-mfa-filter" className="sr-only">Filter by MFA status</Label>
+              <Select
+                id="users-mfa-filter"
+                className="min-w-[160px]"
+                value={mfaFilter || 'all'}
+                onChange={(event) => handleMfaFilterChange(event.target.value as UserMfaFilter)}
+              >
+                <option value="all">MFA: All</option>
+                <option value="enabled">MFA: Enabled</option>
+                <option value="disabled">MFA: Disabled</option>
+              </Select>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleClearFilters}
+                disabled={!hasActiveFilters}
+              >
+                Clear filters
+              </Button>
+            </div>
           </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Pending Invitations</CardTitle>
+          <CardDescription>
+            Direct email invitations sent to prospective users.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {directInvitesError && (
+            <Alert variant="destructive">
+              <AlertDescription>{directInvitesError}</AlertDescription>
+            </Alert>
+          )}
+          {directInvitesLoading ? (
+            <div className="text-sm text-muted-foreground">Loading invitations...</div>
+          ) : directInvitations.length === 0 ? (
+            <EmptyState
+              icon={Mail}
+              title="No invitations"
+              description="Use the Invite User button to send email invitations."
+            />
+          ) : (
+            <div className="rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Invited by</TableHead>
+                    <TableHead>Email Sent</TableHead>
+                    <TableHead>Created</TableHead>
+                    <TableHead>Expires</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {directInvitations.map((inv) => (
+                    <TableRow key={inv.id} data-testid={`direct-invitation-row-${inv.id}`}>
+                      <TableCell>
+                        <Badge variant={
+                          inv.status === 'accepted' ? 'default'
+                          : inv.status === 'revoked' || inv.status === 'expired' ? 'destructive'
+                          : 'secondary'
+                        }>
+                          {inv.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{inv.email}</TableCell>
+                      <TableCell>{inv.role}</TableCell>
+                      <TableCell>{inv.invited_by || '\u2014'}</TableCell>
+                      <TableCell>
+                        {inv.email_sent ? (
+                          <Badge variant="default">Sent</Badge>
+                        ) : (
+                          <Badge variant="destructive" title={inv.email_error || 'Not sent'}>
+                            Not sent
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {inv.created_at ? new Date(inv.created_at).toLocaleDateString() : '\u2014'}
+                      </TableCell>
+                      <TableCell>
+                        {inv.expires_at ? new Date(inv.expires_at).toLocaleDateString() : '\u2014'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {inv.status === 'pending' && (
+                          <span className="inline-flex gap-1">
+                            <AccessibleIconButton
+                              icon={RefreshCw}
+                              label="Resend invitation"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleResendInvitation(inv)}
+                              disabled={resendingInviteIds.has(inv.id) || (inv.resend_count ?? 0) >= 3}
+                              loading={resendingInviteIds.has(inv.id)}
+                              title={(inv.resend_count ?? 0) >= 3 ? 'Resend limit reached (3)' : `Resend (${inv.resend_count ?? 0}/3)`}
+                            />
+                            <AccessibleIconButton
+                              icon={XCircle}
+                              label="Revoke invitation"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRevokeInvitation(inv.id)}
+                              disabled={revokingInviteIds.has(inv.id)}
+                              loading={revokingInviteIds.has(inv.id)}
+                              className="text-destructive hover:text-destructive"
+                            />
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Organization Invitations</CardTitle>
+          <CardDescription>
+            Onboarding invitation visibility across organizations.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {invitesError && (
+            <Alert variant="destructive">
+              <AlertDescription>{invitesError}</AlertDescription>
+            </Alert>
+          )}
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Total Sent</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-total-sent">
+                {invitationFunnel.totalSent}
+              </p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Accepted</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-total-accepted">
+                {invitationFunnel.totalAccepted}
+              </p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Pending</p>
+              <p className="text-2xl font-semibold">{invitationFunnel.totalPending}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs uppercase text-muted-foreground">Conversion Rate</p>
+              <p className="text-2xl font-semibold" data-testid="invitation-conversion-rate">
+                {invitationFunnel.conversionRate.toFixed(1)}%
+              </p>
+            </div>
+          </div>
+
+          {invitesLoading ? (
+            <div className="text-sm text-muted-foreground">Loading invitations…</div>
+          ) : invitationRows.length === 0 ? (
+            <div className="text-sm text-muted-foreground">No invitations found.</div>
+          ) : (
+            <div className="rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Invited by</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Org</TableHead>
+                    <TableHead>Sent</TableHead>
+                    <TableHead>Expires</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {invitationRows.map((invite) => (
+                    <TableRow key={invite.id} data-testid={`invitation-row-${invite.id}`}>
+                      <TableCell>
+                        <Badge variant={invitationStatusBadgeVariant(invite.status)}>
+                          {invite.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{invite.email}</TableCell>
+                      <TableCell>{invite.invitedBy}</TableCell>
+                      <TableCell>{invite.role}</TableCell>
+                      <TableCell>{invite.org}</TableCell>
+                      <TableCell>
+                        {invite.sentAt ? new Date(invite.sentAt).toLocaleDateString() : '—'}
+                      </TableCell>
+                      <TableCell>
+                        {invite.expiresAt ? new Date(invite.expiresAt).toLocaleDateString() : '—'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Users List</CardTitle>
+          <CardDescription>
+            {totalItems} user{totalItems !== 1 ? 's' : ''} found
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {bulkFailures.length > 0 && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                <p>These updates failed. The affected users remain selected for retry.</p>
+                <ul>{bulkFailures.map((failure) => <li key={failure}>{failure}</li>)}</ul>
+              </AlertDescription>
+            </Alert>
+          )}
+          <UserBulkActions
+            selectedCount={selectedCount}
+            bulkRole={bulkRole}
+            bulkRoleOptions={bulkRoleOptions}
+            bulkBusy={bulkBusy}
+            bulkAction={bulkAction}
+            onBulkRoleChange={setBulkRole}
+            onAssignRole={() => handleBulkAction('assign-role')}
+            onActivate={() => handleBulkAction('activate')}
+            onDeactivate={() => handleBulkAction('deactivate')}
+            onRequireMfa={() => handleBulkAction('mfa-require')}
+            onClearMfa={() => handleBulkAction('mfa-clear')}
+            onDelete={() => handleBulkAction('delete')}
+            onClearSelection={handleClearSelection}
+          />
+          {loading ? (
+            <div className="py-4">
+              <TableSkeleton rows={5} columns={10} />
+            </div>
+          ) : users.length === 0 ? (
+            <EmptyState
+              icon={UserCheck}
+              title={searchQuery || hasActiveFilters ? 'No users match your filters' : 'No users found'}
+              description={
+                searchQuery || hasActiveFilters
+                  ? 'Try adjusting search terms or clearing filters.'
+                  : 'Create your first user to start onboarding.'
+              }
+              actions={[
+                searchQuery || hasActiveFilters
+                  ? {
+                      label: 'Clear filters',
+                      onClick: () => {
+                        clearSearchAndFilters();
+                      },
+                    }
+                  : {
+                      label: 'Create user',
+                      onClick: () => setShowCreateUserDialog(true),
+                    },
+              ]}
+            />
+          ) : (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-10">
+                      <Checkbox
+                        checked={allVisibleSelected}
+                        onCheckedChange={handleToggleSelectAllVisible}
+                        disabled={bulkBusy}
+                        aria-label="Select all visible users"
+                      />
+                    </TableHead>
+                    <TableHead>ID</TableHead>
+                    <TableHead>Username</TableHead>
+                    <TableHead>Email</TableHead>
+                    <TableHead>Role</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>MFA</TableHead>
+                    <TableHead>Storage</TableHead>
+                    <TableHead>Created</TableHead>
+                    <TableHead>Last Login</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {users.map((user) => {
+                    const storage = formatStorageUsage(
+                      user.storage_used_mb || 0,
+                      user.storage_quota_mb || 0
+                    );
+                    const lastLogin = user.last_login ? Date.parse(user.last_login) : NaN;
+                    const lastLoginLabel = !user.last_login ? 'Never' : Number.isFinite(lastLogin)
+                      ? new Date(lastLogin).toLocaleDateString() : 'Unknown';
+                    const isDormant = Date.now() - lastLogin > 90 * 24 * 60 * 60 * 1000;
+                    const isCurrentUser = currentUserId === user.id;
+                    const isDeleting = deletingUserIds.has(user.id);
+                    return (
+                      <TableRow key={user.id}>
+                        <TableCell>
+                          <Checkbox
+                            checked={selectedUserIds.has(user.id)}
+                            onCheckedChange={(checked) => handleToggleSelectUser(user.id, checked)}
+                            aria-label={`Select user ${user.username || user.email || user.id}`}
+                            disabled={isCurrentUser || bulkBusy}
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-sm">{user.id}</TableCell>
+                        <TableCell className="font-medium">{user.username}</TableCell>
+                        <TableCell>{user.email}</TableCell>
+                        <TableCell>
+                          <Badge variant={getRoleBadgeVariant(user.role)}>
+                            {user.role}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={user.is_active ? 'default' : 'destructive'}>
+                            {user.is_active ? 'Active' : 'Inactive'}
+                          </Badge>
+                          {user.is_verified && (
+                            <Badge variant="outline" className="ml-1">
+                              Verified
+                            </Badge>
+                          )}
+                          {user.security_locked_at && (
+                            <Badge variant="destructive" className="ml-1">
+                              Locked
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          {user.mfa_enabled ? (
+                            <span className="text-green-600" title="MFA enabled" aria-label="MFA enabled">&#10003;</span>
+                          ) : (
+                            <span className="text-gray-400" title="MFA disabled" aria-label="MFA disabled">&#8212;</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <div className="text-xs">{storage.text}</div>
+                            <div
+                              className="w-20 bg-gray-200 rounded-full h-1.5"
+                              role="progressbar"
+                              aria-valuenow={Math.round(storage.percentage)}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label={`Storage usage: ${Math.round(storage.percentage)}%${
+                                storage.percentage > 90 ? ', critical' :
+                                storage.percentage > 70 ? ', warning' : ''
+                              }`}
+                            >
+                              <div
+                                className={`h-1.5 rounded-full ${
+                                  storage.percentage > 90 ? 'bg-red-500' :
+                                  storage.percentage > 70 ? 'bg-yellow-500' :
+                                  'bg-green-500'
+                                }`}
+                                style={{ width: `${storage.percentage}%` }}
+                              />
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-sm">
+                          {user.created_at
+                            ? new Date(user.created_at).toLocaleDateString()
+                            : '—'}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-sm">
+                          <div className="flex items-center gap-1.5">
+                            <span>{lastLoginLabel}</span>
+                            {isDormant && (
+                              <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                                Dormant
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            <AccessibleIconButton
+                              icon={Eye}
+                              label="View user details"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => router.push(`/users/${user.id}`)}
+                            />
+                            <AccessibleIconButton
+                              icon={Key}
+                              label="Manage API keys"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => router.push(`/users/${user.id}/api-keys`)}
+                            />
+                            <AccessibleIconButton
+                              icon={user.is_active ? UserX : UserCheck}
+                              label={user.is_active ? 'Deactivate user' : 'Activate user'}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleToggleActive(user)}
+                            />
+                            {user.security_locked_at && (
+                              <UnlockAccountButton user={user} onRefresh={loadUsers} compact />
+                            )}
+                            <AccessibleIconButton
+                              icon={Trash2}
+                              label={isDeleting ? 'Deleting user' : isCurrentUser ? 'Cannot delete yourself' : 'Delete user'}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleDeleteUser(user)}
+                              disabled={isCurrentUser || isDeleting}
+                              loading={isDeleting}
+                              className="text-destructive hover:text-destructive"
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+
+              <Pagination
+                currentPage={currentPage}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                pageSize={pageSize}
+                onPageChange={handlePageChange}
+                onPageSizeChange={handlePageSizeChange}
+              />
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 
-// Wrap with Suspense for useSearchParams
+// Wrap with Suspense for useSearchParams.
 export default function UsersPage() {
-  const { selectedOrg } = useOrgContext();
+  const { selectedOrg, loading: scopeLoading } = useOrgContext();
   const { user } = usePermissions();
+  const loadingDirectory = (
+    <div className="p-4 lg:p-8" aria-busy="true" aria-label="Loading user directory">
+      <div className="mb-8">
+        <Skeleton className="h-8 w-32 mb-2" />
+        <Skeleton className="h-4 w-64" />
+      </div>
+      <TableSkeleton rows={5} columns={9} />
+    </div>
+  );
   return (
-    <Suspense fallback={
-      <PermissionGuard variant="route" requireAuth role="admin">
-        <ResponsiveLayout>
-          <div className="p-4 lg:p-8">
-            <div className="mb-8">
-              <Skeleton className="h-8 w-32 mb-2" />
-              <Skeleton className="h-4 w-64" />
-            </div>
-            <TableSkeleton rows={5} columns={9} />
-          </div>
-        </ResponsiveLayout>
-      </PermissionGuard>
-    }>
-      <UsersPageContent key={`${user?.id}:${selectedOrg?.id ?? 'all'}`} />
-    </Suspense>
+    <PermissionGuard variant="route" requireAuth role="admin">
+      <ResponsiveLayout>
+        <Suspense fallback={loadingDirectory}>
+          {scopeLoading ? loadingDirectory : (
+            <UsersPageContent key={`${user?.id}:${selectedOrg?.id ?? 'all'}`} />
+          )}
+        </Suspense>
+      </ResponsiveLayout>
+    </PermissionGuard>
   );
 }
