@@ -43,3 +43,18 @@ def test_allowlist_failure_is_enforced(tmp_path):
     # It fails on the hand-offs alone: no frame is on the loop, and every pinned hand-off is now new.
     assert "ON-LOOP CALLERS (distinct async frame -> sync callee pairs): 0" in result.stdout
     assert re.search(r"HANDED OFF NEW \(not on the allow-list\): [1-9]", result.stdout)
+
+
+def test_a_sink_the_scan_cannot_find_fails_it(tmp_path):
+    # A sink renamed or moved (say, re-exported from provider_runtime) would leave the scan with nothing to reach.
+    source = SCRIPT.read_text(encoding="utf-8")
+    old = '("create_embeddings_batch_blocking", '
+    assert source.count(old) == 1
+    copy = tmp_path / SCRIPT.name
+    copy.write_text(source.replace(old, '("create_embeddings_batch_blocking_moved", '), encoding="utf-8")
+    shutil.copy(SCRIPT.with_name("embeddings_call_graph_allowlist.txt"), tmp_path)
+
+    result = _run(copy, "--worktree")  # no --enforce: a vacuous scan fails in every mode but the selftest
+
+    assert result.returncode == 1, result.stdout[-2000:] + result.stderr[-2000:]
+    assert "provider_runtime:create_embeddings_batch_blocking_moved" in result.stderr

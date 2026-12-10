@@ -18,6 +18,8 @@ Usage (run from the repository root, with `python -I`):
                                                 be reported, and whose offloaded or handed-off ones must not
 The allow-list is `embeddings_call_graph_allowlist.txt` next to this script (one "frame hands target how" per line, no
 line numbers; a lambda is keyed `<lambda>`; `how` names the receiving helper, so an entry admits only that helper).
+Outside --selftest, a sink in SYNC_SINKS / BLOCKING_SINKS that is not defined where the scan looks (renamed, or moved
+and re-exported) exits 1 in every mode, so the scan cannot pass vacuously.
 
 Resolution (static, by name):
   * `from m import f [as g]`, `import m [as a]`, relative and function-local imports; package re-exports;
@@ -355,7 +357,8 @@ def collect(mod: Mod):
 
 
 def main(srcs=None, report=True, allowed=None):
-    if srcs is None:
+    real = srcs is None  # the app's sources, not the selftest's fixture
+    if real:
         srcs = load_worktree() if WORKTREE else blobs(load())
     if not report:
         import contextlib
@@ -371,6 +374,10 @@ def main(srcs=None, report=True, allowed=None):
         except SyntaxError:
             print(f"# syntax error, skipped: {p}", file=sys.stderr)
     allfn = {f.key: f for m in mods.values() for f in m.funcs.values()}
+    missing = sorted((SYNC_SINKS | BLOCKING_SINKS) - allfn.keys())
+    if real and missing:  # a sink renamed or moved (even if re-exported) would make every check below vacuous
+        sys.exit(f"embeddings call graph: sink(s) not defined where the scan looks: {', '.join(missing)}. "
+                 "Point SYNC_SINKS / BLOCKING_SINKS at the module that defines them now.")
 
     def lookup(modn, name, depth=0):
         m = mods.get(modn)
