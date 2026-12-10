@@ -1165,7 +1165,7 @@ Overall MCP health.
 ## 33. Voice Commands & Assistant
 
 ### GET /voice/commands
-List voice commands.
+List the current user's commands and built-in commands. The standalone list fetches the catalog once, including disabled commands, and filters by action type and text locally. Filtering scans the loaded commands and their phrases once per filter change. The count and export use the same filtered list. Built-in commands (owner ID 0) support viewing, phrase matching and validation. Editing, toggling and deletion require an owned command.
 
 ### GET /voice/commands/{commandId}
 Get a voice command.
