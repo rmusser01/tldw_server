@@ -4,8 +4,9 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: Security-review revisions applied; requester approval pending
-- Date: 2026-07-25
+- Status: `TASK-2294.3.3` design refinements approved; implementation plan pending review
+- Last reviewed: 2026-12-10
+- Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 
 ## Context
 
@@ -123,8 +124,8 @@ Add `skills_runner` to the module configuration with:
 
 - `enabled: false`;
 - a conservative concurrency limit, initially `2`;
-- a module timeout strictly greater than the run timeout plus its bounded
-  cancellation-cleanup allowance;
+- a module timeout that covers the snapshot and database release, model run,
+  cancellation cleanup, and one second of reserve;
 - `max_retries: 0` so later generic retry behavior cannot silently change this
   module's execution contract;
 - one non-secret operator-configured provider/model pair;
@@ -237,15 +238,20 @@ registry synchronization path, scan or mutate unrelated Skill rows, or compose
 separate metadata and content reads.
 
 The targeted reconciliation uses the same captured `SKILL.md` bytes and strict
-parse result that form the snapshot. It may insert, restore, update, or tombstone
-only the selected registry row with optimistic version checks, and it never
-trusts a stored directory path over the expected owner-scoped path. An
-integrity-blocked or structurally invalid file is not newly indexed. After any
-row mutation, filesystem identity/inventory and the selected registry row are
-revalidated before the immutable snapshot can escape the lock.
+parse result that form the snapshot. It may insert a verified eligible Skill or
+update an active owner row only if its UUID and version still match. Execution
+does not restore, tombstone, or adopt any row. The loader never trusts a stored
+directory path over the expected owner-scoped path. It writes nothing for a
+hidden, denied, or ineligible Skill. After a row mutation, filesystem
+identity/inventory and the selected registry row are revalidated before the
+immutable snapshot can escape the lock.
 
-The execution snapshot path requires a non-null Context Integrity resolver and
-a positive digest-allowed decision for the exact purpose `skill_execution`.
+The execution snapshot path requires an available Context Integrity resolver in
+`enforce` or `hardened` mode and a positive digest-allowed decision for the
+exact purpose `skill_execution`. In `audit_only` the resolver does not compare
+the digest; that mode is insufficient for execution. The host supplies the
+current resolver at capture time so a request before it is published fails
+closed without changing startup order.
 The read-only Skills module may retain its existing behavior when the global
 resolver is absent, but the effectful runner fails closed as
 `skills_unavailable` and does not dispatch a model call.
@@ -260,15 +266,15 @@ or any state in which exact current visibility cannot be established returns
 `skill_not_found`. A structurally valid current file with
 `user-invocable: false` or model invocation disabled also returns
 `skill_not_found`. Only after current visibility is proven may eligibility
-failures be exposed, in this order: non-fork context, declared tools, extra
-directory entries, authored model selector, then rendered-prompt overflow.
+failures be exposed, in this order: non-fork context, declared tools, authored
+model selector, then rendered-prompt overflow.
 Shared dependency unavailability and a concurrent snapshot mutation retain
 `skills_unavailable` as specified below.
 
-When the initial inventory contains extra entries, the loader may still read the
-bounded regular `SKILL.md` to establish current visibility and deterministic
-failure precedence, but it never opens an extra entry. It performs no model call
-and does not compute an incomplete canonical digest from a subset of the bundle.
+An extra directory entry makes it impossible to prove complete current
+visibility without reading supporting files. Return `skill_not_found` before
+reading `SKILL.md` or any extra entry. Do not compute a digest from a subset of
+the bundle or reinterpret a previous registry digest as current visibility.
 
 For a visible Skill, construct one immutable `SkillRunSnapshot` containing only:
 
@@ -292,15 +298,16 @@ mode:
   captured registry and directory name;
 - `description` and `argument-hint`/`argument_hint` must be absent, null, or
   strings;
-- `context` is required and must be the exact string `fork`;
-- `disable-model-invocation`/`disable_model_invocation` must be absent or the
-  exact boolean `false`;
-- `user-invocable`/`user_invocable` must be absent or the exact boolean `true`;
+- `context` is required and must be the exact string `fork` or `inline`;
+  only `fork` is eligible;
+- `disable-model-invocation`/`disable_model_invocation` and
+  `user-invocable`/`user_invocable` must be absent or exact booleans; a true
+  model-disable value or false user-invocable value makes the Skill invisible;
 - `allowed-tools`/`allowed_tools` must be absent, null, or an exact list of
   strings; strings, mappings, scalars, and non-string members are structurally
   invalid, while a non-empty well-typed list is ineligible as
   `skill_run_tools_unsupported`;
-- `model` must be absent or null; every non-null value is rejected;
+- `model` must be absent, null, or a string; a string is ineligible;
 - duplicate YAML keys and simultaneous use of both aliases for any recognized
   field are rejected before normalization;
 - unknown frontmatter keys and every type coercion are rejected;
@@ -316,7 +323,7 @@ mode:
 Before reading prompt-bearing bytes, the loader performs a no-follow directory
 inventory. The root must be a real directory and its exact entry set must be one
 regular file named `SKILL.md`. Symlinks, subdirectories, special files, hidden
-files, and any other entry fail as supporting files without reading their
+files, and any other entry fail as `skill_not_found` without opening their
 contents.
 
 The loader holds an identity-checked directory handle and performs inventory,
@@ -345,20 +352,19 @@ following before returning:
 A concurrent mutation or identity mismatch fails closed before model invocation.
 It is not retried inside the runner.
 
-Before any model invocation:
+The loader checks visibility before the following eligibility decisions:
 
 1. Require execution mode `fork`.
 2. Require the strict declared-tool list to be empty.
 3. Require the single-file inventory assertion.
 4. Require the authored model selector to be absent.
-5. Render arguments with the existing substitution semantics.
-6. Build the fixed system/user messages and enforce final combined prompt
-   character and UTF-8 byte ceilings, including boilerplate.
-7. Close all request-scoped database connections.
 
-The model port cannot be called until successful database closure. A database
-close failure after snapshot loading fails the request as `skills_unavailable`;
-it does not continue with the snapshot.
+The loader closes its owner-scoped database checkout before returning the
+snapshot. Then the runner renders arguments with the existing substitution
+semantics. It accounts for the fixed system/user messages and each replacement
+against the combined character and UTF-8 byte limits **before** allocating the
+expanded prompt. A close failure returns `skills_unavailable` and does not
+proceed to rendering or dispatch.
 
 The snapshot is not reloaded during the run. A mutation completed after snapshot
 verification affects later calls, not the in-flight call.
@@ -386,9 +392,10 @@ The authorization composition is:
 9. module execution;
 10. audit, metrics, post-tool hooks, and tool-use reporting.
 
-`skills.run` is always classified as effectful even though this slice performs
-no data mutation. A model call can incur cost and external data transfer, so it
-must not inherit read-only API-key or write-disable permissions.
+`skills.run` is always classified as effectful. It does not grant Skill
+authoring permissions, but it can reconcile the selected registry row and
+incur cost or external data transfer. It must not inherit read-only API-key
+or write-disable permissions.
 
 The two authorization dimensions have distinct purposes:
 
@@ -842,9 +849,9 @@ arguments and do not retry automatically.
 
 ## Resource Limits
 
-All settings reject booleans and non-integer coercion. Missing required values
-or values outside documented bounds fail module initialization; limits are not
-silently clamped.
+All numeric settings reject booleans and non-integer coercion. Missing required
+values or values outside documented bounds fail module initialization; limits
+are not silently clamped.
 
 Initial limits:
 
@@ -863,6 +870,8 @@ Initial limits:
 - run timeout: default 60 seconds and hard maximum 120 seconds;
 - cancellation cleanup allowance: default 5 seconds and hard maximum 15
   seconds;
+- snapshot and database-release budget: default 5 seconds, allowed range
+  1 through 15 seconds;
 - idempotency contention wait: default 5 seconds and hard maximum 30 seconds,
   outside but immediately preceding owned module execution;
 - idempotency success finalization: default 5 seconds and hard maximum 15
@@ -870,8 +879,9 @@ Initial limits:
 - serialized idempotency success result: default 256,000 bytes and hard maximum
   1,000,000 bytes, enforced on strict canonical JSON before local or Redis
   retention;
-- module timeout: at least one second greater than run timeout plus cleanup
-  allowance; configuration violating this relationship fails initialization;
+- module timeout: default 75 seconds; at least snapshot budget plus run timeout,
+  cleanup allowance, and one second; configuration violating this relationship
+  fails initialization;
 - completions per call: exactly 1;
 - tool calls per call: 0;
 - supporting files per call: 0;
@@ -887,7 +897,10 @@ a model dispatch cannot occur on an unbounded or unknown worst-case reservation.
 
 ## Cancellation And Timeout
 
-Model invocation runs in one retained child task.
+The existing completion adapter owns the retained provider task, run deadline,
+cancellation, cleanup, and accounting. The runner calls the port once without
+another provider task or timeout. The following describes the adapter contract
+the runner must preserve.
 
 On caller cancellation:
 
@@ -904,10 +917,10 @@ On timeout:
 3. do not return provider content received after the deadline.
 
 If the child does not terminate inside the cleanup allowance, it remains in a
-module-owned lifecycle registry with its result permanently discarded. The
+adapter-owned lifecycle registry with its result permanently discarded. The
 reservation stays in the ambiguous-outcome state, adapter health becomes false,
-and the module refuses every new dispatch until the task terminates and health
-is explicitly re-established. The condition records the shared dependency
+and the module refuses every new dispatch until the adapter reports healthy.
+The condition records the shared dependency
 failure `skill_run_provider_unavailable`; caller cancellation still propagates
 after this containment state is installed. Module shutdown cancels and drains
 all retained children under the existing bounded shutdown policy. No task is
@@ -919,13 +932,19 @@ uses a sync worker, cannot prove transport cancellation, or cannot reconcile an
 ambiguous billable outcome is not eligible. Broad exception handlers must not
 convert cancellation into a generic failure.
 
-The outer module timeout is a last-resort containment boundary, not the normal
-runner deadline. Tests must prove the inner runner emits `skill_run_timeout`
-and completes cleanup before the outer timeout can replace it with the base
-module's generic timeout.
+The outer module timeout is last-resort containment. It starts before the
+module semaphore and late admission, so check the actual remaining time before
+starting the snapshot and again immediately before the port call. Shorten the
+snapshot budget if needed to preserve the run, cleanup, and one-second reserve.
+If that reserve cannot be met, fail without dispatch. Distinguish a pre-dispatch
+budget failure from a provider timeout. A timely accepted receipt is governed
+by the adapter's normal accounting and cleanup rules; the runner does not
+reclassify it because cleanup finished after the provider deadline.
 
-Database cleanup uses the existing retained-lifecycle pattern and completes
-before the model child task is created.
+Snapshot capture and database release run in the same owned worker. Timeout
+or cancellation abandons its result, asks it to stop, and retains its slot
+through actual completion. A blocked worker must not allow further unbounded
+workers or ever trigger a late provider dispatch.
 
 ## Error Contract
 
@@ -938,7 +957,7 @@ while real dependency failures still provide isolation:
 | Unknown, hidden, blocked, deleted, cross-user, or model-disabled Skill | `skill_not_found` | ignore |
 | Inline-mode Skill | `skill_run_requires_fork` | ignore |
 | Skill declares any tools | `skill_run_tools_unsupported` | ignore |
-| Skill has extra directory entries | `skill_run_supporting_files_unsupported` | ignore |
+| Skill has extra directory entries and exact visibility cannot be proved | `skill_not_found` | ignore |
 | Skill declares a model selector | `skill_run_model_selector_unsupported` | ignore |
 | Missing, oversize, invalid UTF-8/control-bearing, structurally invalid, or parser-budget-exceeding `SKILL.md` | `skill_not_found` | ignore |
 | Rendered prompt exceeds limit | `skill_run_prompt_too_large` | ignore |
@@ -951,10 +970,12 @@ while real dependency failures still provide isolation:
 | Provider returned multiple choices or malformed content | `skill_run_invalid_provider_response` | ignore |
 | Normalized output exceeds limit | `skill_run_output_too_large` | ignore |
 | Wall timeout | `skill_run_timeout` | ignore |
+| Snapshot budget or pre-dispatch reserve exhausted | `skills_unavailable` | ignore |
 | Provider child failed to terminate inside cleanup allowance | `skill_run_provider_unavailable` | record failure |
 | Snapshot changed during capture | `skills_unavailable` | ignore |
 | User-scoped Skill filesystem/database or request cleanup failed | `skills_unavailable` | ignore |
 | Shared Context Integrity resolver or shared runner service failed | `skills_unavailable` | record failure |
+| Shared provider policy or moderation refused this request | `llm_policy_refused` | ignore |
 
 Known runner failures use the generic MCP expected-failure result with
 `isError: true`. Existing protocol errors remain authoritative for invalid
@@ -1070,7 +1091,7 @@ Default configuration:
   name: Skills Runner
   version: "0.1.0"
   department: agentic_execution
-  timeout_seconds: 70
+  timeout_seconds: 75
   max_concurrent: 2
   max_retries: 0
   settings:
@@ -1082,11 +1103,9 @@ Default configuration:
     max_output_chars: 20000
     max_output_bytes: 80000
     max_provider_response_bytes: 1000000
+    snapshot_timeout_seconds: 5
     run_timeout_seconds: 60
     cancellation_cleanup_seconds: 5
-    idempotency_wait_seconds: 5
-    idempotency_finalize_seconds: 5
-    idempotency_result_max_bytes: 256000
 ```
 
 Provider and model are non-secret fixed selectors. Both must be non-empty when
@@ -1094,7 +1113,8 @@ the module is enabled and must match a certified capability-gated adapter path.
 No credential, endpoint, header, fallback list, or provider-retry setting is
 accepted in `settings`. Credential and endpoint configuration remains owned by
 the existing provider and credential systems; the top-level module retry value
-is fixed at zero.
+is fixed at zero. The existing MCP protocol configuration, not runner module
+settings, owns the idempotency wait, finalization, result size, and TTL limits.
 
 ## Testing Strategy
 
@@ -1197,19 +1217,20 @@ Implementation follows TDD with fakes at the new ports.
 - malformed/oversize/control-bearing files that prevent exact visibility also
   return `skill_not_found`, and overlapping visible eligibility failures follow
   the documented deterministic precedence;
-- an unavailable Context Integrity resolver returns `skills_unavailable` and
-  prevents model dispatch;
+- an unavailable, degraded, or audit-only Context Integrity resolver returns
+  `skills_unavailable` and prevents model dispatch;
 - the loader checks the canonical `skill:user:<user_id>/<name>` asset digest
   with exact purpose `skill_execution`, independently of the registry raw-text
   hash;
 - user identity/database path comes only from explicit trusted `RequestContext`
   fields, and spoofed metadata cannot affect either;
-- supporting-file bytes are never opened or read;
+- extra entries return `skill_not_found` without opening any entry or checking
+  a subset digest;
 - symlinks, directories, hidden files, special files, and concurrent
   inventory/registry/file mutation fail before model invocation;
-- selected-row insert/update/restore/tombstone behavior uses optimistic version
-  checks and post-mutation revalidation, while invalid/integrity-blocked files
-  are not newly indexed;
+- selected-row insert/update uses optimistic UUID and version checks and
+  post-mutation revalidation; deleted rows and invalid, integrity-blocked, or
+  ineligible files are not reconciled;
 - database closes before model invocation;
 - close failure prevents model invocation;
 - mutation completed after snapshot verification does not alter captured
@@ -1274,7 +1295,9 @@ Implementation follows TDD with fakes at the new ports.
 ### Bounds, Cancellation, And Idempotency
 
 - prompt character/byte boundaries succeed at their limits and fail above
-  either limit before provider call;
+  either limit without allocating the oversized expansion or calling the port;
+- queue, lock, snapshot, and database-release delays cannot consume the
+  reserved provider time and still start a billable call;
 - output-token configuration is enforced natively and rejects values above the
   hard maximum;
 - provider envelope and normalized output character/byte boundaries fail
