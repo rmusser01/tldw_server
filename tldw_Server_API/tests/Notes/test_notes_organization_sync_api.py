@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import json
 import uuid
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
     NotesOrganizationSyncStore,
 )
@@ -60,10 +62,12 @@ from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     ServerOriginMutationStep,
     SyncServerOriginBatchIdempotencyConflictError,
     SyncServerOriginBatchMaterializationError,
+    resume_server_origin_mutation_group,
     server_origin_mutation_batch_group_id,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.tests.Notes.test_notes_organization_sync_surfaces import _failed_store_commit
 
 
 class _NoopRateLimiter:
@@ -142,8 +146,19 @@ def _assert_canonical_group_lineage(envelopes) -> None:
 
 
 @pytest.fixture()
-def chacha_db(tmp_path: Path) -> CharactersRAGDB:
-    return CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id="user-1")
+def chacha_db(tmp_path: Path, request):
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if getattr(request, "param", None) == "postgres"
+        else None
+    )
+    db = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id="user-1", backend=backend)
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
 
 
 @pytest.fixture()
@@ -398,6 +413,171 @@ def test_direct_collection_resource_and_keyword_links_use_sync_authority(
     _assert_canonical_group_lineage(direct)
 
 
+@pytest.fixture
+def conversation_keyword(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    sync_service: SyncV2Service,
+) -> tuple[str, int]:
+    keyword_id = client.post("/api/v1/notes/keywords/", json={"keyword": "Original target"}).json()["id"]
+    cid = "accepted-keyword-link-chat"
+    capture_server_origin_mutation(
+        sync_service,
+        user_id=chacha_db.client_id,
+        domain="chat.conversation",
+        operation="upsert",
+        object_id=cid,
+        payload={
+            "title": "Original", "assistant_kind": "persona", "assistant_id": "assistant-1", "scope_type": "global",
+        },
+        source="test-setup",
+    )
+    return cid, keyword_id
+
+
+@pytest.mark.parametrize("change", ["reopen", "replace"])
+@pytest.mark.parametrize("sync_active", [False, True])
+def test_conversation_keyword_endpoint_preserves_original_target(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    conversation_keyword: tuple[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    sync_active: bool,
+) -> None:
+    cid, keyword_id = conversation_keyword
+    db = chacha_db
+    route = f"/api/v1/notes/conversations/{cid}/keywords/{keyword_id}"
+    real_coordinator = notes_endpoint._active_notes_organization_coordinator
+
+    def change_target_before_publication(*args):
+        if change == "replace":
+            assert db.hard_delete_conversation(cid)
+            assert db.add_conversation({"id": cid, "title": "Replacement"}) == cid
+        else:
+            owner = db.capture_chat_write_admission()
+            with db.transaction() as conn:
+                closed = db.native_owners.close_admission(owner.client_id, expected_epoch=owner.epoch, conn=conn)
+                db.native_owners.reopen_admission(owner.client_id, closed_epoch=closed, conn=conn)
+        return real_coordinator(*args) if sync_active else None
+
+    with monkeypatch.context() as gate:
+        gate.setattr(notes_endpoint, "_active_notes_organization_coordinator", change_target_before_publication)
+        stale = client.post(route, headers={"Idempotency-Key": "stale-keyword-link"})
+    assert stale.status_code == 409, stale.text
+    assert db.get_keywords_for_conversation(cid) == []
+
+    if not sync_active:
+        monkeypatch.setattr(notes_endpoint, "_active_notes_organization_coordinator", lambda *_: None)
+    fresh = client.post(route, headers={"Idempotency-Key": "fresh-keyword-link"})
+    assert fresh.status_code == 200, fresh.text
+    assert [row["id"] for row in db.get_keywords_for_conversation(cid)] == [keyword_id]
+
+
+def test_pending_conversation_keyword_link_cannot_replay_into_replacement(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    conversation_keyword: tuple[str, int],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cid, keyword_id = conversation_keyword
+    route = f"/api/v1/notes/conversations/{cid}/keywords/{keyword_id}"
+    checkpoint = {}
+
+    def interrupt_checkpoint(*, service, dataset_id, mutation_group_id):
+        checkpoint.update(dataset_id=dataset_id, mutation_group_id=mutation_group_id)
+        raise HTTPException(503, detail="Interrupted checkpoint")
+
+    stale_key = {"Idempotency-Key": "interrupted-keyword-link"}
+    with monkeypatch.context() as gate:
+        gate.setattr(
+            notes_endpoint._organization_capture, "resume_server_origin_mutation_group", interrupt_checkpoint,
+        )
+        interrupted = client.post(route, headers=stale_key)
+    assert interrupted.status_code == 503
+    assert [row["id"] for row in chacha_db.get_keywords_for_conversation(cid)] == [keyword_id]
+    assert chacha_db.hard_delete_conversation(cid)
+    assert chacha_db.add_conversation({"id": cid, "title": "Replacement"}) == cid
+
+    recovered = resume_server_origin_mutation_group(service=sync_service, **checkpoint)
+    assert [envelope.apply_status for envelope in recovered.envelopes] == ["superseded"]
+    assert chacha_db.get_keywords_for_conversation(cid) == []
+    replay = client.post(route, headers=stale_key)
+    assert replay.status_code == 409, replay.text
+    fresh = client.post(route, headers={"Idempotency-Key": "fresh-keyword-link"})
+    assert fresh.status_code == 200, fresh.text
+    assert [row["id"] for row in chacha_db.get_keywords_for_conversation(cid)] == [keyword_id]
+
+
+def test_legacy_pending_conversation_keyword_link_never_acquires_current_authority(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    conversation_keyword: tuple[str, int],
+    sync_service: SyncV2Service,
+) -> None:
+    cid, keyword_id = conversation_keyword
+    keyword = chacha_db.get_keyword_by_id(keyword_id)
+    dataset_id = sync_service.profile(user_id=chacha_db.client_id).active_dataset_id
+    with sync_service.store.projection_fence(
+        dataset_id, ("notes.keyword_link",), defer_projection_checkpoints=True,
+    ) as guarded_store:
+        staged = copy(sync_service)
+        staged.store = guarded_store
+        coordinator = NotesOrganizationCoordinator(service=staged, note_db=chacha_db, user_id=chacha_db.client_id)
+        plan = coordinator.plan_relationship(
+            "notes.keyword_link",
+            {"subject_type": "conversation", "subject_id": cid, "keyword_sync_id": keyword["sync_id"]},
+            True,
+            source="notes-api",
+        )
+        pending = coordinator.capture(steps=plan.steps, source="notes-api", idempotency_key="former-direct-link")
+    group_id = pending.envelopes[0].mutation_group_id
+    assert [envelope.apply_status for envelope in sync_service.store.list_mutation_group(dataset_id, group_id)] == [
+        "pending",
+    ]
+    assert chacha_db.hard_delete_conversation(cid)
+    assert chacha_db.add_conversation({"id": cid, "title": "Replacement"}) == cid
+    resumed = resume_server_origin_mutation_group(
+        service=sync_service, dataset_id=dataset_id, mutation_group_id=group_id,
+    )
+    assert [envelope.apply_status for envelope in resumed.envelopes] == ["superseded"]
+    assert chacha_db.get_keywords_for_conversation(cid) == []
+    response = client.post(f"/api/v1/notes/conversations/{cid}/keywords/{keyword_id}")
+    assert response.status_code == 200, response.text
+
+
+def test_replay_rejects_terminal_obsolete_conversation_link(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    conversation_keyword: tuple[str, int],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cid, keyword_id = conversation_keyword
+    dataset_id = sync_service.profile(user_id=chacha_db.client_id).active_dataset_id
+    key = "rejected-conversation-keyword-link"
+    group_id = server_origin_mutation_batch_group_id(dataset_id=dataset_id, source="notes-api", idempotency_key=key)
+    route = f"/api/v1/notes/conversations/{cid}/keywords/{keyword_id}"
+    headers = {"Idempotency-Key": key}
+    with _failed_store_commit(monkeypatch, chacha_db, "savepoint_transaction"):
+        failed = client.post(route, headers=headers)
+    assert failed.status_code == 500, failed.text
+    assert chacha_db.get_keywords_for_conversation(cid) == []
+    assert sync_service.store.get_conversation_keyword_intent(dataset_id, group_id)
+    sync_service.store.clear_conversation_keyword_intent(dataset_id, group_id)
+    recovered = resume_server_origin_mutation_group(
+        service=sync_service, dataset_id=dataset_id, mutation_group_id=group_id,
+    )
+    assert [envelope.apply_status for envelope in recovered.envelopes] == ["superseded"]
+
+    refused = client.post(route, headers=headers)
+    assert refused.status_code == 409, refused.text
+    assert chacha_db.get_keywords_for_conversation(cid) == []
+    assert sync_service.store.get_conversation_keyword_intent(dataset_id, group_id) is None
+
+
+@pytest.mark.parametrize("chacha_db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
 def test_direct_note_and_conversation_keyword_links_use_sync_authority(
     client: TestClient,
     chacha_db: CharactersRAGDB,
@@ -457,6 +637,12 @@ def test_direct_note_and_conversation_keyword_links_use_sync_authority(
     assert chacha_db.get_keywords_for_conversation(conversation_id) == []
 
     dataset_id = sync_service.profile(user_id="user-1").active_dataset_id or ""
+    chat_route = f"/api/v1/notes/conversations/{conversation_id}/keywords/{keyword['id']}"
+    for method, key in (("POST", "conversation-link"), ("DELETE", "conversation-unlink")):
+        replay = client.request(method, chat_route, headers={"Idempotency-Key": key})
+        assert replay.status_code == 200, replay.text
+        group_id = server_origin_mutation_batch_group_id(dataset_id=dataset_id, source="notes-api", idempotency_key=key)
+        assert sync_service.store.get_conversation_keyword_intent(dataset_id, group_id) is None
     direct = [
         item
         for item in sync_service.store.list_envelopes_after(

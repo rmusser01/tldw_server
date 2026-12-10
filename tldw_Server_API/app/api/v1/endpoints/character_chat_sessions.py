@@ -267,6 +267,10 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    ConversationWriteTarget,
+    NativeAdmission,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceStartupError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -1724,22 +1728,27 @@ def _apply_stream_persist_side_effects(
     db: CharactersRAGDB,
     *,
     chat_id: str,
+    admission: NativeAdmission,
+    target: ConversationWriteTarget,
     assistant_message_id: str,
     tool_calls: Any,
     metadata_extra: dict[str, Any],
     chat_rating: int | float | None,
 ) -> None:
-    _try_store_stream_persist_metadata(
-        db,
-        assistant_message_id=assistant_message_id,
-        tool_calls=tool_calls,
-        metadata_extra=metadata_extra,
-    )
-    _update_chat_rating_after_stream_persist(
-        db,
-        chat_id=chat_id,
-        chat_rating=chat_rating,
-    )
+    with db.savepoint_transaction() as conn:
+        db.require_chat_write_admission(admission, conn=conn)
+        db.conversation_store.require_write_target(target, conn=conn)
+        _try_store_stream_persist_metadata(
+            db,
+            assistant_message_id=assistant_message_id,
+            tool_calls=tool_calls,
+            metadata_extra=metadata_extra,
+        )
+        _update_chat_rating_after_stream_persist(
+            db,
+            chat_id=chat_id,
+            chat_rating=chat_rating,
+        )
 
 
 # Legacy local SSE helpers removed — unified streams handle normalization
@@ -4689,6 +4698,7 @@ async def create_chat_session(
     create_fingerprint: str | None = None
     sync_service: SyncV2Service | None = None
     try:
+        greeting_admission = db.capture_chat_write_admission() if seed_first_message else None
         scope = _resolve_chat_scope(session_data.scope_type, session_data.workspace_id)
         if document and scope.scope_type != "global":
             raise document_chat_unavailable()
@@ -4980,6 +4990,8 @@ async def create_chat_session(
                         message_content=content,
                         is_user_message=False,
                         owner_user_id=current_user.id,
+                        admission=greeting_admission,
+                        target=ConversationWriteTarget(created_id, created_conv["source_incarnation_id"]),
                     )
                     # Update in-memory message count (best-effort)
                     with contextlib.suppress(_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS):
@@ -7036,6 +7048,18 @@ async def character_chat_completion(
                 http_request,
             )
 
+        stream_requested = bool(body.stream)
+        save_to_db = body.save_to_db
+        if save_to_db is None:
+            # Default from Chat API settings when not specified explicitly.
+            try:
+                from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
+                save_to_db = CHAT_DEFAULT_SAVE
+            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+                save_to_db = False
+        will_persist = bool(save_to_db) and not stream_requested
+        admission = db.capture_chat_write_admission() if will_persist else None
+
         # Validate and ownership
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
@@ -7051,8 +7075,6 @@ async def character_chat_completion(
         include_ctx = bool(body.include_character_context)
         limit = body.limit
         offset = body.offset
-        stream_requested = bool(body.stream)
-        save_to_db = body.save_to_db
         settings_row = _get_completion_settings_row(
             db,
             chat_id,
@@ -7107,14 +7129,6 @@ async def character_chat_completion(
             if body.stop is not None
             else character_generation_settings.get("stop")
         )
-        if save_to_db is None:
-            # Default from Chat API settings when not specified explicitly.
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
-                save_to_db = CHAT_DEFAULT_SAVE
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                save_to_db = False
-        will_persist = bool(save_to_db) and not stream_requested
         if will_persist:
             conversation_scope = _resolve_chat_scope(
                 conversation.get("scope_type"),
@@ -7965,6 +7979,7 @@ async def character_chat_completion(
                 actor_id=active_character_id,
                 mood_label=resolved_mood_label,
             )
+            target = ConversationWriteTarget(chat_id, conversation.get("source_incarnation_id"))
             # Persist appended user message first, if any
             if body.append_user_message:
                 appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
@@ -7974,7 +7989,7 @@ async def character_chat_completion(
                     message_content=body.append_user_message,
                     is_user_message=True,
                     sender_override="user",
-                    owner_user_id=current_user.id,
+                    owner_user_id=current_user.id, admission=admission, target=target,
                 )
                 if not appended_user_id:
                     raise HTTPException(
@@ -7991,7 +8006,7 @@ async def character_chat_completion(
                 message_content=assistant_content_for_storage,
                 is_user_message=False,
                 parent_message_id=appended_user_id,
-                owner_user_id=current_user.id,
+                owner_user_id=current_user.id, admission=admission, target=target,
             )
             if not assistant_msg_id:
                 raise HTTPException(
@@ -9212,8 +9227,11 @@ async def persist_streamed_assistant_message(
     current_user: User = Depends(get_request_user),
 ):
     try:
+        needs_admission = body.tldw_history_admission_v1 is None or body.chat_rating is not None
+        admission = db.capture_chat_write_admission() if needs_admission else None
         conversation = db.get_conversation_by_id(chat_id)
         _verify_chat_ownership(conversation, current_user.id, chat_id)
+        target = ConversationWriteTarget(chat_id, conversation.get("source_incarnation_id"))
         conversation_scope = _resolve_chat_scope(
             conversation.get("scope_type"),
             conversation.get("workspace_id"),
@@ -9398,7 +9416,7 @@ async def persist_streamed_assistant_message(
         if existing_persist is not None:
             existing_id, existing_extra = existing_persist
             _apply_stream_persist_side_effects(
-                db,
+                db, admission=admission, target=target,
                 chat_id=chat_id,
                 assistant_message_id=existing_id,
                 tool_calls=getattr(body, "tool_calls", None),
@@ -9479,12 +9497,11 @@ async def persist_streamed_assistant_message(
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code}) from exc
             # Metadata is normalized and protected in the settlement transaction.
-            # Only the independent conversation rating remains a later side effect.
-            _update_chat_rating_after_stream_persist(
-                db,
-                chat_id=chat_id,
-                chat_rating=body.chat_rating,
-            )
+            if admission is not None:
+                with db.savepoint_transaction() as conn:
+                    db.require_chat_write_admission(admission, conn=conn)
+                    db.conversation_store.require_write_target(target, conn=conn)
+                    _update_chat_rating_after_stream_persist(db, chat_id=chat_id, chat_rating=body.chat_rating)
             return CharacterChatStreamPersistResponse(chat_id=chat_id, assistant_message_id=assistant_msg_id, saved=True)
 
         # Persist assistant response via Character_Chat guardrails
@@ -9498,7 +9515,8 @@ async def persist_streamed_assistant_message(
                 message_id=requested_assistant_message_id,
                 parent_message_id=body.user_message_id,
                 ranking=body.ranking if getattr(body, "ranking", None) is not None else None,
-                owner_user_id=current_user.id,
+                owner_user_id=current_user.id, admission=admission,
+                target=target,
             )
         except ConflictError:
             if not requested_assistant_message_id:
@@ -9515,7 +9533,7 @@ async def persist_streamed_assistant_message(
                 raise
             existing_id, existing_extra = existing_persist
             _apply_stream_persist_side_effects(
-                db,
+                db, admission=admission, target=target,
                 chat_id=chat_id,
                 assistant_message_id=existing_id,
                 tool_calls=getattr(body, "tool_calls", None),
@@ -9538,7 +9556,7 @@ async def persist_streamed_assistant_message(
                 detail="Failed to persist assistant message"
             )
         _apply_stream_persist_side_effects(
-            db,
+            db, admission=admission, target=target,
             chat_id=chat_id,
             assistant_message_id=assistant_msg_id,
             tool_calls=getattr(body, "tool_calls", None),

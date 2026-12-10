@@ -546,6 +546,7 @@ class NotesOrganizationCoordinator:
         *,
         source: str | None = None,
         idempotency_key: str | None = None,
+        conversation_authority: Mapping[str, object] | None = None,
     ) -> PlannedNotesMutation:
         """Plan a deterministic relationship upsert or tombstone."""
 
@@ -565,15 +566,16 @@ class NotesOrganizationCoordinator:
         object_id = organization_link_id(domain, identity_members)
         request_fingerprint: str | None = None
         if source is not None:
+            request_fields: dict[str, object] = {
+                "domain": domain,
+                "members": {name: payload[name] for name in member_order[domain]},
+                "present": present,
+            }
+            if conversation_authority is not None:
+                request_fields["conversation_authority"] = dict(conversation_authority)
             request_fingerprint = self.request_fingerprint(
                 "relationship.set",
-                {
-                    "domain": domain,
-                    "members": {
-                        name: payload[name] for name in member_order[domain]
-                    },
-                    "present": present,
-                },
+                request_fields,
             )
             replay = self.replay_request_plan(
                 source=source,
@@ -585,6 +587,8 @@ class NotesOrganizationCoordinator:
             if replay is not None:
                 return replay
         routing_metadata: dict[str, object] = {}
+        if conversation_authority is not None:
+            routing_metadata["notes_conversation_keyword_link"] = True
         if present:
             dataset = self.active_dataset()
             current_head = self.service.store.get_current_head(

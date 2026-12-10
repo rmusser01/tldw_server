@@ -9,6 +9,14 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class ConversationWriteTarget:
+    """The owned chat observed at acceptance, including an absent chat."""
+
+    conversation_id: str
+    source_incarnation_id: str | None
+
+
+@dataclass(frozen=True)
 class NativeAdmission:
     """Original authenticated owner epoch captured before native work begins."""
 

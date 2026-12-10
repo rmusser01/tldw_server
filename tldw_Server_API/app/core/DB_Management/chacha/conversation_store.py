@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets 
     build_match_snippet,
     extract_search_terms,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import ConversationWriteTarget
 from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
@@ -794,6 +795,31 @@ class ConversationStore:
             and str(row["client_id"]).strip() == owner_id
             and (row["scope_type"] or "global") == "global"
         )
+
+    def capture_write_target(self, conversation_id: str, *, conn: Any | None = None) -> ConversationWriteTarget:
+        """Read a live owned incarnation, locking it when a writer supplies its transaction."""
+        query = "SELECT source_incarnation_id FROM conversations WHERE id = ? AND client_id = ? AND NOT deleted"
+        params = (conversation_id, self._ctx.client_id)
+        if conn is None:
+            cursor = self._ctx.execute_query(query, params, read_only=True)
+        else:
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            cursor = conn.execute(query, params)
+        row = cursor.fetchone()
+        return ConversationWriteTarget(conversation_id, row["source_incarnation_id"] if row else None)
+
+    def require_write_target(self, target: ConversationWriteTarget, *, conn: Any) -> None:
+        """Refuse to publish into a missing, replaced or previously absent conversation."""
+        if not target.source_incarnation_id or self.capture_write_target(target.conversation_id, conn=conn) != target:
+            raise ConflictError("native_source_incarnation_stale", entity="conversations", entity_id=target.conversation_id)
+
+    def lock_cluster_candidates(self, *, conn: Any) -> list[dict[str, Any]]:
+        """Lock the current live membership snapshot before deriving owner-wide clusters."""
+        query = "SELECT id, source_incarnation_id, topic_label, cluster_id FROM conversations WHERE client_id = ? AND NOT deleted ORDER BY id"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return [dict(row) for row in conn.execute(query, (self._ctx.client_id,)).fetchall()]
 
     def get_conversation_by_id(
         self,

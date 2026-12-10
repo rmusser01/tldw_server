@@ -9391,6 +9391,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+            if row and apply_status == "superseded" and apply_error_code == "chat_keyword_target_obsolete":
+                self._repoint_current_head_from_unprojected_row(row, connection=conn)
         if row is None:
             raise SyncStoreError(f"Sync envelope not found for server cursor: {server_cursor}")
         return _envelope_from_row(row)

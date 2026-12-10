@@ -28,6 +28,10 @@ from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    ConversationWriteTarget,
+    NativeAdmission,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -1275,6 +1279,8 @@ def post_message_to_conversation(
     owner_user_id: int | str | None = None,
     *,
     metadata_extra: dict[str, Any] | None = None,
+    admission: NativeAdmission | None = None,
+    target: ConversationWriteTarget | None = None,
 ) -> Optional[str]:
     """Post a new message to a specified conversation."""
 
@@ -1331,9 +1337,19 @@ def post_message_to_conversation(
         "image_mime_type": image_mime_type,
     }
 
+    if owner_user_id is not None and admission is None:
+        admission = db.capture_chat_write_admission()
+    if admission is not None and target is None:
+        target = db.conversation_store.capture_write_target(conversation_id)
     limit_context = _get_message_limit_lock(conversation_id) if is_user_message else nullcontext()
     try:
-        with limit_context:
+        write_scope = db.savepoint_transaction() if admission is not None else nullcontext()
+        with limit_context, write_scope as conn:
+            if admission is not None:
+                db.require_chat_write_admission(admission, conn=conn)
+                if target is None or target.conversation_id != conversation_id:
+                    raise ConflictError("native_source_incarnation_stale", entity="conversations")
+                db.conversation_store.require_write_target(target, conn=conn)
             if is_user_message:
                 try:
                     current_message_count = db.count_messages_for_conversation(conversation_id)
@@ -1358,6 +1374,8 @@ def post_message_to_conversation(
                         message_id, metadata_extra, conn=conn, _advance_history=False
                     ):
                         raise InputError("Failed to retain message references")
+            if message_id:
+                _bump_conversation_metadata(db, conversation_id)
     except (CharactersRAGDBError, InputError, ConflictError) as exc:
         logger.error(
             "Error posting message from '{}' to conversation {}: {}",
@@ -1375,12 +1393,11 @@ def post_message_to_conversation(
                 sender_name,
                 conversation_id,
             )
-            _bump_conversation_metadata(db, conversation_id)
             try:
                 from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
 
                 if owner_user_id is not None:
-                    schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id)
+                    schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id, admission=admission, target=target)
             except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(
                     'Auto-tagging trigger skipped for conversation {}: {}',

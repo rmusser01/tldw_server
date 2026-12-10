@@ -912,13 +912,18 @@ def test_persist_streamed_message_maps_oversize_input_error_to_413(
     assert response.json()["detail"] == "Persist attachment exceeds maximum size"
 
 
-@pytest.mark.parametrize("limit", ["count", "size"])
+@pytest.mark.parametrize(
+    ("limit", "replace_on_replay"),
+    [("count", False), ("size", False), ("count", True)],
+    ids=["count", "size", "replaced-after-settlement"],
+)
 def test_versioned_legacy_persist_normalizes_tools_before_protecting_retry(
     test_client,
     character_db,
     auth_headers,
     monkeypatch,
     limit,
+    replace_on_replay,
 ):
     from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
     from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection
@@ -1013,7 +1018,45 @@ def test_versioned_legacy_persist_normalizes_tools_before_protecting_retry(
         raise AssertionError("Protected result metadata must not be rewritten after settlement")
 
     monkeypatch.setattr(endpoint, "_try_store_stream_persist_metadata", no_post_settlement_metadata)
+    if replace_on_replay:
+        settle = db.settle_history_admission
+
+        def replace_after_settling(*args, **kwargs):
+            message_id = settle(*args, **kwargs)
+            assert db.hard_delete_conversation(cid)
+            assert db.add_conversation({"id": cid, "title": "Replacement"}) == cid
+            return message_id
+
+        monkeypatch.setattr(db, "settle_history_admission", replace_after_settling)
     replay = test_client.post(f"/api/v1/chats/{cid}/completions/persist", headers=auth_headers, json=payload)
+    if replace_on_replay:
+        assert replay.status_code == 409, replay.text
+        assert db.get_conversation_by_id(cid)["rating"] != 4
+        return
     assert replay.status_code == 200, replay.text
     assert db.get_message_metadata("bounded-result") == metadata
     assert db.count_messages_for_conversation(cid) == 4
+
+def test_stream_retry_preserves_recreated_chat_rating_and_metadata(test_client, auth_headers, character_db, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
+
+    character_id, cid = _create_character_and_chat(test_client, auth_headers)
+    mid = "reusable-assistant"
+    payload = {"assistant_message_id": mid, "assistant_content": "Reply", "chat_rating": 4}
+    url = f"/api/v1/chats/{cid}/completions/persist"
+    assert test_client.post(url, headers=auth_headers, json=payload).status_code == 200
+    lookup = endpoint._load_existing_stream_persist_message_by_id
+
+    def recreate_after_matching(*args, **kwargs):
+        existing = lookup(*args, **kwargs)
+        assert existing
+        assert character_db.hard_delete_conversation(cid)
+        assert character_db.add_conversation({"id": cid, "character_id": character_id, "title": "Replacement"})
+        assert character_db.add_message({"id": mid, "conversation_id": cid, "sender": "assistant", "content": "New"})
+        return existing
+
+    monkeypatch.setattr(endpoint, "_load_existing_stream_persist_message_by_id", recreate_after_matching)
+    response = test_client.post(url, headers=auth_headers, json=payload)
+    assert response.status_code == 409, response.text
+    assert character_db.get_conversation_by_id(cid)["rating"] != 4
+    assert character_db.get_message_metadata(mid) is None

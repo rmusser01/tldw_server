@@ -11,6 +11,11 @@ from dataclasses import replace
 from typing import Any, Literal
 from uuid import UUID
 
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+    ConversationWriteTarget,
+    NativeAdmission,
+    encode_native_admission,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -297,10 +302,14 @@ def _conversation_keyword_transaction(
     source: str,
     key: str,
     intent: dict[str, Any],
+    admission: NativeAdmission,
+    target: ConversationWriteTarget,
 ) -> Iterator[NotesOrganizationCoordinator | None]:
     """Serialize the product CAS and all keyword projections under the owner's existing authority."""
     if coordinator is None:
-        with db.transaction():
+        with db.savepoint_transaction() as conn:
+            db.require_chat_write_admission(admission, conn=conn)
+            db.conversation_store.require_write_target(target, conn=conn)
             yield None
         return
     dataset = coordinator.require_ready()
@@ -320,17 +329,32 @@ def _conversation_keyword_transaction(
             with service.store.projection_fence(
                 dataset.dataset_id, domains, defer_projection_checkpoints=True,
             ) as guarded_store:
-                product.enter_context(db.transaction())
+                conn = product.enter_context(db.savepoint_transaction())
+                db.require_chat_write_admission(admission, conn=conn)
+                db.conversation_store.require_write_target(target, conn=conn)
+                existing_group = guarded_store.list_mutation_group(dataset.dataset_id, group_id)
+                if any(
+                    member.apply_status == "superseded" and member.apply_error_code == "chat_keyword_target_obsolete"
+                    for member in existing_group
+                ):
+                    raise ConflictError("native_chat_keyword_request_obsolete", entity="conversations")
                 previous = guarded_store.get_conversation_keyword_intent(dataset.dataset_id, group_id)
                 if previous is not None:
+                    if (
+                        previous.get("chat_admission") != intent["chat_admission"]
+                        or previous.get("source_incarnation_id") != target.source_incarnation_id
+                    ):
+                        raise ConflictError("native_owner_admission_required", entity="conversations")
                     # An exact retry uses the original generated timestamp. The stored
                     # request fingerprint still checks the incoming caller's actual fields.
-                    intent["fields"] = previous["fields"]
+                    if "fields" in intent:
+                        intent["fields"] = previous["fields"]
                 staged = copy(service)
                 staged.store = guarded_store
                 yield replace(coordinator, service=staged)
-                has_group = bool(guarded_store.list_mutation_group(dataset.dataset_id, group_id))
-                if has_group:
+                group = guarded_store.list_mutation_group(dataset.dataset_id, group_id)
+                needs_checkpoint = any(member.apply_status not in {"applied", "superseded"} for member in group)
+                if needs_checkpoint and "fields" in intent:
                     # Record the stored form, including DB-normalized nullable fields
                     # and timestamps returned by the active backend.
                     row = db.get_conversation_by_id(intent["conversation_id"])
@@ -338,7 +362,10 @@ def _conversation_keyword_transaction(
                     intent["keyword_ids"] = sorted(
                         str(row["sync_id"]) for row in db.get_keywords_for_conversation(intent["conversation_id"])
                     )
+                if needs_checkpoint:
                     guarded_store.put_conversation_keyword_intent(dataset.dataset_id, group_id, intent)
+                elif previous is not None:
+                    guarded_store.clear_conversation_keyword_intent(dataset.dataset_id, group_id)
     except SyncServerOriginBatchIdempotencyConflictError as exc:
         if intent["source"] != "conversation-enrichment":
             raise
@@ -349,10 +376,31 @@ def _conversation_keyword_transaction(
         resume_server_origin_mutation_group(service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id)
         raise ConflictError("Conversation recovered an earlier keyword update") from exc
 
-    if has_group:
+    if needs_checkpoint:
         # Product commit succeeded. Ordinary journal replay also finishes this step
         # if the process stops between the product commit and the acknowledgement.
         resume_server_origin_mutation_group(service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id)
+
+
+@contextmanager
+def conversation_keyword_link_transaction(
+    db: CharactersRAGDB,
+    coordinator: NotesOrganizationCoordinator | None,
+    *,
+    target: ConversationWriteTarget,
+    admission: NativeAdmission,
+    key: str,
+) -> Iterator[NotesOrganizationCoordinator | None]:
+    """Apply one Notes keyword link under the original live conversation."""
+    source = "notes-api"
+    intent = {
+        "chat_admission": encode_native_admission(admission),
+        "conversation_id": target.conversation_id,
+        "source_incarnation_id": target.source_incarnation_id,
+        "source": source,
+    }
+    with _conversation_keyword_transaction(db, coordinator, source, key, intent, admission, target) as scoped:
+        yield scoped
 
 
 def replace_conversation_keywords(
@@ -401,19 +449,33 @@ def conversation_keyword_update(
     *,
     owner_user_id: int | str,
     source: str,
+    admission: NativeAdmission | None = None,
+    target: ConversationWriteTarget | None = None,
 ) -> Iterator[None]:
     """Apply a versioned edit and keep its complete result readable until commit."""
+    if admission is None:
+        admission = db.capture_chat_write_admission()
+    if target is None:
+        target = db.conversation_store.capture_write_target(conversation_id)
+    if target.conversation_id != conversation_id or not target.source_incarnation_id:
+        raise ConflictError("native_source_incarnation_stale", entity="conversations")
     coordinator = active_coordinator(db, user_id=owner_user_id)
-    key = f"{conversation_id}:{expected_version}"
+    authority = encode_native_admission(admission)
+    key = hashlib.sha256(json.dumps(
+        [authority, conversation_id, target.source_incarnation_id, expected_version],
+        separators=(",", ":"),
+    ).encode()).hexdigest()
     # Both automatic and manual edits compete for the same conversation version.
     journal_source = "conversation-keyword-update"
     intent = {
+        "chat_admission": authority,
+        "source_incarnation_id": target.source_incarnation_id,
         "conversation_id": conversation_id,
         "expected_version": expected_version,
         "fields": fields,
         "source": source,
     }
-    with _conversation_keyword_transaction(db, coordinator, journal_source, key, intent) as scoped:
+    with _conversation_keyword_transaction(db, coordinator, journal_source, key, intent, admission, target) as scoped:
         if not db.update_conversation(conversation_id, intent["fields"], expected_version):
             raise ConflictError("Conversation changed during keyword replacement")
         replace_conversation_keywords(

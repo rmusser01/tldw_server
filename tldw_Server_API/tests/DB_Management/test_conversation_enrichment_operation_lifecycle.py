@@ -166,6 +166,7 @@ def test_repeated_callbacks_on_cached_database_release_each_lease(enrichment_run
 def test_callback_does_not_decide_unrelated_caller_transaction(enrichment_runtime, ownership, commit):
     f = enrichment_runtime
     conversation = _seed(f)
+    admission = f.db.capture_chat_write_admission()
     note = f.db.add_note(title="Caller original", content="Unrelated pending write")
     f.db.close_connection()
     with chacha_operation(independent=True) if ownership == "operation" else nullcontext():
@@ -177,8 +178,9 @@ def test_callback_does_not_decide_unrelated_caller_transaction(enrichment_runtim
             with f.db.transaction():
                 f.db.execute_query("UPDATE notes SET title = ? WHERE id = ?", ("Caller pending", note))
                 before = {key: value[0] for key, value in f.loans.items()}
-                enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
+                enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3, admission=admission)
                 _join(f)
+                assert [result.reason for result in f.tags] == ["insufficient_new_messages"]
                 assert {key: value[0] for key, value in f.loans.items()} == before
                 assert f.db.get_note_by_id(note)["title"] == "Caller pending"
                 if not commit:
@@ -255,6 +257,7 @@ def test_successful_callback_does_not_commit_unfinished_write(enrichment_runtime
 def test_inline_scheduler_keeps_existing_caller_transaction(enrichment_runtime, monkeypatch):
     f = enrichment_runtime
     conversation = _seed(f)
+    admission = f.db.capture_chat_write_admission()
     note = f.db.add_note(title="Original", content="Inline caller")
     f.db.close_connection()
     monkeypatch.setattr(enrichment, "_should_run_inline", lambda: True)
@@ -265,10 +268,91 @@ def test_inline_scheduler_keeps_existing_caller_transaction(enrichment_runtime, 
     with pytest.raises(CallerRollback), chacha_operation(independent=True), f.db.transaction():
         f.db.execute_query("UPDATE notes SET title = ? WHERE id = ?", ("Pending", note))
         before = {key: value[0] for key, value in f.loans.items()}
-        enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
+        enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3, admission=admission)
+        assert [result.reason for result in f.tags] == ["insufficient_new_messages"]
         assert not f.threads
         assert {key: value[0] for key, value in f.loans.items()} == before
         assert f.db.get_note_by_id(note)["title"] == "Pending"
         raise CallerRollback()
     with chacha_operation(independent=True):
         assert f.db.get_note_by_id(note)["title"] == "Original"
+
+
+@pytest.mark.parametrize("kind", ["tag", "manual", "cluster", "replaced_tag", "replaced_manual"])
+def test_enrichment_worker_retains_admission_after_reopen(enrichment_runtime, monkeypatch, kind):
+    f = enrichment_runtime
+    cid = _seed(f, count=3)
+    if kind.endswith("manual"):
+        version = f.db.get_conversation_by_id(cid)["version"]
+        f.db.update_conversation(cid, {"topic_label": "Manual", "topic_label_source": "manual"}, version)
+    original = f.db.capture_chat_write_admission()
+    before = f.db.get_conversation_by_id(cid)
+    entered, release = threading.Event(), threading.Event()
+    run = enrichment._EnrichmentJob.run
+
+    def delayed(job):
+        entered.set()
+        assert release.wait(10)
+        return run(job)
+
+    monkeypatch.setattr(enrichment._EnrichmentJob, "run", delayed)
+    try:
+        if kind == "cluster":
+            enrichment.schedule_conversation_clustering(f.db)
+        else:
+            enrichment.schedule_auto_tagging(f.db, cid, owner_user_id=3)
+        assert entered.wait(10)
+        if kind.startswith("replaced"):
+            assert f.db.hard_delete_conversation(cid)
+            replacement = {"id": cid, "title": "Replacement", "assistant_kind": "persona", "assistant_id": "fixture"}
+            if kind.endswith("manual"):
+                replacement.update(topic_label="Replacement manual", topic_label_source="manual")
+            assert f.db.add_conversation(replacement) == cid
+            for _ in range(3):
+                f.db.add_message({"conversation_id": cid, "sender": "user", "content": "replacement message"})
+            before = f.db.get_conversation_by_id(cid)
+        else:
+            with f.db.transaction() as conn:
+                closed = f.db.native_owners.close_admission(f.db.client_id, expected_epoch=original.epoch, conn=conn)
+                f.db.native_owners.reopen_admission(f.db.client_id, closed_epoch=closed, conn=conn)
+    finally:
+        release.set()
+        _join(f)
+    with chacha_operation(independent=True):
+        assert f.db.get_conversation_by_id(cid) == before
+        assert f.db.get_keywords_for_conversation(cid) == []
+        assert f.db.get_conversation_cluster(enrichment.CLUSTER_ID_UNCLUSTERED) is None
+
+
+def test_cluster_burst_keeps_one_refresh_for_surviving_triggers(enrichment_runtime, monkeypatch):
+    f = enrichment_runtime
+    ids = [_seed(f) for _ in range(3)]
+    targets = [f.db.conversation_store.capture_write_target(cid) for cid in ids]
+    entered, release = threading.Event(), threading.Event()
+    completed = []
+    run = enrichment.cluster_conversations_for_user
+
+    def pause_after_first_refresh(*args, **kwargs):
+        completed.append(True)
+        result = run(*args, **kwargs)
+        if len(completed) == 1:
+            entered.set()
+            assert release.wait(10)
+        return result
+
+    monkeypatch.setattr(enrichment, "cluster_conversations_for_user", pause_after_first_refresh)
+    try:
+        enrichment.schedule_conversation_clustering(f.db, target=targets[0])
+        assert entered.wait(10)
+        for target in targets[1:]:
+            enrichment.schedule_conversation_clustering(f.db, target=target)
+        assert f.db.hard_delete_conversation(ids[-1])
+        assert f.db.add_conversation({"id": ids[-1], "title": "Fresh", "assistant_kind": "persona", "assistant_id": "p"})
+        version = f.db.get_conversation_by_id(ids[1])["version"]
+        assert f.db.update_conversation(ids[1], {"topic_label": "Fresh label"}, version)
+    finally:
+        release.set()
+        _join(f)
+    assert len(completed) == 2
+    assert len(f.threads) == 1
+    assert f.db.get_conversation_by_id(ids[1])["cluster_id"].startswith("topic-fresh-label-")

@@ -1772,7 +1772,7 @@ class MessageStore:
             cursor = self._ctx.execute_query(
                 "SELECT message_id, position, image_data, image_mime_type FROM message_images "
                 "WHERE message_id = ? ORDER BY position ASC",
-                (message_id,),
+                (message_id,), read_only=True,
             )
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -1809,7 +1809,7 @@ class MessageStore:
                 cursor = self._ctx.execute_query(
                     "SELECT message_id, position, image_data, image_mime_type FROM message_images "
                     f"WHERE message_id IN ({placeholders}) ORDER BY message_id, position ASC",  # nosec B608 - placeholders only; values bound
-                    tuple(chunk),
+                    tuple(chunk), read_only=True,
                 )
                 rows = cursor.fetchall()
                 columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -2094,7 +2094,7 @@ class MessageStore:
             f"WHERE m.id = ? {deleted_clause}"  # nosec B608
         )
         try:
-            cursor = self._ctx.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2638,7 +2638,7 @@ class MessageStore:
                     ORDER BY page.timestamp {order_direction}, page.last_modified {order_direction},
                              page.id {order_direction}, mi.position ASC
                 """.format_map(locals())  # nosec B608
-                cursor = self._ctx.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit))
+                cursor = self._ctx.execute_query(strict_query, (conversation_id, limit, offset, image_byte_limit), read_only=True)
                 columns = [column[0] for column in cursor.description] if cursor.description else []
                 by_id: dict[str, dict[str, Any]] = {}
                 for row in cursor.fetchall():
@@ -2663,7 +2663,7 @@ class MessageStore:
                             message["image_data"] = image_data
                             message["image_mime_type"] = image_mime
                 return list(by_id.values())
-            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset))
+            cursor = self._ctx.execute_query(query, (conversation_id, limit, offset), read_only=True)
             raw_rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
             results: list[dict[str, Any]] = []
@@ -3759,7 +3759,7 @@ class MessageStore:
         if not include_deleted:
             base_query += " AND m.deleted = FALSE"
         try:
-            cursor = self._ctx.execute_query(base_query, tuple(params))
+            cursor = self._ctx.execute_query(base_query, tuple(params), read_only=True)
             row = cursor.fetchone()
             # row may be tuple or dict depending on connection row factory
             if row is None:
@@ -3824,6 +3824,7 @@ class MessageStore:
             "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
             (conversation_id, limit),
+            read_only=True,
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -3836,7 +3837,7 @@ class MessageStore:
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT 1"
         )
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None

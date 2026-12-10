@@ -1768,10 +1768,8 @@ class CharactersRAGDB:
         backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(db_path)))
         return cls(db_path, client_id, backend=backend, expected_owner_namespace_id=row[0])
 
-    def capture_chat_write_admission(self) -> NativeAdmission:
-        """Capture original trusted namespace/epoch before accepting asynchronous work."""
-        from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
-
+    def require_idle_chat_write_connection(self) -> None:
+        """Require a clean admission boundary without finalizing caller-owned work."""
         if self.backend_type == BackendType.SQLITE:
             nested = bool(self.get_connection().in_transaction)
         else:
@@ -1785,6 +1783,12 @@ class CharactersRAGDB:
             )
         if nested:
             raise ConflictError("native_owner_admission_required", entity="conversations")
+
+    def capture_chat_write_admission(self) -> NativeAdmission:
+        """Capture original trusted namespace/epoch before accepting asynchronous work."""
+        from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
+
+        self.require_idle_chat_write_connection()
         try:
             with self.transaction() as conn:
                 return self.native_owners.capture(self.client_id, conn=conn)

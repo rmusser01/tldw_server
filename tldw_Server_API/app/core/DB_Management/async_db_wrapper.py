@@ -5,10 +5,14 @@
 import asyncio
 import functools
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from typing import Any, Optional, TypeVar
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.runtime import owner_checkout_held_on_caller
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
@@ -179,7 +183,9 @@ class AsyncDatabaseWrapper:
             functools.partial(self.db.get_character_card_by_name, name),
         )
 
-    async def batch_add_messages(self, messages: list[dict[str, Any]]) -> list[Optional[str]]:
+    async def batch_add_messages(
+        self, messages: list[dict[str, Any]], *, admission: NativeAdmission | None = None,
+    ) -> list[str | None]:
         """
         Add multiple messages in a single batch operation.
 
@@ -189,16 +195,35 @@ class AsyncDatabaseWrapper:
         Returns:
             List of message IDs (None for failed inserts)
         """
-        def batch_insert():
+        # A caller retaining the only checkout cannot wait for an executor checkout.
+        # Keep its clean checkout on this thread, and refuse an open transaction.
+        held = owner_checkout_held_on_caller(self.db)
+        accepted = [dict(message) for message in messages]
+        with nullcontext() if held else chacha_operation(independent=True):
+            if admission is None:
+                admission = self.db.capture_chat_write_admission()
+            else:
+                self.db.require_idle_chat_write_connection()
+            targets = [
+                self.db.conversation_store.capture_write_target(cid)
+                for cid in sorted({message["conversation_id"] for message in accepted})
+            ]
+
+        def batch_insert() -> list[str]:
             results = []
-            with self.db.transaction():
-                for msg in messages:
-                    msg_id = self.db.add_message(msg)
+            with (nullcontext() if held else chacha_operation(independent=True)), self.db.savepoint_transaction() as conn:
+                self.db.require_chat_write_admission(admission, conn=conn)
+                for target in targets:
+                    self.db.conversation_store.require_write_target(target, conn=conn)
+                for msg in accepted:
+                    msg_id = self.db.add_message(msg, conn=conn)
                     if not msg_id:
                         raise CharactersRAGDBError("Failed to insert message in batch")
                     results.append(msg_id)
             return results
 
+        if held:
+            return batch_insert()
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._executor,
