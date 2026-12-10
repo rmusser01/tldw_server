@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Button } from '@/components/ui/button';
@@ -411,9 +411,28 @@ function AuditPageContent() {
     end: '',
   });
   const [debouncedFilters, setDebouncedFilters] = useState<AuditFilters>(filters);
+  const filterKey = JSON.stringify(normalizeAuditFilters(filters));
+  const debouncedKey = JSON.stringify(normalizeAuditFilters(debouncedFilters));
+  const listVersion = useRef(0);
+  const scopeVersion = useRef(0);
+  const orgId = selectedOrg?.id;
 
   // URL state for pagination
   const { page: currentPage, pageSize, setPage: setCurrentPage, setPageSize, resetPagination } = useUrlPagination();
+
+  useLayoutEffect(() => {
+    setLogs([]);
+    setTotalItems(0);
+    setSelectedLog(null);
+    setError('');
+    setLoading(true);
+    return () => { listVersion.current += 1; };
+  }, [currentPage, filterKey, orgId, pageSize]);
+
+  useLayoutEffect(() => {
+    setReportGenerating(false);
+    return () => { scopeVersion.current += 1; };
+  }, [orgId]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => {
@@ -448,6 +467,7 @@ function AuditPageContent() {
   }, [savedSearches]);
 
   const loadLogs = useCallback(async (activeFilters: AuditFilters, page: number, size: number) => {
+    const version = ++listVersion.current;
     try {
       setLoading(true);
       setError('');
@@ -465,9 +485,10 @@ function AuditPageContent() {
         activeFilters,
         prefixFiltering ? 1 : page,
         prefixFiltering ? COMPLIANCE_REPORT_LIMIT : size,
-        selectedOrg?.id
+        orgId
       );
       const data = await api.getAuditLogs(params);
+      if (version !== listVersion.current) return;
       const rawItems = Array.isArray(data) ? data : data.entries ?? [];
       if (prefixFiltering) {
         const matchingItems = rawItems.filter((item) => matchesActionPrefix(item.action ?? '', normalizedFilters.actionPrefix));
@@ -479,18 +500,19 @@ function AuditPageContent() {
         setTotalItems(Number(data.total ?? rawItems.length ?? 0));
       }
     } catch (err: unknown) {
+      if (version !== listVersion.current) return;
       logger.error('Failed to load audit logs', { component: 'AuditPage', error: err instanceof Error ? err.message : String(err) });
       setError(err instanceof Error && err.message ? err.message : 'Failed to load audit logs');
       setLogs([]);
       setTotalItems(0);
     } finally {
-      setLoading(false);
+      if (version === listVersion.current) setLoading(false);
     }
-  }, [selectedOrg]);
+  }, [orgId]);
 
   useEffect(() => {
-    void loadLogs(debouncedFilters, currentPage, pageSize);
-  }, [currentPage, debouncedFilters, loadLogs, pageSize]);
+    if (filterKey === debouncedKey) void loadLogs(debouncedFilters, currentPage, pageSize);
+  }, [currentPage, debouncedFilters, debouncedKey, filterKey, loadLogs, pageSize]);
 
   const handleFilterChange = (updates: Partial<AuditFilters>) => {
     setFilters(updates);
@@ -654,6 +676,7 @@ function AuditPageContent() {
         try {
           const params = buildAuditParams(search.filters, 1, 1, selectedOrg?.id);
           const result = await api.getAuditLogs(params);
+          if (cancelled) return;
           const entries = Array.isArray(result) ? result : result.entries ?? [];
           const latest = entries[0];
           const latestId = latest?.id ? String(latest.id) : undefined;
@@ -733,6 +756,7 @@ function AuditPageContent() {
   };
 
   const handleGenerateComplianceReport = async () => {
+    const scope = scopeVersion.current;
     if (complianceDateRangeError) {
       showError('Invalid compliance report date range', complianceDateRangeError);
       return;
@@ -758,6 +782,7 @@ function AuditPageContent() {
       do {
         const limit = Math.min(AUDIT_PAGE_LIMIT, COMPLIANCE_REPORT_LIMIT - entries.length);
         const result = await api.getAuditLogs({ ...params, limit: String(limit), offset: String(entries.length) });
+        if (scope !== scopeVersion.current) return;
         const batch = result.entries;
         if (entries.length && totalEvents !== result.total) {
           throw new Error('The audit log changed during the report. Generate the report again.');
@@ -793,13 +818,14 @@ function AuditPageContent() {
         `${COMPLIANCE_REPORT_TYPE_LABELS[reportType]} includes ${entries.length} of ${totalEvents} events.${entries.length < totalEvents ? ' Report truncated.' : ''}`
       );
     } catch (err: unknown) {
+      if (scope !== scopeVersion.current) return;
       logger.error('Failed to generate compliance report', { component: 'AuditPage', error: err instanceof Error ? err.message : String(err) });
       showError(
         'Compliance report generation failed',
         err instanceof Error && err.message ? err.message : 'Unable to build compliance report.'
       );
     } finally {
-      setReportGenerating(false);
+      if (scope === scopeVersion.current) setReportGenerating(false);
     }
   };
 

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AuditPage from '../page';
 import { api } from '@/lib/api-client';
@@ -234,6 +234,46 @@ describe('AuditPage', () => {
       );
     });
     expect(apiMock.testNotification).toHaveBeenCalled();
+  });
+
+  it('clears rows, detail and export on organization change and ignores a stale failure', async () => {
+    const user = userEvent.setup();
+    orgContext.selectedOrg = { id: 11 };
+    let rejectOld!: (error: Error) => void;
+    let resolveNew!: (value: unknown) => void;
+    apiMock.getAuditLogs.mockResolvedValueOnce({ entries: [{ ...baseEntry, username: 'former-user' }], total: 1 })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNew = resolve; }));
+    const view = render(<AuditPage />);
+    await user.click(await screen.findByRole('button', { name: 'View' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    // A refresh can already be running when the operator changes organizations.
+    fireEvent.click(screen.getByText('Refresh'));
+    orgContext.selectedOrg = { id: 22 };
+    view.rerender(<AuditPage />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('former-user')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+    await act(async () => resolveNew({ entries: [{ ...baseEntry, username: 'current-user' }], total: 3 }));
+    await act(async () => rejectOld(new Error('Superseded failure')));
+    expect(screen.queryByText('Superseded failure')).not.toBeInTheDocument();
+    expect(screen.getByText('current-user')).toBeInTheDocument();
+    expect(screen.getByText(/3 records found/)).toBeInTheDocument();
+  });
+
+  it('ignores a slow earlier page after the operator navigates to the next page', async () => {
+    const user = userEvent.setup();
+    let finish!: (value: unknown) => void;
+    apiMock.getAuditLogs.mockResolvedValueOnce({ entries: [baseEntry], total: 75 })
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ entries: [{ ...baseEntry, username: 'second-page' }], total: 75 });
+    render(<AuditPage />);
+    await user.click(await screen.findByRole('button', { name: 'Go to next page' }));
+    fireEvent.change(screen.getByLabelText('Action (exact or prefix*)'), { target: { value: 'user.update' } });
+    expect(await screen.findByText('second-page')).toBeInTheDocument();
+    await act(async () => finish({ entries: [{ ...baseEntry, username: 'superseded-page' }], total: 200 }));
+    expect(screen.queryByText('superseded-page')).not.toBeInTheDocument();
+    expect(screen.getByText('second-page')).toBeInTheDocument();
   });
 
   it.each([0, 1001, 5001])('reports the scoped total and cap for %i events', async (total) => {
