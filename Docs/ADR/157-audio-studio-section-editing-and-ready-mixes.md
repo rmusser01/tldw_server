@@ -5,7 +5,7 @@
 - **Backfilled from:** not backfilled
 - **Decision owner:** Project maintainer
 - **Related task:** TASK-16158
-- **Related spec/plan:** [Audio Studio section editing with the AudioMass fork](../Design/2026-12-10-audio-studio-audiomass-fork.md)
+- **Related spec/plan:** [Audio Studio section editing with the AudioMass fork](../Design/2026-12-10-audio-studio-audiomass-fork.md) · [Implementation plan](../superpowers/plans/2026-12-10-audio-studio-audiomass-implementation-plan.md)
 
 ## Decision
 

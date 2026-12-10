@@ -1,8 +1,9 @@
 # Audio Studio section editing with the AudioMass fork
 
 - **Date:** 2026-12-10
-- **Status:** Proposed for maintainer review
+- **Status:** Approved for implementation planning on 2026-12-10
 - **Backlog:** TASK-16158
+- **Implementation plan:** [Audio Studio AudioMass Implementation Plan](../superpowers/plans/2026-12-10-audio-studio-audiomass-implementation-plan.md)
 - **ADR check:** Required. [ADR-157](../ADR/157-audio-studio-section-editing-and-ready-mixes.md) records who owns editable state and Ready audio across the browser and server. [ADR-003](../ADR/003-jobs-vs-scheduler-default.md) governs background export. [ADR-020](../ADR/020-db-management-per-user-paths-and-content-backend.md) governs content database and per-user path selection.
 
 ## Product scope

@@ -1,7 +1,7 @@
 ---
 id: TASK-16158
 title: Design the AudioMass fork for Audio Studio section editing
-status: In Progress
+status: Done
 labels:
 - audio-studio
 - webui
@@ -9,6 +9,7 @@ labels:
 references:
 - Docs/Design/2026-12-10-audio-studio-audiomass-fork.md
 - Docs/ADR/157-audio-studio-section-editing-and-ready-mixes.md
+- Docs/superpowers/plans/2026-12-10-audio-studio-audiomass-implementation-plan.md
 ---
 
 ## Description
@@ -30,12 +31,13 @@ ADR required: yes. ADR-157 proposes browser ownership of individual section edit
 Verified documentation links and headings, ADR index membership, Backlog canonical format and unique task IDs. Bandit is not applicable to this Markdown-only change under ADR-006. Browser qualification and implementation planning are pending.
 Design review requested before planning. Reviewed pinned AudioMass 21f5ee1 and current Audio Studio paths. Revised the spec and proposed ADR to isolate section audio concurrency from the generation revision, allow explicit Ready selection of a generated take, freeze the reviewed export snapshot with replay before preconditions, and specify storage recovery, browser sandbox qualification, PCM frame boundaries, compressor tail and large transfer limits. Browser and runtime qualification remain pending. The revised design is ready for maintainer review before the implementation plan.
 Second design review. A dedicated Ready-export job type avoids the typed Jobs receipt lookup colliding with legacy export while retaining the shared project job list. The spec also defines explicit omissions in export review, save receipt recovery after reload, bounded staged uploads with one quota allocation, archived audio access and pilot-scoped cleanup, standalone asset packaging and export access when the editor is unavailable. ADR-157 remains Proposed. Maintainer review and runtime qualification are pending.
+Maintainer approved the design, including per-export omissions and operator-managed pilot cleanup, on 2026-12-10. The linked implementation plan covers five staged milestones, starting with a packaged-editor qualification before persistence work. ADR required. Proposed ADR-157 records the durable ownership boundary for section revisions, retained audio and Ready exports. ADR-003 and ADR-020 continue to govern Jobs and content storage. Implementation slices will use their own Backlog records. Runtime qualification is scheduled in the implementation plan.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Reviewed the AudioMass section editing design and updated the specification and proposed ADR-157. The design now covers interrupted saves and uploads, archived audio access and quota recovery, deployment packaging and compatibility, and repeatable Ready export with explicit section inclusion. Maintainer review precedes the implementation plan.
+Completed the approved design and wrote the linked five-stage AudioMass implementation plan. It specifies the packaged-editor check, section edits and quota, WebUI round trip, Ready Jobs and archival cleanup. TASK-16158 covers design and planning.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
