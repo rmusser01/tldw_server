@@ -2099,6 +2099,16 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                         )
                     )
                     cur.execute(
+                        _sql.SQL("GRANT INSERT ON {}.job_attachments TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
+                        _sql.SQL("GRANT USAGE ON SEQUENCE {}.job_attachments_id_seq TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
                         psycopg.sql.SQL("GRANT INSERT ON {}.job_events TO {}").format(
                             psycopg.sql.Identifier(schema_name),
                             psycopg.sql.Identifier(role),
