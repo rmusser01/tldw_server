@@ -407,11 +407,8 @@ async def patch_and_approve_research_checkpoint(
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     with contextlib.suppress(Exception):
-        asyncio.create_task(
-            _research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
-                research_run_id=session_id,
-                checkpoint_id=checkpoint_id,
-            )
+        await _research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
+            research_run_id=session_id, checkpoint_id=checkpoint_id, owner_user_id=str(current_user.id),
+            tenant_id=str(getattr(current_user, "tenant_id", None) or "").strip() or "default",
         )
-        await asyncio.sleep(0)
     return ResearchRunResponse.model_validate(session)

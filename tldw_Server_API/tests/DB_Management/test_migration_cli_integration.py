@@ -978,20 +978,9 @@ async def test_workflow_import_retains_history_and_resumes_wait_after_repeat(
     )
     service = SimpleNamespace(get_session=lambda **_: completed)
     monkeypatch.setattr(research_adapter, "_build_research_service", lambda: service)
-    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: target)
-    pending = []
-    schedule = research_wait_bridge._schedule_resume
-
-    def track_resume(**kwargs):
-        task = schedule(**kwargs)
-        pending.append(task)
-        return task
-
-    monkeypatch.setattr(research_wait_bridge, "_schedule_resume", track_resume)
-    checkpoint = {"research_run_id": "research-run", "checkpoint_id": "checkpoint"}
+    checkpoint = {"research_run_id": "research-run", "checkpoint_id": "checkpoint",
+                  "owner_user_id": target.get_run(run_id).user_id, "tenant_id": target.get_run(run_id).tenant_id, "db": target}
     assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 1  # nosec B101
-    task, = pending
-    await task
     assert target.get_run(run_id).status == "succeeded"  # nosec B101
     assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 0  # nosec B101
     restored_wait = target.get_research_wait_link(workflow_run_id=run_id, step_id="step-1")
