@@ -239,6 +239,8 @@ async def role_permission_grants(
     role_ids: list[int] | None = None,
 ) -> list[tuple[int, int]]:
     """(role_id, permission_id) grants over the filtered permissions, optionally for some roles."""
+    if role_ids == []:
+        return []
     where, args = _permission_filter(is_postgres, category, search)
     sql = (
         "SELECT rp.role_id, rp.permission_id FROM role_permissions rp"  # nosec B608

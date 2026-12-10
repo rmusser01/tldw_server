@@ -178,6 +178,13 @@ export interface Permission {
   description?: string;
 }
 
+export interface RolePermissionMatrixPage {
+  roles: Role[];
+  permissions: Permission[];
+  grants: { role_id: number; permission_id: number }[];
+  total_roles: number;
+}
+
 export interface AuditLog {
   id: string;
   timestamp: string;

@@ -477,7 +477,9 @@ async def get_roles_matrix(
             db, is_postgres=is_pg, role_search=role_search, role_names=role_names, limit=roles_limit, offset=roles_offset
         )
         permissions = await rbac_admin_repo.list_permissions(db, is_postgres=is_pg, category=category, search=search)
-        grants = await rbac_admin_repo.role_permission_grants(db, is_postgres=is_pg, category=category, search=search)
+        grants = await rbac_admin_repo.role_permission_grants(
+            db, is_postgres=is_pg, category=category, search=search, role_ids=[int(row["id"]) for row in role_rows]
+        )
         return RolePermissionMatrixResponse(
             roles=[_role_response(row) for row in role_rows],
             permissions=[PermissionResponse(**row) for row in permissions],

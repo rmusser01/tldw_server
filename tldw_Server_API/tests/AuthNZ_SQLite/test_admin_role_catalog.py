@@ -84,3 +84,28 @@ async def test_role_detail_metadata_and_active_assignments(role_catalog):
     principal = AuthPrincipal(kind="user", user_id=1000, roles=["user"])
     assert (await client.get(f"{url}/users")).status_code == 403
     assert (await client.patch(url, json={"description": "Wrong"})).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_matrix_grants_are_bounded_by_role_page(role_catalog):
+    _, client, pool = role_catalog
+    with sqlite3.connect(pool.db_path) as conn:
+        ids = [conn.execute("INSERT INTO roles(name) VALUES (?)", (f"fixture-matrix-{i:03d}",)).lastrowid
+               for i in range(101)]
+        permissions = [conn.execute("INSERT INTO permissions(name) VALUES (?)", (name,)).lastrowid
+                       for name in ("fixture.matrix.read", "fixture.matrix.write")]
+        for role, perm in ((ids[0], permissions[0]), (ids[1], permissions[1]), (ids[-1], permissions[0])):
+            conn.execute("INSERT INTO role_permissions(role_id, permission_id) VALUES (?,?)", (role, perm))
+    for offset, expected_ids in ((0, ids[:100]), (100, ids[100:]), (200, [])):
+        response = await client.get("/admin/roles/matrix", params={
+            "role_search": "fixture-matrix-", "roles_offset": offset, "search": "fixture.matrix",
+        })
+        assert response.status_code == 200
+        page = response.json()
+        assert page["total_roles"] == 101
+        assert [row["id"] for row in page["roles"]] == expected_ids
+        assert {x["id"] for x in page["permissions"]} == set(permissions)
+        assert {(x["role_id"], x["permission_id"]) for x in page["grants"]} == {
+            (role, perm) for role, perm in ((ids[0], permissions[0]), (ids[1], permissions[1]), (ids[-1], permissions[0]))
+            if role in expected_ids
+        }

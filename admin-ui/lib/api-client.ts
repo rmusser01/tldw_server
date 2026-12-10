@@ -50,6 +50,7 @@ import type {
   RegistrationCode,
   RetentionPoliciesResponse,
   RetentionPolicyPreviewResponse,
+  RolePermissionMatrixPage,
   SecurityAlertStatus,
   SecurityHealthData,
   Subscription,
@@ -1510,6 +1511,9 @@ export const api = {
   // ============================================
   // Roles & Permissions (RBAC)
   // ============================================
+  getRoleMatrixPage: (page: number, limit: number) => requestJson<RolePermissionMatrixPage>(
+    `/admin/roles/matrix?roles_limit=${limit}&roles_offset=${(page - 1) * limit}`
+  ),
   getRoles: () => requestJson('/admin/roles'),
   getRole: (roleId: string) => requestJson(`/admin/roles/${roleId}`),
   createRole: (data: Record<string, unknown>) => requestJson('/admin/roles', {
