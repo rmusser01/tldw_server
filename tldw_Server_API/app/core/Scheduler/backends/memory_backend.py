@@ -191,7 +191,8 @@ class MemoryBackend(QueueBackend):
 
             task.error = error
 
-            if not retry or task.retry_count >= task.max_retries:
+            # This backend counts claims, including the initial attempt.
+            if not retry or task.retry_count > task.max_retries:
                 task.status = TaskStatus.FAILED
             else:
                 task.status = TaskStatus.QUEUED
