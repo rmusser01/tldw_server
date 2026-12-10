@@ -424,12 +424,15 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saving"))
     expect(status).not.toHaveTextContent(/^Saved/)
     expect(announcement).toBeEmptyDOMElement()
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
 
     await act(async () => {
       acknowledge()
     })
     await waitFor(() => expect(status).toHaveAttribute("data-state", "saved"))
-    expect(announcement).toHaveTextContent(/^Saved/)
+    expect(status).toHaveTextContent(/^Saved/)
+    expect(announcement).toBeEmptyDOMElement()
+    expect(mockMessageSuccess).toHaveBeenCalledExactlyOnceWith("Note updated")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Version 2")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Stored on notes.example.test")
   })
