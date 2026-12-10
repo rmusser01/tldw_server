@@ -1641,6 +1641,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
+        from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
 
         ctx = self.ctx  # one context, built before the stores that share it
         self.character_store = CharacterStore(self)
@@ -1667,6 +1668,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import PersonaTranscriptStore
         self.persona_transcript_store = PersonaTranscriptStore(self)
         self.shared_workspace_chat_store = SharedWorkspaceChatStore(self)
+        self.writing_store = WritingStore(self)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -10456,33 +10458,6 @@ class CharactersRAGDB:
             item["payload"] = item.pop("payload_json", None)
             return item  # noqa: TRY300
         except CharactersRAGDBError:  # noqa: TRY203
-            raise
-
-    def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
-        """Fetch many writing sessions in batched queries (absent ids omitted).
-
-        Mirrors ``get_writing_session`` row handling (payload_json deserialized).
-        """
-        unique_ids = list(dict.fromkeys(session_ids))
-        if not unique_ids:
-            return []
-        try:
-            items: list[dict[str, Any]] = []
-            for chunk_start in range(0, len(unique_ids), 500):
-                chunk = unique_ids[chunk_start:chunk_start + 500]
-                placeholders = ",".join("?" * len(chunk))
-                query = (
-                    "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
-                )
-                cursor = self.execute_query(query, tuple(chunk))
-                for row in cursor.fetchall():
-                    item = self._deserialize_row_fields(row, ["payload_json"])
-                    if item:
-                        item["payload"] = item.pop("payload_json", None)
-                        items.append(item)
-            return items
-        except CharactersRAGDBError as exc:
-            logger.error(f"Database error batch-fetching writing sessions: {exc}")
             raise
 
     def list_writing_sessions(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
