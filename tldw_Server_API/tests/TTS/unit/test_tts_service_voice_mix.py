@@ -55,6 +55,24 @@ async def test_mix_voice_with_non_kokoro_provider_is_rejected_before_upstream(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("voice", ["mix:starter-ben", "mix:starter-santa"])
+async def test_single_voice_mix_with_non_kokoro_provider_is_rejected_before_upstream(monkeypatch, voice):
+    service, seen = _service(monkeypatch, "openai")
+    req = OpenAISpeechRequest(model="tts-1", input="hi", voice=voice)
+    with pytest.raises(TTSValidationError):
+        _ = [c async for c in service.generate_speech(req, user_id=1, fallback=False)]
+    assert "voice" not in seen
+
+
+@pytest.mark.asyncio
+async def test_single_voice_mix_reaches_kokoro_adapter(monkeypatch):
+    service, seen = _service(monkeypatch, "kokoro")
+    req = OpenAISpeechRequest(model="kokoro", input="hi", voice="mix:starter-ben", response_format="wav")
+    _ = [c async for c in service.generate_speech(req, user_id=1)]
+    assert seen["voice"] == "am_echo(1)"
+
+
+@pytest.mark.asyncio
 async def test_workflow_tts_adapter_forwards_user_id(monkeypatch):
     from tldw_Server_API.app.core.Workflows.adapters.audio.tts import run_tts_adapter
 

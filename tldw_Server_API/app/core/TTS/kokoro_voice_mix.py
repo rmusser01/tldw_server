@@ -77,8 +77,10 @@ def format_recipe(terms: Sequence[MixTerm]) -> str:
 
 def blend_styles(terms: Sequence[MixTerm], load_style: Callable[[str], T]) -> T:
     """Weighted mean of style arrays (numpy or torch); callers cast the result."""
-    total = sum(t.weight for t in terms)
-    return sum(t.weight * load_style(t.voice_id) for t in terms) / total  # type: ignore[return-value]
+    peak = max(t.weight for t in terms)  # normalize so huge weights can't overflow the sum
+    weights = [t.weight / peak for t in terms]
+    total = sum(weights)
+    return sum(w * load_style(t.voice_id) for w, t in zip(weights, terms)) / total  # type: ignore[return-value]
 
 
 def describe_kokoro_voice(voice_id: str) -> dict[str, str]:

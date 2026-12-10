@@ -39,6 +39,22 @@ async def test_starter_mix_resolves_without_user():
     assert await resolve_mix_voice("mix:starter-grace", None) == RECIPE
 
 
+async def test_single_voice_starter_resolves_with_explicit_weight():
+    # A bare id would pass non-Kokoro voice validation; an explicit weight keeps it a recipe.
+    assert await resolve_mix_voice("mix:starter-ben", None) == "am_echo(1)"
+    assert await resolve_mix_voice("mix:starter-santa", None) == "am_santa(1)"
+
+
+async def test_missing_audio_presets_table_is_uniform_not_found(tmp_path, monkeypatch):
+    import sqlite3
+
+    path = tmp_path / "stale.db"
+    sqlite3.connect(path).execute("CREATE TABLE t (x)").connection.commit()
+    monkeypatch.setattr(DatabasePaths, "get_media_db_path", classmethod(lambda cls, uid: path))
+    with pytest.raises(TTSVoiceNotFoundError, match="Voice mix not found"):
+        await resolve_mix_voice("mix:abc", 5)
+
+
 async def test_user_mix_resolves_for_owner(db_with_mix):
     _, preset_id = db_with_mix
     assert await resolve_mix_voice(f"mix:{preset_id}", 1) == RECIPE
