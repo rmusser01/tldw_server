@@ -13,7 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_auth_principal, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user, try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
     SuggestionActionRequest,
     SuggestionActionResponse,
@@ -24,6 +24,7 @@ from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
 from tldw_Server_API.app.core.StudySuggestions.actions import (
@@ -506,22 +507,19 @@ def get_suggestion_snapshot(
     snapshot_id: int,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    media_db: MediaDbSession | None = Depends(try_get_media_db_for_user),
 ) -> SuggestionSnapshotResponse:
+    """Return the frozen snapshot and current evidence visible in the viewer's scope."""
     snapshot_row = db.flashcard_store.get_suggestion_snapshot(snapshot_id)
     if not snapshot_row:
         raise HTTPException(status_code=404, detail="Suggestion snapshot not found")
 
-    try:
-        live_evidence = snapshot_service.load_live_evidence_for_snapshot(
-            snapshot_row,
-            note_db=db,
-            principal=principal,
-        )
-    except PermissionError:
-        live_evidence = {
-            "source_available": False,
-            "reason": "unavailable",
-        }
+    live_evidence = snapshot_service.load_live_evidence_for_snapshot(
+        snapshot_row,
+        note_db=db,
+        principal=principal,
+        media_db=media_db,
+    )
 
     return SuggestionSnapshotResponse.model_validate(
         {
