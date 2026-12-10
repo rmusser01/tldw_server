@@ -244,7 +244,7 @@ async def test_vector_stores_health_sanitizes_adapter_failure(monkeypatch):
     assert response == {"ok": False, "error": "Vector store health check failed"}
 
 
-async def _create_from_media_refused(monkeypatch, embedding_config):
+async def _create_from_media_refused(monkeypatch, embedding_config, update_batch=None):
     """Run create_from_media on the real batch function; return (HTTPException, batch updates)."""
     import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     from tldw_Server_API.app.core import config as cfg
@@ -280,7 +280,7 @@ async def _create_from_media_refused(monkeypatch, embedding_config):
     monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)
     monkeypatch.setattr(f"{batches}.init_db", lambda _uid: None)
     monkeypatch.setattr(f"{batches}.create_batch", lambda *args, **kwargs: None)
-    monkeypatch.setattr(f"{batches}.update_batch", lambda *args, **kwargs: updates.append(kwargs))
+    monkeypatch.setattr(f"{batches}.update_batch", update_batch or (lambda *args, **kwargs: updates.append(kwargs)))
     payload = vs.CreateFromMediaRequest(
         store_name="ignore", dimensions=32, media_ids=[1], chunk_size=10, chunk_overlap=2,
         chunk_method="tokens", update_existing_store_id="vs_demo",
@@ -323,3 +323,14 @@ async def test_create_from_media_with_an_admin_denied_model_is_a_403_recorded_on
     assert exc.status_code == 403 and exc.detail["error_code"] == "model_denied"
     assert updates[-1]["status"] == "failed"
     assert "model_denied" in updates[-1]["error"]
+
+
+@pytest.mark.asyncio
+async def test_create_from_media_keeps_the_refusal_when_recording_it_fails(monkeypatch):
+    def _failing_update(*_args, **_kwargs):
+        raise RuntimeError("batch database is down")
+
+    exc, _updates = await _create_from_media_refused(
+        monkeypatch, {"embedding_provider": "voyage", "embedding_model": "voyage-3"}, update_batch=_failing_update
+    )
+    assert (exc.status_code, exc.detail) == (400, "Provider 'voyage' not implemented")

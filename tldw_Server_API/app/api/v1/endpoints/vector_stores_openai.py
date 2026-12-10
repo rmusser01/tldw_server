@@ -1877,7 +1877,10 @@ async def create_store_from_media(
         try:
             vecs = await _embed_texts(subtexts, provider, model_id, current_user)
         except HTTPException as e:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail)[:200])
+            try:
+                _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail)[:200])
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _db_exc:
+                logger.warning(f"Failed to record the embeddings refusal on the batch: {type(_db_exc).__name__}")
             raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             _vector_store_batches_db.update_batch(
