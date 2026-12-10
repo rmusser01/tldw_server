@@ -28,6 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Field } from '@/components/data-ops/Field';
+import { UserPicker } from '@/components/users/UserPicker';
 import { logger } from '@/lib/logger';
 
 type BackupsSectionProps = {
@@ -35,6 +36,7 @@ type BackupsSectionProps = {
 };
 
 type BackupsTab = 'backups' | 'schedule';
+const SCHEDULE_PAGE_SIZE = 25;
 type BackupScheduleFrequency = 'daily' | 'weekly' | 'monthly';
 
 type BackupListItem = BackupItem & {
@@ -243,19 +245,18 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
   const [historyError, setHistoryError] = useState('');
   const [historyDatasetFilter, setHistoryDatasetFilter] = useState('');
 
-  const [schedules, setSchedules] = useState<BackupScheduleItem[]>([]);
-  const [scheduleUsers, setScheduleUsers] = useState<User[]>([]);
-  const [scheduleLoading, setScheduleLoading] = useState(true);
-  const [scheduleUsersLoading, setScheduleUsersLoading] = useState(true);
+  const [schedulePage, setSchedulePage] = useState(1);
+  const [scheduleUser, setScheduleUser] = useState<User | null>(null);
   const [scheduleSubmitting, setScheduleSubmitting] = useState(false);
   const [scheduleActionBusyId, setScheduleActionBusyId] = useState<string | null>(null);
   const [scheduleDataset, setScheduleDataset] = useState('media');
-  const [scheduleTargetUserId, setScheduleTargetUserId] = useState('');
   const [scheduleFrequency, setScheduleFrequency] = useState('');
   const [scheduleTimeOfDay, setScheduleTimeOfDay] = useState('');
   const [scheduleRetentionCount, setScheduleRetentionCount] = useState('30');
   const [scheduleError, setScheduleError] = useState('');
-  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
+  const [editingSchedule, setEditingSchedule] = useState<BackupScheduleItem | null>(null);
+  const editingScheduleId = editingSchedule?.id;
+  const scheduleTargetUserId = editingSchedule?.target_user_id ?? scheduleUser?.id ?? null;
 
   const backupParams = useMemo(() => {
     const params: Record<string, string> = {
@@ -307,75 +308,20 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
     void loadHistory();
   }, [loadHistory, refreshSignal]);
 
-  const loadSchedules = useCallback(async () => {
-    try {
-      setScheduleLoading(true);
-      const response = await api.listBackupSchedules({
-        limit: '100',
-        offset: '0',
-      });
-      setSchedules(response.items.filter((item) => !item.deleted_at));
-      setScheduleError('');
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to load backup schedules';
-      setScheduleError(message);
-      setSchedules([]);
-    } finally {
-      setScheduleLoading(false);
-    }
-  }, []);
-
-  const loadScheduleUsers = useCallback(async () => {
-    try {
-      setScheduleUsersLoading(true);
-      const response = await api.getUsers({ limit: '100' });
-      setScheduleUsers(response);
-    } catch (err: unknown) {
-      logger.error('Failed to load backup schedule users', { component: 'BackupsSection', error: err instanceof Error ? err.message : String(err) });
-      setScheduleUsers([]);
-    } finally {
-      setScheduleUsersLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadSchedules();
-    void loadScheduleUsers();
-  }, [loadScheduleUsers, loadSchedules, refreshSignal]);
-
-  const upsertSchedule = useCallback((item: BackupScheduleItem) => {
-    setSchedules((current) => {
-      const remaining = current.filter((schedule) => schedule.id !== item.id);
-      if (item.deleted_at) {
-        return remaining;
-      }
-      return [item, ...remaining]
-        .slice()
-        .sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''));
-    });
-  }, []);
-
-  const scheduleUsersById = useMemo(() => {
-    const next = new Map<number, User>();
-    scheduleUsers.forEach((user) => {
-      next.set(user.id, user);
-    });
-    return next;
-  }, [scheduleUsers]);
-
+  const loadSchedulePage = useCallback(({ signal }: LoadOptions = {}) =>
+    api.listBackupSchedules({
+      limit: String(SCHEDULE_PAGE_SIZE),
+      offset: String((schedulePage - 1) * SCHEDULE_PAGE_SIZE),
+    }, { signal }), [schedulePage]);
+  const {
+    items: schedules, total: scheduleTotal, loading: scheduleLoading, error: scheduleListError, reload: reloadSchedules,
+  } = usePagedResource<BackupScheduleItem>({
+    load: loadSchedulePage,
+    deps: [refreshSignal],
+    enabled: activeTab === 'schedule',
+    defaultError: 'Failed to load backup schedules',
+  });
   const scheduleRequiresTargetUser = requiresScheduleTargetUser(scheduleDataset);
-
-  const resolveScheduleTargetLabel = useCallback((schedule: BackupScheduleItem) => {
-    if (!schedule.target_user_id) {
-      return 'Platform';
-    }
-    const user = scheduleUsersById.get(schedule.target_user_id);
-    if (!user) {
-      return `User #${schedule.target_user_id}`;
-    }
-    const identity = user.email?.trim() || user.username?.trim() || `User #${user.id}`;
-    return `${identity} (#${user.id})`;
-  }, [scheduleUsersById]);
 
   const handleBackupFilterChange = (key: 'dataset' | 'user', value: string) => {
     if (key === 'dataset') {
@@ -452,8 +398,7 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
 
   const validateScheduleForm = () => {
     if (scheduleRequiresTargetUser) {
-      const targetUserId = toPositiveInteger(scheduleTargetUserId);
-      if (targetUserId === null) {
+      if (scheduleTargetUserId === null || !Number.isSafeInteger(scheduleTargetUserId) || scheduleTargetUserId < 1) {
         return 'Select a target user.';
       }
     }
@@ -472,12 +417,12 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
 
   const resetScheduleForm = () => {
     setScheduleDataset('media');
-    setScheduleTargetUserId('');
+    setScheduleUser(null);
     setScheduleFrequency('');
     setScheduleTimeOfDay('');
     setScheduleRetentionCount('30');
     setScheduleError('');
-    setEditingScheduleId(null);
+    setEditingSchedule(null);
   };
 
   const handleSubmitSchedule = async () => {
@@ -488,19 +433,19 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
     }
 
     const retentionCount = toPositiveInteger(scheduleRetentionCount) as number;
-    const targetUserId = scheduleRequiresTargetUser ? toPositiveInteger(scheduleTargetUserId) : null;
+    const targetUserId = scheduleRequiresTargetUser ? scheduleTargetUserId : null;
 
     try {
       setScheduleSubmitting(true);
       setScheduleError('');
 
       if (editingScheduleId) {
-        const response = await api.updateBackupSchedule(editingScheduleId, {
+        await api.updateBackupSchedule(editingScheduleId, {
           frequency: scheduleFrequency,
           time_of_day: scheduleTimeOfDay,
           retention_count: retentionCount,
         });
-        upsertSchedule(response.item);
+        await reloadSchedules();
         success('Schedule updated', 'Backup schedule updated.');
       } else {
         const payload: Record<string, unknown> = {
@@ -512,8 +457,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
         if (targetUserId !== null) {
           payload.target_user_id = targetUserId;
         }
-        const response = await api.createBackupSchedule(payload);
-        upsertSchedule(response.item);
+        await api.createBackupSchedule(payload);
+        if (schedulePage === 1) await reloadSchedules();
+        else setSchedulePage(1);
         success('Schedule created', 'Backup schedule created.');
       }
 
@@ -528,9 +474,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
   };
 
   const handleEditSchedule = (schedule: BackupScheduleItem) => {
-    setEditingScheduleId(schedule.id);
+    setEditingSchedule(schedule);
     setScheduleDataset(schedule.dataset);
-    setScheduleTargetUserId(schedule.target_user_id ? String(schedule.target_user_id) : '');
+    setScheduleUser(null);
     setScheduleFrequency(schedule.frequency);
     setScheduleTimeOfDay(schedule.time_of_day);
     setScheduleRetentionCount(String(schedule.retention_count));
@@ -540,10 +486,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
   const handleToggleSchedulePause = async (schedule: BackupScheduleItem) => {
     try {
       setScheduleActionBusyId(schedule.id);
-      const response = schedule.is_paused
-        ? await api.resumeBackupSchedule(schedule.id)
-        : await api.pauseBackupSchedule(schedule.id);
-      upsertSchedule(response.item);
+      if (schedule.is_paused) await api.resumeBackupSchedule(schedule.id);
+      else await api.pauseBackupSchedule(schedule.id);
+      await reloadSchedules();
       success(
         schedule.is_paused ? 'Schedule resumed' : 'Schedule paused',
         schedule.is_paused ? 'Backup schedule resumed.' : 'Backup schedule paused.'
@@ -570,7 +515,8 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
     try {
       setScheduleActionBusyId(scheduleId);
       await api.deleteBackupSchedule(scheduleId);
-      setSchedules((current) => current.filter((schedule) => schedule.id !== scheduleId));
+      if (schedules.length === 1 && schedulePage > 1) setSchedulePage(schedulePage - 1);
+      else await reloadSchedules();
       if (editingScheduleId === scheduleId) {
         resetScheduleForm();
       }
@@ -645,28 +591,19 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                   ))}
                 </Select>
               </Field>
-              {scheduleRequiresTargetUser && (
-                <Field id="backup-schedule-target-user" label="Target user">
-                  <Select
-                    id="backup-schedule-target-user"
-                    value={scheduleTargetUserId}
-                    onChange={(event) => {
-                      setScheduleTargetUserId(event.target.value);
-                      setScheduleError('');
-                    }}
-                    disabled={Boolean(editingScheduleId) || scheduleUsersLoading}
-                  >
-                    <option value="">
-                      {scheduleUsersLoading ? 'Loading users…' : 'Select a user'}
-                    </option>
-                    {scheduleUsers.map((user) => (
-                      <option key={user.id} value={String(user.id)}>
-                        {(user.email?.trim() || user.username?.trim() || `User #${user.id}`)} ({user.id})
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              )}
+              {scheduleRequiresTargetUser && (editingSchedule ? (
+                <p className="text-sm">Target user: #{editingSchedule.target_user_id}</p>
+              ) : (
+                <UserPicker
+                  label="Target user"
+                  value={scheduleUser}
+                  onSelect={(user) => {
+                    setScheduleUser(user);
+                    setScheduleError('');
+                  }}
+                  onClear={() => setScheduleUser(null)}
+                />
+              ))}
               <Field id="backup-schedule-frequency" label="Frequency">
                 <Select
                   id="backup-schedule-frequency"
@@ -717,9 +654,9 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
               </div>
             </div>
 
-            {scheduleError && (
+            {(scheduleError || scheduleListError) && (
               <Alert variant="destructive">
-                <AlertDescription>{scheduleError}</AlertDescription>
+                <AlertDescription>{scheduleError || scheduleListError}</AlertDescription>
               </Alert>
             )}
 
@@ -742,7 +679,7 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                       Loading backup schedules…
                     </TableCell>
                   </TableRow>
-                ) : schedules.length === 0 ? (
+                ) : scheduleListError ? null : schedules.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={7} className="text-muted-foreground">
                       No backup schedules configured.
@@ -752,7 +689,7 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                   schedules.map((schedule) => (
                     <TableRow key={schedule.id} data-testid={`backup-schedule-row-${schedule.id}`}>
                       <TableCell>{schedule.dataset}</TableCell>
-                      <TableCell>{resolveScheduleTargetLabel(schedule)}</TableCell>
+                      <TableCell>{schedule.target_user_id ? `User #${schedule.target_user_id}` : 'Platform'}</TableCell>
                       <TableCell>
                         <div className="space-y-1">
                           <div>{schedule.schedule_description}</div>
@@ -818,6 +755,13 @@ export const BackupsSection = ({ refreshSignal }: BackupsSectionProps) => {
                 )}
               </TableBody>
             </Table>
+            <Pagination
+              currentPage={schedulePage}
+              totalPages={Math.ceil(scheduleTotal / SCHEDULE_PAGE_SIZE)}
+              totalItems={scheduleTotal}
+              pageSize={SCHEDULE_PAGE_SIZE}
+              onPageChange={setSchedulePage}
+            />
           </>
         ) : (
           <>

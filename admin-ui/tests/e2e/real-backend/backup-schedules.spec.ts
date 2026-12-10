@@ -17,7 +17,7 @@ test('creates a schedule and persists it across reload', async ({ backupsPage, p
   await backupsPage.gotoScheduleTab();
   await backupsPage.createSchedule({
     dataset: 'media',
-    targetUserId: seed.users.requester.id,
+    targetUsername: seed.users.requester.username,
     frequency: 'daily',
     timeOfDay: '02:00',
     retentionCount: 3,
@@ -37,7 +37,7 @@ test('scheduler trigger produces visible run metadata', async ({ backupsPage, pr
   await backupsPage.gotoScheduleTab();
   const scheduleId = await backupsPage.createSchedule({
     dataset: 'chacha',
-    targetUserId: seed.users.requester.id,
+    targetUsername: seed.users.requester.username,
     frequency: 'daily',
     timeOfDay: '03:00',
     retentionCount: 5,

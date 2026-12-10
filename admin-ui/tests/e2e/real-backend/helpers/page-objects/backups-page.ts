@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 
 type BackupScheduleInput = {
   dataset: 'media' | 'chacha' | 'prompts' | 'evaluations' | 'audit' | 'authnz';
-  targetUserId?: number;
+  targetUsername?: string;
   frequency: 'daily' | 'weekly' | 'monthly';
   timeOfDay: string;
   retentionCount: number;
@@ -127,8 +127,9 @@ export class BackupsPage {
 
   async createSchedule(input: BackupScheduleInput): Promise<string> {
     await this.scheduleDatasetSelect.selectOption(input.dataset);
-    if (input.targetUserId !== undefined) {
-      await this.page.getByLabel('Target user').selectOption(String(input.targetUserId));
+    if (input.targetUsername) {
+      await this.page.getByPlaceholder('Search by username or email').fill(input.targetUsername);
+      await this.page.getByRole('button').filter({ hasText: input.targetUsername }).click();
     }
     await this.scheduleFrequencySelect.selectOption(input.frequency);
     await this.scheduleTimeInput.fill(input.timeOfDay);
