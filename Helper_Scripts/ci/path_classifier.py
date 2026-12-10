@@ -24,6 +24,7 @@ BACKEND_GLOBS = [
     "apps/packages/api-types/**",
     "Helper_Scripts/export_openapi_schema.py",
     "tldw_Server_API/**",
+    "Helper_Scripts/ci/embeddings_call_graph*",
     "Helper_Scripts/ci/emit_ci_gate_flags.py",
     "Helper_Scripts/ci/merge_queue.py",
     "Helper_Scripts/ci/path_classifier.py",
