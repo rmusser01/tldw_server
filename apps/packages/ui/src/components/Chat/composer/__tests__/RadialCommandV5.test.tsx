@@ -60,6 +60,7 @@ describe("RadialCommandV5", () => {
       />
     )
     const btn = screen.getByRole("button", { name: "Open command palette" })
+    expect(btn).toHaveClass("text-caption")
     fireEvent.click(btn)
     expect(onPaletteTrigger).toHaveBeenCalledOnce()
   })
