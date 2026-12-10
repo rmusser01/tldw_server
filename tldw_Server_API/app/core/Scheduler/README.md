@@ -38,7 +38,8 @@ Related Services/DB
 
 ### Core Flow
 
-- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates dependencies, payload shape, and auth context. PostgreSQL commits keyed submissions before returning so concurrent retries receive the stored task ID. Single submissions without a key use the write buffer.
+- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates dependencies, payload shape, and auth context. A keyed submission returns the admitted task ID for that metadata `user_id` and raw key. SQLite and PostgreSQL commit the row before returning, and each batch entry receives its result in input order. Single submissions without a key use the write buffer.
+- Stop older Scheduler writers before upgrading the shared database. PostgreSQL writers need the new conflict target, while old SQLite writers can recreate the previous global index on startup. Existing keys, IDs, and dependency references survive the migration. See [ADR-155](../../../../Docs/ADR/155-owner-scoped-scheduler-idempotency.md).
 - PostgreSQL writes each task and its external payload in one transaction. On upgrade it requeues legacy pending rows that have never started and have no worker or lease. Future tasks keep their original schedule.
 - The write buffer persists tasks to the configured backend, then the worker pool leases ready tasks, invokes the registered handler from `base/registry.py`, updates status, and releases or reclaims leases.
 - APScheduler-backed services such as Workflows recurring schedules and Watchlists enqueue task handlers (`workflow_run`, `watchlist_run`) into this core Scheduler; they do not execute workflow business logic themselves.
@@ -78,7 +79,7 @@ Related Services/DB
   - Backends: `backends/{sqlite_backend,postgresql_backend,memory_backend}.py`; constructed via `create_backend` and `BackendManager`.
   - Registry: `base/registry.py` registers task handlers (e.g., `workflow_run`, `watchlist_run`).
 - Data flow (submit)
-  - `submit()` → prepare task (idempotency, dependencies, auth) → buffer add → backend persist → worker pickup → handler execution → status update.
+  - `submit()` validates the task and sends keyed admissions directly to the backend. The write buffer batches unkeyed single submissions before worker pickup.
   - `submit_batch()` validates all tasks atomically before enqueue.
 - Concurrency & safety
   - Leases for running tasks with periodic reaper; write buffer flush, crash recovery on startup; leader election for single‑actor duties.

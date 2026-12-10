@@ -37,7 +37,7 @@ class MemoryBackend(QueueBackend):
         self.config = config
         self.tasks: dict[str, Task] = {}
         self.queues: dict[str, list[str]] = defaultdict(list)
-        self.idempotency_keys: dict[str, str] = {}
+        self.idempotency_keys: dict[tuple[str, str], str] = {}
         self.leaders: dict[str, dict[str, Any]] = {}
         self.dead_letter_queue: list[Task] = []
         self._schema_version = 1
@@ -69,11 +69,12 @@ class MemoryBackend(QueueBackend):
                 return task.id
 
             # Check idempotency
-            if task.idempotency_key:
-                if task.idempotency_key in self.idempotency_keys:
+            if task.idempotency_key is not None:
+                identity = (task.idempotency_key, task.idempotency_owner)
+                if identity in self.idempotency_keys:
                     # Return existing task ID
-                    return self.idempotency_keys[task.idempotency_key]
-                self.idempotency_keys[task.idempotency_key] = task.id
+                    return self.idempotency_keys[identity]
+                self.idempotency_keys[identity] = task.id
 
             # Add to queue if ready
             if task.status == TaskStatus.PENDING:
@@ -285,9 +286,12 @@ class MemoryBackend(QueueBackend):
         task = self.tasks.get(task_id)
         return replace(task) if task else None
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
         """Lookup task ID for a given idempotency key."""
-        return self.idempotency_keys.get(idempotency_key)
+        if owner_id is not None:
+            return self.idempotency_keys.get((idempotency_key, owner_id))
+        matches = [task_id for (key, _), task_id in self.idempotency_keys.items() if key == idempotency_key]
+        return matches[0] if len(matches) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task state."""
@@ -314,8 +318,8 @@ class MemoryBackend(QueueBackend):
             for task_id in queue_ids:
                 task = self.tasks.get(task_id)
                 if task and task.status == TaskStatus.QUEUED:
-                    if task.idempotency_key:
-                        self.idempotency_keys.pop(task.idempotency_key, None)
+                    if task.idempotency_key is not None:
+                        self.idempotency_keys.pop((task.idempotency_key, task.idempotency_owner), None)
                     self.tasks.pop(task_id, None)
                     removed += 1
             self.queues[queue_name] = []
