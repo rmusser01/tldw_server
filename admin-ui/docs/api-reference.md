@@ -1155,7 +1155,7 @@ List available MCP tools.
 List MCP modules.
 
 ### GET /mcp/modules/health
-MCP module health.
+Module health is keyed by module ID under `health`. Each entry carries `status`, `message`, `checks` and `last_check`.
 
 ### GET /mcp/health
 Overall MCP health.

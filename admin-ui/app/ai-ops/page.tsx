@@ -25,15 +25,6 @@ interface AgentMetrics {
   total_estimated_cost_usd: number | null;
 }
 
-interface RealtimeStats {
-  active_sessions: number;
-  tokens_today: {
-    prompt: number;
-    completion: number;
-    total: number;
-  };
-}
-
 interface SessionItem {
   session_id: string;
   user_id: number;
@@ -95,8 +86,7 @@ const getStatusBadge = (status: string) => {
 };
 
 export default function AIOpsPage() {
-  const [agentMetrics, setAgentMetrics] = useState<AgentMetrics[]>([]);
-  const [realtimeStats, setRealtimeStats] = useState<RealtimeStats | null>(null);
+  const [agentMetrics, setAgentMetrics] = useState<AgentMetrics[] | null>(null);
   const [recentSessions, setRecentSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -105,9 +95,8 @@ export default function AIOpsPage() {
     setLoading(true);
     setError('');
     try {
-      const [metricsRes, statsRes, sessionsRes] = await Promise.allSettled([
+      const [metricsRes, sessionsRes] = await Promise.allSettled([
         api.getACPAgentMetrics(),
-        api.getRealtimeStats(),
         api.getACPSessions({ limit: '10', sort: 'created_at:desc' }),
       ]);
       const partialFailures: string[] = [];
@@ -116,15 +105,8 @@ export default function AIOpsPage() {
         const data = metricsRes.value as { items: AgentMetrics[] };
         setAgentMetrics(Array.isArray(data.items) ? data.items : []);
       } else {
-        setAgentMetrics([]);
+        setAgentMetrics(null);
         partialFailures.push('agent metrics');
-      }
-
-      if (statsRes.status === 'fulfilled') {
-        setRealtimeStats(statsRes.value as RealtimeStats);
-      } else {
-        setRealtimeStats(null);
-        partialFailures.push('realtime stats');
       }
 
       if (sessionsRes.status === 'fulfilled') {
@@ -151,19 +133,16 @@ export default function AIOpsPage() {
   }, [loadData]);
 
   // Compute KPIs
-  const totalSpend = agentMetrics.reduce(
-    (sum, m) => sum + (m.total_estimated_cost_usd ?? 0),
-    0
-  );
-  const totalTokensConsumed = agentMetrics.reduce(
-    (sum, m) => sum + m.total_tokens,
-    0
-  );
-  const activeSessionsCount = realtimeStats?.active_sessions ?? 0;
-  const activeAgentsCount = agentMetrics.filter((m) => m.active_sessions > 0).length;
+  const totalSpend = agentMetrics?.every(metric => metric.total_estimated_cost_usd != null)
+    ? agentMetrics.reduce((sum, metric) => sum + (metric.total_estimated_cost_usd ?? 0), 0)
+    : null;
+  const totalTokensConsumed = agentMetrics?.reduce((sum, metric) => sum + metric.total_tokens, 0);
+  const activeSessionsCount = agentMetrics?.reduce((sum, metric) => sum + metric.active_sessions, 0);
+  const activeAgentsCount = agentMetrics?.filter(metric => metric.active_sessions > 0).length;
+  const missing = loading ? 'Loading…' : 'Unavailable';
 
   // Sort agents by cost descending
-  const agentsByCost = [...agentMetrics].sort(
+  const agentsByCost = [...(agentMetrics ?? [])].sort(
     (a, b) => (b.total_estimated_cost_usd ?? 0) - (a.total_estimated_cost_usd ?? 0)
   );
 
@@ -199,7 +178,7 @@ export default function AIOpsPage() {
                 <DollarSign className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatCost(totalSpend)}</div>
+                <div className="text-2xl font-bold">{totalSpend === null ? missing : formatCost(totalSpend)}</div>
                 <p className="text-xs text-muted-foreground">Across all agents</p>
               </CardContent>
             </Card>
@@ -209,12 +188,8 @@ export default function AIOpsPage() {
                 <Activity className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{activeSessionsCount}</div>
-                <p className="text-xs text-muted-foreground">
-                  {realtimeStats
-                    ? `${formatTokens(realtimeStats.tokens_today.total)} tokens today`
-                    : 'Loading...'}
-                </p>
+                <div className="text-2xl font-bold">{activeSessionsCount ?? missing}</div>
+
               </CardContent>
             </Card>
             <Card>
@@ -223,7 +198,7 @@ export default function AIOpsPage() {
                 <Hash className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{formatTokens(totalTokensConsumed)}</div>
+                <div className="text-2xl font-bold">{totalTokensConsumed === undefined ? missing : formatTokens(totalTokensConsumed)}</div>
                 <p className="text-xs text-muted-foreground">All-time consumption</p>
               </CardContent>
             </Card>
@@ -233,9 +208,9 @@ export default function AIOpsPage() {
                 <Bot className="h-4 w-4 text-muted-foreground" />
               </CardHeader>
               <CardContent>
-                <div className="text-2xl font-bold">{activeAgentsCount}</div>
+                <div className="text-2xl font-bold">{activeAgentsCount ?? missing}</div>
                 <p className="text-xs text-muted-foreground">
-                  {agentMetrics.length} total configured
+                  {agentMetrics ? `${agentMetrics.length} agent types with sessions` : ''}
                 </p>
               </CardContent>
             </Card>

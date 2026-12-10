@@ -20,8 +20,8 @@ import { api } from '@/lib/api-client';
 import { getDeprecatedModelNotice } from '@/lib/deprecated-models';
 import { buildProviderTokenTrendMap, buildSparklinePoints } from '@/lib/provider-token-trends';
 import { TableSkeleton } from '@/components/ui/skeleton';
+import { isConfiguredProvider, providerInventory } from '@/lib/provider-inventory';
 import { LLMProvider, LLMProviderOverride, User as UserType, Organization } from '@/types';
-import { CardSkeleton } from '@/components/ui/skeleton';
 import { logger } from '@/lib/logger';
 
 interface ByokKey {
@@ -29,14 +29,6 @@ interface ByokKey {
   provider: string;
   key_hint?: string;
   created_at?: string;
-}
-
-interface ProviderConfig {
-  enabled?: boolean;
-  models?: string[];
-  default_model?: string;
-  override?: LLMProviderOverride;
-  [key: string]: unknown;
 }
 
 const parseModelList = (value: string): string[] =>
@@ -394,21 +386,8 @@ export default function ProvidersPage() {
       setProviderModelUsage({});
 
       if (providersData.status === 'fulfilled') {
-        let providersArray: LLMProvider[] = [];
-        const payload = providersData.value;
-        if (Array.isArray(payload)) {
-          providersArray = payload;
-        } else if (payload && typeof payload === 'object' && Array.isArray((payload as { providers?: unknown }).providers)) {
-          providersArray = (payload as { providers: LLMProvider[] }).providers;
-        } else if (payload && typeof payload === 'object') {
-          providersArray = Object.entries(payload as Record<string, ProviderConfig>).map(([name, value]) => ({
-            ...value,
-            name,
-            enabled: value.enabled ?? true,
-            models: value.models || [],
-          }));
-        }
-        setProviders(providersArray);
+        const inventory = providerInventory(providersData.value);
+        if (inventory) setProviders(inventory);
       }
 
       if (usersData.status === 'fulfilled') {
@@ -961,7 +940,7 @@ export default function ProvidersPage() {
   );
   const visibleUsers = filteredUsers.slice(0, byokState.userLimit);
 
-  const enabledProviders = providers.filter((p) => p.enabled);
+  const enabledProviders = providers.filter(isConfiguredProvider);
   const disabledProviders = providers.filter((p) => !p.enabled);
 
   // Common provider options for BYOK
@@ -1051,7 +1030,7 @@ export default function ProvidersPage() {
                   </Card>
                   <Card>
                     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                      <CardTitle className="text-sm font-medium">Enabled</CardTitle>
+                      <CardTitle className="text-sm font-medium">Configured and enabled</CardTitle>
                       <CheckCircle className="h-4 w-4 text-green-500" />
                     </CardHeader>
                     <CardContent>
@@ -1155,7 +1134,9 @@ export default function ProvidersPage() {
                                     </div>
                                   </TableCell>
                                   <TableCell>
-                                    {provider.enabled ? (
+                                    {provider.enabled && provider.is_configured === false ? (
+                                      <Badge variant="outline">Needs configuration</Badge>
+                                    ) : provider.enabled ? (
                                       <Badge variant="default" className="bg-green-500">
                                         <CheckCircle className="mr-1 h-3 w-3" />
                                         Enabled

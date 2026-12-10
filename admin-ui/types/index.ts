@@ -342,6 +342,7 @@ export interface LLMProviderOverride {
 
 export interface LLMProvider {
   name: string;
+  is_configured?: boolean;
   enabled: boolean;
   models?: string[];
   default_model?: string;

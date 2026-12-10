@@ -2463,7 +2463,7 @@ export const api = {
         total_tokens: number;
         prompt_tokens: number;
         completion_tokens: number;
-        estimated_cost_usd: number;
+        estimated_cost_usd: number | null;
         error_count: number;
         avg_tokens_per_session: number;
       }>;

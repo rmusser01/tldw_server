@@ -192,7 +192,7 @@ export default function ACPAgentsPage() {
   // Agent usage metrics (optional — fetched separately)
   const [agentUsage, setAgentUsage] = useState<Record<string, {
     invocation_count: number; total_tokens: number;
-    estimated_cost_usd: number; error_count: number;
+    estimated_cost_usd: number | null; error_count: number;
   }>>({});
 
   const [availableTools, setAvailableTools] = useState<string[]>([]);
@@ -483,9 +483,9 @@ export default function ACPAgentsPage() {
                         <TableHead>Model</TableHead>
                         <TableHead>Tools</TableHead>
                         <TableHead>Sessions</TableHead>
-                        <TableHead className="text-right">Invocations</TableHead>
-                        <TableHead className="text-right">Tokens</TableHead>
-                        <TableHead className="text-right">Cost</TableHead>
+                        <TableHead className="text-right">Invocations (7d)</TableHead>
+                        <TableHead className="text-right">Tokens (7d)</TableHead>
+                        <TableHead className="text-right">Cost (7d)</TableHead>
                         <TableHead>Last Used</TableHead>
                         <TableHead>Actions</TableHead>
                       </TableRow>
@@ -556,22 +556,10 @@ export default function ACPAgentsPage() {
                             {agentUsage[agent.type]?.invocation_count ?? '—'}
                           </TableCell>
                           <TableCell className="text-right font-mono text-sm">
-                            {agentUsage[agent.type]
-                              ? formatTokens(agentUsage[agent.type].total_tokens)
-                              : (() => {
-                                  const metrics = agentMetrics.get(agent.type);
-                                  return metrics ? formatTokens(metrics.total_tokens) : '—';
-                                })()}
+                            {agentUsage[agent.type] ? formatTokens(agentUsage[agent.type].total_tokens) : '—'}
                           </TableCell>
                           <TableCell className="text-right font-mono text-sm">
-                            {agentUsage[agent.type]?.estimated_cost_usd != null
-                              ? `$${agentUsage[agent.type].estimated_cost_usd.toFixed(2)}`
-                              : (() => {
-                                  const metrics = agentMetrics.get(agent.type);
-                                  return metrics?.total_estimated_cost_usd != null
-                                    ? formatCost(metrics.total_estimated_cost_usd)
-                                    : '—';
-                                })()}
+                            {formatCost(agentUsage[agent.type]?.estimated_cost_usd)}
                           </TableCell>
                           {(() => {
                             const metrics = agentMetrics.get(agent.type);

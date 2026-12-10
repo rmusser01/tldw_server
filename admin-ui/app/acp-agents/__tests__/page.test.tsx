@@ -314,6 +314,10 @@ describe('ACPAgentsPage', () => {
       ],
     });
 
+    apiMock.getACPAgentUsage.mockResolvedValue({ agents: [
+      { agent_type: 'codex', invocation_count: 4, total_tokens: 150000, estimated_cost_usd: 2.83 },
+    ], range_days: 7 });
+
     render(<ACPAgentsPage />);
 
     await waitFor(() => {
@@ -324,8 +328,8 @@ describe('ACPAgentsPage', () => {
     await waitFor(() => {
       expect(screen.getByText('42')).toBeInTheDocument();
     });
-    expect(screen.getByText('2.0M')).toBeInTheDocument();
-    expect(screen.getByText('$12.50')).toBeInTheDocument();
+    expect(screen.getByText('150.0K')).toBeInTheDocument();
+    expect(screen.getByText('$2.83')).toBeInTheDocument();
     expect(screen.getByText('3 active')).toBeInTheDocument();
   });
 

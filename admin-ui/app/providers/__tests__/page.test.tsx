@@ -178,6 +178,17 @@ afterEach(() => {
 });
 
 describe('ProvidersPage usage enhancements', () => {
+  it('uses the configured catalog flags for the enabled provider count', async () => {
+    apiMock.getLLMProviders.mockResolvedValue({ providers: [
+      { name: 'alpha', is_configured: true }, { name: 'beta', is_configured: true },
+      { name: 'catalog-only', is_configured: false, enabled: true },
+    ], total_configured: 2 });
+    render(<ProvidersPage />);
+    await screen.findByText('alpha', { selector: 'code' });
+    const enabled = screen.getByText('Configured and enabled');
+    expect(enabled?.parentElement?.parentElement?.textContent).toContain('2');
+  });
+
   it('expands provider rows and renders per-model usage breakdown', async () => {
     const user = userEvent.setup();
     render(<ProvidersPage />);

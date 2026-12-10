@@ -18,7 +18,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
-from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost
+from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
 
 
 # ---------------------------------------------------------------------------
@@ -712,7 +712,32 @@ class ACPSessionStore:
     async def get_agent_usage_stats(self, *, range_days: int = 7) -> list[dict[str, Any]]:
         """Return per-agent aggregated token usage for the last *range_days* days."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=range_days)).isoformat()
-        return await asyncio.to_thread(self._db.get_agent_usage_stats, since_iso=cutoff)
+        rows = await asyncio.to_thread(self._db.get_agent_usage_stats, since_iso=cutoff, by_model=True)
+        agents: dict[str, dict[str, Any]] = {}
+        counts = ("invocation_count", "prompt_tokens", "completion_tokens", "total_tokens", "error_count")
+        for row in rows:
+            name = row["agent_type"]
+            agent = agents.setdefault(
+                name, {"agent_type": name, **dict.fromkeys(counts, 0), "estimated_cost_usd": 0.0}
+            )
+            for key in counts:
+                agent[key] += row[key]
+            if row["incomplete_tokens"]:
+                agent["estimated_cost_usd"] = None
+            if agent["estimated_cost_usd"] is None or not row["total_tokens"]:
+                continue
+            rates = find_model_token_rates(row["cost_model"], exact_only=True)
+            if rates is None:
+                agent["estimated_cost_usd"] = None
+            else:
+                agent["estimated_cost_usd"] += (
+                    row["prompt_tokens"] * rates[0] + row["completion_tokens"] * rates[1]
+                ) / 1000
+        for agent in agents.values():
+            agent["avg_tokens_per_session"] = agent["total_tokens"] / agent["invocation_count"]
+            if agent["estimated_cost_usd"] is not None:
+                agent["estimated_cost_usd"] = round(agent["estimated_cost_usd"], 6)
+        return sorted(agents.values(), key=lambda agent: (-agent["total_tokens"], agent["agent_type"]))
 
     async def fork_session(
         self,

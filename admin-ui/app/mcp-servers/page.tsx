@@ -60,7 +60,7 @@ export default function MCPServersPage() {
   const [mcpStatus, setMcpStatus] = useState<MCPStatus | null>(null);
   const [modules, setModules] = useState<MCPModule[]>([]);
   const [tools, setTools] = useState<MCPTool[]>([]);
-  const [health, setHealth] = useState<MCPHealthResult[]>([]);
+  const [health, setHealth] = useState<MCPHealthResult[] | null>(null);
   const [metrics, setMetrics] = useState<MCPMetrics | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -92,9 +92,15 @@ export default function MCPServersPage() {
         setTools(Array.isArray(toolList) ? toolList as MCPTool[] : []);
       }
       if (results[3].status === 'fulfilled') {
-        const healthResult = results[3].value;
-        const healthList = Array.isArray(healthResult) ? healthResult : (healthResult as Record<string, unknown>)?.results;
-        setHealth(Array.isArray(healthList) ? healthList as MCPHealthResult[] : []);
+        const result = results[3].value as { health?: Record<string, Omit<MCPHealthResult, 'module'>>; results?: MCPHealthResult[] } | null;
+        if (result?.health && typeof result.health === 'object' && !Array.isArray(result.health)) {
+          setHealth(Object.entries(result.health).map(([module, details]) => ({ ...details, module })));
+        } else {
+          const legacyRows = Array.isArray(result) ? result : result?.results;
+          setHealth(Array.isArray(legacyRows) ? legacyRows : null);
+        }
+      } else {
+        setHealth(null);
       }
       if (results[4].status === 'fulfilled') setMetrics(results[4].value as MCPMetrics);
       if (results[5].status === 'fulfilled') {
@@ -242,11 +248,13 @@ export default function MCPServersPage() {
                 <CardDescription>Health status of each MCP module</CardDescription>
               </CardHeader>
               <CardContent>
-                {health.length === 0 ? (
+                {health === null ? (
+                  <p role="status" className="text-muted-foreground">{loading ? 'Loading module health…' : 'Module health unavailable.'}</p>
+                ) : health.length === 0 ? (
                   <EmptyState
                     icon={Server}
                     title="No Health Data"
-                    description="Health check data is not yet available."
+                    description="The server reported no module health entries."
                   />
                 ) : (
                   <Table>
@@ -259,8 +267,8 @@ export default function MCPServersPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {health.map((h, i) => (
-                        <TableRow key={i}>
+                      {health.map(h => (
+                        <TableRow key={h.module}>
                           <TableCell className="font-medium">{h.module}</TableCell>
                           <TableCell>
                             <div className="flex items-center gap-2">

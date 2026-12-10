@@ -1033,7 +1033,7 @@ class ACPAgentUsageItem(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     error_count: int = 0
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: float | None = Field(None, description="Estimated USD for sessions in the window, null when pricing is incomplete")
     avg_tokens_per_session: float = 0.0
 
 

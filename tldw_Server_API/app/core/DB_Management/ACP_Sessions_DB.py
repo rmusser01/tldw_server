@@ -1062,12 +1062,13 @@ class ACPSessionsDB:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_agent_usage_stats(self, *, since_iso: str) -> list[dict[str, Any]]:
+    def get_agent_usage_stats(self, *, since_iso: str, by_model: bool = False) -> list[dict[str, Any]]:
         """Aggregate per-agent token usage for sessions created on or after *since_iso*."""
         conn = self._get_conn()
         query = (
             "SELECT "
-            "  agent_type, "
+            "  agent_type, CASE WHEN :by_model THEN model END AS cost_model, "
+            "  MAX(total_tokens != prompt_tokens + completion_tokens) AS incomplete_tokens, "
             "  COUNT(*) AS invocation_count, "
             "  COALESCE(SUM(total_tokens), 0) AS total_tokens, "
             "  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
@@ -1078,12 +1079,16 @@ class ACPSessionsDB:
             "    ELSE 0 "
             "  END AS avg_tokens_per_session "
             "FROM sessions "
-            "WHERE created_at >= ? "
-            "GROUP BY agent_type "
+            "WHERE created_at >= :since "
+            "GROUP BY agent_type, cost_model "
             "ORDER BY total_tokens DESC"
         )
-        rows = conn.execute(query, [since_iso]).fetchall()
-        return [dict(r) for r in rows]
+        rows = conn.execute(query, {"since": since_iso, "by_model": by_model}).fetchall()
+        result = [dict(row) for row in rows]
+        if not by_model:
+            for row in result:
+                del row["cost_model"], row["incomplete_tokens"]
+        return result
 
     # ------------------------------------------------------------------
     # Run history queries (date-filtered)
