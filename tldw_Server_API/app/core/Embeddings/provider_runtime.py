@@ -643,6 +643,11 @@ def build_provider_config(
     if not model:
         raise ValueError(f"model is required for provider {provider.value}")
 
+    # The configured provider keeps its [Embeddings] endpoint and key (the engine's default-model spec read them).
+    emb = _config.settings.get("EMBEDDING_CONFIG") or {}
+    configured = str(emb.get("embedding_provider") or "").strip().lower()
+    caller_supplied_endpoint = bool(api_key or api_url)
+
     if provider == EmbeddingProvider.OPENAI:
         if dimensions is not None:
             if dimensions <= 0:
@@ -657,6 +662,8 @@ def build_provider_config(
             "model_name_or_path": model,
             "api_key": api_key or _config.settings.get("OPENAI_API_KEY"),
         }
+        if not caller_supplied_endpoint and configured == "openai" and emb.get("embedding_api_key"):
+            config["api_key"] = emb["embedding_api_key"]
         if api_url:
             config["api_url"] = api_url
             config["api_base_url"] = api_url
@@ -711,8 +718,12 @@ def build_provider_config(
             "model_name_or_path": model,
             "api_url": api_url or _config.settings.get("LOCAL_API_URL"),
         }
+        if not api_url and not config["api_url"] and configured == "local_api":
+            config["api_url"] = emb.get("embedding_api_url")
         if api_key:
             config["api_key"] = api_key
+        elif not caller_supplied_endpoint and configured == "local_api" and emb.get("embedding_api_key"):
+            config["api_key"] = emb["embedding_api_key"]
         return config
     elif provider == EmbeddingProvider.MLX:
         return {

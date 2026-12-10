@@ -2052,3 +2052,49 @@ async def test_private_fallbacks_reach_isolated_boundaries_after_another_tenant_
         ("key-alpha", "https://alpha.example/v1", "alpha"),
         ("key-beta", "https://beta.example/v1", "beta"),
     }
+
+
+# ---- build_provider_config keeps reading [Embeddings] for the configured provider (TASK-13950.222) ----
+
+
+def _configured_embeddings(monkeypatch, provider, **fields):
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
+
+    monkeypatch.setitem(
+        emb_runtime._config.settings, "EMBEDDING_CONFIG", {"embedding_provider": provider, **fields}
+    )
+    monkeypatch.setitem(emb_runtime._config.settings, "LOCAL_API_URL", None)
+    return emb_runtime
+
+
+def test_local_api_config_uses_the_configured_embeddings_url_and_key(monkeypatch):
+    rt = _configured_embeddings(
+        monkeypatch, "local_api", embedding_api_url="http://emb.local/v1/embeddings", embedding_api_key="emb-key"
+    )
+    config = rt.build_provider_config(rt.EmbeddingProvider.LOCAL_API, "m")
+    assert (config["api_url"], config["api_key"]) == ("http://emb.local/v1/embeddings", "emb-key")
+
+
+def test_local_api_config_never_attaches_the_server_key_to_a_caller_url(monkeypatch):
+    rt = _configured_embeddings(
+        monkeypatch, "local_api", embedding_api_url="http://emb.local/v1/embeddings", embedding_api_key="emb-key"
+    )
+    config = rt.build_provider_config(rt.EmbeddingProvider.LOCAL_API, "m", api_url="https://user.example/v1")
+    assert config["api_url"] == "https://user.example/v1"
+    assert "api_key" not in config
+
+
+def test_local_api_config_adds_no_default_url_when_another_provider_is_configured(monkeypatch):
+    rt = _configured_embeddings(
+        monkeypatch, "huggingface", embedding_api_url="http://emb.local/v1/embeddings", embedding_api_key="emb-key"
+    )
+    config = rt.build_provider_config(rt.EmbeddingProvider.LOCAL_API, "m")
+    assert config["api_url"] is None
+    assert "api_key" not in config
+
+
+def test_openai_config_prefers_the_configured_embeddings_key_over_the_server_key(monkeypatch):
+    rt = _configured_embeddings(monkeypatch, "openai", embedding_api_key="emb-key")
+    monkeypatch.setitem(rt._config.settings, "OPENAI_API_KEY", "srv-key")
+    assert rt.build_provider_config(rt.EmbeddingProvider.OPENAI, "m")["api_key"] == "emb-key"
+    assert rt.build_provider_config(rt.EmbeddingProvider.OPENAI, "m", api_key="caller")["api_key"] == "caller"
