@@ -10,6 +10,7 @@ from typing import Any
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     ProfileConflictError,
 )
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 
 from .errors import SyncIdempotencyConflictError, SyncStoreError
 from .models import (
@@ -297,6 +298,22 @@ class SyncV2ProfileManager:
             raise SyncStoreError("Sync profile bootstrap mode is invalid")
         if client_family != DEFAULT_CLIENT_FAMILY:
             raise SyncStoreError("Sync v2 M1 profile bootstrap requires chatbook client_family")
+        if client_instance and READING_BOOKMARKS in client_instance:
+            if (
+                client_instance[READING_BOOKMARKS] is not True or requested_domains is None or len(requested_domains)
+                or set(client_instance) - {READING_BOOKMARKS, "supported_adapter_versions"}
+                or client_instance.get("supported_adapter_versions") or not device_id or self.service is None
+            ):
+                raise SyncStoreError("reading_bookmarks_bootstrap_invalid")
+            device = self.service._require_registered_device(user_id, device_id)
+            capabilities = self.capabilities_factory()
+            if device.client_type != DEFAULT_CLIENT_FAMILY or not capabilities.compatibility_flags.get(READING_BOOKMARKS):
+                raise SyncStoreError("reading_bookmarks_bootstrap_unavailable")
+            existing = self._default_personal_dataset(user_id)
+            dataset = self.store.get_or_create_default_personal_dataset(user_id, reading_only=True)
+            if dataset.encryption_policy != DEFAULT_M1_ENCRYPTION_POLICY:
+                raise SyncStoreError("reading_bookmarks_bootstrap_unavailable")
+            return self._build_profile(user_id=user_id, dataset=dataset, device_id=device_id, created=existing is None)
         requested = list(requested_domains or M1_SYNC_DOMAINS)
         capabilities = self.capabilities_factory()
         requested_task_domains = set(requested).intersection(NOTES_TASK_SYNC_DOMAINS)

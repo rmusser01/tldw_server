@@ -670,8 +670,8 @@ class SyncV2Store:
             domains=domains,
         )
 
-    def get_or_create_default_personal_dataset(self, user_id: str) -> SyncDataset:
-        return self.db.get_or_create_default_personal_dataset(user_id)
+    def get_or_create_default_personal_dataset(self, user_id: str, *, reading_only: bool = False) -> SyncDataset:
+        return self.db.get_or_create_default_personal_dataset(user_id, reading_only=reading_only)
 
     def transition_notes_task_readiness(
         self,

@@ -20,12 +20,15 @@ from loguru import logger
 from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
 from tldw_profile_core.canonical import canonical_json_bytes
 
+from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import available as reading_available
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
     canonicalize_note_attachment_file_name,
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
 )
+
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 
 from .adapters import (
     ATTACHMENT_REF_SERVER_AVAILABILITY,
@@ -2738,7 +2741,7 @@ class SyncV2Service:
                     )
                 ),
             )
-        compatibility_flags: dict[str, bool] = {}
+        compatibility_flags: dict[str, bool] = {READING_BOOKMARKS: reading_available(self.settings, dataset)}
         if "client_private_v1" in self.settings.encryption_policies:
             compatibility_flags["server_frontend_client_private_mutation"] = False
             warnings = _append_warning_once(

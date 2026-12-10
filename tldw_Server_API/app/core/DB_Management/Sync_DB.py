@@ -91,6 +91,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     normalize_sync_timestamp,
     resolve_personal_context_ingress_result_revision,
 )
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
     SYNC_MUTATION_GROUP_MAX_SIZE,
 )
@@ -3978,6 +3979,8 @@ class SyncDatabase:
         return _device_from_row(row)
 
     def enroll_dataset(self, dataset: SyncDatasetCreate) -> SyncDataset:
+        if READING_ONLY_DATASET in dataset.metadata:
+            raise SyncStoreError("Reading-only dataset state is server managed")
         self._validate_dataset_contract(dataset)
         now = utcnow_iso()
         with self.backend.transaction() as conn:
@@ -4009,7 +4012,7 @@ class SyncDatabase:
                 server_metadata_keys = (
                     NOTES_TASK_SERVER_METADATA_KEYS
                     | NOTES_MOODBOARD_STUDIO_SERVER_METADATA_KEYS
-                    | {"personal_context"}
+                    | {"personal_context", READING_ONLY_DATASET}
                 )
                 metadata = {
                     key: value
@@ -4384,7 +4387,7 @@ class SyncDatabase:
         user_id: str,
         connection: Any,
     ) -> list[dict[str, Any]]:
-        """Serialize all Personal Context binding choices for one owner."""
+        """Serialize default dataset creation and Personal Context binding for one owner."""
 
         if self.backend_type == BackendType.POSTGRESQL:
             self.execute(
@@ -4466,6 +4469,7 @@ class SyncDatabase:
         *,
         user_id: str,
         connection: Any,
+        reading_only: bool = False,
     ) -> dict[str, Any]:
         """Create the deterministic Chatbook default on the caller's transaction."""
 
@@ -4483,8 +4487,9 @@ class SyncDatabase:
             owner_user_id=user_id,
             scope_type="personal",
             encryption_policy=DEFAULT_M1_ENCRYPTION_POLICY,
-            domains=list(M1_SYNC_DOMAINS),
-            metadata={"default_personal": True, "client_family": "chatbook"},
+            domains=[] if reading_only else list(M1_SYNC_DOMAINS),
+            metadata={"default_personal": True, "client_family": "chatbook",
+                      **({READING_ONLY_DATASET: True} if reading_only else {})},
         )
         self._validate_dataset_contract(dataset)
         now = utcnow_iso()
@@ -6089,20 +6094,46 @@ class SyncDatabase:
                 )
         return statuses
 
-    def get_or_create_default_personal_dataset(self, user_id: str) -> SyncDataset:
+    def get_or_create_default_personal_dataset(self, user_id: str, *, reading_only: bool = False) -> SyncDataset:
         """Return the user's default Chatbook personal dataset, creating it if needed."""
 
         if not user_id:
             raise SyncStoreError("user_id is required for default personal dataset lookup")
-        for dataset in self.list_datasets_for_user(user_id):
-            if (
-                dataset.scope_type == "personal"
-                and dataset.metadata.get("default_personal") is True
-                and dataset.metadata.get("client_family") == "chatbook"
-            ):
-                return dataset
-
         dataset_id = f"ds_personal_{str(user_id).replace('/', '_').replace(':', '_')}"
+        with self.backend.transaction() as conn:
+            self._lock_personal_context_owner_rows(user_id=user_id, connection=conn)
+            selected = next((
+                dataset for dataset in self.list_datasets_for_user(user_id, connection=conn)
+                if dataset.scope_type == "personal" and dataset.metadata.get("default_personal") is True
+                and dataset.metadata.get("client_family") == "chatbook"
+            ), None)
+            if selected is None and (reading_only or self.get_dataset(dataset_id, connection=conn) is None):
+                row = self._create_default_personal_dataset_in_transaction(
+                    user_id=user_id, connection=conn, reading_only=reading_only,
+                )
+                selected = _dataset_from_row(row)
+            if selected is not None:
+                if reading_only or selected.metadata.get(READING_ONLY_DATASET) is not True:
+                    return selected
+                # Ordinary explicit profile enrollment takes over the Reading-only placeholder.
+                row = self._require_dataset_owner_for_update(selected.dataset_id, user_id, connection=conn)
+                selected = _dataset_from_row(row)
+                if selected.metadata.get(READING_ONLY_DATASET) is True:
+                    metadata = dict(selected.metadata)
+                    del metadata[READING_ONLY_DATASET]
+                    domains = list(dict.fromkeys([*selected.domains, *M1_SYNC_DOMAINS]))
+                    self.execute(
+                        "UPDATE sync_datasets SET domain_set_json=?,metadata_json=?,updated_at=? WHERE dataset_id=?",
+                        (encode_json(domains, default=[]), encode_json(metadata, default={}), utcnow_iso(),
+                         selected.dataset_id), connection=conn,
+                    )
+                    for domain in set(M1_SYNC_DOMAINS).difference(selected.domains):
+                        self._ensure_domain_state(dataset_id=selected.dataset_id, domain=domain, adapter_version=1,
+                                                  server_sequence=0, connection=conn)
+                    row = self._get_dataset_row(selected.dataset_id, connection=conn)
+                return _dataset_from_row(row)
+
+        # Keep the existing explicit re-enrollment behavior for an archived deterministic default.
         return self.enroll_dataset(
             SyncDatasetCreate(
                 dataset_id=dataset_id,

@@ -927,6 +927,7 @@ def stable_server_origin_envelope_id(
 def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the active personal service, preserving lookup failures."""
 
+    from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
     from .factory import sync_v2_service_for_user, sync_v2_storage_exists_for_user
 
     if not sync_v2_storage_exists_for_user(user_id):
@@ -937,6 +938,7 @@ def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Servic
             dataset.scope_type == "personal"
             and dataset.metadata.get("default_personal") is True
             and dataset.metadata.get("client_family") == "chatbook"
+            and dataset.metadata.get(READING_ONLY_DATASET) is not True
         ):
             return service
     return None
