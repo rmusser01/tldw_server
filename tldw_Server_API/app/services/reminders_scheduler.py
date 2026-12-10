@@ -30,8 +30,8 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDat
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.services.recurring_schedule_inventory import local_schedule_stores
 
 REMINDERS_DOMAIN = "notifications"
