@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -24,7 +24,9 @@ from tldw_Server_API.app.core.exceptions import (
     InvalidTemplateNameError,
     InvalidTemplatePathError,
 )
-from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _SUPPORTED_SUFFIXES = {".md", ".html"}
@@ -259,6 +261,9 @@ def _stage_body(name: str, data: bytes) -> str:
 
 
 def _template_lock(name: str, *, timeout: float = 60) -> FileLock:
+    # Lazy: core.Infrastructure eagerly loads DB_Management code at import.
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
     base = _resolved_dir()
     path = base / f".{name}.lock"
     _assert_within_base(path, base)
@@ -595,6 +600,8 @@ def _read_state(name: str) -> tuple[dict[str, Any], list[Path]]:
         # Inline history is expensive even for reads. Convert it once where possible.
         # Freshly installed read-only templates and a legacy reader racing a writer
         # can continue using the old snapshot.
+        from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
+
         try:
             with _template_lock(name, timeout=0):
                 locked_meta = _load_metadata(index)
