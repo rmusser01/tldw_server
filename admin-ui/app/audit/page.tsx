@@ -19,6 +19,7 @@ import { api } from '@/lib/api-client';
 import type { AuditLog, UserWithKeyCount } from '@/types';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportAuditLogs, ExportFormat } from '@/lib/export';
+import { triggerBlobDownload } from '@/lib/export-download';
 import { Skeleton, TableSkeleton } from '@/components/ui/skeleton';
 import { useUrlMultiState, useUrlPagination } from '@/lib/use-url-state';
 import { useOrgContext } from '@/components/OrgContextSwitcher';
@@ -769,15 +770,8 @@ function AuditPageContent() {
         anomalies: summary.anomalies,
       });
       const blob = new Blob([reportHtml], { type: 'text/html;charset=utf-8' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
       const suffix = new Date().toISOString().slice(0, 10);
-      link.href = url;
-      link.download = `compliance-report-${reportType.replaceAll('_', '-')}-${suffix}.html`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, `compliance-report-${reportType.replaceAll('_', '-')}-${suffix}.html`);
 
       if (entries.length >= COMPLIANCE_REPORT_LIMIT) {
         showError(
