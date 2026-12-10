@@ -9,6 +9,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from tldw_Server_API.app.core.AuthNZ.bearer_only_ingress import classify_bearer_only_ingress
 from tldw_Server_API.app.services.app_lifecycle import is_lifecycle_draining
 
 CORS_EXPOSE_HEADERS: tuple[str, ...] = (
@@ -124,6 +125,7 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
                 status_code=503,
             )
             return _apply_drain_gate_cors_headers(request, response)
+        classify_bearer_only_ingress(request)
         return await call_next(request)
 
 

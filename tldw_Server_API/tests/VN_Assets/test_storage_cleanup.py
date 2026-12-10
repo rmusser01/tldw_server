@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio as real_asyncio
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from os import utime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -25,10 +26,12 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+from tldw_Server_API.app.core.VN_Assets import service as vn_asset_service
 from tldw_Server_API.app.core.VN_Assets.cleanup_blockers import VNAssetCleanupBlockerProvider
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
-from tldw_Server_API.app.core.VN_Platform.idempotency import canonical_multipart_payload_hash
+from tldw_Server_API.app.core.VN_Platform.idempotency import canonical_multipart_payload_hash, canonical_payload_hash
 
 USER_ID = 42
 PNG_BYTES = b"\x89PNG\r\n\x1a\nvn-asset-test"
@@ -74,6 +77,24 @@ class FakeGeneratedFilesRepo:
 
     async def get_file_by_id(self, file_id: int) -> dict[str, Any] | None:
         return self.records.get(file_id)
+
+    async def get_files_by_ids(self, file_ids: list[int]) -> list[dict[str, Any]]:
+        return [self.records[file_id] for file_id in file_ids if file_id in self.records]
+
+    async def list_files(
+        self, *, user_id: int, source_feature: str, offset: int, limit: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        records = [
+            record for record in self.records.values()
+            if record["user_id"] == user_id and record["source_feature"] == source_feature and not record["is_deleted"]
+        ]
+        return records[offset:offset + limit], len(records)
+
+    async def registered_storage_paths(self, *, user_id: int, storage_paths: list[str]) -> set[str]:
+        return {
+            record["storage_path"] for record in self.records.values()
+            if record["user_id"] == user_id and record["storage_path"] in storage_paths
+        }
 
     async def update_accessed_at(self, file_id: int) -> None:
         self.accessed_ids.append(file_id)
@@ -709,6 +730,348 @@ def test_cleanup_endpoint_dry_run(
     assert response.status_code == 200
     assert response.json()["files_would_delete"] == 1
     assert fake_generated_files_repo.hard_deleted_ids == []
+    history = client.get(f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup/history")
+    assert history.status_code == 200
+    assert history.json()["entries"] == []
+
+
+@pytest.mark.parametrize(
+    ("review_status", "age_days", "eligible"),
+    [
+        ("rejected", 29, False),
+        ("rejected", 30, True),
+        ("hidden", 6, False),
+        ("hidden", 7, True),
+        ("approved", 45, False),
+        ("draft", 45, False),
+        ("hidden", None, False),
+    ],
+)
+def test_retention_preview_applies_age_and_review_policy(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    review_status: str,
+    age_days: int | None,
+    eligible: bool,
+) -> None:
+    item_id = asset_with_generated_file.item_id
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    repo.update_item_review(item_id, review_status=review_status, preferred=False)
+    old = datetime.now(timezone.utc) - timedelta(days=60)
+    updated = (datetime.now(timezone.utc) - timedelta(days=age_days)).isoformat() if age_days is not None else "invalid"
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_asset_items SET created_at = ?, updated_at = ? WHERE id = ?", (old.isoformat(), updated, item_id))
+
+    response = client.post(
+        f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup",
+        json={"retention_only": True, "statuses": [review_status]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["candidate_item_ids"] == ([item_id] if eligible else [])
+    assert response.json()["files_would_delete"] == int(eligible)
+    assert fake_generated_files_repo.hard_deleted_ids == []
+
+
+@pytest.mark.parametrize("operation", ["generation", "export", "import"])
+def test_retention_preview_defers_active_pack_work(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    operation: str,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    pack_id = asset_with_generated_file.pack_id
+    if operation == "generation":
+        repo.create_batch(pack_id=pack_id, requested_by_user_id=USER_ID, status="processing")
+    elif operation == "export":
+        repo.create_portability_job(
+            owner_user_id=USER_ID, job_id="export", operation="export", status="queued", stage="queued", pack_id=pack_id,
+        )
+    else:
+        preview = repo.create_import_preview(
+            owner_user_id=USER_ID, job_id="preview", status="completed", archive_path="staged.tldw-vnpack",
+        )
+        repo.create_import_journal(
+            owner_user_id=USER_ID, preview_id=preview["id"], job_id="import", status="queued", stage="queued",
+            trust_mode="trusted_restore", target_mode="update_existing",
+        )
+
+    response = client.post(
+        f"/api/v1/vn/vn-assets/packs/{pack_id}/cleanup", json={"retention_only": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["retention_deferred"] is True
+    assert response.json()["candidate_item_ids"] == []
+
+
+def test_retention_mode_cannot_execute_cleanup(
+    client: TestClient, asset_with_generated_file: SimpleNamespace, fake_generated_files_repo: FakeGeneratedFilesRepo,
+) -> None:
+    response = client.post(
+        f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup",
+        json={"dry_run": False, "retention_only": True, "idempotency_key": "retention-conflict"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "retention_preview_requires_dry_run"
+    assert fake_generated_files_repo.hard_deleted_ids == []
+
+
+def test_cleanup_replays_receipt_created_before_retention_preview(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+) -> None:
+    pack_id = asset_with_generated_file.pack_id
+    payload = {"dry_run": False, "statuses": ["rejected"], "idempotency_key": "old-cleanup"}
+    old_request = VNAssetCleanupRequest.model_validate(payload).model_dump(
+        mode="json", exclude={"idempotency_key", "retention_only"},
+    )
+    VNAssetPacksRepository.initialized(chacha_db).create_idempotency_record(
+        owner_user_id=USER_ID, scope="vn_asset_cleanup", resource_id=f"pack:{pack_id}",
+        idempotency_key="old-cleanup", payload_hash=canonical_payload_hash({"pack_id": pack_id, "request": old_request}),
+        response={"dry_run": False, "files_deleted": 2},
+    )
+
+    response = client.post(f"/api/v1/vn/vn-assets/packs/{pack_id}/cleanup", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["files_deleted"] == 2
+    assert fake_generated_files_repo.hard_deleted_ids == []
+
+
+def _write_orphan_scan_fixture(outputs_dir: Path, item_id: int, *, age_hours: int = 48) -> str:
+    ref = f"vn_assets/2025/10/01/vn_asset_{item_id}_20251001_120000_abcdef012345.png"
+    path = outputs_dir / ref
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(PNG_BYTES)
+    timestamp = (datetime.now(timezone.utc) - timedelta(hours=age_hours)).timestamp()
+    utime(path, (timestamp, timestamp))
+    return ref
+
+
+def test_orphan_report_pages_owned_files_without_flagging_live_or_trashed_paths(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    outputs_dir: Path,
+    tmp_path: Path,
+) -> None:
+    orphan = _write_orphan_scan_fixture(outputs_dir, 8001)
+    _write_orphan_scan_fixture(outputs_dir, 8002, age_hours=1)
+    trashed = _write_orphan_scan_fixture(outputs_dir, 8003)
+    other_feature = _write_orphan_scan_fixture(outputs_dir, 8004)
+    owner_item_path = _write_orphan_scan_fixture(outputs_dir, 8005)
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    repo.update_item_storage(
+        asset_with_generated_file.item_id, storage_ref=owner_item_path,
+        generated_file_id=asset_with_generated_file.file_id, mime_type="image/png",
+        bytes=len(PNG_BYTES), width=None, height=None,
+    )
+    for file_id, user_id, storage_path, deleted in (
+        (901, 43, orphan, False),
+        (902, USER_ID, trashed.replace("/", "\\"), True),
+        (903, USER_ID, other_feature, False),
+    ):
+        fake_generated_files_repo.records[file_id] = {
+            "id": file_id, "user_id": user_id, "source_feature": "image_generation",
+            "storage_path": storage_path, "is_deleted": deleted,
+        }
+    symlink = (outputs_dir / orphan).with_name("vn_asset_8006_20251001_120000_abcdef012345.png")
+    outside = tmp_path / "elsewhere.png"
+    outside.write_bytes(PNG_BYTES)
+    symlink.symlink_to(outside)
+    endpoint = "/api/v1/vn/vn-assets/storage/orphans"
+
+    findings: list[dict[str, Any]] = []
+    for offset, next_offset in ((0, 2), (2, 4), (4, None)):
+        response = client.get(endpoint, params={"source": "files", "offset": offset, "limit": 2})
+        assert response.status_code == 200
+        assert response.json()["next_offset"] == next_offset
+        findings.extend(response.json()["findings"])
+
+    assert [(row["kind"], row["storage_ref"], row["bytes"]) for row in findings] == [
+        ("unregistered_bytes", orphan, len(PNG_BYTES)),
+    ]
+    assert all((outputs_dir / path).is_file() for path in [orphan, trashed, other_feature, owner_item_path])
+    assert fake_generated_files_repo.hard_deleted_ids == []
+
+
+def test_orphan_report_separates_missing_and_orphaned_registrations(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    outputs_dir: Path,
+    character_id: int,
+) -> None:
+    ago = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    files = fake_generated_files_repo.records
+    files[700]["created_at"] = ago
+    (outputs_dir / files[700]["storage_path"]).unlink()
+    orphan = _write_orphan_scan_fixture(outputs_dir, 8001)
+    runtime = _write_orphan_scan_fixture(outputs_dir, 8002)
+    for file_id, item_id, path in ((701, 8001, orphan), (702, 8002, runtime)):
+        files[file_id] = {**files[700], "id": file_id, "source_ref": f"vn_asset_item:{item_id}", "storage_path": path}
+    scripts = VNScriptsRepository.initialized(chacha_db)
+    script = scripts.create_script(
+        owner_user_id=USER_ID, title="Published route", primary_asset_pack_id=asset_with_generated_file.pack_id,
+        policy_profile_id="local_default", generation_profile_id="story_default", status="published",
+    )
+    scripts.create_manifest_snapshot(
+        owner_user_id=USER_ID, script_id=script["id"], asset_pack_id=asset_with_generated_file.pack_id, version_id=1,
+        manifest={"assets": {"sprites": [{"generated_file_id": 702}]}}, manifest_hash="runtime-file",
+    )
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    missing = repo.create_item(
+        pack_id=asset_with_generated_file.pack_id, slot_id=asset_with_generated_file.slot_id,
+        variant_index=1, generated_file_id=799,
+    )
+    trashed = repo.create_item(
+        pack_id=asset_with_generated_file.pack_id, slot_id=asset_with_generated_file.slot_id,
+        variant_index=2, generated_file_id=703,
+    )
+    files[703] = {**files[700], "id": 703, "source_ref": f"vn_asset_item:{trashed['id']}", "is_deleted": True}
+    foreign = VNAssetPackService(chacha_db, owner_user_id=43).create_pack(
+        VNAssetPackCreate(title="Other owner's pack", primary_character_id=character_id),
+    )
+    foreign_slot = repo.create_slot(pack_id=foreign.id, asset_type="sprite", slot_key="foreign")
+    foreign_item = repo.create_item(pack_id=foreign.id, slot_id=foreign_slot["id"], generated_file_id=798)
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "UPDATE vn_asset_items SET updated_at = ? WHERE id IN (?, ?, ?)",
+            (ago, missing["id"], trashed["id"], foreign_item["id"]),
+        )
+    endpoint = "/api/v1/vn/vn-assets/storage/orphans"
+    registrations = client.get(endpoint, params={"source": "registrations"})
+    items = client.get(endpoint, params={"source": "items"})
+
+    assert registrations.status_code == items.status_code == 200
+    assert [(row["kind"], row["generated_file_id"]) for row in registrations.json()["findings"]] == [
+        ("missing_bytes", 700), ("unreferenced_registration", 701),
+    ]
+    assert [(row["kind"], row["item_id"]) for row in items.json()["findings"]] == [
+        ("missing_registration", missing["id"]),
+    ]
+    assert (outputs_dir / orphan).exists() and (outputs_dir / runtime).exists()
+    assert set(files) == {700, 701, 702, 703}
+    assert client.get(endpoint, params={"limit": 101}).status_code == 422
+    assert client.get(endpoint, params={"offset": 2**63}).status_code == 422
+
+
+def test_orphan_report_distinguishes_replaced_files_from_unfinished_item_bindings(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    outputs_dir: Path,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    bound_item = asset_with_generated_file.item_id
+    repo.update_item_storage(
+        bound_item, generated_file_id=asset_with_generated_file.file_id, storage_ref="vn_assets/fixture.png",
+        mime_type="image/png", width=None, height=None, bytes=len(PNG_BYTES),
+    )
+    replaced_path = _write_orphan_scan_fixture(outputs_dir, bound_item)
+    pending = repo.create_item(
+        pack_id=asset_with_generated_file.pack_id, slot_id=asset_with_generated_file.slot_id, variant_index=1,
+    )
+    pending_path = _write_orphan_scan_fixture(outputs_dir, pending["id"])
+    published_path = _write_orphan_scan_fixture(outputs_dir, 8001)
+    scripts = VNScriptsRepository.initialized(chacha_db)
+    script = scripts.create_script(
+        owner_user_id=USER_ID, title="Published route", primary_asset_pack_id=asset_with_generated_file.pack_id,
+        policy_profile_id="local_default", generation_profile_id="story_default", status="published",
+    )
+    scripts.create_manifest_snapshot(
+        owner_user_id=USER_ID, script_id=script["id"], asset_pack_id=asset_with_generated_file.pack_id,
+        version_id=1, manifest={"assets": {"sprites": [{"storage_ref": published_path}]}}, manifest_hash="runtime-path",
+    )
+    play_path = _write_orphan_scan_fixture(outputs_dir, 8002)
+    play = VNPlayRepository.initialized(chacha_db)
+    session = play.create_session(
+        owner_user_id=USER_ID, mode="freeform", title="Published scene",
+        primary_character_id=repo.get_pack(asset_with_generated_file.pack_id)["primary_character_id"],
+        vn_asset_pack_id=asset_with_generated_file.pack_id,
+    )
+    play.append_event(
+        session_id=session["id"], owner_user_id=USER_ID, event_type="scene_updated",
+        event_payload={"assets": [{"storage_ref": play_path}]},
+    )
+
+    response = client.get("/api/v1/vn/vn-assets/storage/orphans", params={"source": "files"})
+
+    assert response.status_code == 200
+    assert [row["storage_ref"] for row in response.json()["findings"]] == [replaced_path]
+    assert (outputs_dir / pending_path).exists()
+    assert (outputs_dir / published_path).exists()
+    assert (outputs_dir / play_path).exists()
+
+
+def test_orphan_report_defers_during_active_owner_storage_work(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    character_id: int,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    other_pack = VNAssetPackService(chacha_db, owner_user_id=43).create_pack(
+        VNAssetPackCreate(title="Other owner's pack", primary_character_id=character_id),
+    )
+    repo.create_batch(pack_id=other_pack.id, requested_by_user_id=43, status="processing")
+    endpoint = "/api/v1/vn/vn-assets/storage/orphans"
+    assert client.get(endpoint, params={"source": "files"}).json()["scan_deferred"] is False
+
+    repo.create_batch(
+        pack_id=asset_with_generated_file.pack_id, requested_by_user_id=USER_ID, status="enqueued",
+    )
+
+    response = client.get(endpoint, params={"source": "files"})
+
+    assert response.status_code == 200
+    assert response.json()["scan_deferred"] is True
+    assert response.json()["findings"] == []
+
+
+def test_storage_reports_use_scoped_jobs_for_bound_portability_activity(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    character_id: int,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    other_pack = VNAssetPackService(chacha_db, owner_user_id=USER_ID).create_pack(
+        VNAssetPackCreate(title="Second pack", primary_character_id=character_id),
+    )
+    jobs: list[dict[str, Any]] = []
+
+    def list_jobs(*, owner_user_id: str, domain: str, job_type: str, status: str, limit: int) -> list[dict[str, Any]]:
+        assert owner_user_id == str(USER_ID) and domain == "vn_assets"
+        return [job for job in jobs if job["job_type"] == job_type and job["status"] == status][:limit]
+
+    client.app.dependency_overrides[vn_assets_endpoint._job_manager] = lambda: SimpleNamespace(list_jobs=list_jobs)
+    first_pack = asset_with_generated_file.pack_id
+    repo.create_portability_job(
+        owner_user_id=USER_ID, job_id="17", operation="export", status="processing", stage="archive", pack_id=first_pack,
+    )
+    root = "/api/v1/vn/vn-assets"
+    assert client.get(f"{root}/storage/orphans").json()["scan_deferred"] is False
+
+    jobs.append({
+        "job_type": "vn_pack_import_commit", "status": "queued",
+        "payload": {"target_mode": "update_existing", "target_pack_id": other_pack.id},
+    })
+    first = client.post(f"{root}/packs/{first_pack}/cleanup", json={"retention_only": True})
+    second = client.post(f"{root}/packs/{other_pack.id}/cleanup", json={"retention_only": True})
+
+    assert first.json()["retention_deferred"] is False
+    assert second.json()["retention_deferred"] is True
+    assert client.get(f"{root}/storage/orphans").json()["scan_deferred"] is True
 
 
 def test_cleanup_endpoint_replays_same_idempotency_key_and_conflicts_on_different_payload(
@@ -725,6 +1088,8 @@ def test_cleanup_endpoint_replays_same_idempotency_key_and_conflicts_on_differen
     payload = {
         "dry_run": False,
         "statuses": ["hidden"],
+        "item_ids": [asset_with_generated_file.item_id],
+        "confirmation_text": "private-confirmation-input",
         "idempotency_key": "cleanup-pack-1",
     }
 
@@ -747,6 +1112,294 @@ def test_cleanup_endpoint_replays_same_idempotency_key_and_conflicts_on_differen
     assert fake_generated_files_repo.hard_deleted_ids == [asset_with_generated_file.file_id]
     assert conflict.status_code == 409
     assert conflict.json()["detail"]["code"] == "idempotency_key_conflict"
+    assert first.json()["unlinked_file_ids"] == [asset_with_generated_file.file_id]
+    history = client.get(f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup/history")
+    assert history.status_code == 200
+    entry, = history.json()["entries"]
+    assert entry["id"] == first.json()["audit_id"]
+    assert entry["owner_user_id"] == USER_ID
+    assert entry["pack_id"] == asset_with_generated_file.pack_id
+    assert entry["status"] == "completed"
+    assert entry["selection"] == {
+        "statuses": ["hidden"], "item_ids": [asset_with_generated_file.item_id],
+        "include_approved": False, "item_ids_truncated": False,
+    }
+    assert entry["result"] == first.json()
+    assert "cleanup-pack-1" not in history.text
+    assert "private-confirmation-input" not in history.text
+    assert "vn_assets/fixture.png" not in history.text
+
+
+def test_cleanup_history_pages_legacy_receipts_and_protects_archived_pack(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    pack_id = asset_with_generated_file.pack_id
+    payload_hash = canonical_payload_hash({
+        "pack_id": pack_id,
+        "request": VNAssetCleanupRequest(dry_run=False).model_dump(
+            mode="json", exclude={"idempotency_key", "retention_only"},
+        ),
+    })
+    receipts = ((USER_ID, "legacy-older", 1), (43, "other-owner", 9), (USER_ID, "legacy-newest", 2))
+    for owner, key, deleted in receipts:
+        repo.create_idempotency_record(
+            owner_user_id=owner, scope="vn_asset_cleanup", resource_id=f"pack:{pack_id}",
+            idempotency_key=key, payload_hash=payload_hash, response={"dry_run": False, "files_deleted": deleted},
+        )
+    repo.soft_delete_pack(pack_id)
+    cleanup_endpoint = f"/api/v1/vn/vn-assets/packs/{pack_id}/cleanup"
+    endpoint = f"{cleanup_endpoint}/history"
+
+    first = client.get(endpoint, params={"limit": 1})
+    assert first.status_code == 200
+    newer, = first.json()["entries"]
+    assert first.json()["next_before_id"] == newer["id"]
+    assert newer["selection"] is None
+    assert newer["result"]["files_deleted"] == 2
+    second = client.get(endpoint, params={"limit": 1, "before_id": newer["id"]})
+    assert second.status_code == 200
+    older, = second.json()["entries"]
+    assert older["id"] < newer["id"] and older["owner_user_id"] == USER_ID
+    assert second.json()["next_before_id"] is None
+
+    replay = client.post(cleanup_endpoint, json={"dry_run": False, "idempotency_key": "legacy-newest"})
+    assert replay.status_code == 200
+    assert replay.json()["files_deleted"] == 2
+    assert fake_generated_files_repo.hard_deleted_ids == []
+
+    async def other_user() -> User:
+        return User(id=43, username="other-owner")
+
+    client.app.dependency_overrides[get_request_user] = other_user
+    assert client.get(endpoint).status_code == 404
+
+
+def test_cleanup_history_shows_claim_interrupted_before_first_checkpoint(
+    client: TestClient, chacha_db: CharactersRAGDB, asset_with_generated_file: SimpleNamespace,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    pack_id = asset_with_generated_file.pack_id
+    key = "interrupted-before-planning"
+    request = VNAssetCleanupRequest(dry_run=False, idempotency_key=key)
+    payload_hash = canonical_payload_hash({
+        "pack_id": pack_id,
+        "request": request.model_dump(mode="json", exclude={"idempotency_key", "retention_only"}),
+    })
+    receipt, claimed = repo.claim_idempotency_record(
+        owner_user_id=USER_ID, scope="vn_asset_cleanup", resource_id=f"pack:{pack_id}",
+        idempotency_key=key, payload_hash=payload_hash,
+    )
+    assert claimed
+    endpoint = f"/api/v1/vn/vn-assets/packs/{pack_id}/cleanup"
+
+    history = client.get(f"{endpoint}/history")
+
+    assert history.status_code == 200
+    entry, = history.json()["entries"]
+    assert entry["id"] == receipt["id"]
+    assert entry["status"] == "in_progress"
+    assert entry["result"] is None and entry["selection"] is None
+    replay = client.post(endpoint, json=request.model_dump(mode="json"))
+    assert replay.status_code == 409
+    assert replay.json()["detail"]["code"] == "idempotency_key_in_progress"
+
+
+@pytest.mark.parametrize("auth_kind", ["user", "api_key"])
+def test_cleanup_history_enforces_per_user_rate_limit(
+    client: TestClient,
+    asset_with_generated_file: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    auth_kind: str,
+) -> None:
+    """Cleanup history populates request auth before applying its per-user catalog rate limit."""
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+
+    async def authenticated_user(request: Request) -> User:
+        request.state.user_id = USER_ID
+        request.state.auth = AuthContext(principal=AuthPrincipal(kind=auth_kind, user_id=USER_ID))
+        return User(id=USER_ID, username="vn-storage-user")
+
+    async def _fetchone(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _fetchall(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def no_custom_limits() -> SimpleNamespace:
+        return SimpleNamespace(pool=True, fetchone=_fetchone, fetchall=_fetchall)
+
+    calls: list[dict[str, Any]] = []
+
+    def deny_token(**kwargs: Any) -> tuple[bool, int]:
+        calls.append(kwargs)
+        return False, 30
+
+    monkeypatch.setattr(auth_deps, "_consume_auth_deps_fallback_rate_token", deny_token)
+    client.app.dependency_overrides[get_request_user] = authenticated_user
+    client.app.dependency_overrides[auth_deps.get_db_pool] = no_custom_limits
+
+    response = client.get(
+        f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup/history"
+    )
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "30"
+    assert len(calls) == 1
+    assert calls[0]["dependency"] == "rbac_rate_limit:vn_assets.cleanup_history"
+    assert calls[0]["identifier"] == f"user:{USER_ID}:vn_assets.cleanup_history"
+    assert calls[0]["limit"] > 0
+    assert calls[0]["burst"] > 0
+
+
+def test_cleanup_rejected_confirmation_leaves_no_history_entry(
+    client: TestClient, asset_with_generated_file: SimpleNamespace,
+) -> None:
+    endpoint = f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup"
+    result = client.post(endpoint, json={
+        "dry_run": False,
+        "statuses": ["approved"],
+        "include_approved": True,
+        "idempotency_key": "missing-confirmation",
+    })
+
+    assert result.status_code == 400
+    assert result.json()["detail"] == "cleanup_confirmation_required"
+    assert client.get(f"{endpoint}/history").json()["entries"] == []
+
+
+def test_cleanup_audit_bounds_retained_selection_without_limiting_cleanup(
+    client: TestClient, chacha_db: CharactersRAGDB, asset_with_generated_file: SimpleNamespace,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    item = asset_with_generated_file
+    repo.update_item_review(item.item_id, review_status="hidden", preferred=False)
+    endpoint = f"/api/v1/vn/vn-assets/packs/{item.pack_id}/cleanup"
+    other_ids = list(range(1001, 1301))
+
+    response = client.post(endpoint, json={
+        "dry_run": False,
+        "idempotency_key": "large-selection",
+        "statuses": ["rejected"],
+        "item_statuses": ["hidden", "hidden"],
+        "item_ids": [*other_ids, item.item_id],
+    })
+
+    assert response.status_code == 200
+    assert response.json()["removed_item_ids"] == [item.item_id]
+    entry, = client.get(f"{endpoint}/history").json()["entries"]
+    assert entry["selection"] == {
+        "statuses": ["hidden"], "item_ids": other_ids,
+        "include_approved": False, "item_ids_truncated": True,
+    }
+
+
+@pytest.mark.parametrize("failure_stage", ["resolve_path", "unlink"])
+def test_cleanup_audit_preserves_partial_effects_and_replays_the_failure(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    outputs_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    pack_id = asset_with_generated_file.pack_id
+    first_id = asset_with_generated_file.item_id
+    first_file_id = asset_with_generated_file.file_id
+    second_file_id = first_file_id + 1
+    second_path = "vn_assets/second.png"
+    second = repo.create_item(
+        pack_id=pack_id, slot_id=asset_with_generated_file.slot_id, variant_index=1,
+        generated_file_id=second_file_id, mime_type="image/png",
+    )
+    for item_id in (first_id, second["id"]):
+        repo.update_item_review(item_id, review_status="rejected", preferred=False)
+    (outputs_dir / second_path).write_bytes(PNG_BYTES)
+    fake_generated_files_repo.records[second_file_id] = {
+        **fake_generated_files_repo.records[first_file_id],
+        "id": second_file_id, "source_ref": f"vn_asset_item:{second['id']}", "storage_path": second_path,
+    }
+    function_name = {
+        "resolve_path": "resolve_vn_asset_storage_path", "unlink": "unlink_vn_asset_storage_file",
+    }[failure_stage]
+    operate_on_file = getattr(vn_asset_service, function_name)
+    attempted_paths = []
+
+    def fail_second_file(*, user_id: int, storage_path: str) -> Any:
+        attempted_paths.append(storage_path)
+        if storage_path == second_path:
+            raise OSError("private error details")
+        return operate_on_file(user_id=user_id, storage_path=storage_path)
+
+    monkeypatch.setattr(vn_asset_service, function_name, fail_second_file)
+    endpoint = f"/api/v1/vn/vn-assets/packs/{pack_id}/cleanup"
+    payload = {"dry_run": False, "idempotency_key": "partial-cleanup"}
+
+    response = client.post(endpoint, json=payload)
+    replay = client.post(endpoint, json=payload)
+
+    assert response.status_code == replay.status_code == 200
+    result = response.json()
+    assert result == replay.json()
+    removed_item_ids = [first_id, second["id"]] if failure_stage == "unlink" else [first_id]
+    unregistered_file_ids = [first_file_id, second_file_id] if failure_stage == "unlink" else [first_file_id]
+    assert result["files_deleted"] == len(unregistered_file_ids)
+    assert result["unregistered_file_ids"] == unregistered_file_ids
+    assert result["removed_item_ids"] == removed_item_ids
+    assert result["unlinked_file_ids"] == [first_file_id]
+    assert result["failed_step"] == {"item_id": second["id"], "file_id": second_file_id, "stage": failure_stage}
+    assert fake_generated_files_repo.hard_deleted_ids == unregistered_file_ids
+    assert len(attempted_paths) == 2
+    assert (outputs_dir / second_path).exists()
+    history = client.get(f"{endpoint}/history")
+    entry, = history.json()["entries"]
+    assert entry["status"] == "partial_failure" and entry["result"] == result
+    assert "private error details" not in history.text and second_path not in history.text
+
+
+@pytest.mark.parametrize("failed_checkpoint", [2, 3])
+def test_cleanup_audit_retains_started_claim_when_checkpoint_write_fails(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    failed_checkpoint: int,
+) -> None:
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    item_id = asset_with_generated_file.item_id
+    file_id = asset_with_generated_file.file_id
+    repo.update_item_review(item_id, review_status="rejected", preferred=False)
+    save = VNAssetPacksRepository.save_cleanup_checkpoint
+    count = 0
+
+    def fail_checkpoint(repository: VNAssetPacksRepository, **kwargs: Any) -> None:
+        nonlocal count
+        count += 1
+        if count == failed_checkpoint:
+            raise OSError("audit write interrupted")
+        save(repository, **kwargs)
+
+    monkeypatch.setattr(VNAssetPacksRepository, "save_cleanup_checkpoint", fail_checkpoint)
+    endpoint = f"/api/v1/vn/vn-assets/packs/{asset_with_generated_file.pack_id}/cleanup"
+    payload = {"dry_run": False, "idempotency_key": "interrupted-cleanup"}
+    with pytest.raises(OSError, match="audit write interrupted"):
+        client.post(endpoint, json=payload)
+
+    entry, = client.get(f"{endpoint}/history").json()["entries"]
+    assert entry["status"] == "in_progress"
+    assert entry["result"]["removed_item_ids"] == []
+    assert entry["active_file"] == ({"item_id": item_id, "file_id": file_id} if failed_checkpoint == 3 else None)
+    retry = client.post(endpoint, json=payload)
+    assert retry.status_code == 409
+    assert retry.json()["detail"]["code"] == "idempotency_key_in_progress"
+    assert fake_generated_files_repo.hard_deleted_ids == ([file_id] if failed_checkpoint == 3 else [])
 
 
 def test_upload_endpoint_creates_draft_uploaded_item(

@@ -181,4 +181,19 @@ describe("OsceResultsPanel", () => {
     expect(within(dialog).getByText("Communication")).toBeInTheDocument()
     expect(within(dialog).getByText("Effective")).toBeInTheDocument()
   })
+
+  it("uses the shared empty state only after unavailable details finish loading", async () => {
+    vi.mocked(useOsceAttemptQuery).mockReturnValue({ isLoading: true, isFetching: true } as never)
+    const { rerender } = render(<OsceResultsPanel />)
+    fireEvent.click(screen.getByRole("button", { name: /View practice details/ }))
+
+    const dialog = await screen.findByRole("dialog", { name: "Practice details" })
+    const message = "Practice details are unavailable."
+    expect(within(dialog).queryByText(message)).not.toBeInTheDocument()
+
+    vi.mocked(useOsceAttemptQuery).mockReturnValue({ isLoading: false, isFetching: false } as never)
+    rerender(<OsceResultsPanel />)
+    const empty = within(dialog).getByText(message).closest('[data-ds-component="EmptyState"]')
+    expect(empty).not.toBeNull()
+  })
 })

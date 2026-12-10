@@ -30,6 +30,8 @@ Core tables (simplified; see migrations/DDL in `PromptStudioDatabase`):
 
 Common columns: `id`, `uuid`, timestamps, soft-delete flags, `client_id` for audit trail.
 
+SQLite full-text search indexes active projects, prompts, and test cases. The first open of a legacy database with FTS enabled rebuilds all three indexes from the stored records in one write transaction. Allow time for this on large stores. Setting `SKIP_PROMPT_STUDIO_FTS=true` defers installation or repair until a subsequent open with FTS enabled.
+
 ### DDL Snippets
 
 Prompts table (versioned):
@@ -83,6 +85,12 @@ CREATE TABLE prompt_studio_optimizations (
 - Evaluations: Create record, optionally run background job; record metrics and test runs.
 - Optimizations: Create record, enqueue job; workers iterate versions/parameters; persist progress + metrics.
 - Realtime: Job events broadcast via event broadcaster; clients subscribe to project/job channels.
+
+### Improving a stored prompt
+
+`PromptImprover(db).improve_prompt(prompt_id, strategies, model_name)` reads a version and releases its database resources before calling the provider. Pass the latest version ID. If another editor publishes a version during improvement, the call raises `ConflictError`. Reopen the latest version before retrying.
+
+For a legacy prompt, only populated system and user fields go to the provider. For structured prompts, improvement edits the text of enabled blocks used by the configured system and user projections. Single-text recipes use their configured target role. Block identities, variable declarations, examples, module settings and assembly options carry into the child. A template must retain its variable names. Provider failures and empty replies leave the source and its history intact. A successful call returns the child ID, its stored projections and the changes in text length.
 
 ## Job Orchestration
 

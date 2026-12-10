@@ -1,4 +1,5 @@
 import { message } from "antd"
+import { showAnnouncedMessage, type Announce } from "@/components/a11y/LiveAnnouncer"
 import { ChatExportTooLargeError } from "@/services/chat-transcript-export"
 import { isExplicitRequestCancellation } from "@/services/request-events"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
@@ -27,13 +28,15 @@ export const runChatExport = async ({
   t,
   run,
   requestScope,
-  isCurrent = () => true
+  isCurrent = () => true,
+  announce
 }: {
   chatId: string
   t: ChatExportTranslator
   run: () => Promise<unknown>
   requestScope?: ServicePromptRequestScope
   isCurrent?: () => boolean
+  announce?: Announce
 }) => {
   const ownerKey = requestScope ? `${chatDraftOwnerKey(requestScope)}:` : ""
   const key = `chat-export:${ownerKey}${chatId}`
@@ -45,10 +48,16 @@ export const runChatExport = async ({
     if (!isCurrent()) {
       message.destroy(key)
     } else if (done === false) {
-      message.error({ key, content: t("common:requestError.chatExportDeviceReadFailed",
-        "Could not read this chat on this device. Check device history and try again.") })
+      showAnnouncedMessage(message, "error", {
+        key,
+        content: t("common:requestError.chatExportDeviceReadFailed",
+          "Could not read this chat on this device. Check device history and try again.")
+      }, announce)
     } else {
-      message.success({ key, content: t("common:chatSidebar.exportSuccess", "Chat exported.") })
+      showAnnouncedMessage(message, "success", {
+        key,
+        content: t("common:chatSidebar.exportSuccess", "Chat exported.")
+      }, announce)
     }
   } catch (error) {
     if (!isCurrent() || isExplicitRequestCancellation(error)) {
@@ -64,7 +73,7 @@ export const runChatExport = async ({
     } else {
       content = describeChatExportRequestError(error, (key, { defaultValue }) => t(key, defaultValue))
     }
-    message.error({ key, content })
+    showAnnouncedMessage(message, "error", { key, content }, announce)
   } finally {
     exporting.delete(key)
   }

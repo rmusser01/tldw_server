@@ -30,23 +30,30 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
     goToPreviousResult
   } = usePdfSearch(pdfDocumentRef)
 
+  const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
   const searchMatchCase = useDocumentWorkspaceStore((s) => s.searchMatchCase)
   const setSearchMatchCase = useDocumentWorkspaceStore((s) => s.setSearchMatchCase)
   const searchWordBoundary = useDocumentWorkspaceStore((s) => s.searchWordBoundary)
   const setSearchWordBoundary = useDocumentWorkspaceStore((s) => s.setSearchWordBoundary)
   const annotations = useDocumentWorkspaceStore((s) => s.annotations)
   const setActiveRightTab = useDocumentWorkspaceStore((s) => s.setActiveRightTab)
+  const setAnnotationsSearchPrefill = useDocumentWorkspaceStore(
+    (s) => s.setAnnotationsSearchPrefill
+  )
 
   const annotationMatches = useMemo(() => {
     const trimmedQuery = searchQuery.trim()
     if (!trimmedQuery) return 0
     const q = searchMatchCase ? trimmedQuery : trimmedQuery.toLowerCase()
     return annotations.reduce((count, ann) => {
+      if (activeDocumentId !== null && ann.documentId !== activeDocumentId) {
+        return count
+      }
       const text = searchMatchCase ? ann.text : ann.text.toLowerCase()
       const note = ann.note ? (searchMatchCase ? ann.note : ann.note.toLowerCase()) : null
       return (text.includes(q) || (note && note.includes(q))) ? count + 1 : count
     }, 0)
-  }, [searchQuery, searchMatchCase, annotations])
+  }, [searchQuery, searchMatchCase, annotations, activeDocumentId])
 
   // Auto-focus input when search opens
   useEffect(() => {
@@ -127,7 +134,7 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
             className={`rounded px-1.5 py-1 text-xs font-medium transition-colors ${
               searchMatchCase
                 ? "bg-primary/20 text-primary"
-                : "text-text-muted hover:text-text hover:bg-hover"
+                : "text-text-muted hover:text-text hover:bg-surface2"
             }`}
             aria-label={t("option:documentWorkspace.matchCase", "Match case")}
             aria-pressed={searchMatchCase}
@@ -142,7 +149,7 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
             className={`rounded px-1.5 py-1 text-xs font-bold transition-colors ${
               searchWordBoundary
                 ? "bg-primary/20 text-primary"
-                : "text-text-muted hover:text-text hover:bg-hover"
+                : "text-text-muted hover:text-text hover:bg-surface2"
             }`}
             aria-label={t("option:documentWorkspace.wordBoundary", "Match whole words")}
             aria-pressed={searchWordBoundary}
@@ -182,7 +189,10 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
         {annotationMatches > 0 && (
           <button
             type="button"
-            onClick={() => setActiveRightTab("annotations")}
+            onClick={() => {
+              setAnnotationsSearchPrefill(searchQuery.trim())
+              setActiveRightTab("annotations")
+            }}
             className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/20 transition-colors"
           >
             {annotationMatches} in notes

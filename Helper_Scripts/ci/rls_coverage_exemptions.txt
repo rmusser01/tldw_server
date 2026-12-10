@@ -21,3 +21,44 @@ automation_messages: Not a PostgreSQL table. Automation_Message_Store_DB keeps i
 native_chat_quota_reservations: AuthNZ accounting authority intentionally aggregates multiple users for organization/team budgets (storage_quota_reservation_store.usage/org_member_usage), Billing, and admin native_storage_system_stats. AuthNZ DatabasePool does not install app.current_user_id sessions, so a forced owner policy would deny normal ledger calls and undercount shared allowances. Reservation/release writes use quota-owner locks and exact-key resolution checks frozen authenticated identity. Pool totals preserve original org/team attribution; Billing applies active membership and user/admin totals match account UUID. Authenticated service/route authorization governs aggregate access; ChaCha native_chat_quota_intents keeps its separate owner RLS. Confirmed by these actual aggregate queries and AuthNZ connection setup, with strict real-authority identity/shared-budget tests (ADR070).
 
 provider_usage_reservations: Internal AuthNZ accounting authority, not a tenant row-list API. MCP admission and Billing must count every user's unresolved exposure in the exact authenticated organization/team billing scope. AuthNZ DatabasePool does not install app.current_user_id sessions: a forced owner policy would deny ordinary service calls, or hide another user's reservations and over-admit paid work. ProviderUsageReservationsRepo serializes admission/settlement on durable scope locks and binds immutable scope to server-issued identity; queries explicitly constrain billing_scope_type/id or the owned execution id. Confirmed by the shared SQLite/PostgreSQL test_shared_scope_admission_counts_other_users_and_keeps_unrelated_scopes_separate and canonical Billing exposure tests. This follows the native accounting authority exception, not a baseline increase; future public reservation reads need their own authorization design (ADR-087).
+
+research_workspace_launches: ResearchSessionsDB._ensure_schema is the sole DDL site and _connect uses sqlite3.connect (ADR-100). The API resolves ResearchSessions.db under the authenticated owner's directory through DatabasePaths.get_research_sessions_db_path, including deployments with PostgreSQL content, AuthNZ, or Jobs. The Research worker defaults to the Jobs owner's file and verifies the session owner even with a configured SQLite path override. Receipt reads independently qualify owner_user_id.
+
+# CalendarDatabase defines these six tables only in Databases/calendar.db via sqlite3.connect.
+# It has no PostgreSQL backend or migration; tenant/user checks remain in its query methods.
+# A PostgreSQL Calendar backend must replace these exemptions with RLS policies.
+calendar_external_account_secrets: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+calendar_sync_admissions: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+calendar_sync_events: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+calendars: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+external_calendar_accounts: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+external_calendar_bindings: CalendarDatabase SQLite-only DDL; no PostgreSQL table exists for an RLS policy.
+
+# Horizon 4 chat videos and Sync v2 chat continuity keep their tables in per-user
+# SQLite files opened directly with sqlite3.connect (ADR-138); there is no shared
+# PostgreSQL backend or migration, and every query constrains owner_user_id/user_id.
+durable_chat_videos: Not a PostgreSQL table. Chat/video_generation_store.py stores it in a per-user SQLite file (chat_videos_durable.db) with no PostgreSQL backend; isolation is the per-user file plus owner_user_id predicates.
+sync_h4_conflicts: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_consent: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_devices: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_envelopes: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_manifests: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_objects: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+sync_h4_staged_blobs: Not a PostgreSQL table. Sync/v2/chat_h4_continuity.py stores it in a per-user SQLite file (sync_v2_chat_h4.db) with no PostgreSQL backend; isolation is the per-user file plus user_id predicates.
+
+# TASK-16125: tables that only ever live in per-user SQLite files. Confirmed by
+# `git grep -w <table> -- tldw_Server_API/app`: every DDL and statement is in the
+# module named, which opens its file with sqlite3 and has no PostgreSQL backend,
+# migration or .sql file. A PostgreSQL backend for any of them must replace the
+# exemption with an RLS policy.
+evaluation_ledger_pending: Not a PostgreSQL table. Evaluations/user_rate_limiter.py creates it (:331) in the user's evaluations SQLite file (DatabasePaths.get_evaluations_db_path) opened with sqlite3.connect (:238); isolation is the per-user file plus user_id predicates.
+evaluation_ledger_history: Not a PostgreSQL table. Evaluations/user_rate_limiter.py creates it (:337) in the user's evaluations SQLite file opened with sqlite3.connect (:238); isolation is the per-user file plus user_id predicates.
+meeting_finalizations: Not a PostgreSQL table. Meetings_DB.py creates it (:199) in a SQLite file at the user's Media DB path (:78) opened with sqlite3.connect (:100), even when Media content runs on PostgreSQL; isolation is the per-user file plus user_id predicates.
+research_run_cleanup: Not a PostgreSQL table. ResearchSessionsDB._ensure_schema creates it (:1028) in the user's ResearchSessions.db, opened with sqlite3.connect (:218) under DatabasePaths.get_research_sessions_db_path, like research_workspace_launches above.
+agent_lesson_proposals: Not a PostgreSQL table. Orchestration_DB.py creates it in the user's orchestration.db (DatabasePaths.get_user_base_directory, :365-373) through open_versioned_sqlite_connection (:388); its services reach it only through OrchestrationDB. Isolation is the per-user file plus user_id predicates.
+fleet_children: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); fleet_supervisor_service reaches it only through OrchestrationDB.
+scratch_workspaces: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); scratch_workspace_service reaches it only through OrchestrationDB.
+subagent_worktrees: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); subagent_worktree_service reaches it only through OrchestrationDB.
+supervisor_mailbox: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); fleet_supervisor_service reaches it only through OrchestrationDB.
+turn_diff_feedback: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.
+turn_diff_snapshots: Not a PostgreSQL table. Orchestration_DB.py per-user orchestration.db (SQLite, :365-388); turn_diff_service reaches it only through OrchestrationDB.

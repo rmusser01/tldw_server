@@ -21,8 +21,9 @@ import {
   Tooltip,
   Typography
 } from "antd"
-import { Filter, Plus, LayoutList, List as ListIcon, Keyboard, Check, CheckCheck } from "lucide-react"
+import { Filter, Plus, LayoutList, List as ListIcon, Keyboard, Check, CheckCheck, Trash2, RotateCcw, PauseCircle } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { SafeFlashcardLink } from "../components/SafeFlashcardLink"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
@@ -33,15 +34,19 @@ import { processInChunks } from "@/utils/chunk-processing"
 import {
   DOCUMENT_VIEW_SUPPORTED_SORTS,
   getFlashcardDocumentQueryKey,
+  useCreateDeckMutation,
   useDecksQuery,
+  useDeleteDeckMutation,
   useFlashcardDocumentQuery,
+  useFlashcardStateMutation,
+  useRestoreFlashcardMutation,
+  useTrashedFlashcardsQuery,
   type DocumentManageSortBy,
   useManageQuery,
   useUpdateFlashcardMutation,
   useUpdateFlashcardsBulkMutation,
   useUpdateDeckMutation,
   useResetFlashcardSchedulingMutation,
-  useDeleteFlashcardMutation,
   useCardsKeyboardNav,
   useTagSuggestionsQuery,
   getManageServerOrderBy,
@@ -56,7 +61,7 @@ import {
   FlashcardMarkdownSnippet
 } from "../components"
 import { FlashcardDocumentView } from "../components/FlashcardDocumentView"
-import { FLASHCARDS_DRAWER_WIDTH_PX } from "../constants"
+import { FLASHCARDS_DRAWER_WRAPPER_STYLE } from "../constants"
 import { formatCardType } from "../utils/model-type-labels"
 import { FlashcardQueueStateBadge } from "../utils/queue-state-badges"
 import { getFlashcardSourceMeta } from "../utils/source-reference"
@@ -331,9 +336,9 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   isActive,
   initialDeckId,
   initialDeckHandoffKey = null,
-  initialShowWorkspaceDecks = false,
+  initialShowWorkspaceDecks = true,
   createInitialDeckId = null,
-  createInitialShowWorkspaceDecks = false,
+  createInitialShowWorkspaceDecks = true,
   onCreateHandoffConsumed
 }) => {
   const { t } = useTranslation(["option", "common"])
@@ -415,11 +420,27 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     [selectedWorkspaceId, showWorkspaceDecks]
   ) as any
   const decksQuery = useDecksQuery({ ...workspaceVisibilityOptions, ...(scope !== undefined ? { scope } : {}) })
+  const createDeckMutation = useCreateDeckMutation()
   const updateDeckMutation = useUpdateDeckMutation()
+  const deleteDeckMutation = useDeleteDeckMutation()
+  const flashcardStateMutation = useFlashcardStateMutation()
+  const restoreFlashcardMutation = useRestoreFlashcardMutation()
+  const [newDeckModalOpen, setNewDeckModalOpen] = React.useState(false)
+  const [newDeckForm] = Form.useForm()
 
   // Filter state
   const [mDeckId, setMDeckId] = React.useState<number | null | undefined>(initialDeckId)
   const [mQuery, setMQuery] = React.useState("")
+  const trashedQuery = useTrashedFlashcardsQuery(
+    {
+      deckId: mDeckId ?? undefined,
+      limit: 100
+    },
+    {
+      ...workspaceVisibilityOptions,
+      enabled: isActive
+    }
+  )
   const [mQueryInput, setMQueryInput] = React.useState("")
   const [mTags, setMTags] = React.useState<string[]>([])
   const [mTagInput, setMTagInput] = React.useState("")
@@ -516,8 +537,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     mTags.length > 0 ||
     mDue !== "all" ||
     mDeckId != null ||
-    selectedWorkspaceId != null ||
-    showWorkspaceDecks
+    !showWorkspaceDecks ||
+    selectedWorkspaceId != null
   )
 
   // Clear all filters
@@ -527,7 +548,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     setMTags([])
     setMTagInput("")
     setMDeckId(undefined)
-    setShowWorkspaceDecks(false)
+    setShowWorkspaceDecks(true)
     setSelectedWorkspaceId(null)
     setMDue("all")
     setMSort("due")
@@ -772,10 +793,23 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
   React.useEffect(() => {
     return () => {
+      const pendingMap = pendingDeletionsRef.current
+      const cardsToFlush: Flashcard[] = []
       pendingDeletionBatchesRef.current.forEach((batch) => {
         window.clearTimeout(batch.timeoutId)
+        batch.uuids.forEach((uuid) => {
+          const entry = pendingMap[uuid]
+          if (entry?.card) {
+            cardsToFlush.push(entry.card)
+          }
+        })
       })
       pendingDeletionBatchesRef.current.clear()
+      if (cardsToFlush.length > 0) {
+        void Promise.allSettled(
+          cardsToFlush.map((card) => deleteFlashcard(card.uuid, card.version))
+        )
+      }
     }
   }, [])
 
@@ -886,50 +920,89 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const updateMutation = useUpdateFlashcardMutation()
   const bulkUpdateMutation = useUpdateFlashcardsBulkMutation()
   const resetSchedulingMutation = useResetFlashcardSchedulingMutation()
-  const deleteMutation = useDeleteFlashcardMutation()
+
+  const invalidateManageCaches = React.useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["flashcards:list"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:document"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:due-counts"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:tags:suggestions"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:trash"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:analytics"] }),
+      qc.invalidateQueries({ queryKey: ["flashcards:next-due"] })
+    ])
+  }, [qc])
+
+  const isFsrsCard = React.useCallback((card: Flashcard) => {
+    return card.scheduler_type === "fsrs" || card.stability != null || card.fsrs_state != null
+  }, [])
 
   const compactSchedulingLabels = React.useCallback(
-    (card: Flashcard) => ({
-      memoryStrength: t("option:flashcards.schedulingMemoryStrengthCompact", {
-        defaultValue: "Memory {{value}}",
-        value: card.ef.toFixed(2)
-      }),
-      nextReviewGap: t("option:flashcards.schedulingNextReviewGapCompact", {
-        defaultValue: "Next gap {{interval}}",
-        interval: formatFlashcardReviewGap(card, t, { compact: true })
-      }),
-      recallRuns: t("option:flashcards.schedulingRecallRunsCompact", {
-        defaultValue: "Recall runs {{count}}",
-        count: Math.max(0, card.repetitions)
-      }),
-      relearns: t("option:flashcards.schedulingRelearnsCompact", {
-        defaultValue: "Relearns {{count}}",
-        count: Math.max(0, card.lapses)
-      })
-    }),
-    [t]
+    (card: Flashcard) => {
+      const fsrs = isFsrsCard(card)
+      const stability = card.stability ?? card.fsrs_state?.stability
+      const difficulty = card.difficulty ?? card.fsrs_state?.difficulty
+      return {
+        isFsrs: fsrs,
+        memoryStrength: fsrs
+          ? t("option:flashcards.schedulingFsrsCompact", {
+              defaultValue: "S {{stability}}d · D {{difficulty}}",
+              stability: stability != null ? stability.toFixed(1) : "—",
+              difficulty: difficulty != null ? difficulty.toFixed(1) : "—"
+            })
+          : t("option:flashcards.schedulingMemoryStrengthCompact", {
+              defaultValue: "Memory {{value}}",
+              value: card.ef.toFixed(2)
+            }),
+        nextReviewGap: t("option:flashcards.schedulingNextReviewGapCompact", {
+          defaultValue: "Next gap {{interval}}",
+          interval: formatFlashcardReviewGap(card, t, { compact: true })
+        }),
+        recallRuns: t("option:flashcards.schedulingRecallRunsCompact", {
+          defaultValue: "Recall runs {{count}}",
+          count: Math.max(0, card.repetitions)
+        }),
+        relearns: t("option:flashcards.schedulingRelearnsCompact", {
+          defaultValue: "Relearns {{count}}",
+          count: Math.max(0, card.lapses)
+        })
+      }
+    },
+    [isFsrsCard, t]
   )
 
   const expandedSchedulingLabels = React.useCallback(
-    (card: Flashcard) => ({
-      memoryStrength: t("option:flashcards.schedulingMemoryStrengthExpanded", {
-        defaultValue: "Memory strength {{value}}",
-        value: card.ef.toFixed(2)
-      }),
-      nextReviewGap: t("option:flashcards.schedulingNextReviewGapExpanded", {
-        defaultValue: "Next review gap {{interval}}",
-        interval: formatFlashcardReviewGap(card, t, { compact: true })
-      }),
-      recallRuns: t("option:flashcards.schedulingRecallRunsExpanded", {
-        defaultValue: "Recall runs {{count}}",
-        count: Math.max(0, card.repetitions)
-      }),
-      relearns: t("option:flashcards.schedulingRelearnsExpanded", {
-        defaultValue: "Relearns {{count}}",
-        count: Math.max(0, card.lapses)
-      })
-    }),
-    [t]
+    (card: Flashcard) => {
+      const fsrs = isFsrsCard(card)
+      const stability = card.stability ?? card.fsrs_state?.stability
+      const difficulty = card.difficulty ?? card.fsrs_state?.difficulty
+      return {
+        isFsrs: fsrs,
+        memoryStrength: fsrs
+          ? t("option:flashcards.schedulingFsrsExpanded", {
+              defaultValue: "Stability {{stability}}d · Difficulty {{difficulty}}",
+              stability: stability != null ? stability.toFixed(1) : "—",
+              difficulty: difficulty != null ? difficulty.toFixed(1) : "—"
+            })
+          : t("option:flashcards.schedulingMemoryStrengthExpanded", {
+              defaultValue: "Memory strength {{value}}",
+              value: card.ef.toFixed(2)
+            }),
+        nextReviewGap: t("option:flashcards.schedulingNextReviewGapExpanded", {
+          defaultValue: "Next review gap {{interval}}",
+          interval: formatFlashcardReviewGap(card, t, { compact: true })
+        }),
+        recallRuns: t("option:flashcards.schedulingRecallRunsExpanded", {
+          defaultValue: "Recall runs {{count}}",
+          count: Math.max(0, card.repetitions)
+        }),
+        relearns: t("option:flashcards.schedulingRelearnsExpanded", {
+          defaultValue: "Relearns {{count}}",
+          count: Math.max(0, card.lapses)
+        })
+      }
+    },
+    [isFsrsCard, t]
   )
 
   // Reset focused index when page or filters change
@@ -1037,6 +1110,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     }
     deckScopeForm.setFieldsValue({
       name: selectedDeck.name,
+      description: selectedDeck.description ?? "",
       workspaceId: selectedDeck.workspace_id ?? "",
       parentDeckId: selectedDeck.parent_deck_id ?? undefined
     })
@@ -1047,6 +1121,73 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     deckScopeTarget.current = null
     setDeckScopeOpen(false)
     deckScopeForm.resetFields()
+  }
+
+  const handleCreateNewDeck = async () => {
+    try {
+      const values = await newDeckForm.validateFields()
+      const created = await createDeckMutation.mutateAsync({
+        name: String(values.name || "").trim(),
+        description: String(values.description || "").trim() || undefined,
+        parent_deck_id: typeof values.parentDeckId === "number" ? values.parentDeckId : null
+      })
+      message.success(
+        t("option:flashcards.deckCreated", {
+          defaultValue: "Created deck \"{{name}}\".",
+          name: created.name
+        })
+      )
+      setMDeckId(created.id)
+      setNewDeckModalOpen(false)
+      newDeckForm.resetFields()
+    } catch (error: unknown) {
+      if (typeof error === "object" && error && "errorFields" in error) return
+      reportUiError(
+        error,
+        "creating deck",
+        t("option:flashcards.deckCreateFailed", { defaultValue: "Failed to create deck." })
+      )
+    }
+  }
+
+  const handleDeleteSelectedDeck = async () => {
+    const target = deckScopeTarget.current
+    if (!target) return
+    const ok = await confirmDanger({
+      title: t("option:flashcards.deleteDeckTitle", {
+        defaultValue: "Delete deck \"{{name}}\"?",
+        name: target.name
+      }),
+      content: t("option:flashcards.deleteDeckConfirm", {
+        defaultValue: "This soft-deletes the deck. Cards inside can be recovered from Trash or reassigned."
+      }),
+      okText: t("common:delete", { defaultValue: "Delete" }),
+      cancelText: t("common:cancel", { defaultValue: "Cancel" })
+    })
+    if (!ok) return
+    try {
+      await deleteDeckMutation.mutateAsync({
+        deckId: target.id,
+        expectedVersion: target.version
+      })
+      message.success(
+        t("option:flashcards.deckDeleted", {
+          defaultValue: "Deleted deck \"{{name}}\".",
+          name: target.name
+        })
+      )
+      if (mDeckId === target.id) {
+        setMDeckId(undefined)
+      }
+      closeDeckScopeEditor()
+      await invalidateManageCaches()
+    } catch (error: unknown) {
+      reportUiError(
+        error,
+        "deleting deck",
+        t("option:flashcards.deckDeleteFailed", { defaultValue: "Failed to delete deck." })
+      )
+    }
   }
 
   const openBulkTagEditor = (mode: "add" | "remove") => {
@@ -1073,6 +1214,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
       const values = await deckScopeForm.validateFields()
       assertCurrentEditor()
       const name = values.name.trim()
+      const description = typeof values.description === "string" ? values.description.trim() : ""
       const workspaceId = typeof values.workspaceId === "string" ? values.workspaceId.trim() : ""
       const parentDeckId = typeof values.parentDeckId === "number" ? values.parentDeckId : null
       await updateDeckMutation.mutateAsync({
@@ -1083,6 +1225,9 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         } } : {}),
         update: {
           ...(name !== target.name ? { name } : {}),
+          ...(description !== (selectedDeck.description ?? "")
+            ? { description: description.length > 0 ? description : null }
+            : {}),
           workspace_id: workspaceId.length > 0 ? workspaceId : null,
           parent_deck_id: parentDeckId,
           expected_version: target.version
@@ -1183,7 +1328,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
       setBulkTagOpen(false)
       setBulkTagInput("")
-      await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
+      await invalidateManageCaches()
 
       const failedCount = failedIds.size
       if (failedCount > 0) {
@@ -1287,7 +1432,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           }
           if (shouldClearSelection) clearSelection()
         }
-        await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
+        await invalidateManageCaches()
       } catch (e: unknown) {
         const errorMessage = e instanceof Error ? e.message : "Bulk delete failed"
         message.error(errorMessage)
@@ -1297,7 +1442,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         }
       }
     },
-    [clearSelection, message, qc, t]
+    [clearSelection, invalidateManageCaches, message, t]
   )
 
   const removePendingDeletions = React.useCallback(
@@ -1484,6 +1629,13 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     try {
       const items = await getSelectedItems()
       if (!items.length) return
+      const escapeTsvCell = (value: string) => {
+        const str = String(value ?? "")
+        if (/[\t\r\n"]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`
+        }
+        return str
+      }
       const header = ["Deck", "Front", "Back", "Tags", "Notes"]
       const decks = decksQuery.data || []
       const nameById = new Map<number, string>()
@@ -1497,7 +1649,9 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           i.back || "",
           Array.isArray(i.tags) ? i.tags.join(" ") : "",
           i.notes || ""
-        ].join("\t")
+        ]
+          .map(escapeTsvCell)
+          .join("\t")
       )
       const text = [header.join("\t"), ...rows].join("\n")
       const blob = new Blob([text], {
@@ -1671,7 +1825,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
       setMoveOpen(false)
       setMoveCard(null)
       setMoveDeckId(null)
-      await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
+      await invalidateManageCaches()
       if (movedCount === 0) {
         if (failedCount > 0) {
           warnBulkPartialFailure(
@@ -1732,7 +1886,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             )
           } finally {
             if (restoredCount > 0) {
-              await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
+              await invalidateManageCaches()
             }
           }
         }
@@ -1762,9 +1916,119 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     setEditOpen(true)
   }
 
+  const handleToggleSuspendCard = React.useCallback(
+    async (card: Flashcard) => {
+      const action = card.queue_state === "suspended" ? "unsuspend" : "suspend"
+      try {
+        await flashcardStateMutation.mutateAsync({
+          uuid: card.uuid,
+          action,
+          expectedVersion: card.version
+        })
+        message.success(
+          action === "suspend"
+            ? t("option:flashcards.cardSuspendedToast", { defaultValue: "Card suspended." })
+            : t("option:flashcards.cardUnsuspendedToast", { defaultValue: "Card unsuspended." })
+        )
+      } catch (error: unknown) {
+        reportUiError(error, `${action} card`, "Failed to update card state.")
+      }
+    },
+    [flashcardStateMutation, message, reportUiError, t]
+  )
+
+  const handleBuryCard = React.useCallback(
+    async (card: Flashcard) => {
+      try {
+        await flashcardStateMutation.mutateAsync({
+          uuid: card.uuid,
+          action: "bury",
+          expectedVersion: card.version
+        })
+        message.success(
+          t("option:flashcards.cardBuriedToast", {
+            defaultValue: "Card buried until tomorrow."
+          })
+        )
+      } catch (error: unknown) {
+        reportUiError(error, "burying card", "Failed to bury card.")
+      }
+    },
+    [flashcardStateMutation, message, reportUiError, t]
+  )
+
+  const handleBulkSuspend = React.useCallback(
+    async (action: "suspend" | "unsuspend") => {
+      const items = await getSelectedItems()
+      if (!items.length) return
+      let success = 0
+      let failed = 0
+      await processInChunks(items, BULK_MUTATION_CHUNK_SIZE, async (chunk) => {
+        const results = await Promise.allSettled(
+          chunk.map((card) =>
+            flashcardStateMutation.mutateAsync({
+              uuid: card.uuid,
+              action,
+              expectedVersion: card.version
+            })
+          )
+        )
+        results.forEach((res) => {
+          if (res.status === "fulfilled") success += 1
+          else failed += 1
+        })
+      })
+      clearSelection()
+      await invalidateManageCaches()
+      if (failed > 0) {
+        message.warning(`${success} updated · ${failed} failed`)
+      } else {
+        message.success(
+          action === "suspend"
+            ? t("option:flashcards.bulkSuspendedToast", {
+                defaultValue: "Suspended {{count}} cards.",
+                count: success
+              })
+            : t("option:flashcards.bulkUnsuspendedToast", {
+                defaultValue: "Unsuspended {{count}} cards.",
+                count: success
+              })
+        )
+      }
+    },
+    [clearSelection, flashcardStateMutation, getSelectedItems, invalidateManageCaches, message, t]
+  )
+
+  const handleRestoreTrashedCard = React.useCallback(
+    async (card: Flashcard) => {
+      try {
+        await restoreFlashcardMutation.mutateAsync({
+          uuid: card.uuid,
+          expectedVersion: card.version
+        })
+        message.success(
+          t("option:flashcards.cardRestoredToast", { defaultValue: "Card restored from Trash." })
+        )
+      } catch (error: unknown) {
+        reportUiError(error, "restoring card", "Failed to restore card.")
+      }
+    },
+    [message, reportUiError, restoreFlashcardMutation, t]
+  )
+
   // Keyboard navigation for Cards tab
   useCardsKeyboardNav({
-    enabled: isActive && viewMode === "cards" && !isDocumentMode && !editOpen && !createOpen && !moveOpen,
+    enabled:
+      isActive &&
+      viewMode === "cards" &&
+      !isDocumentMode &&
+      !editOpen &&
+      !createOpen &&
+      !moveOpen &&
+      !bulkTagOpen &&
+      !deckScopeOpen &&
+      !bulkDeleteConfirmOpen &&
+      !newDeckModalOpen,
     itemCount: pageCount,
     focusedIndex,
     onFocusChange: setFocusedIndex,
@@ -1780,11 +2044,18 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     },
     onDelete: async (index) => {
       const card = visibleItems[index]
-      if (card) {
-        // Open edit drawer and trigger delete from there for consistency
-        setEditing(card)
-        setEditOpen(true)
-      }
+      if (!card) return
+      const preview = card.front.slice(0, 60)
+      const undoHint = t("option:flashcards.deleteUndoHint", {
+        defaultValue: "Undo within {{seconds}}s to cancel deletion.",
+        seconds: DELETE_UNDO_SECONDS
+      })
+      queueDeletionBatch([card], {
+        title: t("option:flashcards.cardDeleted", { defaultValue: "Card deleted" }),
+        description: preview
+          ? `${preview}${card.front.length > 60 ? "…" : ""} · ${undoHint}`
+          : undoHint
+      })
     }
   })
 
@@ -1978,6 +2249,13 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     return options.filter((option) => supported.has(option.value as "due" | "created"))
   }, [documentQuery.supportedSorts, isDocumentMode, t])
 
+  const serverTrashedItems = React.useMemo(
+    () =>
+      (trashedQuery.data?.items ?? []).filter((item) => !pendingDeletions[item.uuid]),
+    [pendingDeletions, trashedQuery.data?.items]
+  )
+  const totalTrashCount = pendingDeletionCount + (trashedQuery.data?.total ?? serverTrashedItems.length)
+
   return (
     <>
       <div>
@@ -2000,8 +2278,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                   label: (
                     <span className="inline-flex items-center gap-2">
                       {t("option:flashcards.trash", { defaultValue: "Trash" })}
-                      {pendingDeletionCount > 0 && (
-                        <Badge count={pendingDeletionCount} size="small" />
+                      {totalTrashCount > 0 && (
+                        <Badge count={totalTrashCount} size="small" />
                       )}
                     </span>
                   ),
@@ -2076,8 +2354,9 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         </div>
         {viewMode === "trash" && (
           <Text type="secondary" className="block text-xs mb-2">
-            {t("option:flashcards.trashEmptyDescription", {
-              defaultValue: "Deleted cards appear here for 30 seconds."
+            {t("option:flashcards.trashServerDescription", {
+              defaultValue:
+                "Pending deletions can be undone immediately; soft-deleted cards stored on the server can be restored here at any time."
             })}
           </Text>
         )}
@@ -2115,6 +2394,14 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 value: d.id
               }))}
             />
+            <Button
+              size="small"
+              icon={<Plus className="size-3.5" />}
+              onClick={() => setNewDeckModalOpen(true)}
+              data-testid="flashcards-manage-new-deck-button"
+            >
+              {t("option:flashcards.newDeck", { defaultValue: "New deck" })}
+            </Button>
             {showManageExpertChrome && (
               <ManageExpertFilters
                 selectedDeck={selectedDeck}
@@ -2139,34 +2426,40 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
           {/* Due status as segmented control + density toggle */}
           {showManageExpertChrome && (
-          <div className="flex items-center justify-between gap-2">
-            <Segmented
-              value={mDue}
-              onChange={(value) => {
-                setMDue(value as DueStatus)
-                setPage(1)
-              }}
-              data-testid="flashcards-manage-due-status"
-              options={[
-                {
-                  label: t("option:flashcards.dueAll", { defaultValue: "All" }),
-                  value: "all"
-                },
-                {
-                  label: t("option:flashcards.dueDue", { defaultValue: "Due" }),
-                  value: "due"
-                },
-                {
-                  label: t("option:flashcards.dueNew", { defaultValue: "New" }),
-                  value: "new"
-                },
-                {
-                  label: t("option:flashcards.dueLearning", { defaultValue: "Learning" }),
-                  value: "learning"
-                }
-              ]}
-            />
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="max-w-full overflow-x-auto">
+              <Segmented
+                value={mDue}
+                onChange={(value) => {
+                  setMDue(value as DueStatus)
+                  setPage(1)
+                }}
+                data-testid="flashcards-manage-due-status"
+                options={[
+                  {
+                    label: t("option:flashcards.dueAll", { defaultValue: "All" }),
+                    value: "all"
+                  },
+                  {
+                    label: t("option:flashcards.dueDue", { defaultValue: "Due" }),
+                    value: "due"
+                  },
+                  {
+                    label: t("option:flashcards.dueNew", { defaultValue: "New" }),
+                    value: "new"
+                  },
+                  {
+                    label: t("option:flashcards.dueLearning", { defaultValue: "Learning" }),
+                    value: "learning"
+                  },
+                  {
+                    label: t("option:flashcards.dueSuspended", { defaultValue: "Suspended" }),
+                    value: "suspended"
+                  }
+                ]}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <div data-testid="flashcards-manage-sort-select">
                 <Select<ManageSortBy>
                   value={mSort}
@@ -2381,8 +2674,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                                       )}
                                       {sourceMeta &&
                                         (sourceMeta.href ? (
-                                          <a
-                                            href={sourceMeta.href}
+                                          <SafeFlashcardLink
+                                            to={sourceMeta.href}
                                             onClick={(event) => event.stopPropagation()}
                                             className="text-primary hover:underline"
                                             title={t("option:flashcards.sourceOpenLink", {
@@ -2390,36 +2683,43 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                                             })}
                                           >
                                             {sourceMeta.label}
-                                          </a>
+                                          </SafeFlashcardLink>
                                         ) : (
                                           <span className="text-text-subtle">{sourceMeta.label}</span>
                                         ))}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2 text-text-subtle">
                                       <Tooltip
-                                        title={t("option:flashcards.schedulingMemoryStrengthHelp", {
-                                          defaultValue: "SM-2 ease factor (how fast review gaps grow)."
-                                        })}
+                                        title={
+                                          compactSchedule.isFsrs
+                                            ? t("option:flashcards.schedulingFsrsHelp", {
+                                                defaultValue:
+                                                  "FSRS Stability (days until 90% recall) and Difficulty (1–10)."
+                                              })
+                                            : t("option:flashcards.schedulingMemoryStrengthHelp", {
+                                                defaultValue: "SM-2 ease factor (how fast review gaps grow)."
+                                              })
+                                        }
                                       >
                                         <span>{compactSchedule.memoryStrength}</span>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingNextGapHelp", {
-                                          defaultValue: "SM-2 interval (days until next review)."
+                                          defaultValue: "Scheduled interval (days until next review)."
                                         })}
                                       >
                                         <span>{compactSchedule.nextReviewGap}</span>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingRecallRunsHelp", {
-                                          defaultValue: "SM-2 repetitions (successful recalls)."
+                                          defaultValue: "Successful recalls in current streak."
                                         })}
                                       >
                                         <span>{compactSchedule.recallRuns}</span>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingRelearnsHelp", {
-                                          defaultValue: "SM-2 lapses (times forgotten)."
+                                          defaultValue: "Lapses (times forgotten)."
                                         })}
                                       >
                                         <span>{compactSchedule.relearns}</span>
@@ -2427,6 +2727,25 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                                     </div>
                                   </div>
                                 </div>
+                                {previewOpen.has(item.uuid) && (
+                                  <div
+                                    className="mt-2"
+                                    data-testid={`flashcard-compact-preview-${item.uuid}`}
+                                  >
+                                    <div className="border border-border rounded p-2 bg-surface text-xs sm:text-sm">
+                                      <MarkdownWithBoundary
+                                        content={item.back}
+                                        size="xs"
+                                        className="sm:prose-sm"
+                                      />
+                                    </div>
+                                    {item.extra && (
+                                      <div className="opacity-80 text-xs mt-1">
+                                        <MarkdownWithBoundary content={item.extra} size="xs" />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               /* Expanded mode: Full details with front/back preview */
@@ -2473,12 +2792,12 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                                           }
                                         >
                                           {sourceMeta.href ? (
-                                            <a
-                                              href={sourceMeta.href}
+                                            <SafeFlashcardLink
+                                              to={sourceMeta.href}
                                               onClick={(event) => event.stopPropagation()}
                                             >
                                               {sourceMeta.label}
-                                            </a>
+                                            </SafeFlashcardLink>
                                           ) : (
                                             sourceMeta.label
                                           )}
@@ -2492,29 +2811,36 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                                         </Tag>
                                       )}
                                       <Tooltip
-                                        title={t("option:flashcards.schedulingMemoryStrengthHelp", {
-                                          defaultValue: "SM-2 ease factor (how fast review gaps grow)."
-                                        })}
+                                        title={
+                                          expandedSchedule.isFsrs
+                                            ? t("option:flashcards.schedulingFsrsHelp", {
+                                                defaultValue:
+                                                  "FSRS Stability (days until 90% recall) and Difficulty (1–10)."
+                                              })
+                                            : t("option:flashcards.schedulingMemoryStrengthHelp", {
+                                                defaultValue: "SM-2 ease factor (how fast review gaps grow)."
+                                              })
+                                        }
                                       >
                                         <Tag>{expandedSchedule.memoryStrength}</Tag>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingNextGapHelp", {
-                                          defaultValue: "SM-2 interval (days until next review)."
+                                          defaultValue: "Scheduled interval (days until next review)."
                                         })}
                                       >
                                         <Tag>{expandedSchedule.nextReviewGap}</Tag>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingRecallRunsHelp", {
-                                          defaultValue: "SM-2 repetitions (successful recalls)."
+                                          defaultValue: "Successful recalls in current streak."
                                         })}
                                       >
                                         <Tag>{expandedSchedule.recallRuns}</Tag>
                                       </Tooltip>
                                       <Tooltip
                                         title={t("option:flashcards.schedulingRelearnsHelp", {
-                                          defaultValue: "SM-2 lapses (times forgotten)."
+                                          defaultValue: "Lapses (times forgotten)."
                                         })}
                                       >
                                         <Tag>{expandedSchedule.relearns}</Tag>
@@ -2565,6 +2891,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                               onReview={() => onReviewCard(item)}
                               onDuplicate={() => duplicateCard(item)}
                               onMove={() => openMove(item)}
+                              onToggleSuspend={() => void handleToggleSuspendCard(item)}
+                              onBury={() => void handleBuryCard(item)}
                             />
                           </div>
                         </li>
@@ -2633,10 +2961,10 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             </Spin>
           )
         ) : (
-          <div>
-            {pendingDeletionItems.length > 0 ? (
+          <div className="space-y-4">
+            {pendingDeletionItems.length > 0 && (
               <ul
-                aria-label={t("option:flashcards.trash", { defaultValue: "Trash" })}
+                aria-label={t("option:flashcards.trashPending", { defaultValue: "Pending deletions" })}
                 className="m-0 list-none divide-y divide-border p-0"
               >
                 {pendingDeletionItems.map((item) => {
@@ -2676,7 +3004,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                           role="timer"
                           aria-live={remainingSeconds <= 10 ? "assertive" : "off"}
                           aria-label={t("option:flashcards.trashExpiresInAria", {
-                            defaultValue: "Permanently deletes in {{seconds}} seconds",
+                            defaultValue: "Moves to server Trash in {{seconds}} seconds",
                             seconds: remainingSeconds
                           })}
                         >
@@ -2690,13 +3018,54 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                   )
                 })}
               </ul>
-            ) : (
-              <Empty
-                description={t("option:flashcards.trashEmptyDescription", {
-                  defaultValue: "Deleted cards appear here for 30 seconds."
-                })}
-              />
             )}
+            <Spin spinning={trashedQuery.isFetching}>
+              {serverTrashedItems.length > 0 ? (
+                <ul
+                  aria-label={t("option:flashcards.trash", { defaultValue: "Trash" })}
+                  className="m-0 list-none divide-y divide-border p-0"
+                >
+                  {serverTrashedItems.map((card) => (
+                    <li
+                      key={`flashcard-server-trash-${card.uuid}`}
+                      className="flex flex-wrap items-start gap-3 py-3"
+                      data-testid={`flashcard-server-trash-${card.uuid}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div>
+                          <Text>{card.front}</Text>
+                        </div>
+                        {card.back ? (
+                          <div className="mt-1">
+                            <Text type="secondary" className="text-xs">
+                              {card.back.slice(0, 120)}
+                              {card.back.length > 120 ? "…" : ""}
+                            </Text>
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Button
+                          size="small"
+                          icon={<RotateCcw className="size-3.5" />}
+                          loading={restoreFlashcardMutation.isPending}
+                          onClick={() => void handleRestoreTrashedCard(card)}
+                          data-testid={`flashcard-trash-restore-${card.uuid}`}
+                        >
+                          {t("option:flashcards.restore", { defaultValue: "Restore" })}
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : pendingDeletionItems.length === 0 ? (
+                <Empty
+                  description={t("option:flashcards.trashEmptyServer", {
+                    defaultValue: "Trash is empty. Deleted cards can be restored here."
+                  })}
+                />
+              ) : null}
+            </Spin>
           </div>
         )}
 
@@ -2745,7 +3114,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 : t("option:flashcards.selected", { defaultValue: "selected" })}
           </span>
           <div className="h-4 w-px bg-border" />
-          <Space>
+          <Space wrap>
             <Button size="small" onClick={openBulkMove}>
               {t("option:flashcards.bulkMove", { defaultValue: "Move" })}
             </Button>
@@ -2754,6 +3123,15 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             </Button>
             <Button size="small" onClick={() => openBulkTagEditor("remove")}>
               {t("option:flashcards.bulkRemoveTag", { defaultValue: "Remove tag" })}
+            </Button>
+            <Button
+              size="small"
+              icon={<PauseCircle className="size-3.5" />}
+              onClick={() => void handleBulkSuspend(mDue === "suspended" ? "unsuspend" : "suspend")}
+            >
+              {mDue === "suspended"
+                ? t("option:flashcards.bulkUnsuspend", { defaultValue: "Unsuspend" })
+                : t("option:flashcards.bulkSuspend", { defaultValue: "Suspend" })}
             </Button>
             <Button size="small" onClick={handleExportSelected}>
               {t("option:flashcards.export", { defaultValue: "Export" })}
@@ -2817,12 +3195,33 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           defaultValue: "Edit deck"
         })}
         onCancel={closeDeckScopeEditor}
-        onOk={() => {
-          void submitDeckScopeEdit()
-        }}
-        okText={t("common:save", { defaultValue: "Save" })}
-        cancelText={t("common:cancel", { defaultValue: "Cancel" })}
-        confirmLoading={updateDeckMutation.isPending}
+        footer={
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              danger
+              icon={<Trash2 className="size-3.5" />}
+              loading={deleteDeckMutation.isPending}
+              onClick={() => void handleDeleteSelectedDeck()}
+              data-testid="flashcards-deck-delete-button"
+            >
+              {t("option:flashcards.deleteDeck", { defaultValue: "Delete deck" })}
+            </Button>
+            <Space>
+              <Button onClick={closeDeckScopeEditor}>
+                {t("common:cancel", { defaultValue: "Cancel" })}
+              </Button>
+              <Button
+                type="primary"
+                loading={updateDeckMutation.isPending}
+                onClick={() => {
+                  void submitDeckScopeEdit()
+                }}
+              >
+                {t("common:save", { defaultValue: "Save" })}
+              </Button>
+            </Space>
+          </div>
+        }
       >
         <Form form={deckScopeForm} layout="vertical">
           <Form.Item
@@ -2837,12 +3236,23 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             <Input />
           </Form.Item>
           <Form.Item
+            name="description"
+            label={t("option:flashcards.deckDescription", { defaultValue: "Description" })}
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder={t("option:flashcards.deckDescriptionPlaceholder", {
+                defaultValue: "Optional summary or learning goals for this deck"
+              })}
+            />
+          </Form.Item>
+          <Form.Item
             name="workspaceId"
             label={t("option:flashcards.workspaceId", { defaultValue: "Workspace ID" })}
           >
             <Input
               placeholder={t("option:flashcards.workspaceIdPlaceholder", {
-                defaultValue: "Leave blank for general scope"
+                defaultValue: "Leave blank for personal scope"
               })}
             />
           </Form.Item>
@@ -2861,6 +3271,62 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         </Form>
       </Modal>
 
+      <Modal
+        open={newDeckModalOpen}
+        title={t("option:flashcards.createNewDeck", { defaultValue: "Create new deck" })}
+        onCancel={() => {
+          setNewDeckModalOpen(false)
+          newDeckForm.resetFields()
+        }}
+        onOk={() => void handleCreateNewDeck()}
+        okText={t("common:create", { defaultValue: "Create" })}
+        cancelText={t("common:cancel", { defaultValue: "Cancel" })}
+        confirmLoading={createDeckMutation.isPending}
+      >
+        <Form form={newDeckForm} layout="vertical">
+          <Form.Item
+            name="name"
+            label={t("option:flashcards.deckName", { defaultValue: "Deck name" })}
+            rules={[
+              {
+                required: true,
+                whitespace: true,
+                message: t("option:flashcards.newDeckNameRequired", {
+                  defaultValue: "Enter a deck name."
+                })
+              }
+            ]}
+          >
+            <Input
+              placeholder={t("option:flashcards.newDeckNamePlaceholder", {
+                defaultValue: "e.g., Organic Chemistry"
+              })}
+            />
+          </Form.Item>
+          <Form.Item
+            name="description"
+            label={t("option:flashcards.deckDescription", { defaultValue: "Description" })}
+          >
+            <Input.TextArea rows={2} />
+          </Form.Item>
+          <Form.Item
+            name="parentDeckId"
+            label={t("option:flashcards.parentDeck", { defaultValue: "Parent deck" })}
+          >
+            <Select<number>
+              allowClear
+              placeholder={t("option:flashcards.topLevelDeck", {
+                defaultValue: "Top-level deck"
+              })}
+              options={(decksQuery.data || []).map((d) => ({
+                label: formatDeckHierarchyLabel(d, deckMap, `Deck ${d.id}`),
+                value: d.id
+              }))}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
       {/* Move Drawer */}
       <Drawer
         title={
@@ -2869,7 +3335,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             : t("option:flashcards.bulkMove", { defaultValue: "Bulk Move" })
         }
         placement="right"
-        styles={{ wrapper: { width: FLASHCARDS_DRAWER_WIDTH_PX } }}
+        styles={{ wrapper: FLASHCARDS_DRAWER_WRAPPER_STYLE }}
         open={moveOpen}
         onClose={() => {
           setMoveOpen(false)
@@ -2921,7 +3387,22 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         onSave={doUpdate}
         onDelete={doDelete}
         onResetScheduling={doResetScheduling}
-        isLoading={updateMutation.isPending || resetSchedulingMutation.isPending}
+        onUpdateState={
+          editing
+            ? async (action) => {
+                if (action === "bury") {
+                  await handleBuryCard(editing)
+                } else {
+                  await handleToggleSuspendCard(editing)
+                }
+              }
+            : undefined
+        }
+        isLoading={
+          updateMutation.isPending ||
+          resetSchedulingMutation.isPending ||
+          flashcardStateMutation.isPending
+        }
         decks={decksQuery.data || []}
         decksLoading={decksQuery.isLoading}
       />

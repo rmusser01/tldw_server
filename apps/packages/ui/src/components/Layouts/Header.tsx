@@ -2,6 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 import { Button, Input, InputNumber, Modal, Tooltip, message } from "antd"
+import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { isMac } from "@/hooks/keyboard/useKeyboardShortcuts"
 import { useActiveChatTitle } from "@/hooks/useActiveChatTitle"
 import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
@@ -75,6 +76,7 @@ export const Header: React.FC<Props> = ({
     "settings",
     "playground"
   ])
+  const announce = useAnnounce()
   const cmdKey = isMac ? "⌘" : "Ctrl+"
   const [headerShortcutsExpanded, setHeaderShortcutsExpanded] = useSetting(
     HEADER_SHORTCUTS_EXPANDED_SETTING
@@ -210,7 +212,7 @@ export const Header: React.FC<Props> = ({
       if (!chatId) return
       if (!requestScope || !shareContextIsCurrent()) {
         retryVerification()
-        message.error(describeUnverifiedChatExport(t))
+        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
         return
       }
       const { isCurrent } = captureChatDraftSource(shareContextIsCurrent)
@@ -220,10 +222,11 @@ export const Header: React.FC<Props> = ({
         t,
         requestScope,
         isCurrent,
+        announce,
         run: () => exportServerChat(chatId, format, { title: activeTitle, requestScope, signal, isCurrent })
       })
     },
-    [activeTitle, retryVerification, shareContext, shareContextIsCurrent, t]
+    [activeTitle, announce, retryVerification, shareContext, shareContextIsCurrent, t]
   )
 
   const isEditingTitle = titleReady && titleEdit?.owner === titleOwner
@@ -501,6 +504,23 @@ export const Header: React.FC<Props> = ({
         onStartCharacterChat={
           headerActionPolicy.showChatSessionActions
             ? startCharacterChat
+            : undefined
+        }
+        canSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions &&
+          Boolean(temporaryChat) &&
+          !serverChatId &&
+          (messages?.length ?? 0) > 0
+        }
+        onSaveTemporaryChat={
+          headerActionPolicy.showChatSessionActions
+            ? () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:save-temporary-chat")
+                  )
+                }
+              }
             : undefined
         }
         activeCharacterName={

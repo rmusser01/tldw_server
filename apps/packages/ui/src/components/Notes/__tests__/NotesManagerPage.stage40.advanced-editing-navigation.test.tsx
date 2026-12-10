@@ -365,7 +365,8 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
   it("renders editor meta labels as small muted text", async () => {
     renderPage()
 
-    await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    const textarea = await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
+    fireEvent.change(textarea, { target: { value: "Some draft content" } })
     for (const label of ["Formatting", "Assist"]) {
       const element = screen.getAllByText(label)[0]
       expect(element, label).toHaveClass("text-[11px]", "text-text-muted")

@@ -11,7 +11,8 @@ from collections.abc import Generator
 from loguru import logger
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
-from ..exceptions import ChunkingError
+from ..exceptions import ChunkingError, TokenizerError
+from .tokens import FallbackTokenizer, TokenizerProtocol, resolve_tokenizer
 
 
 class SemanticChunkingStrategy(BaseChunkingStrategy):
@@ -37,9 +38,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         self._sklearn_available = None
         self._nltk_available = None
         self._tokenizer = None
-        self._tokenizer_name = "gpt2"
-        self._tokenizer_type = None
-        self._tokenizer_failed_names = set()
+        self._tokenizer_name = None
         self._tokenizer_lock = threading.Lock()
 
         # Check dependencies
@@ -109,16 +108,6 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 "Install with: pip install scikit-learn"
             )
 
-        # Import here to avoid import errors if not available
-
-        # Get options
-        options.get('unit', 'words')
-        tokenizer_name = options.get('tokenizer_name_or_path') or options.get('tokenizer_name')
-        if isinstance(tokenizer_name, str) and tokenizer_name.strip():
-            self._tokenizer_name = tokenizer_name.strip()
-        options.get('similarity_threshold', self.similarity_threshold)
-        options.get('min_chunk_size', max_size // 2)
-
         chunk_spans = self._chunk_text_with_spans(text, max_size, overlap, **options)
         return [chunk for chunk, _start, _end in chunk_spans]
 
@@ -146,9 +135,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
 
         # Get options
         unit = options.get('unit', 'words')
-        tokenizer_name = options.get('tokenizer_name_or_path') or options.get('tokenizer_name')
-        if isinstance(tokenizer_name, str) and tokenizer_name.strip():
-            self._tokenizer_name = tokenizer_name.strip()
+        tokenizer_name = options.get('tokenizer_name') or options.get('tokenizer_name_or_path') or 'gpt2'
         similarity_threshold = options.get('similarity_threshold', self.similarity_threshold)
         min_chunk_size = options.get('min_chunk_size', max_size // 2)
 
@@ -203,7 +190,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
             chunks.append((chunk_text, start, end))
 
         for i, (sentence, start, end) in enumerate(valid):
-            sentence_size = self._count_units(sentence, unit)
+            sentence_size = self._count_units(sentence, unit, tokenizer_name)
 
             # Check if adding sentence exceeds max size
             if current_size + sentence_size > max_size and current_chunk:
@@ -212,7 +199,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 # Handle overlap
                 if overlap > 0 and len(current_chunk) > overlap:
                     current_chunk = current_chunk[-overlap:]
-                    current_size = sum(self._count_units(s, unit) for s, _s0, _e0 in current_chunk)
+                    current_size = sum(self._count_units(s, unit, tokenizer_name) for s, _s0, _e0 in current_chunk)
                 else:
                     current_chunk = []
                     current_size = 0
@@ -243,7 +230,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                     # Handle overlap
                     if overlap > 0 and len(current_chunk) > overlap:
                         current_chunk = current_chunk[-overlap:]
-                        current_size = sum(self._count_units(s, unit) for s, _s0, _e0 in current_chunk)
+                        current_size = sum(self._count_units(s, unit, tokenizer_name) for s, _s0, _e0 in current_chunk)
                     else:
                         current_chunk = []
                         current_size = 0
@@ -360,7 +347,7 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                 spans.append((text[start_idx:end_idx], start_idx, end_idx))
         return spans
 
-    def _count_units(self, text: str, unit: str) -> int:
+    def _count_units(self, text: str, unit: str, tokenizer_name: str = "gpt2") -> int:
         """
         Count units in text.
 
@@ -376,66 +363,29 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
         elif unit == 'characters':
             return len(text)
         elif unit == 'tokens':
-            # Try to use a tokenizer if available
-            try:
-                tokenizer_name = self._tokenizer_name or "gpt2"
-                tokenizer = self._get_tokenizer(tokenizer_name)
-                if tokenizer is None:
-                    raise RuntimeError("Tokenizer unavailable")
-                return len(tokenizer.encode(text))
-            except Exception:
-                # Fallback to word count * 1.3 (approximate)
-                return int(len(text.split()) * 1.3)
+            count, _approximate = self._token_count(text, tokenizer_name)
+            return count
         else:
             logger.warning(f"Unknown unit type '{unit}'. Using word count.")
             return len(text.split())
 
-    def _get_tokenizer(self, tokenizer_name: str):
-        """Load and cache a tokenizer for token unit counting.
+    def _token_count(self, text: str, tokenizer_name: str) -> tuple[int, bool]:
+        """Retain the word estimate when the selected model rejects this input."""
+        tokenizer = self._get_tokenizer(tokenizer_name)
+        try:
+            return tokenizer.count_tokens(text), isinstance(tokenizer, FallbackTokenizer)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, TokenizerError) as exc:
+            logger.debug("Estimating semantic token count after {}", type(exc).__name__)
+            return int(len(text.split()) * 1.3), True
 
-        Prefers tiktoken when available, otherwise falls back to transformers.
-        Uses local-only loading to avoid network calls in restricted environments.
-        """
-        name = str(tokenizer_name or "gpt2")
-        if name in self._tokenizer_failed_names:
-            return None
-        if self._tokenizer is not None and self._tokenizer_name == name:
-            return self._tokenizer
+    def _get_tokenizer(self, tokenizer_name: str) -> TokenizerProtocol:
+        """Keep the last model for repeated sentence counts, using local Transformers files."""
+        tokenizer_name = (tokenizer_name.strip() if isinstance(tokenizer_name, str) else "") or "gpt2"
         with self._tokenizer_lock:
-            if self._tokenizer is not None and self._tokenizer_name == name:
-                return self._tokenizer
-            if name in self._tokenizer_failed_names:
-                return None
-            # Reset cache if switching names
-            if self._tokenizer_name != name:
-                self._tokenizer = None
-                self._tokenizer_type = None
-            self._tokenizer_name = name
-            # Prefer tiktoken when available
-            try:
-                import tiktoken  # type: ignore
-                try:
-                    enc = tiktoken.encoding_for_model(name)
-                except Exception:
-                    enc = tiktoken.get_encoding("cl100k_base")
-                self._tokenizer = enc
-                self._tokenizer_type = "tiktoken"
-                return self._tokenizer
-            except Exception as tiktoken_error:
-                logger.debug("Semantic chunker tiktoken initialization failed; trying transformers fallback", exc_info=tiktoken_error)
-            # Fallback to transformers (local-only)
-            try:
-                from transformers import AutoTokenizer  # type: ignore
-                tok = AutoTokenizer.from_pretrained(name, local_files_only=True)  # nosec B615
-                self._tokenizer = tok
-                self._tokenizer_type = "transformers"
-                return self._tokenizer
-            except Exception as e:
-                logger.debug(f"Tokenizer load failed for '{name}', using fallback approximation: {e}")
-                self._tokenizer_failed_names.add(name)
-                self._tokenizer = None
-                self._tokenizer_type = None
-                return None
+            if self._tokenizer is None or self._tokenizer_name != tokenizer_name:
+                self._tokenizer = resolve_tokenizer(tokenizer_name, local_files_only=True)
+                self._tokenizer_name = tokenizer_name
+            return self._tokenizer
 
     def chunk_generator(self,
                        text: str,
@@ -497,6 +447,12 @@ class SemanticChunkingStrategy(BaseChunkingStrategy):
                     'overlap': overlap
                 }
             )
+
+            if options.get("unit") == "tokens":
+                name = options.get("tokenizer_name") or options.get("tokenizer_name_or_path") or "gpt2"
+                metadata.token_count, approximate = self._token_count(chunk_text, name)
+                if approximate:
+                    metadata.options["approximate"] = True
 
             results.append(ChunkResult(
                 text=chunk_text,

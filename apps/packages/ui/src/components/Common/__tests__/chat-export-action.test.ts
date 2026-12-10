@@ -15,9 +15,12 @@ describe("runChatExport (CS-09 review)", () => {
   })
 
   it("shows it is exporting, then that it worked", async () => {
-    await runChatExport({ chatId: "chat-1", t, run: async () => {} })
+    const announce = vi.fn()
+    await runChatExport({ chatId: "chat-1", t, run: async () => {}, announce })
     expect(antdMessage.loading).toHaveBeenCalledWith(expect.objectContaining({ key: "chat-export:chat-1", content: "Exporting chat…" }))
     expect(antdMessage.success).toHaveBeenCalledWith(expect.objectContaining({ key: "chat-export:chat-1", content: "Chat exported." }))
+    expect(announce).toHaveBeenCalledOnce()
+    expect(announce).toHaveBeenCalledWith("Chat exported.", "polite")
   })
 
   it("ignores a second click while the same chat is still exporting", async () => {
@@ -68,10 +71,13 @@ describe("runChatExport (CS-09 review)", () => {
   })
 
   it("suggests checking device history when its copy cannot be read", async () => {
-    await runChatExport({ chatId: "chat-1", t, run: async () => false })
+    const announce = vi.fn()
+    await runChatExport({ chatId: "chat-1", t, run: async () => false, announce })
+    const content = "Could not read this chat on this device. Check device history and try again."
     expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({
-      content: "Could not read this chat on this device. Check device history and try again."
+      content
     }))
+    expect(announce).toHaveBeenCalledExactlyOnceWith(content, "assertive")
   })
 
   it("suggests checking browser settings after a download handoff failure", async () => {
@@ -85,5 +91,24 @@ describe("runChatExport (CS-09 review)", () => {
     await runChatExport({ chatId: "chat-1", t, run: async () => { throw new DOMException("Canceled", "AbortError") } })
     expect(antdMessage.destroy).toHaveBeenCalledWith("chat-export:chat-1")
     expect(antdMessage.error).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("drops feedback for a retired export (success: %s)", async (success) => {
+    const announce = vi.fn()
+    let current = true
+    await runChatExport({
+      chatId: "chat-1",
+      t,
+      run: async () => {
+        current = false
+        return success
+      },
+      isCurrent: () => current,
+      announce
+    })
+    expect(antdMessage.destroy).toHaveBeenCalledWith("chat-export:chat-1")
+    expect(antdMessage.success).not.toHaveBeenCalled()
+    expect(antdMessage.error).not.toHaveBeenCalled()
+    expect(announce).not.toHaveBeenCalled()
   })
 })

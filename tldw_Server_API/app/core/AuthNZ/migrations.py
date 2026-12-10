@@ -6,6 +6,7 @@ import contextlib
 import json
 import re
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -31,7 +32,7 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
 )
-from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager
+from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager, migration_foreign_keys
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
@@ -49,6 +50,23 @@ _AUTHNZ_MIGRATIONS_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     json.JSONDecodeError,
 )
+
+
+@contextlib.contextmanager
+def _rebuild_sqlite_table(conn: sqlite3.Connection) -> Iterator[None]:
+    """Keep FK actions disabled during a historical rebuild, including standalone calls."""
+    caller_transaction = conn.in_transaction
+    with migration_foreign_keys(conn, disable=True):
+        try:
+            if not caller_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            yield
+            # Registered callbacks defer this commit to the ledger transaction.
+            conn.commit()
+        except BaseException:
+            if not caller_transaction:
+                conn.rollback()
+            raise
 
 
 def _sqlite_table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
@@ -610,8 +628,7 @@ def migration_085_remove_api_keys_scope_default(conn: sqlite3.Connection) -> Non
     # actions (e.g. ON DELETE CASCADE on api_key_audit_log, ON DELETE
     # SET NULL on usage_log / llm_usage_log) that SQLite would otherwise
     # trigger when the live api_keys table is dropped.
-    conn.execute("PRAGMA foreign_keys = OFF")
-    try:
+    with _rebuild_sqlite_table(conn):
         create_api_keys_sql = f"""
             CREATE TABLE IF NOT EXISTS api_keys_new (
                 {', '.join(column_defs)}
@@ -647,10 +664,7 @@ def migration_085_remove_api_keys_scope_default(conn: sqlite3.Connection) -> Non
             conn.execute("CREATE INDEX IF NOT EXISTS idx_api_keys_org ON api_keys(org_id)")
         if "team_id" in current_columns:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_api_keys_team ON api_keys(team_id)")
-    finally:
-        conn.execute("PRAGMA foreign_keys = ON")
 
-    conn.commit()
     logger.info("Migration 085: COMPLETE remove api_keys.scope default")
 
 
@@ -937,8 +951,7 @@ def migration_087_expand_share_tokens_resource_type_for_prototypes(conn: sqlite3
         logger.info("Migration 087: share_tokens already supports prototype_workspace; skipping")
         return
 
-    conn.execute("PRAGMA foreign_keys = OFF")
-    try:
+    with _rebuild_sqlite_table(conn):
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS share_tokens_new (
@@ -1003,10 +1016,7 @@ def migration_087_expand_share_tokens_resource_type_for_prototypes(conn: sqlite3
         conn.execute("CREATE INDEX IF NOT EXISTS idx_share_tokens_prefix ON share_tokens(token_prefix)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_share_tokens_owner ON share_tokens(owner_user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_share_tokens_resource ON share_tokens(resource_type, resource_id)")
-    finally:
-        conn.execute("PRAGMA foreign_keys = ON")
 
-    conn.commit()
     logger.info(
         "Migration 087: Expanded share_tokens resource_type and backfilled {} legacy prototype rows",
         legacy_count,
@@ -6030,8 +6040,7 @@ def migration_082_harden_admin_webhooks_and_create_admin_settings(conn: sqlite3.
             )
         )
 
-    conn.execute("PRAGMA foreign_keys = OFF")
-    try:
+    with _rebuild_sqlite_table(conn):
         conn.execute(
             """
             CREATE TABLE admin_webhooks_new (
@@ -6062,10 +6071,7 @@ def migration_082_harden_admin_webhooks_and_create_admin_settings(conn: sqlite3.
             )
         conn.execute("DROP TABLE admin_webhooks")
         conn.execute("ALTER TABLE admin_webhooks_new RENAME TO admin_webhooks")
-    finally:
-        conn.execute("PRAGMA foreign_keys = ON")
 
-    conn.commit()
     logger.info("Migration 082: Hardened admin_webhooks schema and created admin_settings")
 
 
@@ -6474,9 +6480,8 @@ def get_authnz_migrations() -> list[Migration]:
             rollback_081_drop_admin_dependency_health_history,
         ),
         Migration(
-            82,
-            "Harden admin webhooks schema and create admin settings table",
-            migration_082_harden_admin_webhooks_and_create_admin_settings,
+            82, "Harden admin webhooks schema and create admin settings table",
+            migration_082_harden_admin_webhooks_and_create_admin_settings, foreign_keys_off=True,
         ),
         Migration(
             83,
@@ -6490,9 +6495,8 @@ def get_authnz_migrations() -> list[Migration]:
             migration_084_scope_account_lockouts_by_attempt_type,
         ),
         Migration(
-            85,
-            "Remove api_keys.scope default",
-            migration_085_remove_api_keys_scope_default,
+            85, "Remove api_keys.scope default",
+            migration_085_remove_api_keys_scope_default, foreign_keys_off=True,
         ),
         Migration(
             86,
@@ -6501,9 +6505,8 @@ def get_authnz_migrations() -> list[Migration]:
             rollback_086_drop_prototype_workspace_tables,
         ),
         Migration(
-            87,
-            "Expand share_tokens resource_type for prototype workspace links",
-            migration_087_expand_share_tokens_resource_type_for_prototypes,
+            87, "Expand share_tokens resource_type for prototype workspace links",
+            migration_087_expand_share_tokens_resource_type_for_prototypes, foreign_keys_off=True,
         ),
         Migration(
             88,
@@ -6521,14 +6524,12 @@ def get_authnz_migrations() -> list[Migration]:
             migration_090_seed_notification_permissions,
         ),
         Migration(
-            91,
-            "Add durable user profile version anchor",
-            migration_091_add_user_profile_version,
+            91, "Add durable user profile version anchor",
+            migration_091_add_user_profile_version, foreign_keys_off=True,
         ),
         Migration(
-            92,
-            "Harden profile candidate version timestamps",
-            migration_092_harden_profile_candidate_timestamps,
+            92, "Harden profile candidate version timestamps",
+            migration_092_harden_profile_candidate_timestamps, foreign_keys_off=True,
         ),
         Migration(
             93,
@@ -6589,7 +6590,70 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(109, "Add account security lock columns", migration_109_add_account_lock_columns),
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
+        Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
+        Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
     ]
+
+
+def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
+    """Backfill and maintain evidence for ordinary profile writes on SQLite."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(mcp_permission_profiles)")}
+    if "eligibility_epoch" not in columns:
+        conn.execute("ALTER TABLE mcp_permission_profiles ADD COLUMN eligibility_epoch TEXT NOT NULL DEFAULT ''")
+    if "review_revision" not in columns:
+        conn.execute(
+            "ALTER TABLE mcp_permission_profiles ADD COLUMN review_revision INTEGER NOT NULL DEFAULT 1 "
+            "CHECK (typeof(review_revision) = 'integer' AND review_revision > 0)"
+        )
+    # Reinstalling a missing guard cannot vouch for writes made while it was absent.
+    conn.execute("""
+        UPDATE mcp_permission_profiles SET eligibility_epoch = lower(hex(randomblob(16)))
+        WHERE eligibility_epoch IS NULL OR eligibility_epoch = '' OR 2 <> (
+            SELECT count(*) FROM sqlite_master
+            WHERE type = 'trigger' AND tbl_name = 'mcp_permission_profiles'
+              AND name IN ('mcp_permission_profiles_revision_insert', 'mcp_permission_profiles_revision_update')
+        )
+        """)
+
+    # The inner writes only touch evidence columns and cannot re-fire the UPDATE trigger.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS mcp_permission_profiles_revision_insert
+        AFTER INSERT ON mcp_permission_profiles
+        BEGIN
+            UPDATE mcp_permission_profiles
+            SET eligibility_epoch = lower(hex(randomblob(16))), review_revision = 1
+            WHERE id = NEW.id;
+        END
+        """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS mcp_permission_profiles_revision_update
+        AFTER UPDATE OF is_active, owner_scope_type, owner_scope_id, path_scope_object_id, mode, policy_document_json
+        ON mcp_permission_profiles
+        WHEN (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id,
+              OLD.mode, OLD.policy_document_json)
+          IS NOT (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id,
+                  NEW.mode, NEW.policy_document_json)
+        BEGIN
+            UPDATE mcp_permission_profiles
+            SET eligibility_epoch = CASE
+                    WHEN (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id)
+                      IS NOT (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id)
+                    THEN lower(hex(randomblob(16))) ELSE OLD.eligibility_epoch END,
+                review_revision = CASE
+                    WHEN (OLD.mode, OLD.policy_document_json) IS NOT (NEW.mode, NEW.policy_document_json)
+                    THEN OLD.review_revision + 1 ELSE OLD.review_revision END
+            WHERE id = NEW.id;
+        END
+        """)
+
+
+def migration_112_add_users_previous_email_index(conn: sqlite3.Connection) -> None:
+    """Index ``LOWER(users.previous_email)``, so the previous-address lookups do not scan ``users`` (TASK-15685)."""
+    if not _sqlite_table_exists(conn, "users"):
+        logger.info("Migration 112: users table not present; skipping")
+        return
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON users(LOWER(previous_email))")
+    logger.info("Migration 112: Added idx_users_previous_email_lower")
 
 
 def migration_111_create_share_library_links(conn: sqlite3.Connection) -> None:
@@ -6921,22 +6985,26 @@ def apply_authnz_migrations(db_path: Path, target_version: int = None) -> None:
         target_version: Target migration version (None = latest)
     """
 
-    redis_url = redis_url_env()
-    lock_dir = str(Path(db_path).parent) if db_path else None
+    with _authnz_migration_lock(db_path):
+        _apply_authnz_migrations_locked(db_path, target_version)
 
+
+@contextlib.contextmanager
+def _authnz_migration_lock(db_path: Path) -> Iterator[None]:
+    """Serialize changes to the same SQLite AuthNZ ledger in both directions."""
     with acquire_migration_lock(
-        lock_dir=lock_dir,
+        lock_dir=str(Path(db_path).parent) if db_path else None,
         lock_name="authnz_migration",
-        redis_url=redis_url,
+        redis_url=redis_url_env(),
         timeout=60,
         allow_file_fallback_on_redis_error=(
             _is_test_mode() or _is_explicit_pytest_runtime()
         ),
     ):
-        _apply_authnz_migrations_locked(db_path, target_version)
+        yield
 
 
-def _apply_authnz_migrations_locked(db_path: Path, target_version: int = None) -> None:
+def _apply_authnz_migrations_locked(db_path: Path, target_version: Optional[int] = None) -> None:
     """Inner migration logic, called while holding the distributed lock."""
     manager = MigrationManager(db_path)
     try:
@@ -6967,13 +7035,12 @@ def rollback_authnz_migrations(db_path: Path, target_version: int = 0) -> None:
         target_version: Target migration version to rollback to
     """
     manager = MigrationManager(db_path)
-
-    # Add all migrations to the manager
-    for migration in get_authnz_migrations():
-        manager.add_migration(migration)
-
-    # Rollback migrations
-    manager.rollback(target_version)
+    if manager.get_current_version() <= target_version:
+        return
+    with _authnz_migration_lock(db_path):
+        for migration in get_authnz_migrations():
+            manager.add_migration(migration)
+        manager.rollback(target_version)
 
     logger.info(f"Rolled back AuthNZ migrations to version {target_version}")
 

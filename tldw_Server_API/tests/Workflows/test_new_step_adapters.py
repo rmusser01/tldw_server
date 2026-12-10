@@ -136,10 +136,10 @@ def test_rss_fetch_step_test_mode(client_with_wf: TestClient):
 def test_embed_step_with_stub(monkeypatch, client_with_wf: TestClient):
     client = client_with_wf
     # Monkeypatch embeddings to avoid heavy deps
-    import tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create as EC
-    async def _fake_batch(texts, user_app_config, model_id_override=None):
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as RT
+    async def _fake_batch(texts, provider, model_id=None, **kwargs):
         return [[0.1, 0.2, 0.3] for _ in texts]
-    monkeypatch.setattr(EC, "run_embeddings_batch", _fake_batch)
+    monkeypatch.setattr(RT, "create_embeddings_batch_async", _fake_batch)
 
     definition = {
         "name": "embedder",

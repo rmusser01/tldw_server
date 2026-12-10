@@ -415,6 +415,40 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     )).toBe(false)
   })
 
+  it('keeps inspector attachments unavailable while a different note loads', async () => {
+    const nextNote = { id: 23, title: 'Other note', content: 'Other body', version: 1 }
+    let finishNoteRead!: (note: typeof nextNote) => void
+    const pendingNote = new Promise<typeof nextNote>((resolve) => { finishNoteRead = resolve })
+    const request = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation((options) =>
+      options.path === '/api/v1/notes/23' && options.method === 'GET'
+        ? pendingNote
+        : request(options)
+    )
+    const view = renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    const attach = screen.getByTestId('notes-attachments-upload')
+    expect(attach).toBeEnabled()
+
+    view.openNote('23')
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/notes/23',
+      method: 'GET'
+    })))
+    expect(attach).toBeDisabled()
+    fireEvent.click(attach)
+    await act(async () => finishNoteRead(nextNote))
+    expect(screen.getByTestId('notes-attachments-upload')).toBeEnabled()
+
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('notes-attachment-input'), {
+        target: { files: [new File(['image'], 'diagram.png', { type: 'image/png' })] }
+      })
+    })
+    expect(mockBgUpload).not.toHaveBeenCalled()
+    expect(noteBody()).toHaveValue('Other body')
+  })
+
   it('aborts a pending upload and drops its completion when the account is retired', async () => {
     const upload = pendingUpload()
     mockBgUpload.mockReturnValueOnce(upload.promise)

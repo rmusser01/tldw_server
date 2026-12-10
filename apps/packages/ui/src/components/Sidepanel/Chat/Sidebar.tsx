@@ -1,6 +1,7 @@
 import React from "react"
 import { message, Tooltip, Modal } from "antd"
 import { useQueryClient } from "@tanstack/react-query"
+import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   ChevronLeft,
   Circle,
@@ -42,6 +43,7 @@ import { exportTabToJSON, exportTabToMarkdown } from "@/utils/conversation-expor
 import { exportServerChat } from "@/services/chat-transcript-export"
 import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError, UndoOutcomeError } from "@/utils/server-error-message"
@@ -253,6 +255,7 @@ export const SidepanelChatSidebar = ({
   onClose
 }: SidepanelChatSidebarProps) => {
   const { t } = useTranslation(["common", "sidepanel"])
+  const announce = useAnnounce()
   const queryClient = useQueryClient()
   const togglePinned = useSidepanelChatTabsStore(
     (state) => state.togglePinned
@@ -803,12 +806,15 @@ export const SidepanelChatSidebar = ({
       const { serverChatId, historyId } = tab
       const chatId = serverChatId || historyId
       if (!chatId) {
-        message.error(t("sidepanel:contextMenu.exportUnsaved", "This chat isn't saved yet, so there is nothing to export."))
+        showAnnouncedMessage(message, "error", t(
+          "sidepanel:contextMenu.exportUnsaved",
+          "This chat isn't saved yet, so there is nothing to export."
+        ), announce)
         return
       }
       const requestScope = owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       if (serverChatId && !requestScope) {
-        message.error(describeUnverifiedChatExport(t))
+        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
         return
       }
       const isCurrent = () => menuIsMounted() && tabIsCurrent(tab)
@@ -817,12 +823,13 @@ export const SidepanelChatSidebar = ({
         t,
         requestScope,
         isCurrent,
+        announce,
         run: () => serverChatId
           ? exportServerChat(serverChatId, format, { title: tab.label, requestScope, isCurrent })
           : format === "json" ? exportTabToJSON(historyId, isCurrent) : exportTabToMarkdown(historyId, isCurrent)
       })
     },
-    [owner, tabIsCurrent, tabs, t]
+    [announce, owner, tabIsCurrent, tabs, t]
   )
   const isPro = uiMode === "pro"
   const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
@@ -1565,7 +1572,7 @@ export const SidepanelChatSidebar = ({
                         t("common:untitled", { defaultValue: "Untitled" }),
                       metaLabel: t("common:chatSidebar.serverLabel", "Server"),
                       topic: chat.topic_label ?? null,
-                      snippet: chat.match_snippet ?? null,
+                      snippet: toChatMatchPreview(chat.match_snippet),
                       onOpen: () => onOpenServerChat?.(chat)
                     })
                   )}

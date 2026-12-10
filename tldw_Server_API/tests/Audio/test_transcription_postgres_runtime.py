@@ -110,7 +110,7 @@ print('B05_RUNTIME_RESULT=' + json.dumps(result))
 @pytest.mark.integration
 @pytest.mark.timeout(180)
 def test_ordinary_postgres_user_can_transcribe_after_normal_startup(pg_restricted_backend, tmp_path):
-    """Keep startup, auth, request transactions, policy and quotas real."""
+    """Keep startup, auth, policy and quotas real (the route holds no request transaction since TASK-15682)."""
     cfg = pg_restricted_backend.config
     config = tmp_path / "config"
     config.mkdir()

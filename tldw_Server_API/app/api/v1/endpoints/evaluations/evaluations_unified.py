@@ -11,10 +11,12 @@ import os
 import sqlite3
 import time
 from collections.abc import Awaitable
+from statistics import fmean
 from types import SimpleNamespace
 from typing import Annotated, Any, Optional, Union
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from loguru import logger
@@ -66,7 +68,7 @@ from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 # Import unified service
 from tldw_Server_API.app.core.Evaluations.webhook_identity import webhook_user_id_from_user
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent, WebhookManager
-from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.exceptions import OCRThresholdError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
@@ -796,7 +798,8 @@ async def export_embeddings_abtest(
         headers = {}
         if idempotency_key:
             headers = {"Idempotency-Key": idempotency_key}
-        return Response(content=json.dumps({"test_id": test_id, "total": total, "results": normalized_rows}), media_type='application/json', headers=headers)
+        payload = {"test_id": test_id, "total": total, "results": normalized_rows}
+        return Response(content=json.dumps(payload, default=jsonable_encoder), media_type='application/json', headers=headers)
     # CSV
     import csv
     import io
@@ -1059,7 +1062,10 @@ async def evaluate_geval(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1132,17 +1138,9 @@ async def evaluate_geval(
                 }
             ))
 
-        # Normalize average score to 0-1 if provided on 1-5 scale
-        _avg_raw = result["results"].get("average_score", 0.0)
-        try:
-            _avg_val = float(_avg_raw)
-        except (TypeError, ValueError):
-            _avg_val = 0.0
-        _avg_norm = (_avg_val / 5.0) if _avg_val >= 1.0 else _avg_val
-
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
-            average_score=_avg_norm,
+            average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
             summary_assessment=result["results"].get("assessment", "Evaluation complete"),
             evaluation_time=result["evaluation_time"],
             metadata={"evaluation_id": result["evaluation_id"]}
@@ -1280,7 +1278,10 @@ async def evaluate_rag(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1324,7 +1325,7 @@ async def evaluate_rag(
                 evaluation_id=result["evaluation_id"],
                 data={
                     "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score", 0.0),
+                    "overall_score": result["results"].get("overall_score"),
                     "processing_time": result.get("evaluation_time", 0.0)
                 }
             )
@@ -1335,18 +1336,25 @@ async def evaluate_rag(
                 evaluation_id=result["evaluation_id"],
                 data={
                     "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score", 0.0),
+                    "overall_score": result["results"].get("overall_score"),
                     "processing_time": result.get("evaluation_time", 0.0)
                 }
             ))
 
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
-            overall_score=result["results"].get("overall_score", 0.0),
+            overall_score=result["results"].get("overall_score"),
             retrieval_quality=result["results"].get("retrieval_quality", 0.0),
             generation_quality=result["results"].get("generation_quality", 0.0),
             suggestions=result["results"].get("suggestions", []),
-            metadata={"evaluation_id": result["evaluation_id"]}
+            metadata={
+                "evaluation_id": result["evaluation_id"],
+                **{
+                    key: result["results"][key]
+                    for key in ("partial_results", "failed_metrics", "failed_metric_details")
+                    if key in result["results"]
+                },
+            },
         )
         try:
             if response is not None:
@@ -1478,7 +1486,10 @@ async def evaluate_response_quality(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1970,7 +1981,7 @@ async def batch_evaluate(
                                     "error": cancel_reason,
                                 }
                                 failed_count += 1
-                        except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                        except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                             logger.error(
                                 "Batch evaluation item failed error_type={}",
                                 type(e).__name__,
@@ -2167,7 +2178,7 @@ async def batch_evaluate(
 
                 except asyncio.CancelledError:
                     raise
-                except _EVALS_NONCRITICAL_EXCEPTIONS as e:
+                except (*_EVALS_NONCRITICAL_EXCEPTIONS, ChatAPIError) as e:
                     logger.error(
                         "Batch evaluation item failed error_type={}",
                         type(e).__name__,
@@ -2278,7 +2289,10 @@ async def evaluate_ocr_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         # Apply headers
@@ -2288,6 +2302,8 @@ async def evaluate_ocr_endpoint(
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         return OCREvaluationResponse(**result)
+    except OCRThresholdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"OCR evaluation endpoint failed: {e}")
         raise HTTPException(
@@ -2405,7 +2421,10 @@ async def evaluate_ocr_pdf_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         try:
@@ -2416,6 +2435,8 @@ async def evaluate_ocr_pdf_endpoint(
         return OCREvaluationResponse(**result)
     except HTTPException:
         raise
+    except OCRThresholdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"OCR PDF evaluation endpoint failed: {e}")
         raise HTTPException(

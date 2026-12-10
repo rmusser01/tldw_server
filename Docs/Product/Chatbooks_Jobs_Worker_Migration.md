@@ -51,14 +51,17 @@ Move chatbooks async export/import execution onto the core Jobs worker SDK. Jobs
 {
   "action": "import",
   "chatbooks_job_id": "uuid",
-  "file_path": "/path/to/chatbook.zip",
-  "content_selections": {},
+  "file_token": "import/backup.chatbook",
+  "selection_mode": "all",
+  "content_selections": null,
   "conflict_resolution": "skip",
   "prefix_imported": false,
   "import_media": true,
   "import_embeddings": false
 }
 ```
+
+New import jobs use `selection_mode: allowlist` when specific manifest items are requested. An empty allowlist imports zero items. Older jobs with a missing, null or empty `content_selections` and no mode restore all manifest items. Older jobs with a populated selection restore only the listed IDs.
 
 ### 5.4 Worker Flow
 - Acquire jobs via `WorkerSDK`.

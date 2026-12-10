@@ -14,6 +14,7 @@ type SourceItemsTableProps = {
   filter: SourceItemsFilter
   onFilterChange: (filter: SourceItemsFilter) => void
   onReattach: (itemId: string) => void
+  serverPaged?: boolean
   isReattaching?: boolean
 }
 
@@ -22,6 +23,7 @@ export const SourceItemsTable: React.FC<SourceItemsTableProps> = ({
   filter,
   onFilterChange,
   onReattach,
+  serverPaged = false,
   isReattaching = false
 }) => {
   const { t } = useTranslation(["sources"])
@@ -90,8 +92,8 @@ export const SourceItemsTable: React.FC<SourceItemsTableProps> = ({
               </div>
             </Card>
           ))}
-          <Pagination currentPage={currentPage} totalPages={pages} onPageChange={setPage}
-            totalItems={items.length} itemsPerPage={PAGE_SIZE} currentItemsCount={visibleItems.length} />
+          {!serverPaged && <Pagination currentPage={currentPage} totalPages={pages} onPageChange={setPage}
+            totalItems={items.length} itemsPerPage={PAGE_SIZE} currentItemsCount={visibleItems.length} />}
         </div>
       )}
     </div>

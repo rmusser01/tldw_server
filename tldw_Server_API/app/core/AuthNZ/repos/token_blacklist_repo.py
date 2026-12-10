@@ -7,6 +7,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 
@@ -74,6 +75,11 @@ class AuthnzTokenBlacklistRepo:
             "CREATE INDEX IF NOT EXISTS idx_blacklist_user ON token_blacklist(user_id)",
         ]
 
+        # The SQLite migrations create this table and the same indexes. Checking first keeps the lazy set-up from
+        # taking the write lock, which a caller's open transaction may hold (TASK-15682).
+        if not self._is_postgres_backend() and await self.db_pool.sqlite_has_table("token_blacklist"):
+            return
+
         try:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
@@ -119,94 +125,81 @@ class AuthnzTokenBlacklistRepo:
         reason: str | None,
         revoked_by: int | None,
         ip_address: str | None,
-    ) -> None:
+        conn: Any | None = None,
+    ) -> bool:
         """
-        Insert a blacklisted token row (or no-op on duplicate JTI).
+        Insert a blacklisted token row; ``True`` when this call inserted it, ``False`` when the jti was there already.
+
+        With ``conn`` the insert runs on the caller's connection, inside its transaction when one is open (TASK-15682),
+        and driver errors are raised as ``DatabaseError``.
         """
+        row = (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
         try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres_backend():
-                    exp = _strip_tzinfo(expires_at)
-                    await conn.execute(
-                        """
-                        INSERT INTO token_blacklist
-                        (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7)
-                        ON CONFLICT (jti) DO NOTHING
-                        """,
-                        jti,
-                        user_id,
-                        token_type,
-                        exp,
-                        reason,
-                        revoked_by,
-                        ip_address,
-                    )
-                else:
-                    try:
-                        await conn.execute(
-                            """
-                            INSERT OR IGNORE INTO token_blacklist
-                            (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                jti,
-                                user_id,
-                                token_type,
-                                expires_at.isoformat(),
-                                reason,
-                                revoked_by,
-                                ip_address,
-                            ),
-                        )
-                        try:
-                            await conn.commit()
-                        except Exception:
-                            # Transaction shim may auto-commit; log at debug level
-                            logger.debug(
-                                "SQLite commit skipped (likely auto-committed by transaction shim)"
-                            )
-                    except Exception as sqlite_err:
-                        if "FOREIGN KEY constraint failed" in str(sqlite_err):
-                            logger.warning(
-                                "FK constraint failed for user_id={} in token_blacklist; retrying with NULL user_id",
-                                user_id,
-                            )
-                            try:
-                                await conn.execute(
-                                    """
-                                    INSERT OR IGNORE INTO token_blacklist
-                                    (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
-                                    VALUES (?, NULL, ?, ?, ?, ?, ?)
-                                    """,
-                                    (
-                                        jti,
-                                        token_type,
-                                        expires_at.isoformat(),
-                                        reason,
-                                        revoked_by,
-                                        ip_address,
-                                    ),
-                                )
-                                try:
-                                    await conn.commit()
-                                except Exception:
-                                    logger.debug(
-                                        "SQLite commit skipped (likely auto-committed)"
-                                    )
-                            except Exception as inner_exc:
-                                logger.error(
-                                    "Retry insert with NULL user_id failed: {}", inner_exc
-                                )
-                                raise
-                        else:
-                            raise
+            if conn is None:
+                async with self.db_pool.transaction() as own:
+                    return await self._insert_row(own, *row)
+            try:
+                async with conn.transaction():
+                    return await self._insert_row(conn, *row)
+            except DatabaseError:
+                raise
+            except Exception as exc:
+                raise DatabaseError("Failed to record the token in the blacklist") from exc
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzTokenBlacklistRepo.insert_blacklisted_token failed: {exc}"
             )
             raise
+
+    async def _insert_row(
+        self,
+        conn: Any,
+        jti: str,
+        user_id: int | None,
+        token_type: str,
+        expires_at: datetime,
+        reason: str | None,
+        revoked_by: int | None,
+        ip_address: str | None,
+    ) -> bool:
+        """The insert itself, inside a transaction the caller opened; whether it inserted a row."""
+        if self._is_postgres_backend():
+            status = await conn.execute(
+                """
+                INSERT INTO token_blacklist
+                (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (jti) DO NOTHING
+                """,
+                jti,
+                user_id,
+                token_type,
+                _strip_tzinfo(expires_at),
+                reason,
+                revoked_by,
+                ip_address,
+            )
+            return status == "INSERT 0 1"
+        sql = """
+            INSERT OR IGNORE INTO token_blacklist
+            (jti, user_id, token_type, expires_at, reason, revoked_by, ip_address)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """
+        try:
+            cursor = await conn.execute(
+                sql, (jti, user_id, token_type, expires_at.isoformat(), reason, revoked_by, ip_address)
+            )
+        except Exception as sqlite_err:
+            if "FOREIGN KEY constraint failed" not in str(sqlite_err):
+                raise
+            logger.warning(
+                "FK constraint failed for user_id={} in token_blacklist; retrying with NULL user_id",
+                user_id,
+            )
+            cursor = await conn.execute(
+                sql, (jti, None, token_type, expires_at.isoformat(), reason, revoked_by, ip_address)
+            )
+        return cursor.rowcount == 1
 
     async def get_active_expiry_for_jti(
         self, jti: str, now: datetime

@@ -403,10 +403,13 @@ export function useDocumentTTS(): UseDocumentTTSReturn {
     } catch { /* ignore */ }
   }, [])
 
-  // Set speed with persistence
+  // Set speed with persistence and apply immediately to active playback
   const setSpeed = useCallback((newSpeed: number) => {
     const clampedSpeed = Math.max(0.25, Math.min(4, newSpeed))
     setSpeedState(clampedSpeed)
+    if (audioRef.current) {
+      audioRef.current.playbackRate = clampedSpeed
+    }
     try {
       localStorage.setItem("tts-speed", String(clampedSpeed))
     } catch (e) {

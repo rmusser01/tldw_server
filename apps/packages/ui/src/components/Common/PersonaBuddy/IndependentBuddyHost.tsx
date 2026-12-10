@@ -67,7 +67,10 @@ export const IndependentBuddySession = ({
   const [conversationPages, setConversationPages] = React.useState(1)
   const [hasMoreProfiles, setHasMoreProfiles] = React.useState(false)
   const [hasMoreConversations, setHasMoreConversations] = React.useState(false)
-  const [loadedScope, setLoadedScope] = React.useState("")
+  // The scope the last read loaded, kept in a ref: a first read that pins an
+  // attached Buddy's scope must not restart the polling effect and read again
+  // at once (XP-16, #3101).
+  const loadedScopeRef = React.useRef("")
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
   const requestKeys = React.useRef(
     new Map<string, { text: string; key: string }>()
@@ -149,7 +152,7 @@ export const IndependentBuddySession = ({
           ? `${next.attachment.scope_type}:${next.attachment.scope_id}`
           : ""
         const nextConversationPages =
-          nextScope === loadedScope ? conversationPages : 1
+          nextScope === loadedScopeRef.current ? conversationPages : 1
         const profiles = [
           ...new Map(
             collections
@@ -219,7 +222,7 @@ export const IndependentBuddySession = ({
             pages.at(-1)?.conversations.length === BUDDY_PAGE_SIZE
         )
         setConversationPages(nextConversationPages)
-        setLoadedScope(nextScope)
+        loadedScopeRef.current = nextScope
         setHasLoaded(true)
         setAttached(Boolean(next.attachment || next.unavailable_reason))
         poll?.settle(
@@ -249,7 +252,7 @@ export const IndependentBuddySession = ({
       active = false
       poll?.stop()
     }
-  }, [revision, profilePages, conversationPages, loadedScope, setAttached])
+  }, [revision, profilePages, conversationPages, setAttached])
   React.useEffect(
     () => () => {
       useBuddyManagementStore.getState().setAttached(false)
@@ -611,6 +614,50 @@ export const IndependentBuddySession = ({
   )
 }
 
+const hashOpaqueTokenFingerprint = (token: string): string => {
+  // Deterministic non-reversible 64-bit FNV-1a pair so distinct opaque tokens
+  // always isolate Buddy sessions without storing or exposing raw credentials.
+  let h1 = 2166136261
+  let h2 = 374761393
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 16777619)
+    h2 ^= code ^ (i & 0xff)
+    h2 = Math.imul(h2, 2246822519)
+  }
+  return `opaque:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+}
+
+const extractPrincipalSubjectFromToken = (
+  accessToken?: string | null
+): string | null => {
+  if (!accessToken || typeof accessToken !== "string") return null
+  const trimmed = accessToken.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(".")
+  if (parts.length === 3) {
+    try {
+      const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+      const decoded = JSON.parse(atob(padded)) as Record<string, unknown>
+      const sub =
+        decoded.sub ?? decoded.user_id ?? decoded.uid ?? decoded.username
+      if (typeof sub === "string") {
+        const trimmedSub = sub.trim()
+        if (trimmedSub.length > 0) {
+          return `jwt:${trimmedSub}`
+        }
+      } else if (typeof sub === "number" && Number.isFinite(sub)) {
+        return `jwt:${String(sub)}`
+      }
+    } catch {
+      // Non-JSON JWT segment; fall through to non-reversible opaque fingerprint.
+    }
+  }
+  return hashOpaqueTokenFingerprint(trimmed)
+}
+
 export const IndependentBuddyHost = ({
   root = "web"
 }: {
@@ -624,13 +671,15 @@ export const IndependentBuddyHost = ({
     mode: s.mode,
     offlineBypass: s.offlineBypass
   }))
-  // Authentication changes create a new ephemeral UI lifetime. No credential or
-  // conversation identity is written to localStorage or exposed in a React key.
+  // Authentication principal changes create a new ephemeral UI lifetime, while
+  // same-user JWT token refreshes keep the Buddy session, speech, and drafts intact (R03).
+  // No credential or conversation identity is written to localStorage or exposed in a React key.
+  const principalSubject = extractPrincipalSubjectFromToken(config?.accessToken)
   const identity = [
     config?.serverUrl,
     config?.authMode,
     config?.apiKey,
-    config?.accessToken,
+    principalSubject,
     config?.authSource,
     config?.orgId
   ]

@@ -314,6 +314,82 @@ export function CommandPalette({
         category: "navigation",
         keywords: ["playground", "conversation"],
       },
+      ...(!isSidepanel
+        ? [
+            {
+              id: "action-chat-agent-mode",
+              label: t("common:commandPalette.openAgentChat", "Open Chat in Agent Mode"),
+              description: t(
+                "common:commandPalette.openAgentChatDesc",
+                "Open /chat with workspace binding, changes, terminal, and fleet workbench"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => navigate("/chat?mode=agent"),
+              category: "action" as const,
+              keywords: ["agent", "acp", "workspace", "console", "workbench"],
+            },
+            {
+              id: "action-chat-workbench-terminal",
+              label: t("common:commandPalette.openChatTerminal", "Open Workspace Terminal"),
+              description: t(
+                "common:commandPalette.openChatTerminalDesc",
+                "Open persistent User CLI terminal tab in /chat"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "terminal" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["terminal", "cli", "pty", "shell"],
+            },
+            {
+              id: "action-chat-workbench-changes",
+              label: t("common:commandPalette.openChatChanges", "View Agent Turn Changes"),
+              description: t(
+                "common:commandPalette.openChatChangesDesc",
+                "Inspect per-turn file diffs, feedback, and guarded undo"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "changes" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["changes", "diff", "undo", "review"],
+            },
+            {
+              id: "action-chat-workbench-fleet",
+              label: t("common:commandPalette.openChatFleet", "Open Subagent Fleet & Worktrees"),
+              description: t(
+                "common:commandPalette.openChatFleetDesc",
+                "Inspect parallel subagent runs, spend, and Git worktrees"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "fleet" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["fleet", "subagent", "worktree", "parallel"],
+            },
+          ]
+        : []),
       ...(!isSidepanel ? ([
         {
           id: "nav-knowledge",

@@ -9,6 +9,7 @@ import type {
 import type { McpHealthState } from "@/store/mcp-tools";
 import { getDesignSystemState, READY_STATE_LABEL } from "@/design-system";
 import type { ChatToolFilterCounts } from "@/utils/chat-tools";
+import type { ChatPersistenceKind } from "@/utils/chat-persistence-status";
 
 type LegacyCharacterSelection = {
   id?: string | number;
@@ -71,6 +72,12 @@ type SessionSummaryCopy = Partial<{
   noSavedHistoryDetail: string;
   readyDetail: string;
   readyStatusLabel: string;
+  savingDetail: string;
+  savingStatusLabel: string;
+  saveFailedDetail: string;
+  saveFailedStatusLabel: string;
+  saveUnconfirmedDetail: string;
+  saveUnconfirmedStatusLabel: string;
   serverChatLabel: string;
   temporaryChatLabel: string;
   temporaryDetail: string;
@@ -139,6 +146,12 @@ const defaultSessionCopy = {
   noSavedHistoryDetail: "No saved history yet",
   readyDetail: "Conversation ready",
   readyStatusLabel: READY_STATE_LABEL,
+  savingDetail: "Waiting for your tldw server to confirm the latest changes.",
+  savingStatusLabel: "Saving…",
+  saveFailedDetail: "Saved on this device. Your tldw server did not confirm the latest changes.",
+  saveFailedStatusLabel: "Couldn't save",
+  saveUnconfirmedDetail: "Linked to server history. Reload history to confirm the latest turn.",
+  saveUnconfirmedStatusLabel: "Save unconfirmed",
   serverChatLabel: "Server chat",
   temporaryChatLabel: "Temporary chat",
   temporaryDetail: "Not saved",
@@ -407,6 +420,7 @@ export function buildCockpitSessionSummary(input: {
   serverChatState?: string | null;
   serverChatTopic?: string | null;
   serverChatSource?: string | null;
+  persistenceKind?: ChatPersistenceKind | null;
   copy?: SessionSummaryCopy;
 }): {
   label: string;
@@ -419,7 +433,7 @@ export function buildCockpitSessionSummary(input: {
   const copy = { ...defaultSessionCopy, ...input.copy };
   const hasServerChat = Boolean(normalizeText(input.serverChatId));
 
-  if (input.temporaryChat) {
+  if (input.temporaryChat || input.persistenceKind === "temporary") {
     return {
       label: copy.temporaryChatLabel,
       title: null,
@@ -457,14 +471,47 @@ export function buildCockpitSessionSummary(input: {
     };
   }
 
-  if (status === "failed") {
+  if (status === "failed" || input.persistenceKind === "serverNotLoaded") {
     return {
       label: copy.serverChatLabel,
       title: normalizeText(input.serverChatTitle),
       detail: recovery || copy.failedDetail,
-      status,
+      status: "failed",
       statusLabel: copy.failedStatusLabel,
       error: recovery,
+    };
+  }
+
+  if (input.persistenceKind === "serverSaving") {
+    return {
+      label: copy.serverChatLabel,
+      title: normalizeText(input.serverChatTitle),
+      detail: copy.savingDetail,
+      status: "loading",
+      statusLabel: copy.savingStatusLabel,
+      error: null,
+    };
+  }
+
+  if (input.persistenceKind === "serverFailed") {
+    return {
+      label: copy.serverChatLabel,
+      title: normalizeText(input.serverChatTitle),
+      detail: copy.saveFailedDetail,
+      status: "failed",
+      statusLabel: copy.saveFailedStatusLabel,
+      error: copy.saveFailedDetail,
+    };
+  }
+
+  if (input.persistenceKind === "serverUnconfirmed") {
+    return {
+      label: copy.serverChatLabel,
+      title: normalizeText(input.serverChatTitle),
+      detail: copy.saveUnconfirmedDetail,
+      status: "idle",
+      statusLabel: copy.saveUnconfirmedStatusLabel,
+      error: null,
     };
   }
 

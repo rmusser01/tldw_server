@@ -29,26 +29,29 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
     WorkflowsSchedulerDB,
 )
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerError, get_global_scheduler
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
+    acp as _ensure_acp_handlers,  # noqa: F401  # register acp_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    acp as _ensure_acp_handlers,  # noqa: F401  # register acp_run
+    watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
     workflows as _ensure_handlers,  # noqa: F401  # register workflow_run
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory, local_schedule_stores
 
 _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -125,11 +128,25 @@ async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None
 _CRON_LEASE = "workflows:recurring-cron"
 
 
+class InvalidScheduleTiming(ValueError):
+    """The effective cron expression or time zone is invalid."""
+
+
+def schedule_cron_trigger(cron: str, timezone: str | None) -> CronTrigger:
+    """Build the trigger used to validate and run a recurring schedule."""
+    zone = os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC") if timezone is None else timezone
+    if not zone:
+        raise InvalidScheduleTiming("Invalid cron or timezone. Timezone must be an IANA name.")
+    try:
+        return CronTrigger.from_crontab(cron, timezone=zone)
+    except (LookupError, TypeError, ValueError) as exc:
+        raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
+
+
 def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
     """Next fire time of ``schedule`` as ISO text, or None when it cannot be computed."""
     try:
-        tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-        trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+        trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -146,6 +163,7 @@ class _WFRecurringScheduler:
         # Cache of per-user scheduler DB handles
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
         self._rescan_task: asyncio.Task | None = None
+        self._schedule_sources: dict[str, int] = {}
 
     async def start(self) -> None:
         async with self._lock:
@@ -259,6 +277,7 @@ class _WFRecurringScheduler:
                     if not s.enabled or s.id in seen_schedule_ids:
                         continue
                     seen_schedule_ids.add(s.id)
+                    self._schedule_sources[s.id] = uid
                     effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
                     acp_cfg = getattr(s, "acp_config_json", None)
                     if acp_cfg:
@@ -272,19 +291,13 @@ class _WFRecurringScheduler:
             logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
-        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+        return sorted(self._schedule_store_inventory().owners)
 
-        fallback_user_id = DatabasePaths.get_single_user_id()
+    def _schedule_store_inventory(self) -> ScheduleStoreInventory:
+        fallback = DatabasePaths.get_single_user_id()
         if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
-            return [fallback_user_id]
-        user_ids = {fallback_user_id}
-        try:
-            # The directory listing rarely changes between rescans; read it through the shared TTL cache.
-            base = DatabasePaths.get_user_db_base_dir()
-            user_ids.update(enumerate_user_ids_cached(base))
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Workflows scheduler: failed to enumerate user dirs: {exc}")
-        return sorted(user_ids)
+            return ScheduleStoreInventory({fallback})
+        return local_schedule_stores(fallback)
 
     def _get_db(self, user_id: int) -> WorkflowsSchedulerDB:
         """Reuse the shared PostgreSQL database or open the user’s SQLite database."""
@@ -338,17 +351,20 @@ class _WFRecurringScheduler:
         # Collect desired enabled schedule IDs from all users
         desired: set[str] = set()
         seen_schedule_ids: set[str] = set()
-        for uid in self._schedule_scan_user_ids():
+        inventory = self._schedule_store_inventory()
+        for uid in sorted(inventory.owners):
             try:
                 items = self._list_registered_schedules(uid)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
-                items = []
+                inventory.failed_reads.add(uid)
+                continue
             for s in items:
                 if not s.enabled or s.id in seen_schedule_ids:
                     continue
                 seen_schedule_ids.add(s.id)
                 desired.add(s.id)
+                self._schedule_sources[s.id] = uid
                 effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
                 acp_cfg = getattr(s, "acp_config_json", None)
                 if acp_cfg:
@@ -357,10 +373,23 @@ class _WFRecurringScheduler:
                     self._add_job(s, effective_uid)
         # Remove jobs that no longer exist or are disabled
         try:
-            current_ids = {j.id for j in (self._aps.get_jobs() or [])}
-            for jid in list(current_ids - desired):
+            jobs = {job.id: job for job in self._aps.get_jobs()}
+            # A legacy SQLite store can contain another user's schedules. Use
+            # the physical source from the last scan while keeping callback ownership intact.
+            self._schedule_sources = {sid: uid for sid, uid in self._schedule_sources.items() if sid in jobs}
+            shared_owner = (
+                DatabasePaths.get_single_user_id() if self._db.backend.config.backend_type == BackendType.POSTGRESQL else None
+            )
+            for jid in jobs.keys() - desired:
+                args = jobs[jid].args
+                source = self._schedule_sources.get(jid, args[1] if len(args) > 1 else None)
+                if shared_owner is not None:
+                    source = shared_owner
+                if not inventory.can_remove_missing(source):
+                    continue
                 try:
                     self._aps.remove_job(jid)
+                    self._schedule_sources.pop(jid, None)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(f"Workflows scheduler: failed to remove job {jid}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
@@ -371,10 +400,8 @@ class _WFRecurringScheduler:
         if not self._aps:
             return
         try:
-            tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-            # Validate cron; provide feedback via logs on errors
             try:
-                trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -434,15 +461,13 @@ class _WFRecurringScheduler:
         ``workflow_run``, using the ACP-specific configuration stored in
         ``acp_config_json``.
         """
-        import json as _json
 
         if not self._aps:
             return
         try:
 
-            tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
             try:
-                trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for ACP schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -726,6 +751,14 @@ class _WFRecurringScheduler:
         if not s:
             return False
         db = self._get_db(int(s.user_id))
+        cron = update.get("cron", s.cron)
+        stored_zone = s.timezone or None  # Older rows can store an empty default.
+        timezone = update.get("timezone", stored_zone)
+        if "cron" in update or "timezone" in update or update.get("enabled") is True:
+            schedule_cron_trigger(cron, timezone)
+        if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
+            # The active timer publishes its next occurrence after the new definition is saved.
+            update = {**update, "next_run_at": None}
         ok = db.update_schedule(schedule_id, update)
         s = db.get_schedule(schedule_id)
         if s:

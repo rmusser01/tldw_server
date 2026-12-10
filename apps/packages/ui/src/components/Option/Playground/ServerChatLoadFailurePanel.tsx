@@ -44,7 +44,7 @@ export const ServerChatLoadFailurePanel: React.FC<ServerChatLoadFailurePanelProp
       <div
         role="alert"
         data-testid="server-chat-load-failure"
-        className="mx-auto max-w-xl rounded-xl border border-destructive/30 bg-destructive/5 px-5 py-4 text-center text-sm text-text"
+        className="mx-auto max-w-xl rounded-xl border border-danger/30 bg-danger/5 px-5 py-4 text-center text-sm text-text"
       >
         <p className="font-medium">
           {feedback.message}
@@ -55,7 +55,7 @@ export const ServerChatLoadFailurePanel: React.FC<ServerChatLoadFailurePanelProp
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primaryStrong focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             onClick={() => {
               retryServerChatLoad(serverChatId)
             }}

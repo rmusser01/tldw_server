@@ -6,6 +6,7 @@ import { chatDraftOwnerKey } from "@/hooks/useChatDraftOwner"
 import { captureChatDraftLoad, captureChatDraftSource, chatDraftAddressForReceipt, confirmTemporaryChatDiscard } from "@/hooks/chat/chat-draft-transition"
 import { RecoveryCallout } from "@/components/ui/state/RecoveryCallout"
 import { resolveOptionsHref } from "@/utils/browser-runtime"
+import { buildNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { requestSettingsNavigation } from "@/utils/settings-return"
 import { linkServerChatMirror, reconcileServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { HistorySelectionContext, useHistorySelection, useHistorySelectionContext, type HistorySelectionController } from "@/hooks/chat/useHistorySelection"
@@ -1002,12 +1003,27 @@ const SidepanelChatContent = ({
     setNoteError(null)
     setNoteSaving(true)
     try {
-      await tldwClient.createNote(buildCapturedNoteContent(content, noteSourceUrl), {
+      const created = await tldwClient.createNote(buildCapturedNoteContent(content, noteSourceUrl), {
         title,
         keywords: [CAPTURED_NOTE_KEYWORD]
       })
+      const createdId = (created as { id?: string | number } | null | undefined)?.id
+      const { getQueryClient } = await import("@/services/query-client")
+      void getQueryClient()?.invalidateQueries({ queryKey: ["notes"] })
+      const createdNoteHref =
+        createdId != null ? resolveOptionsHref(buildNotePath(String(createdId))) : null
       notification.success({
-        message: t("sidepanel:notification.savedToNotes", "Saved to Notes")
+        message: t("sidepanel:notification.savedToNotes", "Saved to Notes"),
+        btn: createdNoteHref ? (
+          <a
+            href={createdNoteHref}
+            target={createdNoteHref.startsWith("/") ? undefined : "_blank"}
+            rel="noreferrer"
+            className="text-xs font-medium text-primary hover:underline"
+          >
+            {t("option:notesSearch.restoredOpenNote", "Open note")}
+          </a>
+        ) : undefined
       })
       resetNoteModal()
     } catch (e: any) {

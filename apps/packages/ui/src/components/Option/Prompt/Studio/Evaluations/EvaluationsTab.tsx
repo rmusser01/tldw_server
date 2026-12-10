@@ -5,10 +5,10 @@ import {
   Tag,
   notification,
   Dropdown,
-  Progress,
   Tooltip
 } from "antd"
 import type { MenuProps } from "antd"
+import { Link } from "react-router-dom"
 import {
   Plus,
   BarChart3,
@@ -277,7 +277,7 @@ export const EvaluationsTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
+      {/* Toolbar + ADR-147 ecosystem boundary signpost */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Button type="primary" onClick={() => setEvaluationWizardOpen(true)}>
           <Plus className="size-4 mr-1" />
@@ -285,6 +285,16 @@ export const EvaluationsTab: React.FC = () => {
             defaultValue: "Run Evaluation"
           })}
         </Button>
+        <span className="text-xs text-text-muted" data-testid="studio-evaluations-ecosystem-signpost">
+          {t("managePrompts.studio.evaluations.boundaryNote", {
+            defaultValue: "Prompt-project test runs live here. For dataset-wide GEval/RAG/OCR benchmarks, open "
+          })}
+          <Link to="/evaluations" className="text-primary-text hover:underline font-medium">
+            {t("managePrompts.studio.evaluations.openStandalone", {
+              defaultValue: "Evaluations →"
+            })}
+          </Link>
+        </span>
       </div>
 
       {/* Evaluations table */}

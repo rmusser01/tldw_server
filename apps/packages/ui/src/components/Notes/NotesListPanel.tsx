@@ -2,9 +2,10 @@ import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
 import React from 'react'
-import { Button, Dropdown, Pagination, Spin, Tooltip } from 'antd'
+import { Button, Pagination, Spin, Tooltip } from 'antd'
 import { Clock3 as ClockIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { MenuButton } from '@/components/a11y/MenuButton'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
 import type { NoteListItem } from '@/components/Notes/types'
 import { moveNotesListRowFocus } from './notes-list-keyboard'
@@ -132,6 +133,7 @@ type NotesListPanelProps = {
   onOpenSettings: () => void
   onOpenHealth: () => void
   onRestoreNote: (id: string | number, version?: number) => void
+  onPurgeNote?: (id: string | number, version?: number) => void
   /** A bulk action is running: row Restore waits for it (NL-05). */
   restoreDisabled?: boolean
   onExportAllMd: () => void
@@ -187,6 +189,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
   onOpenSettings,
   onOpenHealth,
   onRestoreNote,
+  onPurgeNote,
   restoreDisabled = false,
   onExportAllMd,
   onExportAllCsv,
@@ -395,66 +398,68 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   })}
                 </Button>
               </Tooltip>
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: 'md',
-                      label: t('option:notesSearch.exportMdTooltip', {
-                        defaultValue: 'Export matching notes as Markdown (.md)'
-                      })
-                    },
-                    {
-                      key: 'csv',
-                      label: t('option:notesSearch.exportCsvTooltip', {
-                        defaultValue: 'Export matching notes as CSV'
-                      })
-                    },
-                    {
-                      key: 'json',
-                      label: t('option:notesSearch.exportJsonTooltip', {
-                        defaultValue: 'Export matching notes as JSON'
-                      })
-                    }
-                  ],
-                  onClick: ({ key }) => {
-                    if (exportDisabled) return
-                    if (key === 'md') onExportAllMd()
-                    if (key === 'csv') onExportAllCsv()
-                    if (key === 'json') onExportAllJson()
-                  }
-                }}
-                disabled={exportDisabled}
-              >
+              <Tooltip
+                title={
+                  exportDisabled
+                    ? isExporting
+                      ? t('option:notesSearch.exportProgressDisabled', {
+                          defaultValue: 'Export in progress'
+                        })
+                      : t('option:notesSearch.exportDisabled', {
+                          defaultValue: isOnline
+                            ? 'No results to export'
+                            : 'Connect to export notes'
+                        })
+                    : undefined
+                }>
                 <span className="inline-flex">
-                  <Tooltip
-                    title={
-                      exportDisabled
-                        ? isExporting
-                          ? t('option:notesSearch.exportProgressDisabled', {
-                              defaultValue: 'Export in progress'
-                            })
-                          : t('option:notesSearch.exportDisabled', {
-                              defaultValue: isOnline
-                                ? 'No results to export'
-                                : 'Connect to export notes'
-                            })
-                        : undefined
-                    }
-                  >
-                    <Button
-                      size="small"
-                      type="text"
-                      className="text-xs"
-                      disabled={exportDisabled}
-                    >
-                      {t('option:notesSearch.exportMenuTrigger', {
-                        defaultValue: 'Export'
-                      })}
-                    </Button>
-                  </Tooltip>
+                  <MenuButton
+                    disabled={exportDisabled}
+                    menu={{
+                      items: [
+                        {
+                          key: 'md',
+                          label: t('option:notesSearch.exportMdTooltip', {
+                            defaultValue: 'Export matching notes as Markdown (.md)'
+                          })
+                        },
+                        {
+                          key: 'csv',
+                          label: t('option:notesSearch.exportCsvTooltip', {
+                            defaultValue: 'Export matching notes as CSV'
+                          })
+                        },
+                        {
+                          key: 'json',
+                          label: t('option:notesSearch.exportJsonTooltip', {
+                            defaultValue: 'Export matching notes as JSON'
+                          })
+                        }
+                      ],
+                      onClick: ({ key }) => {
+                        if (exportDisabled) return
+                        if (key === 'md') onExportAllMd()
+                        if (key === 'csv') onExportAllCsv()
+                        if (key === 'json') onExportAllJson()
+                      }
+                    }}>
+                    {(triggerProps) => (
+                      <Button
+                        {...triggerProps}
+                        size="small"
+                        type="text"
+                        className="text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        disabled={exportDisabled && !isExporting}
+                        aria-disabled={isExporting || undefined}
+                      >
+                        {t('option:notesSearch.exportMenuTrigger', {
+                          defaultValue: 'Export'
+                        })}
+                      </Button>
+                    )}
+                  </MenuButton>
                 </span>
-              </Dropdown>
+              </Tooltip>
             </div>
           )}
         </div>
@@ -651,7 +656,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
-                          ? 'bg-surface2 border-l-4 border-l-primary px-3'
+                          ? 'bg-primary/10 ring-1 ring-inset ring-primary/30 px-4'
                           : isBulkSelected
                             ? 'bg-surface2/70 px-4'
                             : 'px-4 hover:bg-surface2'
@@ -701,7 +706,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       }}
                     >
                       <StarIcon
-                        className={`h-4 w-4 ${isPinned ? 'fill-current text-amber-500' : ''}`}
+                        className={`h-4 w-4 ${isPinned ? 'fill-current text-warn' : ''}`}
                         aria-hidden="true"
                       />
                     </button>
@@ -781,7 +786,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                                         defaultValue: 'Pinned note'
                                       })}
                                     >
-                                      <StarIcon className="h-3.5 w-3.5 fill-current text-amber-500" aria-hidden="true" />
+                                      <StarIcon className="h-3.5 w-3.5 fill-current text-warn" aria-hidden="true" />
                                     </Tooltip>
                                   )}
                                   {hasKeywords && (
@@ -921,7 +926,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {previewText}
                       </div>
                     )}
-                    <div className="mt-1 flex items-center justify-between gap-2">
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1 text-xs text-text-muted">
                         {t('option:notesSearch.trashedAtLabel', {
                           defaultValue: 'Deleted'
@@ -930,17 +935,32 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           ? renderRowDate(item.updated_at, rowDate, rowDateTestId)
                           : null}
                       </div>
-                      <Button
-                        size="small"
-                        type="primary"
-                        disabled={restoreDisabled}
-                        onClick={() => onRestoreNote(item.id, item.version)}
-                        data-testid={`notes-restore-${String(item.id)}`}
-                      >
-                        {t('option:notesSearch.restoreAction', {
-                          defaultValue: 'Restore'
-                        })}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {onPurgeNote && (
+                          <Button
+                            size="small"
+                            danger
+                            disabled={restoreDisabled}
+                            onClick={() => onPurgeNote(item.id, item.version)}
+                            data-testid={`notes-trash-purge-${String(item.id)}`}
+                          >
+                            {t('option:notesSearch.deletePermanentlyAction', {
+                              defaultValue: 'Delete permanently'
+                            })}
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={restoreDisabled}
+                          onClick={() => onRestoreNote(item.id, item.version)}
+                          data-testid={`notes-restore-${String(item.id)}`}
+                        >
+                          {t('option:notesSearch.restoreAction', {
+                            defaultValue: 'Restore'
+                          })}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                   </div>

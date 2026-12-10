@@ -684,11 +684,8 @@ def test_active_legacy_filename_routes_are_canonical_compatibility_aliases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, note_db, _ = canonical_api
-    monkeypatch.setattr(
-        notes_endpoint.DatabasePaths,
-        "get_user_base_directory",
-        lambda user_id: tmp_path / "legacy-files-must-stay-empty",
-    )
+    legacy_root = tmp_path / "legacy-files-must-stay-empty"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(legacy_root))
 
     created = client.post(
         f"/api/v1/notes/{NOTE_ID}/attachments",
@@ -710,7 +707,7 @@ def test_active_legacy_filename_routes_are_canonical_compatibility_aliases(
     )
     assert registry is not None
     assert registry.original_file_name == "Legacy Report.PDF"
-    assert not (tmp_path / "legacy-files-must-stay-empty").exists()
+    assert not legacy_root.exists()
 
     listed = client.get(f"/api/v1/notes/{NOTE_ID}/attachments")
     assert listed.status_code == 200, listed.text
@@ -1007,11 +1004,7 @@ def test_rollout_inactive_preserves_legacy_filesystem_routes_and_rejects_canonic
         "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
         lambda user_id: None,
     )
-    monkeypatch.setattr(
-        notes_endpoint.DatabasePaths,
-        "get_user_base_directory",
-        lambda user_id: legacy_root,
-    )
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(legacy_root))
 
     canonical = client.get(
         f"/api/v1/notes/{NOTE_ID}/attachments/canonical",

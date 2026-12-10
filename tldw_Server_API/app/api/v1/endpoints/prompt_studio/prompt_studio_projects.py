@@ -395,6 +395,17 @@ async def get_project_simple(
     resp = model_dump_compat(await get_project(project_id, _, db))
     return resp["data"]
 
+
+@router.put("/{project_id}", response_model=StandardResponse)
+async def update_project_simple(
+    project_id: int = Path(..., description="Project ID"),
+    updates: ProjectUpdate = ...,
+    _: bool = Depends(require_project_write_access),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    return await update_project(project_id, updates, _, db, user_context)
+
 @router.put("/update/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {
         "200": {"description": "Project updated", "content": {"application/json": {"examples": {"updated": {"summary": "Updated project", "value": {"success": True, "data": {"id": 1, "name": "Demo Project", "status": "active", "updated_at": "2024-09-21T12:00:00"}}}}}}},
@@ -506,21 +517,9 @@ async def delete_project(
             data={"message": f"Project {'permanently' if permanent else 'soft'} deleted"}
         )
 
-    except DatabaseError:
+    except DatabaseError as e:
         logger.error("Database error deleting project")
-        # Fallback: try to mark as archived to keep operation idempotent for tests
-        try:
-            _ = db.update_project(project_id, {"status": "archived"})
-            logger.warning("Fallback archive applied after project delete failure")
-            return StandardResponse(
-                success=True,
-                data={"message": "Project soft deleted (fallback archive applied)"}
-            )
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete project"
-            ) from None
+        raise map_db_error_to_http(e, default_detail="Failed to delete project", log_error=False) from e
 
 @router.post("/archive/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {

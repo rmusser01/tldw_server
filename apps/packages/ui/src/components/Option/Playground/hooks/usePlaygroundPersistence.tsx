@@ -260,7 +260,31 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     ]
   )
 
-  const handleSaveChatToServer = React.useCallback(async () => {
+  const handleSaveChatToServer = React.useCallback(async (options?: { promoteTemporary?: boolean }) => {
+    const promotingTemporary = Boolean(options?.promoteTemporary)
+    if (promotingTemporary && isFireFoxPrivateMode) {
+      notificationApi.error({
+        message: t(
+          "common:privateModeSaveErrorTitle",
+          "tldw Assistant can't save data"
+        ),
+        description: t(
+          "playground:errors.privateModeDescription",
+          "Firefox Private Mode does not support saving chat. Temporary chat is enabled by default. More fixes coming soon."
+        )
+      })
+      return
+    }
+    if (promotingTemporary && !isConnectionReady) {
+      notificationApi.warning({
+        message: t("playground:temporary.saveOfflineTitle", "Server unavailable"),
+        description: t(
+          "playground:temporary.saveOfflineDescription",
+          "Connect to your server before saving this temporary chat to history."
+        )
+      })
+      return
+    }
     const isUnownedDraft = () => {
       const current = selection?.getCurrent()
       return !current || (current.status === "idle" && !current.owner && !current.view)
@@ -289,7 +313,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         !controller.signal.aborted &&
         canContinue() &&
         !requestSnapshot?.scopeSignal.aborted &&
-        !current.temporaryChat && !source.temporaryChat &&
+        (promotingTemporary || (!current.temporaryChat && !source.temporaryChat)) &&
         current.historyId === capturedHistoryId && source.historyId === capturedHistoryId &&
         source.chatDraftAddress === capturedSource.chatDraftAddress &&
         source.chatDraftRevision === capturedSource.chatDraftRevision &&
@@ -352,7 +376,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
       const sources = snapshot.map(message => message.role === "system" ? undefined : aligned ? visible[visibleIndex++] : undefined)
       if (
         !isConnectionReady ||
-        temporaryChat ||
+        (!promotingTemporary && temporaryChat) ||
         serverChatId ||
         snapshot.length === 0
       ) {
@@ -590,6 +614,16 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
           isSourceCurrent: isCurrentSave,
           onComplete: () => {
             notificationApi.destroy?.(`chat-promotion-${capturedHistoryId}`)
+            if (promotingTemporary && isCurrentSave()) {
+              useStoreMessageOption.getState().setTemporaryChat(false)
+              notificationApi.success?.({
+                message: t("playground:temporary.savedTitle", "Chat saved"),
+                description: t(
+                  "playground:temporary.savedDescription",
+                  "This conversation is now saved in your server history."
+                )
+              })
+            }
           },
           onFailure: (error, retrying) => {
             if (!isCurrentSave()) return
@@ -611,7 +645,11 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
                   type="button"
                   disabled={retrying}
                   onClick={() => {
-                    if (isCurrentSave()) void handleSaveChatToServer()
+                    if (isCurrentSave()) {
+                      void handleSaveChatToServer({
+                        promoteTemporary: promotingTemporary
+                      })
+                    }
                   }}
                 >
                   {t(
@@ -646,6 +684,25 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     setServerChatSource,
     setServerChatVersion
   ])
+
+  // Explicit Temporary -> Durable promotion CTA listener (Horizon 1.3 / C05)
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    const handlePromoteTemporaryEvent = () => {
+      if (!temporaryChat || serverChatId || history.length === 0) return
+      void handleSaveChatToServer({ promoteTemporary: true })
+    }
+    window.addEventListener(
+      "tldw:save-temporary-chat",
+      handlePromoteTemporaryEvent
+    )
+    return () => {
+      window.removeEventListener(
+        "tldw:save-temporary-chat",
+        handlePromoteTemporaryEvent
+      )
+    }
+  }, [handleSaveChatToServer, history.length, serverChatId, temporaryChat])
 
   // Auto-save to server
   React.useEffect(() => {

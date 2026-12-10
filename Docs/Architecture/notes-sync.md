@@ -52,6 +52,12 @@ Domains cover notes (note/provenance/keyword/folder/link/task/moodboard/studio_d
 | PC master key missing/wrong | Capabilities report a blocker; PC endpoints fail bootstrap |
 | Abandoned blob upload | Holds quota until TTL expiry (read-time predicate, ADR-048) |
 
+### Conversation keyword replacement
+
+A versioned chat PATCH and automatic tagging each commit the conversation fields and its full keyword set in one product transaction. With ready Notes Sync, the dataset journal first accepts the keyword envelopes and a private recovery record. The record contains the conversation ID, expected version, affected field values and target keyword IDs. Device envelopes carry the existing keyword operations and a request fingerprint.
+
+After an interruption, Sync repair or an exact retry can apply the original product edit at its expected version. At a later version, recovery checks every saved field and the full set of linked keyword IDs. A mismatch produces a conflict and preserves the intervening edit. Successful acknowledgement clears the private record. Existing journal groups continue to use their recorded primitive operations.
+
 ## Verified gotchas
 
 1. **Conflict actions are `overwrite | duplicate_rename | skip`** — the Sync README and parts of `Docs/API/sync-v2.md` still describe `accept_local/accept_remote/merge/dismiss` (stale vocabulary).

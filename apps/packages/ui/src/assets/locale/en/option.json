@@ -253,6 +253,9 @@
     "browsePages": "Browse pages",
     "closePageLauncher": "Close page launcher"
   },
+  "calendar": {
+    "nav": "Calendar"
+  },
   "skills": {
     "activeModeFilter": "Mode: {{value}}",
     "activeModelFilter": "Model: {{value}}",
@@ -2800,6 +2803,8 @@
     "answerAll": "Please answer all questions before submitting.",
     "submitError": "Failed to submit quiz",
     "scoreSummary": "Score: {{score}} / {{total}} ({{percent}}%)",
+    "attemptPassed": "Passed",
+    "attemptFailed": "Failed",
     "correct": "Correct",
     "incorrect": "Incorrect",
     "yourAnswer": "Your answer",

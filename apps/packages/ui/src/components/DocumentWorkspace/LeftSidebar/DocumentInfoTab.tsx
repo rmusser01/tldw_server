@@ -1,14 +1,21 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { Empty, Tag, Descriptions, Skeleton } from "antd"
+import { useQuery } from "@tanstack/react-query"
+import { useSafeNavigate } from "../utils/safeRouter"
+import { Button, Empty, Tag, Descriptions, Skeleton } from "antd"
 import {
   User,
   Calendar,
   FileText,
   HardDrive,
   Tags,
-  BookText
+  BookText,
+  ExternalLink,
+  ShieldCheck,
+  FolderKanban
 } from "lucide-react"
+import { tldwClient } from "@/services/tldw"
+import { useConnectionStore } from "@/store/connection"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { useDocumentMetadata } from "@/hooks/document-workspace"
 
@@ -41,9 +48,48 @@ function formatDate(date?: Date): string {
 
 export const DocumentInfoTab: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
+  const navigate = useSafeNavigate()
   const activeDocumentId = useDocumentWorkspaceStore((s) => s.activeDocumentId)
+  const isConnected = useConnectionStore((s) => s.state.isConnected && s.state.mode !== "demo")
 
   const { data: metadata, isLoading, error } = useDocumentMetadata(activeDocumentId)
+  const { data: claimsSummary } = useQuery<{ count: number } | null>({
+    queryKey: ["document-claims-summary", activeDocumentId],
+    queryFn: async ({ signal }) => {
+      const getMediaClaims = (
+        tldwClient as unknown as {
+          getMediaClaims?: (
+            mediaId: number,
+            params?: { limit?: number; offset?: number },
+            options?: { signal?: AbortSignal }
+          ) => Promise<{
+            claims?: unknown[]
+            items?: unknown[]
+            total?: number
+            total_count?: number
+          }>
+        }
+      ).getMediaClaims
+      if (!activeDocumentId || typeof getMediaClaims !== "function") return null
+      try {
+        const res = await getMediaClaims.call(
+          tldwClient,
+          activeDocumentId,
+          { limit: 1, offset: 0 },
+          { signal }
+        )
+        const list = Array.isArray(res?.claims) ? res.claims : Array.isArray(res?.items) ? res.items : []
+        const total = typeof res?.total === "number" ? res.total : typeof res?.total_count === "number" ? res.total_count : list.length
+        return { count: total }
+      } catch {
+        return null
+      }
+    },
+    enabled: Boolean(activeDocumentId && isConnected),
+    staleTime: 5 * 60 * 1000,
+    retry: 0,
+    refetchOnWindowFocus: false
+  })
 
   if (!activeDocumentId) {
     return (
@@ -112,7 +158,7 @@ export const DocumentInfoTab: React.FC = () => {
               <BookText className="h-3.5 w-3.5" />
               {t("option:documentWorkspace.abstract", "Abstract")}
             </div>
-            <p className="text-sm leading-relaxed text-text-secondary">
+            <p className="text-sm leading-relaxed text-text-muted">
               {metadata.abstract}
             </p>
           </div>
@@ -230,6 +276,43 @@ export const DocumentInfoTab: React.FC = () => {
             </Descriptions.Item>
           )}
         </Descriptions>
+
+        {/* Ecosystem bridges & extracted claims summary (ADR-143 / ADR-146) */}
+        <div className="space-y-2 border-t border-border pt-3">
+          {claimsSummary && claimsSummary.count > 0 && (
+            <button
+              type="button"
+              onClick={() => navigate(`/media?id=${encodeURIComponent(String(activeDocumentId))}&tab=claims`)}
+              className="flex w-full items-center justify-between rounded-md border border-border bg-surface2 px-2.5 py-2 text-xs text-text hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                {t("option:documentWorkspace.extractedClaims", "Extracted claims")}
+              </span>
+              <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent">
+                {claimsSummary.count}
+              </span>
+            </button>
+          )}
+          <div className="flex flex-col gap-1.5">
+            <Button
+              size="small"
+              block
+              icon={<ExternalLink className="h-3.5 w-3.5" />}
+              onClick={() => navigate(`/media?id=${encodeURIComponent(String(activeDocumentId))}`)}
+            >
+              {t("option:documentWorkspace.openInMediaInspector", "Open in Media Inspector")}
+            </Button>
+            <Button
+              size="small"
+              block
+              icon={<FolderKanban className="h-3.5 w-3.5" />}
+              onClick={() => navigate(`/research-workspace?media_id=${encodeURIComponent(String(activeDocumentId))}`)}
+            >
+              {t("option:documentWorkspace.openInResearchWorkspace", "Open in Research Workspace")}
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   )

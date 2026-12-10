@@ -6,8 +6,9 @@ import json
 import os
 import re
 from html.parser import HTMLParser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
+from tldw_Server_API.app.core.Collections.output_files import publish_output_text
 from tldw_Server_API.app.core.Collections.reading_importers import ReadingImportItem, normalize_import_items
 from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
@@ -24,6 +26,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     truncate_text_hard,
     word_count,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ContentItemRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import (
@@ -215,10 +218,8 @@ class ReadingArchiveService:
         timestamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
         safe_title = _safe_filename_fragment(title, max_len=40)
         filename = f"reading_archive_{item_id}_{safe_title}_{timestamp}.md"
-        outputs_dir = DatabasePaths.get_user_outputs_dir(self.user_id)
-        await asyncio.to_thread(outputs_dir.mkdir, parents=True, exist_ok=True)
+        outputs_dir = await asyncio.to_thread(DatabasePaths.get_user_outputs_dir, self.user_id)
         path = outputs_dir / filename
-        await asyncio.to_thread(path.write_text, content, encoding="utf-8")
 
         metadata = {
             "item_id": item_id,
@@ -228,15 +229,17 @@ class ReadingArchiveService:
             "format": "md",
             "title": title,
         }
-        output_row = self.collections.create_output_artifact(
+        register = partial(
+            self.collections.create_output_artifact,
+            disambiguate_title=True,
             type_="reading_archive",
             title=f"{title} (archive {timestamp})",
             format_="md",
-            storage_path=filename,
             metadata_json=json.dumps(metadata, ensure_ascii=False),
             media_item_id=media_item_id,
             retention_until=self.resolve_archive_retention(),
         )
+        output_row = await asyncio.to_thread(publish_output_text, path, content, register)
         return int(output_row.id), None
 
 
@@ -253,6 +256,7 @@ class ReadingImportService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         skipped = sum(
             1
@@ -309,12 +313,15 @@ class ReadingImportService:
                     tags=tags,
                     merge_tags=merge_tags,
                     preserve_existing_on_null=True,
+                    connection=connection,
                 )
                 if row.is_new:
                     imported += 1
                 else:
                     updated += 1
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
+                if connection is not None and not isinstance(exc, ValueError):
+                    raise
                 errors.append(f"{url}: {exc}")
         return ReadingImportResult(imported=imported, updated=updated, skipped=skipped, errors=errors)
 
@@ -704,6 +711,7 @@ class ReadingService:
             preserve_existing_on_null=True,
         )
 
+        saved_content_hash = item_row.content_hash
         archive_output_id: int | None = None
         archive_error: str | None = None
         if archive_requested:
@@ -718,6 +726,8 @@ class ReadingService:
                     body_text=archive_text,
                     media_item_id=item_row.media_id,
                 )
+            except DatabaseError:
+                archive_error = "archive_failed:storage_unavailable"
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 archive_error = f"archive_failed:{exc}"
             meta_patch: dict[str, object] = {"archive_requested": True}
@@ -728,7 +738,8 @@ class ReadingService:
             elif archive_error:
                 meta_patch["archive_error"] = archive_error
             try:
-                item_row = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                archived_item = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                item_row = replace(archived_item, is_new=item_row.is_new, content_changed=item_row.content_changed)
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 update_error = f"archive_metadata_update_failed:{exc}"
                 logger.warning(f"reading_archive_metadata_update_failed item_id={item_row.id}: {exc}")
@@ -757,7 +768,7 @@ class ReadingService:
                 self.collections.reanchor_highlights_for_item(
                     item_row.id,
                     content_text=content,
-                    content_hash=item_row.content_hash,
+                    content_hash=saved_content_hash,
                 )
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"Highlight re-anchoring failed for item {item_row.id}: {exc}")
@@ -997,9 +1008,11 @@ class ReadingService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         return self._import_service.import_items(
             items=items,
             merge_tags=merge_tags,
             origin_type=origin_type,
+            connection=connection,
         )

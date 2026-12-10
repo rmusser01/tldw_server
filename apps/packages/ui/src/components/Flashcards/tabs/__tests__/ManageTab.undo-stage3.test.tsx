@@ -91,6 +91,12 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useCreateDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRestoreFlashcardMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTrashedFlashcardsQuery: () => ({ data: { items: [], total: 0, count: 0 }, isLoading: false, isFetching: false }),
+
   DOCUMENT_VIEW_SUPPORTED_SORTS: ["due", "created"],
   getFlashcardDocumentQueryKey: vi.fn(() => ["flashcards:document", 1]),
   useDecksQuery: vi.fn(),
@@ -871,8 +877,9 @@ describe("ManageTab stage3 undo controls", () => {
     vi.mocked(updateFlashcard).mockRejectedValueOnce(new Error("Private restore failure"))
 
     await expect(onUndo()).rejects.toMatchObject({ partiallyRestored: true, message: "Some cards could not be restored." })
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(refreshesBeforeUndo + 1)
-    expect(invalidateQueriesMock).toHaveBeenLastCalledWith({ queryKey: ["flashcards:list"] })
+    expect(invalidateQueriesMock.mock.calls.slice(refreshesBeforeUndo)).toContainEqual([
+      { queryKey: ["flashcards:list"] }
+    ])
   }, 15000)
 
   it("renders large bulk delete warning with the design-system Alert", async () => {

@@ -78,6 +78,8 @@ export type UsePlaygroundSubmitDeps = {
   ragPinnedResults: any[]
   selectedDocuments: any[]
   uploadedFiles: UploadedFile[]
+  stagedImageUrls?: string[]
+  clearStagedImages?: () => void
   currentContextSnapshot: any
   conversationTokenCount: number
   characterContextTokenEstimate: number
@@ -105,6 +107,11 @@ export type UsePlaygroundSubmitDeps = {
   setLastSubmittedContext: (ctx: any) => void
   estimateTokensForText: (text: string) => number
   resolveSubmissionIntent: (message: string) => any
+  confirmOrRejectUnknownSlash?: (rawMessage: string) => {
+    allowLiteralSend: boolean
+    warningMessage?: string | null
+    unknownCommand?: string
+  }
   /** Runs `/new` and `/prompt` (the slash hook's `runStandaloneCommand`). */
   runStandaloneCommand?: (command: SlashCommandItem, argument: string, setMessage: (value: string) => void) => void
   queueSubmission: (args: PlaygroundQueueSubmissionArgs) => unknown
@@ -387,6 +394,15 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
             contextRevisionRef.current.key === ownSlashToggleKey))
       if (!isCurrent()) return
       const intent = resolveSubmissionIntent(value.message)
+      if (intent?.unknownSlashCommand && deps.confirmOrRejectUnknownSlash) {
+        const confirmation = deps.confirmOrRejectUnknownSlash(value.message)
+        if (!confirmation.allowLiteralSend) {
+          if (confirmation.warningMessage) {
+            form.setFieldError("message", confirmation.warningMessage)
+          }
+          return
+        }
+      }
       // An unpicked "/note" is not a message for the model (decision [4]).
       if (isUnpickedNoteCommand(value.message)) {
         form.setFieldError("message", t("playground:noteMentions.unpicked", "Pick a note, or remove /note to send this as a message."))
@@ -772,9 +788,17 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
       if (!isCurrent() || !currentDraft()) return
       let promptAssistAttemptId!: number
 
+      const effectiveImages = intent.isImageCommand
+        ? []
+        : deps.stagedImageUrls && deps.stagedImageUrls.length > 0
+          ? deps.stagedImageUrls
+          : value.image
+            ? [value.image]
+            : []
       const payload = {
         actorSceneSend,
-        image: intent.isImageCommand ? "" : value.image,
+        image: effectiveImages[0] || "",
+        images: effectiveImages.length > 0 ? effectiveImages : undefined,
         message: visiblePrompt,
         docs: intent.isImageCommand
           ? []

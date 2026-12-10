@@ -28,7 +28,7 @@ import type {
   SaveMessageData,
   SaveMessageErrorData
 } from "@/types/chat-modes"
-import { buildAssistantErrorContent } from "@/utils/chat-error-message"
+import { buildAssistantErrorContent, getChatProviderErrorPayload } from "@/utils/chat-error-message"
 import { formatChatModelLabel } from "@/utils/chat-model-label"
 import { applyMcpModuleDisclosureFromToolCalls } from "@/utils/mcp-disclosure"
 import {
@@ -43,6 +43,20 @@ import {
   consumeStreamingChunk,
   type StreamingChunk
 } from "@/utils/streaming-chunks"
+import {
+  PROVIDER_CONTINUATION_KEY,
+  RETAINED_THINKING_KEY,
+  sanitizeProviderContinuation,
+  sanitizeRetainedThinking,
+  type ProviderContinuationV1,
+  type RetainedThinkingBlock
+} from "@/utils/retained-thinking"
+import {
+  CITATION_PROVENANCE_KEY,
+  RESEARCH_PROVENANCE_KEY,
+  buildCitationProvenanceBundle,
+  verifyCitationProvenanceEntries
+} from "@/utils/citation-provenance"
 import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { buildMessageSteeringSnippet } from "@/utils/message-steering"
 import { useStoreMessageOption } from "@/store/option"
@@ -178,6 +192,7 @@ export type ChatModePrompt = {
   humanMessage?: any
   nativeCurrentInput?: Array<BaseMessage | ChatHistory[number]>
   sources?: unknown[]
+  rawRagResponse?: Record<string, unknown> | null
   promptId?: string
   promptContent?: string
 }
@@ -892,7 +907,11 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     }
     promptContent = promptData.promptContent
     promptId = promptData.promptId
-    const sources = promptData.sources ?? []
+    let sources = (promptData.sources ?? []).map((entry) =>
+      entry && typeof entry === "object"
+        ? { ...(entry as Record<string, unknown>) }
+        : entry
+    )
     const documentTarget = historyTurn?.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
     const documentCitations = documentTarget && sources.length
       ? projectDocumentChatCitations(sources, documentTarget)
@@ -1017,6 +1036,9 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     let reasoningStartTime: Date | null = null
     let reasoningEndTime: Date | null = null
     let apiReasoning = false
+    let thinkingBlocks: RetainedThinkingBlock[] | undefined = undefined
+    let providerContinuation: Partial<ProviderContinuationV1> | null | undefined =
+      undefined
     let streamTransportInterrupted = false
     let streamTransportInterruptionReason: string | null = null
 
@@ -1042,12 +1064,20 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       }
 
       const chunkState = consumeStreamingChunk(
-        { fullText, contentToSave, apiReasoning },
+        {
+          fullText,
+          contentToSave,
+          apiReasoning,
+          thinkingBlocks,
+          providerContinuation
+        },
         chunk as StreamingChunk
       )
       fullText = chunkState.fullText
       contentToSave = chunkState.contentToSave
       apiReasoning = chunkState.apiReasoning
+      thinkingBlocks = chunkState.thinkingBlocks
+      providerContinuation = chunkState.providerContinuation
 
       if (isReasoningStarted(fullText) && !reasoningStartTime) {
         reasoningStartTime = new Date()
@@ -1183,14 +1213,139 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       !sourceProvenance
     )
       throw new Error("Source history is invalid or too large to save");
+    const parsedSelection = parseProviderQualifiedModelSelection(
+      params.selectedModel
+    )
+    const retainedThinking =
+      thinkingBlocks && thinkingBlocks.length > 0
+        ? sanitizeRetainedThinking({
+            blocks: thinkingBlocks,
+            provider: parsedSelection.provider ?? undefined,
+            model_id: parsedSelection.modelId || params.selectedModel,
+            signature_intact: thinkingBlocks.every((blk) =>
+              blk.type === "redacted_thinking"
+                ? Boolean(blk.data && blk.data.trim().length > 0)
+                : Boolean(blk.signature && blk.signature.trim().length > 0)
+            )
+          })
+        : null
+    const sanitizedContinuation = providerContinuation
+      ? sanitizeProviderContinuation({
+          ...providerContinuation,
+          provider:
+            providerContinuation.provider ??
+            parsedSelection.provider ??
+            undefined,
+          model_id:
+            providerContinuation.model_id ??
+            (parsedSelection.modelId || params.selectedModel)
+        })
+      : null
+    const rawCitationProvenance =
+      sources.length > 0
+        ? buildCitationProvenanceBundle(
+            sources as Array<Record<string, unknown>>,
+            promptData.rawRagResponse ?? null
+          )
+        : null
+    let citationProvenance = rawCitationProvenance
+    if (rawCitationProvenance && rawCitationProvenance.entries.length > 0) {
+      const verifiableIndices: number[] = []
+      const verifiableEntries = rawCitationProvenance.entries.filter((entry, idx) => {
+        if (entry.source_type !== "web" && Boolean(entry.source_id)) {
+          verifiableIndices.push(idx)
+          return true
+        }
+        return false
+      })
+      if (verifiableEntries.length > 0) {
+        const nextSources = sources.map((entry) =>
+          entry && typeof entry === "object"
+            ? { ...(entry as Record<string, unknown>) }
+            : entry
+        )
+        try {
+          const verified = await verifyCitationProvenanceEntries(
+            verifiableEntries,
+            signal
+          )
+          const mergedEntries = [...rawCitationProvenance.entries]
+          verifiableIndices.forEach((origIdx, vIdx) => {
+            const vEntry = verified[vIdx]
+            if (!vEntry) return
+            mergedEntries[origIdx] = vEntry
+            const targetSource = nextSources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                vEntry.status
+              ;(targetSource as Record<string, unknown>).verification_reason =
+                vEntry.reason ?? null
+              ;(targetSource as Record<string, unknown>).current_revision =
+                vEntry.current_revision ?? null
+              ;(targetSource as Record<string, unknown>).can_open =
+                vEntry.can_open
+            }
+          })
+          sources = nextSources
+          citationProvenance = {
+            ...rawCitationProvenance,
+            entries: mergedEntries
+          }
+        } catch {
+          // Verification network/server failures stay explicitly unverified (never promoted to verified).
+          for (const origIdx of verifiableIndices) {
+            const targetSource = nextSources[origIdx]
+            if (targetSource && typeof targetSource === "object") {
+              ;(targetSource as Record<string, unknown>).verification_status =
+                "unverified"
+            }
+          }
+          sources = nextSources
+        }
+      }
+    }
+    const researchProvenance = params.researchContext
+      ? {
+          version: 1,
+          run_id: params.researchContext.run_id,
+          query: params.researchContext.query,
+          question: params.researchContext.question,
+          research_url: params.researchContext.research_url,
+          key_claims_count: Array.isArray(params.researchContext.key_claims)
+            ? params.researchContext.key_claims.length
+            : 0,
+          verification_summary: params.researchContext.verification_summary ?? null,
+          source_trust_summary: params.researchContext.source_trust_summary ?? null
+        }
+      : null
     const assistantMetadataExtra =
-      dynamicUIEnvelope || sourceProvenance || documentCitations
+      dynamicUIEnvelope ||
+      sourceProvenance ||
+      documentCitations ||
+      citationProvenance ||
+      researchProvenance ||
+      retainedThinking ||
+      sanitizedContinuation
         ? {
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
               : {}),
-            ...(documentCitations ? { [DOCUMENT_CHAT_SOURCES]: documentCitations } : {})
+            ...(documentCitations
+              ? { [DOCUMENT_CHAT_SOURCES]: documentCitations }
+              : {}),
+            ...(citationProvenance
+              ? { [CITATION_PROVENANCE_KEY]: citationProvenance }
+              : {}),
+            ...(researchProvenance
+              ? { [RESEARCH_PROVENANCE_KEY]: researchProvenance }
+              : {}),
+            ...(retainedThinking
+              ? { [RETAINED_THINKING_KEY]: retainedThinking }
+              : {}),
+            ...(sanitizedContinuation
+              ? { [PROVIDER_CONTINUATION_KEY]: sanitizedContinuation }
+              : {}),
           }
         : undefined;
     setMessagesWithTransition((prev) =>
@@ -1339,7 +1494,17 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       await historyTurn?.cancelPreparation?.()
       return chatSubmitSkipped("Conversation changed")
     }
+    const providerModelLabel = formatChatModelLabel({ modelId: rawSelectedModel, provider: modelClient?.apiProvider })
+    const provider = modelClient?.routing ? undefined : modelClient?.apiProvider || selectedModelSelection.provider
+    const providerFailure = getChatProviderErrorPayload(e, { modelLabel: providerModelLabel, provider })
+    const failureReason = providerFailure && fullText.trim()
+      ? [providerFailure.summary, providerFailure.hint].join(" ")
+      : e instanceof Error && e.message.trim() ? e.message.trim() : undefined
     if (historyTurn) {
+      if (providerFailure && historyTurn.replyModel) {
+        historyTurn.replyModel.label = providerModelLabel
+        historyTurn.replyModel.provider = providerFailure.provider
+      }
       if (historyTurn.dispatched || e instanceof NativeHistoryBranchChoice) {
         // The question is already saved with its owner. A reply that ended
         // early, or finished after its view went away, stays in the
@@ -1371,9 +1536,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
             : outcome === "interrupted"
               ? signal.aborted
                 ? DEFAULT_INTERRUPTION_REASON
-                : e instanceof Error && e.message.trim()
-                  ? e.message.trim()
-                  : DEFAULT_INTERRUPTION_REASON
+                : failureReason ?? DEFAULT_INTERRUPTION_REASON
               : undefined
         historyTurn.outcome = outcome
         try {
@@ -1425,7 +1588,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                           ? {
                               generationInfo: {
                                 ...(row.generationInfo || {}),
-                                ...marker
+                                ...marker,
+                                ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {})
                               }
                             }
                           : {})
@@ -1490,7 +1654,8 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantContent = isAbort
       ? fullText
       : buildAssistantErrorContent(fullText, e, {
-          modelLabel: formatChatModelLabel({ modelId: rawSelectedModel })
+          modelLabel: providerFailure ? providerModelLabel : formatChatModelLabel({ modelId: rawSelectedModel }),
+          provider
         })
     const assistantErrorDynamicUIEnvelope =
       params.dynamicUIRequest?.renderer === "openui"
@@ -1499,11 +1664,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
     const assistantErrorMetadataExtra = assistantErrorDynamicUIEnvelope
       ? { dynamic_ui: assistantErrorDynamicUIEnvelope }
       : undefined
-    const interruptionReason = isAbort
-      ? "Request cancelled"
-      : e instanceof Error && e.message.trim().length > 0
-        ? e.message
-        : "Something went wrong."
+    const interruptionReason = isAbort ? "Request cancelled" : failureReason ?? "Something went wrong."
     const stoppedByUser = isAbort && params.wasStoppedByUser?.() === true
     setMessagesWithTransition((prev) =>
       prev.map((msg) =>
@@ -1516,6 +1677,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
                   ...(msg.generationInfo || {}),
                   interrupted: true,
                   ...(stoppedByUser ? { stopped: true } : {}),
+                  ...(providerFailure?.provider ? { failedProvider: providerFailure.provider } : {}),
                   interruptionReason,
                   interruptedAt: Date.now()
                 }

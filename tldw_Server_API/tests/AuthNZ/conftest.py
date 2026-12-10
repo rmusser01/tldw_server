@@ -536,11 +536,13 @@ async def reset_singletons(request):
         # In TEST_MODE, stub audit service to avoid background task group errors
         try:
             from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
+            from fastapi import Depends
             from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
                 get_personalization_db_for_user,
                 get_usage_event_logger,
                 UsageEventLogger,
             )
+            from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 
             async def _override_audit_dep(current_user=None):
                 return _StubAuditService()
@@ -548,11 +550,10 @@ async def reset_singletons(request):
             def _override_personalization_db(current_user=None):
                 return None
 
-            def _override_usage_logger(request=None, user=None, db=None):
-                return UsageEventLogger(
-                    user_id=str(getattr(user, "id", "test")),
-                    db=_StubPersonalizationDB(),
-                )
+            # FastAPI reads a bare `user=None` parameter as a query string, which logged
+            # every event (and companion opt-in checks) under user "test".
+            def _override_usage_logger(user=Depends(get_request_user)):
+                return UsageEventLogger(user_id=str(user.id), db=_StubPersonalizationDB())
 
             if not request.node.get_closest_marker("real_audit"):
                 _app.dependency_overrides[get_audit_service_for_user] = _override_audit_dep
@@ -631,11 +632,14 @@ async def reset_singletons(request):
         except Exception:
             _ = None
 
-        # Restore original CSRF setting
-        if original_csrf_setting is not None:
-            settings['CSRF_ENABLED'] = original_csrf_setting
-        else:
-            settings.pop('CSRF_ENABLED', None)
+        # Restore original CSRF setting. If the settings cache was cleared since setup (the root conftest's
+        # per-test clear_config_cache), the override is already gone, and touching `settings` would reload
+        # config through a config-loader stub the test's monkeypatch still holds (TASK-13400).
+        if object.__getattribute__(settings, "_data") is not None:
+            if original_csrf_setting is not None:
+                settings['CSRF_ENABLED'] = original_csrf_setting
+            else:
+                settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture
@@ -1402,6 +1406,21 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     except Exception as _diag_e:
         logger.warning(f"AuthNZ test fixture diagnostics failed: {_diag_e}")
     with TestClient(_app) as client:
+        # The app's provider-override refresh service asks for the AuthNZ pool on the app's loop every 5 seconds.
+        # get_db_pool() then closes the pool a fixture or test holds on the test loop and builds another, so a
+        # statement in flight dies 60 seconds later and later ones see a closed pool (TASK-15684). Stop it here,
+        # on its own loop; the app's shutdown calls the same function again and finds nothing to stop.
+        # Startup's own refresh also turned the store's expiry back on, so a later read (GET /health does one)
+        # would start a recovery that asks for the pool on the app's loop too. The healthy empty store that
+        # never expires, which every test starts with (tests/conftest.py), is put back. A test that makes the
+        # app refresh the store itself (the admin provider-override routes do) turns the expiry on again.
+        from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+            set_llm_provider_overrides_cache_for_tests,
+            shutdown_llm_provider_override_recovery,
+        )
+
+        client.portal.call(shutdown_llm_provider_override_recovery)
+        client.portal.call(set_llm_provider_overrides_cache_for_tests, {})
         yield client, db_name
 
     # 8. Cleanup: reset singletons again
@@ -1443,8 +1462,9 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     finally:
         await cleanup_conn.close()
 
-    # Re-enable CSRF protection after test
-    settings.pop('CSRF_ENABLED', None)
+    # Re-enable CSRF protection after test; a cleared settings cache has no override to drop (see reset_singletons).
+    if object.__getattribute__(settings, "_data") is not None:
+        settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture

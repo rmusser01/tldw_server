@@ -207,7 +207,7 @@ describe("StudySuggestionsPanel", () => {
     render(<StudySuggestionsPanel anchorType="quiz_attempt" anchorId={101} />)
 
     await expectDesignSystemComponentForText("ready", "Badge")
-    await expectDesignSystemComponentForText("quiz_attempt", "Badge")
+    await expectDesignSystemComponentForText("Quiz Attempt", "Badge")
   })
 
   it("renders refreshed labels through the design-system Badge primitive", async () => {
@@ -288,7 +288,7 @@ describe("StudySuggestionsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add topic/i }))
     fireEvent.change(screen.getByLabelText("Topic 2"), { target: { value: "  Acid base  " } })
 
-    fireEvent.click(screen.getByRole("button", { name: "Create flashcards" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Create flashcards" }))
 
     await waitFor(() => {
       expect(mocks.performAction).toHaveBeenCalledWith(
@@ -308,7 +308,7 @@ describe("StudySuggestionsPanel", () => {
     fireEvent.click(firstToggle)
     expect(firstToggle).toHaveAttribute("aria-pressed", "false")
 
-    fireEvent.click(screen.getByRole("button", { name: "Create flashcards" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Create flashcards" }))
 
     await waitFor(() => {
       expect(mocks.performAction).toHaveBeenLastCalledWith(
@@ -327,7 +327,7 @@ describe("StudySuggestionsPanel", () => {
       "false"
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Create flashcards" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Create flashcards" }))
 
     await waitFor(() => {
       expect(mocks.performAction).toHaveBeenLastCalledWith(
@@ -361,7 +361,7 @@ describe("StudySuggestionsPanel", () => {
 
     render(<StudySuggestionsPanel anchorType="quiz_attempt" anchorId={101} />)
 
-    fireEvent.click(screen.getByRole("button", { name: "Create flashcards" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Create flashcards" }))
 
     const actionAlert = await expectDesignSystemComponentForText(
       "Open existing",

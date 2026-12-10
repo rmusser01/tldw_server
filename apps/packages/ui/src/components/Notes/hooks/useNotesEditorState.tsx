@@ -2483,7 +2483,10 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       try {
         // This policy endpoint is administrator-only; ordinary note editing and
         // heuristic title suggestions work without reading server admin settings.
-        const user = await tldwAuth.getCurrentUser()
+        // The role is only a hint (the server enforces it), so it may come from
+        // the principal the authority check verified moments earlier for the
+        // same token (XP-16; extends decision 25).
+        const user = await tldwAuth.getCurrentUser({ reuseRecentVerification: true })
         if (
           authorityScopeRef.current !== requestAuthorityScope ||
           !user?.is_active || user.role?.trim().toLowerCase() !== 'admin'
@@ -3317,11 +3320,20 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const history = resolveKnowledgeNoteProvenance(originalMetadata)
     if (history.state === 'deleted') return t('option:notesSearch.sourceHistoryRemoved', { defaultValue: 'Source history was removed. Ordinary edits keep it removed.' })
     if (history.reconciliation) return t('option:notesSearch.sourceHistoryReconciled', { defaultValue: 'Retained source history differs from the portable copy. The retained history is used.' })
-    if (history.provenance?.origin === 'knowledge_qa') {
+    if (
+      history.provenance?.origin === 'knowledge_qa' ||
+      history.provenance?.origin === 'reviewed_sources'
+    ) {
+      const originLabel =
+        history.provenance.origin === 'reviewed_sources'
+          ? t('option:notesSearch.provenanceReviewedSources', {
+              defaultValue: 'Origin: Reviewed Sources',
+            })
+          : t('option:notesSearch.provenanceKnowledgeQa', {
+              defaultValue: 'Origin: Knowledge QA',
+            })
       return [
-        t('option:notesSearch.provenanceKnowledgeQa', {
-          defaultValue: 'Origin: Knowledge QA',
-        }),
+        originLabel,
         history.provenance.trust_state,
         history.provenance.evidence_origin,
         history.provenance.thread_id

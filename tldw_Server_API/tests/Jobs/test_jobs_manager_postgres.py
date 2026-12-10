@@ -994,3 +994,29 @@ def test_pg_media_upload_cancellation_serializes_publication_and_enforces_owner(
             conn.execute(psycopg.sql.SQL("DROP OWNED BY {}").format(identifier))
             conn.execute(psycopg.sql.SQL("REVOKE {} FROM CURRENT_USER").format(identifier))
             conn.execute(psycopg.sql.SQL("DROP ROLE {}").format(identifier))
+
+
+def test_ingestion_live_lease_guard_rejects_cancelled_delivery_postgres(_workflow_pg_case_factory):
+    """Only the owner can renew, lock and cancel under a non-bypassing RLS login."""
+    from tldw_Server_API.app.core.Ingestion_Sources.attempt import jobs_scope
+
+    jm = _workflow_pg_case_factory().manager
+    with jobs_scope(1):
+        row = jm.create_job(domain="ingestion_sources", queue="default", job_type="sync",
+                            owner_user_id="1", payload={"source_id": 1})
+    with jobs_scope(None):
+        job = jm.acquire_next_job(domain="ingestion_sources", queue="default", lease_seconds=120, worker_id="w")
+    assert job["id"] == row["id"]
+    with jobs_scope(2):
+        assert jm.get_job(job["id"]) is None
+        assert not jm.renew_live_lease(job["id"], job["lease_id"], seconds=120)
+        with jm.lock_live_lease(job["id"], job["lease_id"]) as live:
+            assert not live
+    with jobs_scope(1):
+        assert jm.renew_live_lease(job["id"], job["lease_id"], seconds=120)
+        with jm.lock_live_lease(job["id"], job["lease_id"]) as live:
+            assert live
+        assert jm.cancel_job(job["id"])
+        assert not jm.renew_live_lease(job["id"], job["lease_id"], seconds=120)
+        with jm.lock_live_lease(job["id"], job["lease_id"]) as live:
+            assert not live
