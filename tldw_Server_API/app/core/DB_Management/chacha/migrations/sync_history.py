@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.chacha import notes_purge_schema, notes_sync_receipt_schema, schema_sql
@@ -47,11 +49,14 @@ def verify_sqlite_predecessor(conn: sqlite3.Connection, version: int) -> None:
     ).fetchone()
     if found:
         raise SchemaError(f"ChaCha SQLite schema {version} already contains a later fork object: {found[0]}.")
-    if version < 86 and conn.execute(
-        "SELECT 1 FROM pragma_table_xinfo('conversations') WHERE name='scope_epoch' UNION ALL "
-        "SELECT 1 FROM pragma_table_xinfo('workspaces') WHERE name IN "
-        "('tool_policy_profile_id','tool_policy_profile_eligibility_epoch','tool_policy_binding_revision') LIMIT 1"
-    ).fetchone():
+    if (
+        version < 86
+        and conn.execute(
+            "SELECT 1 FROM pragma_table_xinfo('conversations') WHERE name='scope_epoch' UNION ALL "
+            "SELECT 1 FROM pragma_table_xinfo('workspaces') WHERE name IN "
+            "('tool_policy_profile_id','tool_policy_profile_eligibility_epoch','tool_policy_binding_revision') LIMIT 1"
+        ).fetchone()
+    ):
         raise SchemaError(f"ChaCha SQLite schema {version} already contains later revision columns.")
     if version == 86:
         sqlite_history(conn, version)
@@ -113,7 +118,12 @@ def _sqlite_revision_features(conn: sqlite3.Connection) -> tuple[bool, bool]:
             "SELECT name,sql,tbl_name FROM sqlite_schema WHERE name IN (SELECT value FROM json_each(?))",
             (json.dumps(list(required)),),
         )
-        installed = {name: (_sql_tokens(sql or ""), parent) for name, sql, parent in rows}
+        installed = {}
+        for name, sql, parent in rows:
+            # Workspace evidence reads compare the stored trigger statement verbatim.
+            if name in SQLITE_V91_TOOL_BINDING_GUARDS and sql != SQLITE_V91_TOOL_BINDING_GUARDS[name]:
+                raise SchemaError(f"Changed SQLite Workspace binding guard {name}.")
+            installed[name] = (_sql_tokens(sql or ""), parent)
         if not actual and not installed:
             return False
         if actual != expected or installed != {name: (tokens, table) for name, tokens in required.items()}:
@@ -231,16 +241,63 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
     """Inspect an existing file before its normal connection may switch it to WAL."""
     from tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema import _get_db_version
 
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.row_factory = sqlite3.Row
-        conn.execute("BEGIN")
-        version = _get_db_version(ctx, conn)
-        if version > target_version:
-            raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
-        if version >= 87:
-            sqlite_history(conn, version)
+    def inspect(uri: str) -> None:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            version = _get_db_version(ctx, conn)
+            if version > target_version:
+                raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
+            if version >= 87:
+                sqlite_history(conn, version)
+            else:
+                verify_sqlite_predecessor(conn, version)
+
+    # A normal read-only open of a closed WAL database creates both sidecars.
+    # Immutable mode avoids that, but SQLite ignores committed WAL pages in it.
+    wal = path.with_name(path.name + "-wal")
+    journal = path.with_name(path.name + "-journal")
+    shared_memory = path.with_name(path.name + "-shm")
+    sources = (path, wal, journal)
+
+    def fingerprints() -> dict[Path, tuple[int, int, int]]:
+        result = {}
+        for source in sources:
+            try:
+                stat = source.stat()
+            except FileNotFoundError:
+                continue
+            result[source] = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        return result
+
+    for _ in range(3):
+        before = fingerprints()
+        if wal in before and shared_memory.is_file() and journal not in before:
+            # SQLite takes a consistent snapshot of committed WAL pages here.
+            # It may update reader marks in the existing shared-memory index.
+            # The database and WAL remain read-only.
+            inspect(path.as_uri() + "?mode=ro")
+            return
+        try:
+            if wal not in before and journal not in before:
+                inspect(path.as_uri() + "?mode=ro&immutable=1")
+            else:
+                # A durable WAL may outlive its shared-memory index. A hot
+                # rollback journal likewise needs local recovery writes. Recover
+                # and inspect a stable private copy before touching user files.
+                with TemporaryDirectory(prefix="chacha-schema-") as directory:
+                    for source in before:
+                        shutil.copyfile(source, Path(directory) / source.name)
+                    if before != fingerprints():
+                        continue
+                    inspect((Path(directory) / path.name).as_uri() + "?mode=rw")
+        except (SchemaError, sqlite3.Error, FileNotFoundError):
+            if before == fingerprints():
+                raise
         else:
-            verify_sqlite_predecessor(conn, version)
+            if before == fingerprints():
+                return
+    raise SchemaError("SQLite files changed during the schema preflight. Retry initialization.")
 
 
 def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:

@@ -672,10 +672,11 @@ class SyncV2Store:
 
     def get_or_create_default_personal_dataset(
         self, user_id: str, *, reading_only: bool = False, device_id: str | None = None,
-        requested_domains: Sequence[SyncDomain] = (),
+        requested_domains: Sequence[SyncDomain] = (), chat_files: bool = False, expected_dataset_id: str | None = None,
     ) -> SyncDataset:
         return self.db.get_or_create_default_personal_dataset(
             user_id, reading_only=reading_only, device_id=device_id, requested_domains=requested_domains,
+            chat_files=chat_files, expected_dataset_id=expected_dataset_id,
         )
 
     def transition_notes_task_readiness(

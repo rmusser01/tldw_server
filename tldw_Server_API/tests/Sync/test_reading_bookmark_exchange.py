@@ -16,6 +16,8 @@ from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import validate_record
 from tldw_Server_API.tests.Collections.test_collections_postgres_bootstrap import (
     collections_backend as collections_backend,
+)
+from tldw_Server_API.tests.Collections.test_collections_postgres_bootstrap import (
     migrated_collections_serving as migrated_collections_serving,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_endpoints import _build_service, _client_for_factory_service
@@ -371,6 +373,9 @@ def test_manual_reservation_and_reading_share_a_home_without_enabling_chat_or_no
             assert server_origin.get_active_server_origin_sync_service_for_user(owner) is None
             assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is None
         identity = settled.json()["active_dataset_id"]
+        assert not client.post(path, json={"device_id": device, "mode": "offline_sync", "requested_domains": []}).is_success
+        assert server_origin.get_active_server_origin_sync_service_for_user(owner) is None
+        assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is None
         chat = client.post(path, json={"device_id": device, "mode": "offline_sync", "requested_domains": ["chat.conversation", "chat.message"]})
         assert chat.is_success and chat.json()["active_dataset_id"] == identity
         assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is service
@@ -380,6 +385,41 @@ def test_manual_reservation_and_reading_share_a_home_without_enabling_chat_or_no
         assert server_origin.get_active_server_origin_sync_service_for_user(owner) is service
         assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is service
 
+
+
+def test_chat_file_version_for_another_dataset_does_not_select_files_on_the_reserved_home(tmp_path):
+    from dataclasses import replace
+
+    service = _build_service(tmp_path)
+    service.settings = replace(service.settings, pull_token_signing_secret="isolated-test-secret")
+    service.adapters.get("chat.message").supported_adapter_versions.add(2)
+    chat = ["chat.conversation", "chat.message"]
+    user, device = "101", "existing-device"
+    with _client_for_factory_service(service) as client:
+        response = client.post("/api/v1/sync/devices/register", json={
+            "device_id": device, "display_name": "Device", "supported_domains": chat,
+            "supported_adapter_versions": {"chat.message": [1, 2]},
+        })
+        assert response.is_success, response.text
+        path = "/api/v1/sync/profile/bootstrap"
+        base = {"device_id": device, "mode": "offline_sync"}
+        reserved = client.post(path, json={**base, "requested_domains": [],
+                                           "client_instance": {"manual_profile_reservation_v1": True}})
+        assert reserved.is_success, reserved.text
+        identity = reserved.json()["active_dataset_id"]
+        text = client.post(path, json={**base, "requested_domains": chat})
+        assert text.is_success, text.text
+        scope = {"user_id": user, "device_id": device, "dataset_id": identity, "domains": chat}
+        assert service.pull(**scope).next_cursor == "0"
+        assert service.store.get_device(user, device).capabilities["supported_adapter_versions"]["chat.message"] == [1, 2]
+        requested = {**base, "requested_domains": chat, "supported_adapter_versions": {"chat.message": [1, 2]}}
+        changed_home = client.post(path, json={**requested, "client_instance": {"manual_product_dataset_id": "secondary"}})
+        assert not changed_home.is_success
+        assert service.pull(**scope).next_cursor == "0"
+        files = client.post(path, json={**requested, "client_instance": {"manual_product_dataset_id": identity}})
+        assert files.is_success, files.text
+        assert files.json()["active_dataset_id"] == identity
+        assert "." in service.pull(**scope).next_cursor
 
 
 @pytest.mark.parametrize("same_device", [False, True])
@@ -487,6 +527,7 @@ def test_bookmark_only_bootstrap_preserves_an_existing_device_notes_and_attachme
 @pytest.mark.parametrize("dialect", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
 def test_concurrent_metadata_only_and_regular_bootstrap_keep_regular_domains(tmp_path, request, dialect):
     from threading import Barrier
+
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
     from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
     from tldw_Server_API.app.core.Sync_Contracts.models import M1_SYNC_DOMAINS

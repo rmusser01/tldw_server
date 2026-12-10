@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 
 from .errors import SyncIdempotencyConflictError, SyncStoreError
 from .models import (
@@ -319,6 +320,8 @@ class SyncV2ProfileManager:
             if dataset.encryption_policy != DEFAULT_M1_ENCRYPTION_POLICY:
                 raise SyncStoreError("reading_bookmarks_bootstrap_unavailable")
             return self._build_profile(user_id=user_id, dataset=dataset, device_id=device_id, created=existing is None)
+        if requested_domains is not None and not requested_domains:
+            raise SyncStoreError("Empty profile enrollment requires a metadata-only reservation")
         requested = list(requested_domains or M1_SYNC_DOMAINS)
         capabilities = self.capabilities_factory()
         requested_task_domains = set(requested).intersection(NOTES_TASK_SYNC_DOMAINS)
@@ -355,6 +358,9 @@ class SyncV2ProfileManager:
             client_profile_id=client_profile_id,
         )
         canonical_client_instance = dict(client_instance or {})
+        expected_dataset_id = canonical_client_instance.pop("manual_product_dataset_id", None)
+        if expected_dataset_id is not None and (existing is None or existing.dataset_id != expected_dataset_id):
+            raise SyncStoreError("sync_product_selection_home_changed")
         supported_adapter_versions = normalize_supported_adapter_versions(
             canonical_client_instance.pop("supported_adapter_versions", None),
             requested_domains=requested,
@@ -377,10 +383,14 @@ class SyncV2ProfileManager:
                     "requested_domains": requested,
                     "supported_adapter_versions": supported_adapter_versions,
                 },
-            )
+            ),
+            additive_negotiation=bool(existing and (
+                existing.metadata.get(READING_ONLY_DATASET) or PRODUCT_SELECTIONS in existing.metadata
+            )),
         )
         dataset = self.store.get_or_create_default_personal_dataset(
             user_id, device_id=resolved_device_id, requested_domains=requested,
+            chat_files=2 in supported_adapter_versions.get("chat.message", ()), expected_dataset_id=expected_dataset_id,
         )
         if "notes.note" in requested or PRODUCT_SELECTIONS not in dataset.metadata:
             self.service.prepare_notes_suggestion_authority(user_id=user_id, dataset=dataset)

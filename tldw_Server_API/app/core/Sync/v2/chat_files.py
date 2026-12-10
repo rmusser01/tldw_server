@@ -6,6 +6,7 @@ import hashlib
 import io
 
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors, validate_descriptors
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, selected_for_device
 
 from .errors import SyncStoreError
 from .product_blobs import publish_product_blob, require_product_blob
@@ -28,8 +29,11 @@ def available(service, dataset) -> bool:
     return True
 
 
-def selected(device) -> bool:
-    return 2 in device.capabilities.get("supported_adapter_versions", {}).get("chat.message", ())
+def selected(device, dataset) -> bool:
+    return (
+        device is not None and selected_for_device(dataset.metadata, device.device_id, (CHAT_FILES,))
+        and 2 in device.capabilities.get("supported_adapter_versions", {}).get("chat.message", ())
+    )
 
 
 def _binding(dataset_id, user_id, message_id, descriptor):
