@@ -6004,6 +6004,46 @@ class JobManager:
         finally:
             conn.close()
 
+    def has_unkeyed_job_payload(
+        self, *, domain: str, job_type: str, owner_user_id: str, payload: dict[str, Any],
+    ) -> bool:
+        """Find an exact pre-idempotency submission in the owner's live or archived jobs.
+
+        Archive payloads can be compressed, and either store can encrypt payloads.
+        Read only the matching producer's unkeyed rows in bounded pages.
+        """
+        pg = self.backend == "postgres"
+        marker = "%s" if pg else "?"
+        expected = json.dumps(payload, sort_keys=True)
+        conn = self._connect()
+        try:
+            with self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor()) as cursor:
+                for table, locator, compressed in (
+                    ("jobs", "id", "NULL"), ("jobs_archive", "archive_id", "payload_compressed"),
+                ):
+                    last_id = 0
+                    query = f"""SELECT {locator} AS locator, payload, {compressed} AS payload_compressed
+                        FROM {table} WHERE domain = {marker} AND job_type = {marker}
+                          AND owner_user_id = {marker} AND idempotency_key IS NULL AND batch_group IS NULL
+                          AND {locator} > {marker}
+                        ORDER BY {locator} LIMIT 100"""  # nosec B608 - fixed native Jobs tables, columns and placeholders
+                    while True:
+                        cursor.execute(query, (domain, job_type, owner_user_id, last_id))
+                        rows = cursor.fetchall()
+                        for row in rows:
+                            stored = self._parse_json_value(row["payload"])
+                            if stored is None:
+                                stored = self._decode_archive_blob(row["payload_compressed"])
+                            stored = self._maybe_decrypt_json(stored, fail_on_error=True, field_name="payload")
+                            if isinstance(stored, dict) and json.dumps(stored, sort_keys=True) == expected:
+                                return True
+                        if len(rows) < 100:
+                            break
+                        last_id = rows[-1]["locator"]
+            return False
+        finally:
+            conn.close()
+
     def find_job_by_batch_group(
         self,
         *,

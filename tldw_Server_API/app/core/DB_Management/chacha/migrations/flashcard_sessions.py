@@ -18,7 +18,12 @@ _POSTGRES_INDEX = (
 
 
 def ensure_sqlite_review_session_scope(conn: sqlite3.Connection) -> None:
-    """Use the index as the durable completion marker for this additive repair."""
+    """Install additive completion metadata and verify the single-active-session index."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(flashcard_review_sessions)")}
+    if "suggestions_refresh_queue" not in columns:
+        conn.execute("ALTER TABLE flashcard_review_sessions ADD COLUMN suggestions_refresh_queue TEXT")
+    if "legacy_refresh_observed" not in columns:
+        conn.execute("ALTER TABLE flashcard_review_sessions ADD COLUMN legacy_refresh_observed BOOLEAN")
     row = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (_INDEX,)).fetchone()
     if row is None:
         migrate_active_review_sessions(conn.execute, postgres=False)
@@ -33,6 +38,8 @@ def postgres_review_session_scope_ready(ctx, conn: Any, *, repair: bool) -> bool
     row = ctx.backend.execute(
         """
         SELECT pg_has_role(current_user, s.relowner, 'USAGE') AS owns_table,
+               (SELECT COUNT(*) = 2 FROM pg_attribute a WHERE a.attrelid = s.oid AND NOT a.attisdropped
+                AND a.attname IN ('suggestions_refresh_queue', 'legacy_refresh_observed')) AS refresh_columns,
                n.oid IS NOT NULL AS present, i.indisvalid AND i.indisready AND i.indisunique
                    AND i.indimmediate AND i.indrelid = s.oid AND i.indnkeyatts = 2 AS unique_scope,
                pg_get_indexdef(i.indexrelid, 1, true) AS owner_key,
@@ -51,6 +58,15 @@ def postgres_review_session_scope_ready(ctx, conn: Any, *, repair: bool) -> bool
             "The current ChaCha schema is missing flashcard_review_sessions. Run ChaCha schema initialization as its owner."
         )
     state = row[0]
+    if not state["refresh_columns"]:
+        if not state["owns_table"]:
+            raise SchemaError("Run ChaCha schema initialization as the flashcard_review_sessions owner to install refresh metadata.")
+        if not repair:
+            return False
+        ctx.backend.execute(
+            "ALTER TABLE flashcard_review_sessions ADD COLUMN IF NOT EXISTS suggestions_refresh_queue TEXT, "
+            "ADD COLUMN IF NOT EXISTS legacy_refresh_observed BOOLEAN", connection=conn,
+        )
     if state["present"]:
         if (
             not state["unique_scope"]

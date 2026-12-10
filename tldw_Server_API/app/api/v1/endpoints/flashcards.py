@@ -2,6 +2,7 @@
 # REST endpoints for Flashcards/Decks backed by ChaChaNotes DB (schema v5)
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -123,6 +124,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _JOB_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_rows
@@ -190,6 +192,11 @@ from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.image_validation import (
     get_max_flashcard_asset_bytes,
     validate_uploaded_image_bytes,
+)
+from tldw_Server_API.app.core.Utils.jobs_operation_contracts import (
+    CreateJobCommand,
+    IdempotentOperationCommand,
+    IdempotentOperationUnavailableError,
 )
 
 router = APIRouter(prefix="/flashcards", tags=["flashcards"])
@@ -476,22 +483,37 @@ def _enqueue_study_suggestions_refresh(
     current_user: User,
     anchor_type: str,
     anchor_id: int,
+    queue: str,
+    replay_db: CharactersRAGDB | None = None,
 ) -> None:
+    owner = str(current_user.id)
+    key = f"{anchor_type}:complete:{owner}:{anchor_id}"
+    payload = build_study_suggestions_job_payload(
+        job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE, anchor_type=anchor_type, anchor_id=anchor_id,
+    )
+    job = CreateJobCommand(
+        domain=STUDY_SUGGESTIONS_DOMAIN, queue=queue,
+        job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE, payload=payload, owner_user_id=owner,
+        batch_group=key, priority=5, max_retries=1,
+    )
+    command = IdempotentOperationCommand(
+        job=job, operation_scope=key, key_digest=hashlib.sha256(key.encode()).hexdigest(),
+        request_fingerprint=hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
+        # Leave room for positive PostgreSQL session time-zone offsets on receipt replay.
+        receipt_expires_at=datetime(9999, 1, 1, tzinfo=timezone.utc),
+    )
     try:
-        jm.create_job(
-            domain=STUDY_SUGGESTIONS_DOMAIN,
-            queue=study_suggestions_jobs_queue(),
-            job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-            payload=build_study_suggestions_job_payload(
-                job_type=STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
-                anchor_type=anchor_type,
-                anchor_id=anchor_id,
-            ),
-            owner_user_id=str(current_user.id),
-            priority=5,
-            max_retries=1,
-        )
-    except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
+        with JobManager.scoped_rls_context(is_admin=False, domain_allowlist=job.domain, owner_user_id=owner):
+            if replay_db is not None and replay_db.flashcard_store.observe_legacy_flashcard_refresh(
+                anchor_id, lambda: jm.has_unkeyed_job_payload(
+                    domain=job.domain, job_type=job.job_type, owner_user_id=owner, payload=payload,
+                ),
+            ):
+                return
+            jm.admit_idempotent_operation(command)
+    except IdempotentOperationUnavailableError:
+        logger.warning("Jobs could not verify the existing study-suggestions refresh receipt")
+    except (*_JOB_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
         logger.warning("Study-suggestions refresh enqueue skipped")
 
 
@@ -2073,14 +2095,20 @@ def end_review_session(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ):
+    """Finish a session. Retries preserve its timestamps and recover missing suggestion work on its original queue."""
     try:
-        session = db.flashcard_store.mark_flashcard_review_session_completed(int(payload.review_session_id))
-        _enqueue_study_suggestions_refresh(
-            jm=jm,
-            current_user=current_user,
-            anchor_type="flashcard_review_session",
-            anchor_id=int(session["id"]),
+        session, queue, check_legacy = db.flashcard_store.finish_flashcard_review_session(
+            int(payload.review_session_id), refresh_queue=study_suggestions_jobs_queue(),
         )
+        if queue is not None:
+            _enqueue_study_suggestions_refresh(
+                jm=jm,
+                current_user=current_user,
+                anchor_type="flashcard_review_session",
+                anchor_id=int(session["id"]),
+                queue=queue,
+                replay_db=db if check_legacy else None,
+            )
         return session
     except ConflictError as exc:
         raise map_db_error_to_http(

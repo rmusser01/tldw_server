@@ -97,6 +97,9 @@ class _FailingJobManager:
     def create_job(self, **kwargs: Any) -> None:
         raise RuntimeError("study suggestions backend exploded at /private/study-jobs.db")
 
+    def admit_idempotent_operation(self, command: Any) -> None:
+        raise RuntimeError("study suggestions backend exploded at /private/study-jobs.db")
+
 
 class _FailingFlashcardDeckDB:
     flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
@@ -467,6 +470,7 @@ def test_flashcard_suggestions_enqueue_failure_log_is_sanitized(monkeypatch):
 
     flashcards_mod._enqueue_study_suggestions_refresh(
         jm=_FailingJobManager(),
+        queue="default",
         current_user=_test_user(),
         anchor_type="flashcard_review_session",
         anchor_id=202,

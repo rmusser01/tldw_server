@@ -29,6 +29,48 @@ pytestmark = [pytest.mark.integration, pytest.mark.pg_jobs]
 RLS_NOW = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
 
 
+def test_flashcard_completion_binds_receipt_and_job_to_request_owner(jobs_pg_dsn, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.endpoints import flashcards
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.tests.Flashcards.test_flashcard_mutation_concurrency import _client, _session
+
+    admin_dsn, restricted_dsn = _dsn_or_skip(monkeypatch)
+    ensure_jobs_rls_policies_pg(admin_dsn)
+    monkeypatch.setenv("PGTZ", "Pacific/Auckland")
+    manager = JobManager(backend="postgres", db_url=restricted_dsn)
+    admit = manager.admit_idempotent_operation
+    dispositions = []
+
+    def observe(command):
+        result = admit(command)
+        dispositions.append(result.disposition.value)
+        return result
+
+    monkeypatch.setattr(manager, "admit_idempotent_operation", observe)
+    db = CharactersRAGDB(tmp_path / "cards.db", client_id="1")
+    try:
+        session = _session(db.flashcard_store, db.flashcard_store.add_deck("Study"))
+        with _client(db) as client:
+            client.app.dependency_overrides[flashcards.get_request_user] = lambda: SimpleNamespace(id=1)
+            client.app.dependency_overrides[flashcards.get_job_manager] = lambda: manager
+            with manager.scoped_rls_context(is_admin=False, domain_allowlist="unrelated", owner_user_id="77"):
+                for _ in range(2):
+                    response = client.post("/api/v1/flashcards/review-sessions/end", json={"review_session_id": session})
+                    assert response.status_code == 200
+                assert manager.list_jobs(domain="study_suggestions") == []
+                assert dispositions == ["created", "replayed"]
+        with manager.scoped_rls_context(is_admin=False, domain_allowlist="study_suggestions", owner_user_id="1"):
+            (job,) = manager.list_jobs(domain="study_suggestions")
+            assert job["payload"]["anchor_id"] == session
+            with manager._connect() as conn, manager._pg_cursor(conn) as cur:
+                cur.execute("SELECT expires_at FROM job_idempotency_receipts WHERE job_uuid = %s", (job["uuid"],))
+                assert cur.fetchone()["expires_at"].year == 9999
+    finally:
+        db.close_all_connections()
+
+
 def test_calendar_admission_and_recovery_bind_real_postgres_owner_scope(monkeypatch, tmp_path):
     """Calendar Jobs work under forced RLS without inheriting another caller's owner."""
     from tldw_Server_API.app.core.Calendar.calendar_sync_worker import (
