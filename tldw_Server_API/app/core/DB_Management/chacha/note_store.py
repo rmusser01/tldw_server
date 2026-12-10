@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -2698,6 +2698,91 @@ class NoteStore:
             return _execute(conn)
         with self._ctx.transaction() as transaction_conn:
             return _execute(transaction_conn)
+
+    # ------------------------------------------------------------------
+    # Server-side pins (NL-10, decision 29)
+    # ------------------------------------------------------------------
+    # ``pinned_at`` is not part of the Sync object. These writes leave ``version``
+    # and ``last_modified`` alone, so open editors keep their expected-version, and
+    # the ``sync_log`` triggers (title, content, last_modified, version, deleted)
+    # stay quiet. They publish nothing to Sync v2; that pin domain lands with #3182.
+    # The notes FTS trigger still reindexes the row, which is harmless.
+
+    def _pin_active_note(self, conn: Any, note_id: str, pinned_at: str) -> str:
+        """Pin one active owned note unless it is pinned already.
+
+        Returns ``"pinned"``, ``"already_pinned"`` or ``"skipped"`` (missing,
+        trashed or another owner's note).
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        active = (note_id, self._deleted_value(False)) + owner_params
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = ? WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NULL",  # nosec B608
+            (pinned_at,) + active,
+        )
+        if cursor.rowcount:
+            return "pinned"
+        exists = conn.execute(
+            f"SELECT 1 FROM notes WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
+            active,
+        ).fetchone()
+        return "already_pinned" if exists is not None else "skipped"
+
+    def set_note_pinned(self, note_id: str, pinned: bool) -> dict[str, Any]:
+        """Pin or unpin an active note without touching its Sync object.
+
+        Both directions are idempotent: pinning keeps an existing ``pinned_at``
+        and unpinning an unpinned note changes nothing. No expected-version is
+        needed, because ``version`` and ``last_modified`` never change.
+
+        Returns:
+            ``{"id", "pinned_at", "version"}`` as stored; ``pinned_at`` is None when unpinned.
+
+        Raises:
+            ConflictError: The note is missing, trashed or another owner's ("not found").
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        active = (note_id, self._deleted_value(False)) + owner_params
+        with self._ctx.transaction() as conn:
+            if pinned:
+                outcome = self._pin_active_note(conn, note_id, self._ctx.utc_now_iso())
+            else:
+                cursor = conn.execute(
+                    f"UPDATE notes SET pinned_at = NULL WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
+                    active,
+                )
+                outcome = "pinned" if cursor.rowcount else "skipped"
+            if outcome == "skipped":
+                raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
+            row = conn.execute(
+                f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
+                (note_id,) + owner_params,
+            ).fetchone()
+        return {"id": row["id"], "pinned_at": row["pinned_at"], "version": int(row["version"])}
+
+    def import_note_pins(self, note_ids_newest_first: list[str]) -> dict[str, list[str]]:
+        """Pin a device's local pins once, keeping their order (NL-10).
+
+        The first id gets the newest ``pinned_at`` and each later one a
+        millisecond less, so a pinned-first list shows them in the given order.
+        Notes that are pinned already keep their ``pinned_at``; nothing is
+        unpinned. Missing, trashed or another owner's notes are skipped.
+        Repeated ids count once.
+
+        Returns:
+            ``{"pinned", "already_pinned", "skipped"}``, each a list of note ids in input order.
+        """
+        result: dict[str, list[str]] = {"pinned": [], "already_pinned": [], "skipped": []}
+        note_ids = list(dict.fromkeys(str(note_id) for note_id in note_ids_newest_first))
+        if not note_ids:
+            return result
+        newest = datetime.fromisoformat(self._ctx.utc_now_iso().replace("Z", "+00:00"))
+        with self._ctx.transaction() as conn:
+            for index, note_id in enumerate(note_ids):
+                stamp = (newest - timedelta(milliseconds=index)).isoformat(timespec="milliseconds")
+                outcome = self._pin_active_note(conn, note_id, stamp.replace("+00:00", "Z"))
+                result[outcome].append(note_id)
+        return result
 
     # ------------------------------------------------------------------
     # Note deletion and restoration
