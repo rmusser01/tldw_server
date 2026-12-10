@@ -22,10 +22,10 @@ test('creates a schedule and persists it across reload', async ({ backupsPage, p
     timeOfDay: '02:00',
     retentionCount: 3,
   });
-  await backupsPage.expectScheduleRow('media', seed.users.requester.email, 'Daily at 02:00 UTC');
+  await backupsPage.expectScheduleRow('media', `User #${seed.users.requester.id}`, 'Daily at 02:00 UTC');
 
   await backupsPage.reloadScheduleTab();
-  await backupsPage.expectScheduleRow('media', seed.users.requester.email, 'Daily at 02:00 UTC');
+  await backupsPage.expectScheduleRow('media', `User #${seed.users.requester.id}`, 'Daily at 02:00 UTC');
 });
 
 test('scheduler trigger produces visible run metadata', async ({ backupsPage, projectEnv, seededSession }, testInfo) => {
@@ -61,15 +61,17 @@ test('authnz schedule fails closed for a non-platform admin', async ({ backupsPa
   await seededSession.as('admin', 'jwt_admin');
 
   await backupsPage.gotoScheduleTab();
-  await backupsPage.createSchedule({
+  const rejected = backupsPage.page.waitForResponse(response =>
+    response.request().method() === 'POST' && response.url().endsWith('/api/proxy/admin/backup-schedules'));
+  await backupsPage.submitSchedule({
     dataset: 'authnz',
     frequency: 'daily',
     timeOfDay: '04:00',
     retentionCount: 2,
-  }).catch(() => {
-    // The row should not appear for the denied create path; the inline error is asserted below.
   });
-
+  const response = await rejected;
+  expect(response.status()).toBe(403);
+  expect((await response.json()).detail).toBe('platform_admin_required');
   await backupsPage.expectNoScheduleRow('authnz');
   await backupsPage.reloadScheduleTab();
   await backupsPage.expectNoScheduleRow('authnz');

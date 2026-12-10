@@ -188,3 +188,28 @@ def test_daily_throughput_counts_all_completions_independently_of_the_recent_lis
         assert client.get("/api/v1/jobs/throughput", params={"domain": "missing"}).json() == {
             "completed": 0, "average_processing_seconds": None,
         }
+
+
+def test_daily_throughput_requires_admin_and_an_admitted_domain(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+    from tldw_Server_API.app.api.v1.endpoints.jobs_admin import router
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    monkeypatch.chdir(tmp_path)
+    _set_env(monkeypatch)
+    monkeypatch.setenv("JOBS_DOMAIN_SCOPED_RBAC", "true")
+    monkeypatch.setenv("JOBS_REQUIRE_DOMAIN_FILTER", "true")
+    monkeypatch.setenv("JOBS_DOMAIN_ALLOWLIST_42", "audit")
+    principal = AuthPrincipal(kind="user", user_id=42, roles=["admin"])
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_auth_principal] = lambda: principal
+    with TestClient(app) as client:
+        path = "/api/v1/jobs/throughput"
+        assert client.get(path).status_code == 403
+        assert client.get(path, params={"domain": "outside"}).status_code == 403
+        assert client.get(path, params={"domain": "audit"}).status_code == 200
+        principal = AuthPrincipal(kind="user", user_id=42, roles=["user"])
+        assert client.get(path, params={"domain": "audit"}).status_code == 403

@@ -14,26 +14,27 @@ async function openPersonalKeys(page: Page, username: string) {
   await page.goto('/providers');
   await page.getByRole('tab', { name: 'User BYOK' }).click();
   await page.getByPlaceholder('Search by username or email').fill(username);
-  await page.getByRole('tabpanel').getByRole('button').filter({ hasText: username }).click();
+  await page.getByRole('tabpanel').getByRole('button').filter({ has: page.getByText(username, { exact: true }) }).click();
 }
 
 test('org details, Providers and BYOK agree on the same organization and personal key changes survive reload', async ({ page, projectEnv, seededSession }) => {
   const keyMode = projectEnv.authMode === 'single_user';
   const seed = await seededSession.as('admin', keyMode ? 'single_user_admin' : 'jwt_admin');
-  let orgId = seed.fixtures.organizations?.[0]?.id;
-  if (keyMode) {
-    // The single-user shell selects the first visible organization when no scope was saved.
-    const directory = await page.request.get('/api/proxy/admin/orgs?limit=1&offset=0');
-    expect(directory.status()).toBe(200);
-    orgId = (await directory.json()).items[0]?.id;
-  }
-  if (orgId === undefined) {
+  const directory = await page.request.get('/api/proxy/admin/orgs?limit=1&offset=0');
+  expect(directory.status()).toBe(200);
+  if (!(await directory.json()).items.length) {
     const slug = 'provider-' + crypto.randomUUID();
     const organization = await page.request.post('/api/proxy/orgs', { data: { name: slug, slug } });
     expect(organization.status()).toBe(201);
-    orgId = (await organization.json()).id;
   }
-  const id = String(orgId);
+  // Use the organization named by the shell, which can already contain earlier fixtures.
+  await page.goto('/byok');
+  const sharedCard = page.locator('.bg-card').filter({ has: page.getByRole('heading', { name: 'Organization Provider Keys' }) });
+  await sharedCard.getByRole('button', { name: 'Add Key', exact: true }).click();
+  const target = sharedCard.getByText(/Add provider key for .*\(organization \d+\)/);
+  await expect(target).toBeVisible();
+  const id = (await target.innerText()).match(/\(organization (\d+)\)/)?.[1];
+  if (!id) throw new Error('Shared key form did not identify its target organization');
   const detailPath = '/organizations/' + id + '?tab=keys';
   const apiKey = () => 'sk-' + crypto.randomUUID();
   const actor = await page.request.get('/api/proxy/admin/users/' + seed.users.admin.id);
@@ -60,7 +61,6 @@ test('org details, Providers and BYOK agree on the same organization and persona
 
   await page.goto('/byok');
   await page.reload();
-  const sharedCard = page.locator('.bg-card').filter({ has: page.getByRole('heading', { name: 'Organization Provider Keys' }) });
   await expect(sharedCard.getByText('openai', { exact: true })).toBeVisible();
   await expect(sharedCard.getByText('anthropic', { exact: true })).toBeVisible();
 

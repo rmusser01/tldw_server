@@ -125,17 +125,20 @@ export class BackupsPage {
       .first();
   }
 
-  async createSchedule(input: BackupScheduleInput): Promise<string> {
+  async submitSchedule(input: BackupScheduleInput): Promise<void> {
     await this.scheduleDatasetSelect.selectOption(input.dataset);
     if (input.targetUsername) {
-      await this.page.getByPlaceholder('Search by username or email').fill(input.targetUsername);
-      await this.page.getByRole('button').filter({ hasText: input.targetUsername }).click();
+      await this.page.getByRole('textbox', { name: 'Target user', exact: true }).fill(input.targetUsername);
+      await this.page.getByRole('button').filter({ has: this.page.getByText(input.targetUsername, { exact: true }) }).click();
     }
     await this.scheduleFrequencySelect.selectOption(input.frequency);
     await this.scheduleTimeInput.fill(input.timeOfDay);
     await this.scheduleRetentionInput.fill(String(input.retentionCount));
     await this.createScheduleButton.click();
+  }
 
+  async createSchedule(input: BackupScheduleInput): Promise<string> {
+    await this.submitSchedule(input);
     const row = this.scheduleRow(input.dataset);
     await expect(row).toBeVisible();
     const testId = await row.getAttribute('data-testid');

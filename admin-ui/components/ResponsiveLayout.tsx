@@ -260,10 +260,10 @@ function MobileSidebar() {
     const getFocusableElements = () =>
       Array.from(drawerRef.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? []);
 
-    const focusTimer = window.setTimeout(() => {
+    if (!drawerRef.current?.contains(document.activeElement)) {
       const nextFocus = closeButtonRef.current ?? getFocusableElements()[0] ?? drawerRef.current;
       nextFocus?.focus();
-    }, 0);
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -298,7 +298,6 @@ function MobileSidebar() {
     document.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', handleKeyDown);
       previousFocus?.focus();
     };
