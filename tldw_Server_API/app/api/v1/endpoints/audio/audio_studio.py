@@ -19,6 +19,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
@@ -55,6 +56,14 @@ from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
     AudioStudioTrackResponse,
     AudioStudioTrackUpsert,
     AudioStudioWorkflow,
+    PublishSectionMix,
+    SavedSectionEdit,
+    SaveSectionEdit,
+    SectionAudioReceiptOperation,
+    SectionAudioStage,
+    SectionEditorRead,
+    StageAudioRequest,
+    WavInfo,
 )
 from tldw_Server_API.app.core.Audio_Studio.export import create_audio_studio_export_manifest
 from tldw_Server_API.app.core.Audio_Studio.jobs import (
@@ -78,7 +87,26 @@ from tldw_Server_API.app.core.Audio_Studio.migration import (
 )
 from tldw_Server_API.app.core.Audio_Studio.providers.registry import build_audio_studio_provider_registry
 from tldw_Server_API.app.core.Audio_Studio.render import build_render_plan
+from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import (
+    SECTION_AUDIO_ARTIFACT_TYPES,
+    SECTION_AUDIO_WAV_MIMES,
+    SectionAudioScope,
+    reserve_section_stage,
+    section_editor_enabled,
+    write_section_stage,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_edit_service import (
+    publish_section_mix,
+    read_section_editor,
+    save_section_edit,
+)
+from tldw_Server_API.app.core.Audio_Studio.section_wav import (
+    SectionAudioTooLarge,
+    UnsupportedSectionWav,
+    inspect_section_wav,
+)
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioArtifactRow,
@@ -86,16 +114,21 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioGenerationJobRow,
     AudioStudioProjectRow,
     AudioStudioSectionRow,
+    AudioStudioSectionStageRow,
     AudioStudioTrackRow,
     CollectionsDatabase,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaConflictError
 from tldw_Server_API.app.core.exceptions import (
     InvalidStoragePathError,
     InvalidStorageUserIdError,
+    StoragePathValidationError,
     StorageUnavailableError,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 router = APIRouter(prefix="/audio-studio", tags=["audio-studio"])
 _AUDIO_STUDIO_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
@@ -427,11 +460,63 @@ def _parse_json_object(raw: str | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _load_project_or_404(collections_db: CollectionsDatabase, project_id: str) -> AudioStudioProjectRow:
+def _load_project_or_404(
+    collections_db: CollectionsDatabase, project_id: str, *, include_archived: bool = False,
+) -> AudioStudioProjectRow:
     try:
-        return collections_db.get_audio_studio_project_by_project_id(project_id)
+        return collections_db.get_audio_studio_project_by_project_id(project_id, include_archived=include_archived)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_project_not_found") from exc
+
+
+def _load_section_scope(db: CollectionsDatabase, project_id: str, section_id: str) -> SectionAudioScope:
+    project = db.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+    return SectionAudioScope(db, project.id, section_id)
+
+
+def _require_section_editor() -> None:
+    if not section_editor_enabled():
+        raise HTTPException(status_code=404, detail="section_audio_editor_disabled")
+
+
+def _section_audio_http_error(exc: Exception) -> HTTPException:
+    detail = str(exc.args[0]) if exc.args else "section_audio_request_failed"
+    if isinstance(exc, QuotaExceededError):
+        return HTTPException(status_code=507, detail=str(exc))
+    if isinstance(exc, TimeoutError):
+        return HTTPException(status_code=408, detail="section_audio_upload_timeout")
+    if isinstance(exc, KeyError):
+        return HTTPException(status_code=404, detail=detail)
+    if isinstance(exc, SectionAudioTooLarge) or detail in {"section_audio_source_byte_limit", "section_audio_decoded_byte_limit"}:
+        return HTTPException(status_code=413, detail=detail)
+    if isinstance(exc, UnsupportedSectionWav):
+        return HTTPException(status_code=415, detail="section_audio_unsupported_wav")
+    if detail == "section_audio_stage_expired":
+        return HTTPException(status_code=410, detail=detail)
+    if isinstance(exc, NativeQuotaConflictError) or detail in {
+        "audio_studio_idempotency_conflict", "section_audio_stage_busy", "section_audio_stage_changed",
+        "section_audio_stage_unreserved", "section_audio_stale_version", "section_audio_stale_edit",
+        "section_audio_artifact_changed", "section_audio_stage_not_uploaded",
+    }:
+        return HTTPException(status_code=409, detail=detail)
+    if detail == "section_audio_staging_budget":
+        return HTTPException(status_code=507, detail=detail)
+    if isinstance(exc, (OSError, StoragePathValidationError)):
+        return HTTPException(status_code=503, detail="section_audio_storage_unavailable")
+    return HTTPException(status_code=422, detail=detail if detail.startswith("section_audio_") else "section_audio_invalid_data")
+
+
+_SECTION_AUDIO_ERRORS = (KeyError, ValueError, QuotaExceededError, NativeQuotaConflictError, OSError, StoragePathValidationError)
+_SECTION_EDITOR_PATH = "/projects/{project_id}/sections/{section_id}/editor"
+
+
+def _section_stage_response(stage: AudioStudioSectionStageRow) -> SectionAudioStage:
+    return SectionAudioStage(
+        stage_id=stage.stage_id,
+        expires_at=stage.expires_at,
+        status=stage.state,
+        wav_info=WavInfo.model_validate_json(stage.wav_info_json) if stage.wav_info_json else None,
+    )
 
 
 def _load_audio_studio_artifact_or_404(
@@ -446,7 +531,13 @@ def _load_audio_studio_artifact_or_404(
     )
     if not rows:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="audio_studio_artifact_not_found")
-    return rows[0]
+    artifact = rows[0]
+    if project.archived_at is not None and artifact.artifact_type not in SECTION_AUDIO_ARTIFACT_TYPES:
+        if artifact.artifact_type != "generated_audio" or not collections_db.is_audio_studio_section_source_pinned(
+            project.id, artifact_id,
+        ):
+            raise HTTPException(status_code=404, detail="audio_studio_project_not_found")
+    return artifact
 
 
 _DANGEROUS_DOWNLOAD_SUFFIXES = {
@@ -609,6 +700,14 @@ def _resolve_audio_studio_artifact_path(
 
     roots = _audio_studio_artifact_roots(user_id)
     raw_path = FileSystemPath(raw_storage_path)
+    if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES:
+        try:
+            root = DatabasePaths.resolve_audio_studio_section_audio_dir(user_id)
+        except (OSError, StoragePathValidationError) as exc:
+            raise HTTPException(status_code=400, detail="invalid_audio_studio_artifact_path") from exc
+        if re.fullmatch(r"[0-9a-f]{32}\.wav", raw_storage_path) is None:
+            raise HTTPException(status_code=400, detail="invalid_audio_studio_artifact_path")
+        return _resolve_contained_artifact_file(root / raw_path, [root])
     if raw_path.is_absolute():
         return _resolve_contained_artifact_file(raw_path, roots)
 
@@ -650,6 +749,20 @@ def _resolve_audio_studio_artifact_path(
             detail="audio_studio_artifact_path_ambiguous",
         )
     return matches[0]
+
+
+def _section_source_wav_info(scope: SectionAudioScope, artifact: AudioStudioArtifactRow) -> WavInfo:
+    """Read durable metadata or inspect older generated WAVs under their existing storage rules."""
+    path = _resolve_audio_studio_artifact_path(collections_db=scope.db, user_id=scope.db.user_id, artifact=artifact)
+    if artifact.artifact_type == "section_audio_source":
+        info = WavInfo.model_validate(_parse_json_object(artifact.metadata_json).get("wav_info"))
+        if path.stat().st_size != info.byte_length:
+            raise ValueError("section_audio_artifact_changed")
+    else:
+        info = inspect_section_wav(path)
+    if info.sha256 != artifact.content_hash:
+        raise ValueError("section_audio_artifact_changed")
+    return info
 
 
 def _normalize_audio_mime(mime_type: str | None, path: FileSystemPath) -> str:
@@ -1034,7 +1147,101 @@ async def get_audio_studio_project(
         sections=[_section_response(section) for section in sections],
         tracks=[_track_response(track) for track in tracks],
         clips=[_clip_response(clip) for clip in clips],
+        section_editing_enabled=section_editor_enabled() and row.workflow in {"narration", "podcast", "briefing"},
+        has_section_audio=collections_db.has_audio_studio_section_audio(row.id),
     )
+
+
+@router.post(_SECTION_EDITOR_PATH + "/stages", response_model=SectionAudioStage)
+async def reserve_audio_studio_section_stage(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    stage_request: StageAudioRequest,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionAudioStage:
+    """Reserve the owner's bytes before the browser uploads them."""
+    _require_section_editor()
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        stage = await reserve_section_stage(scope, stage_request, await get_storage_service())
+        return _section_stage_response(stage)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.get(_SECTION_EDITOR_PATH, response_model=SectionEditorRead)
+async def read_audio_studio_section_editor(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    receipt_operation: SectionAudioReceiptOperation | None = None,
+    request_key: str | None = Query(default=None, min_length=16, max_length=200),
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionEditorRead:
+    """Read the current section and optionally recover one original mutation result."""
+    if (receipt_operation is None) != (request_key is None):
+        raise HTTPException(status_code=422, detail="section_audio_receipt_pair_required")
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(read_section_editor, scope, receipt_operation, request_key)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.put(_SECTION_EDITOR_PATH + "/edit", response_model=SavedSectionEdit)
+async def save_audio_studio_section_edit(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    edit_request: SaveSectionEdit,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SavedSectionEdit:
+    """Commit the section arrangement with immutable source references."""
+    _require_section_editor()
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(save_section_edit, scope, edit_request, lambda row: _section_source_wav_info(scope, row))
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+
+@router.post(_SECTION_EDITOR_PATH + "/mixes", response_model=AudioStudioArtifactResponse)
+async def publish_audio_studio_section_mix(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    mix_request: PublishSectionMix,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> AudioStudioArtifactResponse:
+    """Publish a rendered mix bound to the current saved edit."""
+    _require_section_editor()
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        return await run_in_threadpool(publish_section_mix, scope, mix_request, _artifact_response)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
+
+@router.put(
+    _SECTION_EDITOR_PATH + "/stages/{stage_id}/content",
+    response_model=SectionAudioStage,
+    openapi_extra={
+        "requestBody": {"required": True, "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}}},
+    },
+)
+async def upload_audio_studio_section_stage(
+    project_id: AudioStudioIdPath,
+    section_id: AudioStudioIdPath,
+    stage_id: AudioStudioIdPath,
+    request: Request,
+    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+) -> SectionAudioStage:
+    """Stream a full WAV into its scoped allocation."""
+    _require_section_editor()
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() not in SECTION_AUDIO_WAV_MIMES:
+        raise HTTPException(status_code=415, detail="section_audio_wav_required")
+    try:
+        scope = _load_section_scope(collections_db, project_id, section_id)
+        stage = await write_section_stage(scope, stage_id, request.stream(), await get_storage_service())
+        return _section_stage_response(stage)
+    except _SECTION_AUDIO_ERRORS as exc:
+        raise _section_audio_http_error(exc) from exc
 
 
 @router.patch("/projects/{project_id}", response_model=AudioStudioProjectResponse)
@@ -1559,8 +1766,13 @@ async def list_audio_studio_artifacts(
     """List Audio Studio artifacts for a project owned by the current user."""
 
     _ = current_user
-    project = _load_project_or_404(collections_db, project_id)
-    rows = collections_db.list_audio_studio_artifacts(project_row_id=project.id, limit=limit, offset=offset)
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
+    archived = project.archived_at is not None
+    if archived and not collections_db.has_audio_studio_section_audio(project.id):
+        raise HTTPException(status_code=404, detail="audio_studio_project_not_found")
+    rows = collections_db.list_audio_studio_artifacts(
+        project_row_id=project.id, limit=limit, offset=offset, archived_section_only=archived,
+    )
     return AudioStudioArtifactListResponse(
         artifacts=[_artifact_response(row) for row in rows],
         limit=limit,
@@ -1583,7 +1795,7 @@ async def create_audio_studio_artifact_media_ticket(
 ) -> AudioStudioMediaTicketResponse:
     """Create a scoped short-lived ticket for artifact playback or download."""
 
-    project = _load_project_or_404(collections_db, project_id)
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
     artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
     media_path = _resolve_audio_studio_artifact_path(
         collections_db=collections_db,
@@ -1643,14 +1855,17 @@ async def redeem_audio_studio_media_ticket(
     else:
         ticket_store.touch_redeemed(ticket.token_hash)
 
-    collections_db = CollectionsDatabase.for_user(user_id=ticket.user_id)
-    project = _load_project_or_404(collections_db, ticket.project_id)
-    artifact = _load_audio_studio_artifact_or_404(collections_db, project, ticket.artifact_id)
-    media_path = _resolve_audio_studio_artifact_path(
-        collections_db=collections_db,
-        user_id=ticket.user_id,
-        artifact=artifact,
-    )
+    # The verified token supplies the owner because redemption does not carry
+    # an authenticated request principal.
+    with scoped_context(user_id=ticket.user_id):
+        collections_db = CollectionsDatabase.for_user(user_id=ticket.user_id)
+        project = _load_project_or_404(collections_db, ticket.project_id, include_archived=True)
+        artifact = _load_audio_studio_artifact_or_404(collections_db, project, ticket.artifact_id)
+        media_path = _resolve_audio_studio_artifact_path(
+            collections_db=collections_db,
+            user_id=ticket.user_id,
+            artifact=artifact,
+        )
     actual_size = media_path.stat().st_size
     if artifact.size_bytes is not None and artifact.size_bytes != actual_size:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="audio_studio_artifact_size_mismatch")
@@ -1720,7 +1935,7 @@ async def get_audio_studio_artifact_media(
 ) -> Response:
     """Serve an Audio Studio audio artifact for playback or download."""
 
-    project = _load_project_or_404(collections_db, project_id)
+    project = _load_project_or_404(collections_db, project_id, include_archived=True)
     artifact = _load_audio_studio_artifact_or_404(collections_db, project, artifact_id)
     media_path = _resolve_audio_studio_artifact_path(
         collections_db=collections_db,
@@ -1734,6 +1949,11 @@ async def get_audio_studio_artifact_media(
             status_code=status.HTTP_409_CONFLICT,
             detail="audio_studio_artifact_size_mismatch",
         )
+    if artifact.artifact_type in SECTION_AUDIO_ARTIFACT_TYPES or (
+        artifact.artifact_type == "generated_audio"
+        and collections_db.is_audio_studio_section_source_pinned(project.id, artifact_id)
+    ):
+        await run_in_threadpool(_validate_artifact_content_hash, artifact, media_path)
 
     headers = {
         "Accept-Ranges": "bytes",

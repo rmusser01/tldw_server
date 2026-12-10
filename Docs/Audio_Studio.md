@@ -51,6 +51,24 @@ Mutating project, section, track, clip, generation, render, and export calls use
 
 Generation, render, and export requests require a caller-provided `idempotency_key` between 16 and 200 characters. Reusing the same key for the same project, target resource, and target revision returns the existing job instead of enqueuing duplicate work.
 
+## Section Editor Persistence
+
+The section editor API uses `/projects/{project_id}/sections/{section_id}/editor` under the Audio Studio base path. It serves saved Narration, Podcast, and Briefing sections.
+
+| Request | Result |
+| --- | --- |
+| `GET` | Read the current edit, version, retained source metadata, and optional original mutation receipt. |
+| `POST /stages` | Reserve WAV bytes by request key, length, and SHA-256. |
+| `PUT /stages/{stage_id}/content` | Stream the reserved WAV and recover the stage metadata. |
+| `PUT /edit` | Save the arrangement under the expected section audio version and commit its source artifacts. |
+| `POST /mixes` | Publish a stereo 48 kHz PCM16 mix for the current saved edit. |
+
+Arrangement-only saves reuse artifact IDs and send no audio bytes. Use a new request key for a new mutation and repeat the original key and payload after a lost response. To recover a receipt and see the current edit together, pass `receipt_operation` and `request_key` on the editor GET. The section audio version advances independently of the project revision used by generation. Media downloads use the artifact endpoints.
+
+Writes are gated by `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED` and default off. The storage cleanup service expires unused stages after 24 hours when `STORAGE_CLEANUP_ENABLED` is true and `STORAGE_CLEANUP_INTERVAL_SEC` is positive. It releases quota after confirming file deletion. Published sources and mixes count toward quota after archive, and their owner can still list and download them. This includes generated takes referenced by a saved edit.
+
+For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, and `audio_studio_section_source_pins` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
+
 ## Roadmap Alignment
 
 The accepted remaining-work roadmap is `Docs/superpowers/specs/2026-06-24-audio-studio-remaining-roadmap-design.md`. It supersedes the earlier MVP timing for first-class music generation and ACE-Step while preserving the adapter-pattern, external HTTP provider, allowlisting, and secret-handling requirements.
