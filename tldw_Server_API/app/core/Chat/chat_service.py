@@ -21,32 +21,35 @@ import re
 import threading
 import time
 import uuid as _uuid
-from collections.abc import AsyncIterator, Awaitable, Iterator, Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable
 
 from fastapi import HTTPException, status
-from fastapi.encoders import jsonable_encoder
+from fastapi.encoders import jsonable_encoder as jsonable_encoder
 from loguru import logger
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
-    AuditEventType,
     MandatoryAuditWriteError,
 )
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import replace_placeholders
 from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
-    sanitize_sender_name,
 )
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    SYNC_ADAPTER_CALL_POOL,
+    SYNC_ADAPTER_CALL_POOL as SYNC_ADAPTER_CALL_POOL,
+)
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
-    await_bounded_sync_call,
-    await_owned_worker,
     start_bounded_stream_daemon,
+)
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    await_bounded_sync_call as await_bounded_sync_call,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
@@ -59,13 +62,10 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
-from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
-    first_user_message_text,
     get_or_create_character_context,
-    get_or_create_conversation,
     lookup_default_character_card_cached,
 )
 from tldw_Server_API.app.core.Chat.chat_logging import (
@@ -78,31 +78,11 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_STATUS_COMPLETE,
     GENERATION_STATUS_LENGTH,
     build_generation_metadata,
-    moonshot_reasoning_event,
-)
-from tldw_Server_API.app.core.Chat.retained_thinking import (
-    PROVIDER_CONTINUATION_KEY,
-    RETAINED_THINKING_KEY,
-    build_thinking_replay_fields,
-    extract_provider_continuation_from_response,
-    extract_retained_thinking_from_choice_message,
-    sanitize_provider_continuation,
-    sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.Chat.history_selection import (
-    REPLY_ACTION_REFUSED_QUESTION,
-    REPLY_ACTION_REFUSED_REQUEST,
     HistorySelectionError,
-    HistorySelectionSnapshotV1,
-    reply_action_refusal,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import strip_reasoning_blocks
-from tldw_Server_API.app.core.Chat.message_utils import should_persist_message_role
-from tldw_Server_API.app.core.Chat.moderation_pipeline import (
-    OutputModerationRuntime,
-    apply_output_safety_to_choices,
-    prepare_saved_stream_reply,
-)
 from tldw_Server_API.app.core.Chat.moderation_pipeline import (
     write_mandatory_moderation_audit as write_mandatory_moderation_audit,
 )
@@ -110,8 +90,6 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
     NativeStreamPersistence,
     build_assistant_message_payload,
     is_saved_call_placeholder,
-    save_assistant_message,
-    save_tool_messages,
 )
 from tldw_Server_API.app.core.Chat.prompt_cost_envelope import (
     build_prompt_cost_envelope,
@@ -127,51 +105,35 @@ from tldw_Server_API.app.core.Chat.prompt_template_manager import (
     apply_template_to_string,
     load_template,
 )
-from tldw_Server_API.app.core.Chat.request_queue import (
-    QueueStreamChannel,
-    QueueStreamTerminalError,
-    RequestPriority,
-    get_request_queue,
-)
 from tldw_Server_API.app.core.Chat.response_processor import (
     NonStreamChoice,
-    collect_non_stream_choices,
-    estimate_completion_tokens_from_choices,
     extract_text_from_content,
-    inject_assistant_name_into_choices,
-    primary_choice,
-    validate_structured_choices,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    build_thinking_replay_fields,
+    extract_provider_continuation_from_response,
+    extract_retained_thinking_from_choice_message,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.Chat.run_first_presentation import (
     present_chat_tools,
     tool_names_from_definitions,
 )
-from tldw_Server_API.app.core.Chat.streaming_pipeline import (
-    StreamingPipelineRequest,
-    create_chat_streaming_response,
-)
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    CHAT_STREAM_INCLUDE_METADATA,
     await_stream_operation_bounded,
-    cancel_stream_tasks_bounded,
-    create_streaming_response_with_timeout,
     invoke_stream_close_bounded,
-    is_trusted_local_stream_frame,
     normalize_provider_stream_error,
     provider_payload_has_structural_error,
     provider_result_contains_error,
     provider_stream_error_allows_replay,
-    provider_stream_error_payload,
     sanitized_provider_stream_exception,
-    trusted_local_stream_error_frame,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    HEARTBEAT_INTERVAL as CHAT_HEARTBEAT_INTERVAL,
+    provider_stream_error_payload as provider_stream_error_payload,
 )
-from tldw_Server_API.app.core.Chat.streaming_utils import (
-    STREAMING_IDLE_TIMEOUT as CHAT_IDLE_TIMEOUT,
-)
-from tldw_Server_API.app.core.Chat.tool_auto_exec import execute_assistant_tool_calls
 from tldw_Server_API.app.core.Chat.tool_execution_service import (
     UnsupportedMultiChoiceToolAutoexecError,
     ensure_tool_autoexec_supports_request,
@@ -183,6 +145,7 @@ from tldw_Server_API.app.core.config import (
     resolve_chat_run_first_rollout_mode,
     resolve_run_first_cohort_label,
 )
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
     custom_openai_provider_name,
@@ -204,15 +167,17 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
     resolve_provider_and_model,
     resolve_provider_api_key,
 )
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
 # isort: split
+from tldw_Server_API.app.core.Chat import call_state as _call_state
+from tldw_Server_API.app.core.Chat import completion_pipeline as _completion_pipeline
+from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
 from tldw_Server_API.app.core.LLM_Calls.gateway import (  # used by build_call_params_from_request and the known-models helpers
     _provider_inventory_endpoint,
     _raise_inventory_failure,
-    official_moonshot_chat_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.llamacpp_request_extensions import (
     resolve_llamacpp_request_extensions,
@@ -228,10 +193,10 @@ from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_data as sse_data
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_done as sse_done
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
-    StructuredGenerationCapabilityError,
     StructuredGenerationError,
     StructuredGenerationParseError,
     StructuredGenerationSchemaError,
@@ -240,29 +205,17 @@ from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     parse_and_validate_structured_output,
 )
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _approx_tokens, _StreamUsage, _usage_tokens
-from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Moderation.review_service import (
     capture_moderation_review_item,
     is_moderation_review_capture_enabled,
 )
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
-from tldw_Server_API.app.core.Usage.llm_accounting import submit_accounting
-from tldw_Server_API.app.core.Usage.llm_call_context import call_credential_source
-from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage, usage_with_service_tier
 from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
-from tldw_Server_API.app.core.Usage.usage_tracker import log_llm_usage
-from tldw_Server_API.app.core.Utils.cpu_bound_handler import process_large_json_async
-from tldw_Server_API.app.core.Chat import call_state as _call_state
-from tldw_Server_API.app.core.Chat import completion_pipeline as _completion_pipeline
-import functools
-from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
-from tldw_Server_API.app.core.Chat.history_context import build_context_and_messages  # noqa: F401 - re-export (TASK-13950.25)
 
 _CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ChatAPIError,
@@ -3711,7 +3664,7 @@ async def _record_stream_usage(
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
         total_tokens = int(prompt_tokens + completion_tokens)
-        await log_llm_usage(
+        await _usage_tracker.log_llm_usage(
             user_id=user_id,
             key_id=api_key_id,
             request=request,
@@ -3860,7 +3813,7 @@ def _prepare_chat_request(
             continuation_metadata=cst.normalized_continuation_metadata,
         )
     except (
-        StructuredGenerationCapabilityError,
+        _structured_generation.StructuredGenerationCapabilityError,
         StructuredGenerationParseError,
         StructuredGenerationSchemaError,
     ) as structured_exc:
@@ -3885,7 +3838,7 @@ def _prepare_chat_fallback_request(
             ),
         )
     except (
-        StructuredGenerationCapabilityError,
+        _structured_generation.StructuredGenerationCapabilityError,
         StructuredGenerationParseError,
         StructuredGenerationSchemaError,
     ) as structured_exc:
@@ -4020,3 +3973,9 @@ async def _execute_non_stream_call_impl(
 
 async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
     return await _execute_non_stream_call_impl(**kwargs)
+
+
+# This export follows the helper definitions used to build history.
+from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+    build_context_and_messages as build_context_and_messages,
+)

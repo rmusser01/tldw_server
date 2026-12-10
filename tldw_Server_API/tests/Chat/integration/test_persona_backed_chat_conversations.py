@@ -87,7 +87,7 @@ def persona_chat_client(persona_chat_db):
             return_value={"openai_api": {"api_key": "sk-test-key"}},
         ),
         patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             return_value=mock_response,
         ) as perform_chat_api_call,
         patch(
@@ -234,7 +234,7 @@ def retry_identity_chat_client(request, tmp_path, monkeypatch):
                 return_value={"openai_api": {"api_key": "sk-test-key"}},
             ),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=mock_response,
             ) as provider_call,
             patch(

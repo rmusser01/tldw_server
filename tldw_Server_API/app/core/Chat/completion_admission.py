@@ -19,6 +19,7 @@ from loguru import logger
 
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.rate_limiter as _rate_limiter
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Moderation.supervised_policy as _supervised_policy
 import tldw_Server_API.app.core.Persona.conversation_admission as _conversation_admission
@@ -826,7 +827,7 @@ async def _admit_chat_rate_limits(state: ChatCompletionCall, deps: Any) -> None:
         rate_limiter = _rate_limiter.get_rate_limiter()
         if (
             not _is_test_mode
-            and (isinstance(state.chat_db, Mock) or isinstance(_chat_service.perform_chat_api_call, Mock))
+            and (isinstance(state.chat_db, Mock) or isinstance(_gateway.perform_chat_api_call, Mock))
         ):
             rate_limiter = None
         # Ensure a limiter exists in TEST_MODE even if startup didn't init it

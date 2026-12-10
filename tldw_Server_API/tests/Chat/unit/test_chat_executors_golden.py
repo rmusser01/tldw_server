@@ -35,9 +35,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import fastapi.encoders as _encoders
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.llm_accounting as _llm_accounting
+import tldw_Server_API.app.core.Usage.llm_call_context as _llm_call_context
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
 from tldw_Server_API.app.core.Chat.persistence_service import assistant_generation_extra
@@ -560,7 +569,7 @@ def _enable_autoexec(mp: pytest.MonkeyPatch, rec: Rec, *, auto_continue: bool = 
     mp.setattr(chat_service, "get_chat_tool_timeout_ms", lambda: 3500)
     mp.setattr(chat_service, "get_chat_tool_allow_catalog", lambda: ["notes.*"])
     mp.setattr(chat_service, "should_attach_tool_idempotency", lambda: True)
-    mp.setattr(chat_service, "execute_assistant_tool_calls", _autoexec(rec))
+    mp.setattr(_tool_auto_exec, "execute_assistant_tool_calls", _autoexec(rec))
 
 
 # ---- non-stream ----
@@ -573,7 +582,7 @@ def _n01(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 @_case("N02_queued", "non_stream")
 def _n02(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
-    mp.setattr(chat_service, "get_request_queue", lambda: FakeNonStreamQueue(rec))
+    mp.setattr(_request_queue, "get_request_queue", lambda: FakeNonStreamQueue(rec))
     return _kwargs(
         rec, stream=False, llm=_provider(rec, "P", completion("Queued reply")), queue_execution_enabled=True
     )
@@ -581,7 +590,7 @@ def _n02(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 @_case("N03_failover", "non_stream")
 def _n03(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
-    mp.setattr(chat_service, "perform_chat_api_call_async", _async_provider(rec, "F", completion("From the fallback", tag="f")))
+    mp.setattr(_gateway, "perform_chat_api_call_async", _async_provider(rec, "F", completion("From the fallback", tag="f")))
     error = _certified_pre_dispatch(ChatProviderError(provider="openai", message="primary failed", status_code=502))
     return _kwargs(
         rec,
@@ -609,7 +618,7 @@ def _n05(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 def _n06(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
     _enable_autoexec(mp, rec, auto_continue=True)
     mp.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call_async",
         _async_provider(rec, "P2", completion('{"answer":"ok"}', tag="cont")),
     )
@@ -624,7 +633,7 @@ def _n06(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 @_case("N07_output_moderation_redacts", "non_stream")
 def _n07(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
-    mp.setattr(chat_service, "get_topic_monitoring_service", lambda: FakeTopicMonitor(rec))
+    mp.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: FakeTopicMonitor(rec))
     return _kwargs(
         rec,
         stream=False,
@@ -639,7 +648,7 @@ def _n07(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 def _n08(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
     _enable_autoexec(mp, rec, auto_continue=True)
     mp.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call_async",
         _async_provider(rec, "P2", completion("Final answer after the tool", tag="cont")),
     )
@@ -669,9 +678,9 @@ def _s01(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 @_case("S02_queued_worker_failover", "stream")
 def _s02(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
-    mp.setattr(chat_service, "get_request_queue", lambda: FakeStreamQueue(rec))
+    mp.setattr(_request_queue, "get_request_queue", lambda: FakeStreamQueue(rec))
     mp.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call",
         _sync_stream_provider(rec, "F", text_stream("fallback ", "stream")),
     )
@@ -690,7 +699,7 @@ def _s02(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 @_case("S03_direct_failover", "stream")
 def _s03(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
     mp.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call",
         _sync_stream_provider(rec, "F", text_stream("fallback ", "stream")),
     )
@@ -718,7 +727,7 @@ def _s05(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 @_case("S06_chunk_moderation_holdback", "stream")
 def _s06(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
     mp.setenv("MODERATION_STREAM_BUFFER_CHARS", "8")
-    mp.setattr(chat_service, "get_topic_monitoring_service", lambda: FakeTopicMonitor(rec))
+    mp.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: FakeTopicMonitor(rec))
     stream = text_stream("start of the SECRET reply ", "and then FORBIDDEN text ", "never shown")
     return _kwargs(
         rec,
@@ -759,7 +768,7 @@ def _s09(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 @_case("S10_queued_success", "stream")
 def _s10(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
-    mp.setattr(chat_service, "get_request_queue", lambda: FakeStreamQueue(rec))
+    mp.setattr(_request_queue, "get_request_queue", lambda: FakeStreamQueue(rec))
     return _kwargs(
         rec,
         stream=True,
@@ -774,7 +783,7 @@ def _s10(mp: pytest.MonkeyPatch, rec: Rec) -> dict[str, Any]:
 
 
 class _FixedClock:
-    """``chat_service.time`` with a fixed ``time()``; everything else is the real module."""
+    """Fixed wall time for the executors; monotonic time remains real."""
 
     @staticmethod
     def time() -> float:
@@ -785,13 +794,18 @@ class _FixedClock:
 
 
 def _install_base(mp: pytest.MonkeyPatch, rec: Rec) -> None:
+    from tldw_Server_API.app.core.Chat import completion_pipeline, streaming_pipeline, tool_execution_service
+
     for env in _ENV_TO_CLEAR:
         mp.delenv(env, raising=False)
     for env, value in _PINNED_ENV.items():
         mp.setenv(env, value)
-    mp.setattr(chat_service, "time", _FixedClock())
-    mp.setattr(chat_service, "get_request_queue", lambda: None)
-    mp.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    clock = _FixedClock()
+    mp.setattr(chat_service, "time", clock)
+    for owner in (completion_pipeline, streaming_pipeline, tool_execution_service):
+        mp.setattr(owner, "_time", clock)
+    mp.setattr(_request_queue, "get_request_queue", lambda: None)
+    mp.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     mp.setattr(chat_service, "should_auto_execute_tools", lambda: False)
     mp.setattr(chat_service, "should_auto_continue_tools_once", lambda: False)
     mp.setattr(
@@ -818,11 +832,11 @@ def _install_base(mp: pytest.MonkeyPatch, rec: Rec) -> None:
     async def _unexpected_provider_async(**kwargs: Any) -> Any:
         raise AssertionError(f"unstubbed provider call for {kwargs.get('api_endpoint')}")
 
-    mp.setattr(chat_service, "log_llm_usage", _log_llm_usage)
-    mp.setattr(chat_service, "submit_accounting", _submit_accounting)
+    mp.setattr(_usage_tracker, "log_llm_usage", _log_llm_usage)
+    mp.setattr(_llm_accounting, "submit_accounting", _submit_accounting)
     mp.setattr(chat_service, "_capture_moderation_review_item_safely_async", _capture_review_item)
-    mp.setattr(chat_service, "perform_chat_api_call", _unexpected_provider)
-    mp.setattr(chat_service, "perform_chat_api_call_async", _unexpected_provider_async)
+    mp.setattr(_gateway, "perform_chat_api_call", _unexpected_provider)
+    mp.setattr(_gateway, "perform_chat_api_call_async", _unexpected_provider_async)
 
 
 async def _drain_body(response: Any) -> list[str]:
@@ -934,7 +948,7 @@ async def test_deferred_moonshot_tool_turn_saves_reasoning_for_both_replies(monk
     answer = '{"answer":"ok"}'
     continuation = completion(answer, tag="cont")
     continuation["choices"][0]["message"]["reasoning_content"] = "  Use the tool result.\n"
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", _async_provider(rec, "P2", continuation))
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", _async_provider(rec, "P2", continuation))
 
     response = await chat_service.execute_non_stream_call(
         **_kwargs(
@@ -979,11 +993,11 @@ def _seed_extra_payload_key(mp: pytest.MonkeyPatch) -> None:
             out["seeded"] = True
         return out
 
-    mp.setattr(chat_service, "jsonable_encoder", wrapped)
+    mp.setattr(_encoders, "jsonable_encoder", wrapped)
 
 
 def _seed_no_stream_metadata(mp: pytest.MonkeyPatch) -> None:
-    mp.setattr(chat_service, "CHAT_STREAM_INCLUDE_METADATA", False)
+    mp.setattr(_streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", False)
 
 
 def _seed_extra_persisted_key(mp: pytest.MonkeyPatch) -> None:
@@ -998,7 +1012,7 @@ def _seed_extra_persisted_key(mp: pytest.MonkeyPatch) -> None:
 
 
 def _seed_credential_source(mp: pytest.MonkeyPatch) -> None:
-    mp.setattr(chat_service, "call_credential_source", lambda _args: "seeded-source")
+    mp.setattr(_llm_call_context, "call_credential_source", lambda _args: "seeded-source")
 
 
 @pytest.mark.asyncio
