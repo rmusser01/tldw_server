@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from sklearn.metrics.pairwise import cosine_similarity
 
 from tldw_Server_API.app.core.Evaluations import eval_runner
@@ -169,7 +170,7 @@ async def test_evaluation_grid_scores_each_sample_with_one_embedding_batch(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["timeout", "provider_error"])
+@pytest.mark.parametrize("failure", ["timeout", "unavailable", "denied"])
 async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp_path, failure):
     runner = eval_runner.EvaluationRunner(db_path=str(tmp_path / "evals.db"))
     runner._rag_evaluator = AsyncMock()
@@ -189,8 +190,12 @@ async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp
     async def embed(texts, provider, model_id=None, **kwargs):
         started.set()
         try:
-            if failure == "provider_error":
-                raise ValueError("Embedding unavailable")
+            if failure in ("unavailable", "denied"):
+                # The batch function reports every provider failure and refusal as an HTTPException.
+                raise HTTPException(
+                    status_code=503 if failure == "unavailable" else 403,
+                    detail={"error_code": "model_denied" if failure == "denied" else "embedding_unavailable"},
+                )
             await release.wait()
             return [[1.0] for _ in texts]
         finally:

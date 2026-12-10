@@ -467,6 +467,36 @@ def test_audio_transcriptions_sanitizes_auto_segmentation_failure_log(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("status_code", [403, 503])
+def test_audio_transcriptions_auto_segmentation_degrades_on_an_embeddings_refusal(
+    monkeypatch,
+    bypass_api_limits,
+    status_code,
+):
+    app, _captured = _setup_stubbed_audio_app(monkeypatch)
+    from fastapi import HTTPException
+
+    async def _refused(*_args, **_kwargs):
+        raise HTTPException(status_code=status_code, detail={"error_code": "model_denied", "message": "denied"})
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation.TreeSegmenter.create_async",
+        _refused,
+    )
+
+    with bypass_api_limits(app), TestClient(app) as client:
+        files = {"file": ("sample.wav", io.BytesIO(_make_wav_bytes()), "audio/wav")}
+        data = {"model": "vibevoice-asr", "response_format": "json", "segment": "true"}
+        resp = client.post(
+            "/api/v1/audio/transcriptions", headers={"X-API-KEY": TEST_API_KEY}, files=files, data=data
+        )
+        if resp.status_code == 404:
+            pytest.skip("audio/transcriptions endpoint not mounted in this build")
+        assert resp.status_code == 200, resp.text
+        assert "segmentation" not in resp.json()
+
+
+@pytest.mark.unit
 def test_audio_transcriptions_sanitizes_heartbeat_interval_failure_log(
     monkeypatch,
     bypass_api_limits,
