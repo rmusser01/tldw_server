@@ -13,6 +13,10 @@ Revalidate the listed entry points against current `dev` before implementation.
 The generic execution foundation and managed model port from `TASK-2294.3.1`
 and `TASK-2294.3.2` are already present.
 
+**ADR check:** Required. Proposed
+[ADR-152](../../ADR/152-mcp-skills-runner-execution-boundary.md) records the
+durable boundary between owner-scoped Skill verification and paid execution.
+
 **Goal:** Add an independently authorizable, disabled-by-default `skills.run`
 tool that sends one eligible, owner-verified Skill to one fixed model, without
 tools or supporting files. No nested execution, new provider path, new
@@ -39,22 +43,18 @@ together; uncertain visibility is not observable as eligibility.
 **Tests**: `tldw_Server_API/tests/Skills/unit/test_skill_execution_snapshot.py`
 (new, expanded in Stage 2); existing `test_skill_parser.py`.
 
-**Status**: Not Started
+**Status**: Complete
 
-- [ ] Use `Docs/ADR/000-template.md` to draft a proposed runner execution
-  boundary ADR and link it from `Docs/ADR/README.md` and the task. Reserve the
-  next sequential number after checking latest `dev` and pending ADR PRs.
-  Record why exact visibility and checkout release precede paid execution and
-  why neither existing read-only Skills nor a second provider adapter is the
-  right boundary. Follow ADR-020 and ADR-080; reference the scope of proposed
-  ADR-086 through ADR-088 and ADR-092 without changing their status.
-- [ ] Start with strict parser and no-follow capture tests. Cover exact key and
+- [x] Draft and link proposed ADR-152 after checking latest `dev` and pending
+  ADR PRs. Follow ADR-020 and ADR-080; reference proposed ADR-086 through
+  ADR-088 and ADR-092 without changing their status.
+- [x] Start with strict parser and no-follow capture tests. Cover exact key and
   type allow-lists, mixed aliases, duplicate keys, YAML graph/tag features,
   exact and over-limit byte/node/depth cases, UTF-8 and controls, and
   malformed/unknown values. Cover a missing or replaced directory, symlink or
   non-regular main file, early extra-entry refusal without entry opens, a
   limit-plus-one read, and pre/post-capture identity and inventory changes.
-- [ ] Implement private capture and strict parse in
+- [x] Implement private capture and strict parse in
   `tldw_Server_API/app/core/Skills/execution_snapshot.py` (new). Use the
   existing PyYAML parser events and a bounded core-type construction step;
   reject prohibited features and limits before constructing values. Permit only
@@ -62,17 +62,23 @@ together; uncertain visibility is not observable as eligibility.
   structural validity from model visibility and supported execution mode. Keep
   strict input limits at 500,000 main bytes and 16,384 frontmatter bytes, 64
   nodes, depth 4. Test bounded read even when file metadata looks small.
-- [ ] Start from the trusted owner's directory, not a registry path; open
+- [x] Start from the trusted owner's directory, not a registry path; open
   components with fd-relative no-follow semantics and identity checks. Use a
   bounded no-follow inventory check that stops at the first unexpected entry.
+  Verify the selected directory's exact spelling and inode with a bounded
+  owner-directory name lookup, including on case-folding filesystems.
   Open only `SKILL.md`, nonblocking/no-follow, check regular-file identity
   before reading, and recheck the named directory/file and captured
   device/inode/size/mtime/ctime afterwards. An unsupported platform is
   unavailable; there is no path-walk fallback. Keep handles for the final
   revalidation added in Stage 2. Extra entries return `skill_not_found` with
   no digest attempt, even if another eligibility reason also applies.
-- [ ] Run the two parser/capture suites and review lock/descriptor ownership,
+- [x] Run the two parser/capture suites and review lock/descriptor ownership,
   error boundaries, and read-only parser compatibility before committing.
+
+Stage 1 verification: 89 focused tests passed. The broader Skills and MCP
+Skills run passed 470 tests and skipped 21 for unavailable PostgreSQL.
+Independent review findings are addressed; compilation and Bandit passed.
 
 ## Stage 2: Owner-Scoped Reconciliation And Release
 **Goal**: Return one verified, versioned snapshot and no database handles.

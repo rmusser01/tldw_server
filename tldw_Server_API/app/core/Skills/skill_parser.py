@@ -27,6 +27,7 @@ ${0}, ${1}, etc. for specific arguments.
 """
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -35,6 +36,9 @@ import yaml
 from loguru import logger
 
 from tldw_Server_API.app.core.Skills.exceptions import SkillParseError
+
+SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+MAX_SKILL_MD_BYTES = 500_000
 
 
 @dataclass

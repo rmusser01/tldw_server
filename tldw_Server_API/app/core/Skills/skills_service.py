@@ -56,16 +56,15 @@ from tldw_Server_API.app.core.Skills.exceptions import (
     SkillValidationError,
 )
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
+from tldw_Server_API.app.core.Skills.skill_parser import MAX_SKILL_MD_BYTES as MAX_SKILL_MD_BYTES
+from tldw_Server_API.app.core.Skills.skill_parser import SKILL_NAME_PATTERN as SKILL_NAME_PATTERN
 from tldw_Server_API.app.core.Skills.skill_parser import SkillFrontmatter, SkillParser
 
-# Skill name validation pattern (same as in schemas)
-SKILL_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # Supporting file name validation pattern (same as in schemas)
 SUPPORTING_FILE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$")
 MAX_SUPPORTING_FILES_COUNT = 20
 MAX_SUPPORTING_FILE_BYTES = 500000
 MAX_SUPPORTING_FILES_TOTAL_BYTES = 5 * 1024 * 1024  # 5MB
-MAX_SKILL_MD_BYTES = 500000
 MAX_ZIP_IMPORT_ENTRIES = 100
 SKILLS_TRASH_LOCK_TIMEOUT_SECONDS = 10.0
 SKILL_INTEGRITY_TEXT_SUFFIXES = {".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"}

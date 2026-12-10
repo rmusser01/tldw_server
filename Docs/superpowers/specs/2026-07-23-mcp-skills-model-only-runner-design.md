@@ -4,7 +4,7 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: `TASK-2294.3.3` design refinements approved; implementation plan pending review
+- Status: `TASK-2294.3.3` Stage 1 verified; runner not yet wired
 - Last reviewed: 2026-12-10
 - Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 
@@ -331,6 +331,12 @@ open, and stat operations relative to that handle where the platform supports
 it. If the platform cannot provide equivalent no-follow, stable-identity
 guarantees, the runner is unavailable; there is no permissive path-based
 execution fallback.
+
+The selected directory entry must have the exact canonical spelling, including
+on case-folding filesystems. Inspect at most 4,096 names in the owner's
+`skills` directory to bind that spelling to the held directory inode; never
+open a sibling entry. If the exact entry cannot be proved within the bound,
+return `skill_not_found` on initial capture.
 
 The loader then opens `SKILL.md` without following links and reads at most the
 existing 500,000-byte Skill limit plus one byte before rejecting oversize input.
