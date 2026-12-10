@@ -107,11 +107,18 @@ class _EphemeralIndexEmbeddingError(RuntimeError):
 _EPHEMERAL_INDEX_EMBEDDING_FAILED = "embedding_index_failed: The evaluation index could not be built."
 
 
+_MAX_REFUSAL_REASON_LENGTH = 240  # the stream's bound on the same text
+
+
 def _http_failure_message(exc: HTTPException) -> str:
     """``<code>: <message>`` for a run that failed on an HTTP error, without the raw detail of an unknown one."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
     detail = exc.detail
     if isinstance(detail, dict) and detail.get("error_code"):
         return f"{detail['error_code']}: {detail.get('message') or ''}".rstrip()
+    if is_embeddings_refusal(exc):  # the runtime's own 400: a reason built from the server's embedding configuration
+        return f"provider_request_invalid: {str(detail)[:_MAX_REFUSAL_REASON_LENGTH]}".rstrip()
     try:
         phrase = HTTPStatus(exc.status_code).phrase
     except ValueError:

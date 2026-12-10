@@ -21,6 +21,7 @@ from enum import Enum
 from functools import partial
 from typing import Any, Optional
 
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
@@ -610,14 +611,21 @@ class UnifiedEvaluationService:
                 )
             raise
 
-        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Evaluation run {run_id} failed: {e}")
+        except (*_UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS, HTTPException) as e:
+            # The runner raises an HTTPException for an embeddings refusal: report its bounded <code>: <message>.
+            if isinstance(e, HTTPException):
+                from tldw_Server_API.app.core.Evaluations.eval_runner import _http_failure_message
+
+                error_message = _http_failure_message(e)
+            else:
+                error_message = str(e)
+            logger.error(f"Evaluation run {run_id} failed: {error_message}")
 
             run = self.db.get_run(run_id, created_by=created_by)
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_failed = can_transition_run_status(current_status, "failed")
             if transitioned_to_failed and current_status != "failed":
-                transitioned_to_failed = self.db.update_run_status(run_id, "failed", error_message=str(e))
+                transitioned_to_failed = self.db.update_run_status(run_id, "failed", error_message=error_message)
 
             # Send failure webhook
             if transitioned_to_failed and eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
@@ -626,7 +634,7 @@ class UnifiedEvaluationService:
                     user_id=effective_webhook_user,
                     event=WebhookEvent.EVALUATION_FAILED,
                     evaluation_id=run_id,
-                    data={"error": str(e)}
+                    data={"error": error_message}
                 )
         finally:
             # Ensure the task registry is cleaned up

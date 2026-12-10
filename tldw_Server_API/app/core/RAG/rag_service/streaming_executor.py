@@ -139,7 +139,9 @@ def classify_rag_provider_error(exc: BaseException) -> tuple[str, int, str] | No
     if is_embeddings_refusal(exc):  # the embeddings runtime refused the request (admin policy, bad configuration)
         detail = exc.detail
         if isinstance(detail, dict):
-            return str(detail["error_code"]), exc.status_code, str(detail["message"])[:_MAX_TERMINAL_MESSAGE_LENGTH]
+            code = str(detail.get("error_code") or "provider_request_invalid")
+            message = detail.get("message") or _RAG_PROVIDER_ERROR_MESSAGES.get(code) or "The embeddings request was refused."
+            return code, exc.status_code, str(message)[:_MAX_TERMINAL_MESSAGE_LENGTH]
         return "provider_request_invalid", 400, str(detail)[:_MAX_TERMINAL_MESSAGE_LENGTH]
     return None
 

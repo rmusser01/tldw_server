@@ -612,6 +612,55 @@ async def test_eval_sample_denial_fails_the_run_with_the_code(denied, eval_harne
     assert denied == []
 
 
+
+@pytest.mark.asyncio
+async def test_eval_config_400_records_the_reason(eval_harness, monkeypatch):
+    """The runtime's own 400 (a bad embedding configuration) keeps its bounded reason, as the stream shows it."""
+    async def misconfigured_pipeline(_rcfg):
+        raise provider_runtime._EmbeddingsRequestRefused("Unknown provider: voyage-x")
+
+    monkeypatch.setattr(eval_runner, "run_rag_pipeline", misconfigured_pipeline)
+    run = await eval_harness.run({}, [{"input": {"question": "misconfigured sample"}}])
+    assert (run["status"], run["error_message"]) == ("failed", "provider_request_invalid: Unknown provider: voyage-x")
+
+
+@pytest.mark.asyncio
+async def test_eval_service_sends_the_failure_webhook_on_a_refusal(tmp_path, monkeypatch):
+    """A refused run ends the service's background task cleanly and sends the managed EVALUATION_FAILED webhook."""
+    from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import UnifiedEvaluationService
+    from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent
+
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    service = UnifiedEvaluationService(str(tmp_path / "service.db"), enable_webhooks=True)
+    service.runner._rag_evaluator = AsyncMock()
+    events: list[tuple[Any, dict[str, Any]]] = []
+    direct: list[tuple[Any, ...]] = []
+
+    async def record_managed(**kwargs):
+        events.append((kwargs["event"], kwargs["data"]))
+
+    async def record_direct(*args, **_kwargs):
+        direct.append(args)
+
+    async def denied_pipeline(_rcfg):
+        raise HTTPException(status_code=403, detail=DENIED)
+
+    service.webhook_manager = SimpleNamespace(send_webhook=record_managed)
+    monkeypatch.setattr(service.runner, "_send_webhook", record_direct)
+    monkeypatch.setattr(eval_runner, "run_rag_pipeline", denied_pipeline)
+    spec = {"sub_type": "rag_pipeline", "rag_pipeline": {"custom_metrics": False}}
+    eval_id = service.db.create_evaluation("k", "model_graded", spec, created_by="7")
+    run_id = service.db.create_run(eval_id)
+    eval_config = {"webhook_url": "https://hooks.example/k", "dataset_override": {"samples": [{"input": {"question": "q"}}]}}
+
+    task = asyncio.create_task(service._run_evaluation_async(run_id, eval_id, eval_config, "7"))
+    await asyncio.wait({task})
+
+    assert task.exception() is None  # nothing escapes the background task
+    assert events == [(WebhookEvent.EVALUATION_FAILED, {"error": DENIED_RUN})]
+    run = service.db.get_run(run_id)
+    assert (run["status"], run["error_message"]) == ("failed", DENIED_RUN)
+
 @pytest.mark.asyncio
 async def test_ephemeral_index_503_fails_the_run_unscored(recorders, eval_harness, monkeypatch):
     async def unavailable(*_args, **_kwargs):
@@ -708,6 +757,16 @@ async def test_rag_stream_ends_with_the_refusal_code():
         "error", "model_denied", DENIED["message"], 403
     )
 
+
+
+def test_stream_classifies_a_refusal_whose_detail_has_no_message():
+    from tldw_Server_API.app.core.RAG.rag_service.streaming_executor import classify_rag_provider_error
+
+    refusal = HTTPException(status_code=503, detail={"error_code": "missing_provider_credentials"})
+    assert provider_runtime.is_embeddings_refusal(refusal)
+    code, status_code, message = classify_rag_provider_error(refusal)
+    assert (code, status_code) == ("missing_provider_credentials", 503)
+    assert message  # a bounded fallback text, not a KeyError
 
 @pytest.mark.asyncio
 async def test_rag_batch_refusal_fails_the_batch(denied, monkeypatch):
