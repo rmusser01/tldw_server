@@ -27,6 +27,11 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: () => online.value }))
 
+vi.mock("@/design-system", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/design-system")>()),
+  READY_STATE_LABEL: "Registry ready"
+}))
+
 vi.mock("../../hooks/useOsceQueries", () => ({
   useOsceAttemptQuery: vi.fn(),
   usePatchOsceAttemptMutation: vi.fn(),
@@ -168,6 +173,14 @@ describe("OscePracticePanel", () => {
     vi.mocked(usePatchOsceAttemptMutation).mockReturnValue({ mutateAsync: patch, isPending: false } as any)
     vi.mocked(useBeginOsceSelfAssessmentMutation).mockReturnValue({ mutateAsync: begin, isPending: false } as any)
     vi.mocked(useCompleteOsceAttemptMutation).mockReturnValue({ mutateAsync: complete, isPending: false } as any)
+  })
+
+  it("announces the shared Ready fallback in the draft status", () => {
+    render(<OscePracticePanel attemptId={7} userScope="user-42" saveDebounceMs={0} />)
+
+    const status = screen.getByRole("status")
+    expect(status).toHaveAttribute("aria-live", "polite")
+    expect(status).toHaveTextContent("Registry ready")
   })
 
   it("renders only the candidate projection before reveal", () => {

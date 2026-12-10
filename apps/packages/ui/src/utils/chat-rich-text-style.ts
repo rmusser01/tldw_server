@@ -58,7 +58,7 @@ const FONT_VALUE: Record<Exclude<ChatRichTextFontOption, "default">, string> = {
 
 const toRgbVar = (tokenName: string): string => `rgb(var(${tokenName}))`
 const toRgbaVar = (tokenName: string, alpha: number): string =>
-  `rgba(var(${tokenName}), ${alpha})`
+  `rgb(var(${tokenName}) / ${alpha})`
 
 const resolveColor = (
   option: ChatRichTextColorOption,

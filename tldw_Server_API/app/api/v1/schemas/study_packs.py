@@ -90,6 +90,19 @@ class StudyPackJobListResponse(BaseModel):
     pagination: OffsetPaginationMeta
 
 
+class StudyPackListResponse(BaseModel):
+    """Paginated list envelope for active study packs (ADR-144)."""
+
+    items: list[StudyPackSummaryResponse] = Field(default_factory=list)
+    count: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
+    pagination: OffsetPaginationMeta
+
+
+class StudyPackDeleteResponse(BaseModel):
+    deleted: bool
+
+
 class FlashcardCitationResponse(BaseModel):
     """Serialized flashcard citation row used by remediation UI."""
 

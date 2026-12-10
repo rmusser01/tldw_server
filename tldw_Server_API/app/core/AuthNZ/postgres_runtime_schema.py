@@ -222,6 +222,9 @@ async def validate_postgres_startup_timestamps(conn: Any) -> None:
         raise SchemaReadinessError("PostgreSQL users timestamps require owner migration")
 
 
+_RESET_TOKEN_TIMESTAMPS = frozenset({"expires_at", "used_at", "created_at"})
+
+
 async def validate_postgres_startup_core(conn: Any) -> None:
     """Read the required startup schema, completed backfills and default MCP grants."""
     from tldw_Server_API.app.core.AuthNZ.postgres_profile_version_schema import (
@@ -239,6 +242,12 @@ async def validate_postgres_startup_core(conn: Any) -> None:
     )
     for row in columns:
         table, column = row["table_name"], row["column_name"]
+        if (
+            table == "password_reset_tokens"
+            and column in _RESET_TOKEN_TIMESTAMPS
+            and row["data_type"] != "timestamptz"
+        ):
+            raise SchemaReadinessError("PostgreSQL password reset timestamps require timestamptz")
         if column in _STARTUP_NOT_NULL.get(table, set()) and not row["not_null"]:
             raise SchemaReadinessError("PostgreSQL startup nullability requires owner migration")
         expected_default = _STARTUP_DEFAULTS.get(table, {}).get(column)

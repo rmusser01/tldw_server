@@ -497,39 +497,74 @@ async def test_generate_embeddings_batch_raises_when_all_enqueues_fail_before_an
     assert excinfo.value.detail.get("failed_media_ids") == [456]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["generate", "batch", "search"])
-async def test_media_routes_refuse_an_unimplemented_provider(monkeypatch, route):
+def _media_route_call_creating_no_job(monkeypatch, route: str, choice: dict[str, str]):
     class _Adapter:
         def create_job(self, *_a, **_kw):
-            raise AssertionError("no job may be created for an unimplemented provider")
+            raise AssertionError("no job may be created for a refused provider or model")
 
     monkeypatch.setattr(core_media_embeddings, "_embeddings_jobs_backend", lambda: "jobs")
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.jobs_adapter.EmbeddingsJobsAdapter", _Adapter)
     db = _FakeMediaDB([1])
     user = _user()
-    choice = {"embedding_model": "voyage-3", "embedding_provider": "voyage"}
 
     if route == "generate":
-        call = media_embeddings.generate_embeddings(
+        return media_embeddings.generate_embeddings(
             media_id=1,
             request=media_embeddings.GenerateEmbeddingsRequest(**choice),
             db=db,
             current_user=user,
         )
-    elif route == "batch":
-        call = media_embeddings.generate_embeddings_batch(
+    if route == "batch":
+        return media_embeddings.generate_embeddings_batch(
             request=media_embeddings.BatchMediaEmbeddingsRequest(media_ids=[1], **choice),
             db=db,
             current_user=user,
         )
-    else:
-        call = media_embeddings.search_embeddings(
-            request=media_embeddings.EmbeddingsSearchRequest(query="q", **choice),
-            current_user=user,
-        )
+    return media_embeddings.search_embeddings(
+        request=media_embeddings.EmbeddingsSearchRequest(query="q", **choice),
+        current_user=user,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generate", "batch", "search"])
+async def test_media_routes_refuse_an_unimplemented_provider(monkeypatch, route):
+    call = _media_route_call_creating_no_job(
+        monkeypatch, route, {"embedding_model": "voyage-3", "embedding_provider": "voyage"}
+    )
 
     with pytest.raises(HTTPException) as excinfo:
         await call
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "Provider 'voyage' not implemented"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generate", "batch", "search"])
+async def test_media_routes_refuse_an_admin_denied_model(monkeypatch, route):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    model = "sentence-transformers/all-MiniLM-L6-v2"
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[model])}
+    )
+    call = _media_route_call_creating_no_job(
+        monkeypatch, route, {"embedding_model": model, "embedding_provider": "huggingface"}
+    )
+
+    with pytest.raises(HTTPException) as excinfo:
+        await call
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail == {
+        "error_code": "model_denied",
+        "message": "The selected model is disabled by administrator policy.",
+    }

@@ -23,6 +23,9 @@ class EmbeddingsConfig:
     overlap: int
     enable_contextual_chunking: bool
     contextual_llm_model: str
+    sync_bridge_timeout_seconds: int
+    sync_bridge_workers: int
+    sync_bridge_max_inflight: int
 
 
 def _env_keys_for(option: str) -> tuple[str, ...]:
@@ -54,6 +57,18 @@ def _parse_int(raw: object, default: int) -> int:
         return int(text)
     except (TypeError, ValueError):
         return default
+
+
+def _get_int(
+    config_parser: ConfigParserLike,
+    env_map: Mapping[str, str],
+    env_key: str,
+    option: str,
+    default: int,
+) -> int:
+    """Return an ``[Embeddings]`` integer whose env key is spelled ``EMBEDDINGS_*`` (not ``_env_keys_for``)."""
+    resolved = resolve((env_key,), (("Embeddings", option),), config_parser=config_parser, env=env_map, default="")
+    return _parse_int(resolved.value, default)
 
 
 def _parse_bool(raw: object, default: bool) -> bool:
@@ -97,4 +112,12 @@ def load_embeddings_config(
             False,
         ),
         contextual_llm_model=_get_raw(config_parser, env_map, "contextual_llm_model", "gpt-3.5-turbo"),
+        # The synchronous-caller bridge, core/Embeddings/sync_loop_thread.py (TASK-13950.222).
+        sync_bridge_timeout_seconds=_get_int(
+            config_parser, env_map, "EMBEDDINGS_SYNC_BRIDGE_TIMEOUT_SECONDS", "sync_bridge_timeout_seconds", 300
+        ),
+        sync_bridge_workers=_get_int(config_parser, env_map, "EMBEDDINGS_SYNC_BRIDGE_WORKERS", "sync_bridge_workers", 4),
+        sync_bridge_max_inflight=_get_int(
+            config_parser, env_map, "EMBEDDINGS_SYNC_BRIDGE_MAX_INFLIGHT", "sync_bridge_max_inflight", 8
+        ),
     )

@@ -160,6 +160,61 @@ def test_quizzes_basic_flow():
         assert attempts["count"] == 1
 
 
+def test_invalid_resubmission_preserves_completed_attempt(quiz_db: CharactersRAGDB):
+    quiz_id = quiz_db.create_quiz(name="Retry")
+    first = quiz_db.create_question(quiz_id, "true_false", "First?", "true")
+    second = quiz_db.create_question(quiz_id, "true_false", "Second?", "true")
+    attempt_id = quiz_db.start_attempt(quiz_id)["id"]
+    late = quiz_db.create_question(quiz_id, "true_false", "Added later?", "true")
+    quiz_db.submit_attempt(attempt_id, [{"question_id": first, "user_answer": "false"}])
+    before = quiz_db.get_attempt(attempt_id)
+
+    for invalid_id in (str(second), late, None, "invalid", second + 0.5):
+        with pytest.raises(InputError):
+            quiz_db.submit_attempt(attempt_id, [
+                {"question_id": second, "user_answer": "true"},
+                {"question_id": invalid_id, "user_answer": "true"},
+            ])
+        assert quiz_db.get_attempt(attempt_id) == before
+
+
+def test_legacy_snapshot_grades_only_submitted_questions(quiz_db: CharactersRAGDB):
+    quiz_id = quiz_db.create_quiz(name="Legacy")
+    first = quiz_db.create_question(quiz_id, "true_false", "First?", "true", points=2)
+    second = quiz_db.create_question(quiz_id, "true_false", "Second?", "true", points=3)
+    attempt_id = quiz_db.start_attempt(quiz_id)["id"]
+    # Exercise a stored snapshot without newer optional fields.
+    snapshot = [
+        {"id": str(first), "question_type": "true_false", "correct_answer": "true", "points": 2},
+        {"id": str(second), "question_type": "true_false", "correct_answer": "true", "points": 3},
+    ]
+    quiz_db.execute_query(
+        "UPDATE quiz_attempts SET questions_snapshot = ? WHERE id = ?",
+        (json.dumps(snapshot), attempt_id),
+    )
+
+    empty = quiz_db.submit_attempt(attempt_id, [])
+    assert (empty["score"], empty["total_possible"], empty["answers"]) == (0, 5, [])
+    partial = quiz_db.submit_attempt(attempt_id, [{"question_id": str(second), "user_answer": "true"}])
+    assert (partial["score"], partial["total_possible"]) == (3, 5)
+    assert [answer["question_id"] for answer in partial["answers"]] == [second]
+
+
+def test_negative_legacy_question_points_cannot_reduce_attempt_total(quiz_db: CharactersRAGDB):
+    quiz_id = quiz_db.create_quiz(name="Legacy points")
+    first = quiz_db.create_question(quiz_id, "true_false", "First?", "true", points=3)
+    second = quiz_db.create_question(quiz_id, "true_false", "Second?", "true", points=-2)
+    attempt = quiz_db.start_attempt(quiz_id)
+
+    result = quiz_db.submit_attempt(attempt["id"], [
+        {"question_id": second, "user_answer": "true", "hint_used": True},
+        {"question_id": first, "user_answer": "true"},
+    ])
+    assert result["score"] == result["total_possible"] == attempt["total_possible"] == 3
+    assert [answer["points_awarded"] for answer in result["answers"]] == [0, 3]
+    assert result["answers"][0]["hint_penalty_points"] == 0
+
+
 def test_quiz_workspace_id_persists_and_can_move_between_scopes():
     with _temp_chacha_db() as db:
         db.workspace_store.upsert_workspace("ws-1", "Workspace One")

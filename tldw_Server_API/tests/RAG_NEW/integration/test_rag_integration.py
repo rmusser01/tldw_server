@@ -68,6 +68,7 @@ async def test_rag_cache_hit_regenerates_with_current_distinct_provider_credenti
     monkeypatch: pytest.MonkeyPatch,
 ):
     from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.Embeddings import engine_execution
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
     from tldw_Server_API.app.core.RAG.rag_service import (
         advanced_cache,
@@ -165,11 +166,13 @@ async def test_rag_cache_hit_regenerates_with_current_distinct_provider_credenti
         "get_embedding_config",
         lambda: embedding_config,
     )
-    monkeypatch.setattr(
-        Embeddings_Create,
-        "create_embeddings_batch",
-        create_embeddings,
-    )
+    async def run_embeddings_batch(texts, user_app_config, **kwargs):
+        # The engine call under the embeddings runtime, which carries the caller's handle.
+        return create_embeddings(texts, user_app_config, **kwargs)
+
+    # The runtime synthesizes openai vectors under TESTING; this test reaches the engine boundary.
+    monkeypatch.setenv("USE_REAL_OPENAI_IN_TESTS", "1")
+    monkeypatch.setattr(engine_execution, "run_embeddings_batch", run_embeddings_batch)
     monkeypatch.setattr(
         chat_service,
         "perform_chat_api_call_async",

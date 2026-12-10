@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -17,12 +18,13 @@ from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
-from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AttributeError,
@@ -93,6 +95,8 @@ def _reason_code_from_error(error: BaseException | str | None) -> str:
     """Normalize an error payload into a reason code token used for retry policy."""
     if error is None:
         return ""
+    if isinstance(error, ModerationExecutionError):
+        return "moderation_unavailable"
     text = str(error).strip().lower()
     if not text:
         return ""
@@ -110,6 +114,14 @@ def _is_retriable_error(reason_code: str | None) -> bool:
     attempt's ``retryable`` flag come from one reason set.
     """
     return is_retriable_reason(reason_code)
+
+
+def _step_failure_envelope(error: Exception, *, step_type: str) -> FailureEnvelope:
+    """Keep only typed moderation execution failures terminal and content-free."""
+    failure = build_failure_envelope(error, step_type=step_type)
+    if isinstance(error, ModerationExecutionError):
+        return replace(failure, reason_code_core="moderation_unavailable", reason_code_detail=error.reason, retryable=False, retry_recommendation="unsafe", error_summary="Moderation is currently unavailable")
+    return failure
 
 
 def _resolve_config_templates(cfg: Any, context: dict[str, Any]) -> Any:
@@ -538,11 +550,34 @@ class WorkflowEngine:
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
         """Cooperatively wait while run is paused; break if cancel is requested.
 
+        Polls with exponential backoff (1s -> 5s cap) instead of a fixed
+        200ms loop, and heartbeats at roughly one fifth of the lock TTL
+        rather than every iteration.
+
         An active run whose owner is locked or deactivated is cancelled instead (TASK-15851). A cancelled run whose
         cancel flag is unset (cancel() could not write it) gets the flag, so its step loop stops.
         """
+        try:
+            raw_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0") or "1.0")
+        except (TypeError, ValueError):
+            raw_pause_poll = 1.0
+        if not math.isfinite(raw_pause_poll):
+            raw_pause_poll = 1.0
+        pause_poll = max(0.05, raw_pause_poll)
+        try:
+            raw_max_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "5.0") or "5.0")
+        except (TypeError, ValueError):
+            raw_max_pause_poll = 5.0
+        if not math.isfinite(raw_max_pause_poll):
+            raw_max_pause_poll = 5.0
+        max_pause_poll = max(pause_poll, raw_max_pause_poll)
+        heartbeat_ttl = int(self.config.heartbeat_interval_sec * 5)
+        heartbeat_period = max(1.0, heartbeat_ttl / 5.0)  # seconds, not iterations
+        delay = pause_poll
+        next_heartbeat = 0.0
+        waited = 0.0
         while True:
-            run = self.db.get_run(run_id)
+            run = await asyncio.to_thread(self.db.get_run, run_id)
             if (
                 run
                 and run.status in {"queued", "running", "paused", "waiting_human", "waiting_approval"}
@@ -559,14 +594,23 @@ class WorkflowEngine:
             if not run or run.status != "paused":
                 return
             try:
-                if step_run_id:
-                    # Keep lease alive while paused
-                    self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+                if step_run_id and waited >= next_heartbeat:
+                    # Keep lease alive while paused (at TTL/5 wall-clock cadence).
+                    await asyncio.to_thread(
+                        self.db.update_step_lock_and_heartbeat,
+                        step_run_id=step_run_id,
+                        locked_by="engine",
+                        lock_ttl_seconds=heartbeat_ttl,
+                    )
+                    next_heartbeat = waited + heartbeat_period
             except _WF_NONCRITICAL_EXCEPTIONS:
                 pass
-            if self.db.is_cancel_requested(run_id):
+            if await asyncio.to_thread(self.db.is_cancel_requested, run_id):
                 return
-            await asyncio.sleep(0.2)
+            sleep_for = min(delay, max(0.1, heartbeat_ttl / 2.0)) if step_run_id else delay
+            await asyncio.sleep(sleep_for)
+            waited += sleep_for
+            delay = min(max_pause_poll, delay * 2)
 
     def _llm_user_for_run(self, run_id: str) -> Any:
         """The run's owner, for LLM usage accounting; None when the run cannot be read."""
@@ -890,7 +934,7 @@ class WorkflowEngine:
                                 record_span_exception(err)
 
                         if err is not None:
-                            failure = build_failure_envelope(err, step_type=step_type)
+                            failure = _step_failure_envelope(err, step_type=step_type)
                             self._complete_step_attempt_record(
                                 attempt_id=attempt_id,
                                 step_type=step_type,
@@ -899,7 +943,7 @@ class WorkflowEngine:
                             )
 
                         if attempt <= max_retries:
-                            if not _is_retriable_error(error_reason_code):
+                            if isinstance(err, ModerationExecutionError) or not _is_retriable_error(error_reason_code):
                                 self._append_event(
                                     run_id,
                                     "step_retry_suppressed",
@@ -930,7 +974,7 @@ class WorkflowEngine:
                         # Check on_failure routing
                         try:
                             failure_next = str(step.get("on_failure") or "").strip()
-                            if failure_next and failure_next in id_to_idx:
+                            if not isinstance(err, ModerationExecutionError) and failure_next and failure_next in id_to_idx:
                                 jump_to_id_on_failure = failure_next
                         except _WF_NONCRITICAL_EXCEPTIONS:
                             jump_to_id_on_failure = None
@@ -945,7 +989,7 @@ class WorkflowEngine:
                         if not self._update_run_status_guarded(
                             run_id,
                             status="failed",
-                            status_reason=str(err),
+                            status_reason="moderation_unavailable" if isinstance(err, ModerationExecutionError) else str(err),
                             ended_at=self._now_iso(),
                             error=str(err),
                             tokens_input=tokens_in,
@@ -957,8 +1001,9 @@ class WorkflowEngine:
                         with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                             increment_counter("workflows_runs_failed", labels={"tenant": self._tenant_for_run(run_id)})
                         # Completion webhook on failure
-                        with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                            await self._maybe_send_completion_webhook(definition, run_id, status="failed")
+                        if not isinstance(err, ModerationExecutionError):
+                            with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                                await self._maybe_send_completion_webhook(definition, run_id, status="failed")
                         return
 
                     # Success path or waiting handled inside adapter helper
@@ -1463,7 +1508,7 @@ class WorkflowEngine:
                     err = AdapterError("step_raised_cancelled_error")  # the step raised it itself (TASK-13891)
                     error_reason_code = _reason_code_from_error(err)
                 if err is not None:
-                    failure = build_failure_envelope(err, step_type=stype)
+                    failure = _step_failure_envelope(err, step_type=stype)
                     self._complete_step_attempt_record(
                         attempt_id=attempt_id,
                         step_type=stype,
@@ -1471,7 +1516,7 @@ class WorkflowEngine:
                         failure=failure,
                     )
                 if attempt <= max_retries:
-                    if not _is_retriable_error(error_reason_code):
+                    if isinstance(err, ModerationExecutionError) or not _is_retriable_error(error_reason_code):
                         self._append_event(
                             run_id,
                             "step_retry_suppressed",
@@ -1495,7 +1540,7 @@ class WorkflowEngine:
                 with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
                     self.db.complete_step_run(step_run_id=step_run_id, status="failed", outputs=outputs, error=str(err))
                 failure_next = str(step.get("on_failure") or "").strip()
-                if failure_next and failure_next in id_to_idx:
+                if not isinstance(err, ModerationExecutionError) and failure_next and failure_next in id_to_idx:
                     last = {"__status__": "failed", "error": str(err)}
                     context.update({"last": last})
                     idx = id_to_idx[failure_next]
@@ -1504,7 +1549,7 @@ class WorkflowEngine:
                 if not self._update_run_status_guarded(
                     run_id,
                     status="failed",
-                    status_reason=str(err),
+                    status_reason="moderation_unavailable" if isinstance(err, ModerationExecutionError) else str(err),
                     ended_at=self._now_iso(),
                     error=str(err),
                     tokens_input=tokens_in,
@@ -1515,8 +1560,9 @@ class WorkflowEngine:
                     finalized = True
                     return
                 self._append_event(run_id, "run_failed", {"error": str(err)})
-                with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
-                    await self._maybe_send_completion_webhook(definition, run_id, status="failed")
+                if not isinstance(err, ModerationExecutionError):
+                    with contextlib.suppress(*_WF_NONCRITICAL_EXCEPTIONS):
+                        await self._maybe_send_completion_webhook(definition, run_id, status="failed")
                 _finalize(False)
                 finalized = True
                 return
@@ -2009,7 +2055,7 @@ class WorkflowEngine:
         if adapter is None:
             raise RuntimeError(f"Unsupported step type: {step_type}")
         result = await adapter(step_cfg, ctx)
-        if step_type == "flashcard_generate" and isinstance(result, dict) and result.get("error"):
+        if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
 

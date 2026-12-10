@@ -24,7 +24,10 @@ import {
 import { useDeckSchedulerDraft } from "../hooks/useDeckSchedulerDraft"
 import { NewDeckConfigurationFields } from "../components/NewDeckConfigurationFields"
 import { formatSchedulerSummary } from "../utils/scheduler-settings"
-import { generateImageOcclusionAssets } from "../utils/image-occlusion-canvas"
+import {
+  generateImageOcclusionAssets,
+  type ImageOcclusionMaskMode
+} from "../utils/image-occlusion-canvas"
 import { ImageOcclusionPanel, type ImageOcclusionRegion } from "./ImageOcclusionPanel"
 
 const { Text } = Typography
@@ -182,7 +185,9 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
     })
   )
   const [reviewPromptSide, setReviewPromptSide] = React.useState<DeckReviewPromptSide>("front")
+  const [maskMode, setMaskMode] = React.useState<ImageOcclusionMaskMode>("hide_one_guess_one")
   const [tagsInput, setTagsInput] = React.useState("")
+  const [draftTagTextById, setDraftTagTextById] = React.useState<Record<string, string>>({})
   const [drafts, setDrafts] = React.useState<ImageOcclusionDraft[]>([])
   const [inlineAlert, setInlineAlert] = React.useState<InlineAlertState | null>(null)
   const [isGenerating, setIsGenerating] = React.useState(false)
@@ -319,7 +324,10 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
 
     try {
       assertCurrentScope()
-      const assets = await generateImageOcclusionAssets(sourceFile, regions)
+      const assets =
+        maskMode === "hide_one_guess_one"
+          ? await generateImageOcclusionAssets(sourceFile, regions)
+          : await generateImageOcclusionAssets(sourceFile, regions, { maskMode })
       assertCurrentScope()
       const batchTags = appendSystemTag(parseTagInput(tagsInput), IMAGE_OCCLUSION_SYSTEM_TAG)
 
@@ -353,6 +361,9 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
       }
 
       setDrafts(nextDrafts)
+      setDraftTagTextById(
+        Object.fromEntries(nextDrafts.map((draft) => [draft.id, draft.tags.join(", ")]))
+      )
       const successCopy = t("option:flashcards.occlusionDraftsReady", {
         defaultValue: "Prepared {{count}} image occlusion drafts.",
         count: nextDrafts.length
@@ -381,7 +392,7 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
     } finally {
       if (isCurrentScope()) setIsGenerating(false)
     }
-  }, [assertCurrentScope, isCurrentScope, requestOptions, message, onTransferAction, panelState, t, tagsInput])
+  }, [assertCurrentScope, isCurrentScope, maskMode, requestOptions, message, onTransferAction, panelState, t, tagsInput])
 
   const handleSaveDrafts = React.useCallback(async () => {
     if (!isCurrentScope()) return
@@ -563,6 +574,30 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
           </Text>
         ) : null}
         <Form.Item
+          label={t("option:flashcards.occlusionMaskMode", { defaultValue: "Mask mode" })}
+          className="!mb-2"
+        >
+          <Select<ImageOcclusionMaskMode>
+            value={maskMode}
+            onChange={setMaskMode}
+            data-testid="flashcards-occlusion-mask-mode"
+            options={[
+              {
+                value: "hide_one_guess_one",
+                label: t("option:flashcards.occlusionMaskHideOne", {
+                  defaultValue: "Hide One, Guess One"
+                })
+              },
+              {
+                value: "hide_all_guess_one",
+                label: t("option:flashcards.occlusionMaskHideAll", {
+                  defaultValue: "Hide All, Guess One"
+                })
+              }
+            ]}
+          />
+        </Form.Item>
+        <Form.Item
           label={t("option:flashcards.tags", { defaultValue: "Tags" })}
           className="!mb-2"
         >
@@ -577,7 +612,7 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
         </Form.Item>
       </div>
 
-      <ImageOcclusionPanel onChange={setPanelState} />
+      <ImageOcclusionPanel onChange={setPanelState} hideHelpText />
 
       {inlineAlert && (
         <Alert variant={inlineAlert.variant}>{inlineAlert.message}</Alert>
@@ -622,29 +657,43 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
               }
             >
               <Space orientation="vertical" className="w-full">
-                <Input.TextArea
-                  rows={3}
-                  value={draft.front}
-                  data-testid={`flashcards-occlusion-draft-front-${draft.id}`}
-                  onChange={(event) => updateDraft(draft.id, { front: event.target.value })}
-                />
-                <Input.TextArea
-                  rows={3}
-                  value={draft.back}
-                  data-testid={`flashcards-occlusion-draft-back-${draft.id}`}
-                  onChange={(event) => updateDraft(draft.id, { back: event.target.value })}
-                />
-                <Input
-                  value={draft.tags.join(", ")}
-                  onChange={(event) =>
-                    updateDraft(draft.id, {
-                      tags: appendSystemTag(
-                        parseTagInput(event.target.value),
-                        IMAGE_OCCLUSION_SYSTEM_TAG
-                      )
-                    })
-                  }
-                />
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.front", { defaultValue: "Front" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    rows={3}
+                    value={draft.front}
+                    data-testid={`flashcards-occlusion-draft-front-${draft.id}`}
+                    onChange={(event) => updateDraft(draft.id, { front: event.target.value })}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.back", { defaultValue: "Back" })}
+                  <Input.TextArea
+                    className="mt-1"
+                    rows={3}
+                    value={draft.back}
+                    data-testid={`flashcards-occlusion-draft-back-${draft.id}`}
+                    onChange={(event) => updateDraft(draft.id, { back: event.target.value })}
+                  />
+                </label>
+                <label className="block text-xs font-medium text-text-muted">
+                  {t("option:flashcards.tags", { defaultValue: "Tags" })}
+                  <Input
+                    className="mt-1"
+                    value={draftTagTextById[draft.id] ?? draft.tags.join(", ")}
+                    onChange={(event) => {
+                      const rawText = event.target.value
+                      setDraftTagTextById((prev) => ({ ...prev, [draft.id]: rawText }))
+                      updateDraft(draft.id, {
+                        tags: appendSystemTag(
+                          parseTagInput(rawText),
+                          IMAGE_OCCLUSION_SYSTEM_TAG
+                        )
+                      })
+                    }}
+                  />
+                </label>
               </Space>
             </Card>
           ))}

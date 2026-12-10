@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Empezar desde el objetivo del informe",
         "description": "Define primero el objetivo del informe y después conecta fuentes y plantillas."
-      }
+      },
+      "custom": "Lista de seguimiento personalizada",
+      "starterPack": "Empezar desde un paquete inicial"
     },
     "boundaries": {
       "alerts": "Las alertas por coincidencia de contenido se configuran más adelante. Esta configuración define la lista de seguimiento y su alcance inicial de recopilación."
@@ -1016,7 +1018,9 @@
       "openOverview": "Abrir Resumen",
       "openAlerts": "Abrir Alertas",
       "exportRuns": "Exportar actividad en CSV",
-      "exportSources": "Exportar fuentes en OPML"
+      "exportSources": "Exportar fuentes en OPML",
+      "discoverFeeds": "Descubrir fuentes con IA",
+      "browseStarterLists": "Explorar listas iniciales de fuentes"
     },
     "keyHint": "Pulsa . en esta página para abrir los comandos.",
     "categories": {
@@ -1095,7 +1099,8 @@
     "totalItems": "{{total}} alertas",
     "validation": {
       "required": "El nombre y el patrón son obligatorios",
-      "saveFailed": "No se pudo guardar la regla de alerta de contenido"
+      "saveFailed": "No se pudo guardar la regla de alerta de contenido",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "Nombre de la regla",
@@ -1104,7 +1109,13 @@
       "severity": "Gravedad",
       "pattern": "Patrón",
       "sourceTags": "Etiquetas de fuente",
-      "sourceTagsPlaceholder": "advisory, cti"
+      "sourceTagsPlaceholder": "advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "Estado de la alerta",
@@ -1114,12 +1125,23 @@
       "allRules": "Todas las reglas",
       "allSeverity": "Todas las gravedades",
       "feed": "Fuente",
-      "allFeeds": "Todas las fuentes"
+      "allFeeds": "Todas las fuentes",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "Marcar como leída",
       "markUnread": "Marcar como no leída",
-      "dismiss": "Descartar"
+      "dismiss": "Descartar",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "Elemento #{{id}}",
@@ -1128,7 +1150,74 @@
     },
     "emptyInboxNoRules": "Las alertas aparecen aquí cuando una actualización coincide con una de tus reglas.",
     "totalItems_one": "{{total}} alerta",
-    "totalItems_other": "{{total}} alertas"
+    "totalItems_other": "{{total}} alertas",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Mostrar u ocultar la barra de estado",
@@ -1207,6 +1296,9 @@
         "label": "seguimiento de afirmaciones",
         "title": "Sigue afirmaciones repetidas entre fuentes",
         "description": "Suscríbete a grupos de afirmaciones para seguir cómo evoluciona la misma afirmación en distintas fuentes sin etiquetar a mano."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2229,13 +2321,17 @@
       "filtered": "Excluidos por los filtros",
       "error": "Solo resumen",
       "label": "Texto recopilado",
-      "summary": "Resumen"
+      "summary": "Resumen",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "Ordenar",
       "newest": "Más recientes primero",
       "oldest": "Más antiguas primero",
-      "unreadFirst": "Sin leer primero"
+      "unreadFirst": "Sin leer primero",
+      "alertSeverity": "Alert severity"
     },
     "empty": "No se encontraron actualizaciones",
     "unknownSource": "Fuente desconocida",
@@ -2320,7 +2416,15 @@
       },
       "confirmDescriptionScoped_one": "Alcance: {{scope}}. Esta acción marcará {{count}} actualización como leída.",
       "chatSelected": "Conversar sobre la selección ({{count}})",
-      "watchlistRequired": "Selecciona primero una lista de seguimiento."
+      "watchlistRequired": "Selecciona primero una lista de seguimiento.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "Vistas guardadas",
@@ -2367,7 +2471,14 @@
       "openOriginal": "Abrir la actualización seleccionada en una pestaña nueva.",
       "refresh": "Actualizar fuentes, actualizaciones y recuentos inteligentes.",
       "newFlow": "Crear una fuente nueva desde Añadir fuente.",
-      "help": "Abrir este panel de ayuda de atajos."
+      "help": "Abrir este panel de ayuda de atajos.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "Seleccionada: {{title}} de {{source}} ({{state}}).",
@@ -2393,7 +2504,9 @@
       "group": "Agrupar por noticia",
       "error": "No se pudieron agrupar las noticias. Se muestran todas las actualizaciones.",
       "none": "Ninguna noticia de esta página aparece en más de una fuente.",
-      "heading": "Misma noticia en {{count}} fuentes"
+      "heading": "Misma noticia en {{count}} fuentes",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "Lista de actualizaciones",
     "articleListRegionAria": "Lista de actualizaciones y controles de clasificación",
@@ -2408,7 +2521,24 @@
     "feedFiltersRegionAria": "Filtros de fuentes",
     "feedListAria": "Lista de fuentes",
     "readerRegionAria": "Lector de actualizaciones",
-    "sourceCapHint": "Se muestran las primeras {{limit}} fuentes. Usa los filtros de la pestaña Fuentes para acotar la lista."
+    "sourceCapHint": "Se muestran las primeras {{limit}} fuentes. Usa los filtros de la pestaña Fuentes para acotar la lista.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2443,7 +2573,13 @@
       "sourceCount_one": "{{count}} fuente",
       "sourceCount_other": "{{count}} fuentes",
       "excludedCount_one": "{{count}} actualización fuera de la cola",
-      "excludedCount_other": "{{count}} actualizaciones fuera de la cola"
+      "excludedCount_other": "{{count}} actualizaciones fuera de la cola",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2491,7 +2627,9 @@
         "alerts": "Evidencias de alertas",
         "state": "Leído y en cola",
         "link": "Enlace"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2535,7 +2673,8 @@
       "partial": "Parcial",
       "pending": "Pendiente",
       "sent": "Enviada",
-      "stored": "Guardada"
+      "stored": "Guardada",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "Completado",
@@ -2611,7 +2750,19 @@
     "totalItems_other": "{{total}} informes",
     "deliveryIssuesBannerTitle_one": "Se detectaron problemas de entrega en {{count}} informe.",
     "deliveryIssuesBannerTitle_other": "Se detectaron problemas de entrega en {{count}} informes.",
-    "chatAbout": "Conversar sobre esto"
+    "chatAbout": "Conversar sobre esto",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "Plantillas",
@@ -2681,7 +2832,8 @@
       "description": "Descripción",
       "format": "Formato",
       "updated": "Actualizada",
-      "actions": "Acciones"
+      "actions": "Acciones",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "Nombre de la plantilla",
@@ -2714,7 +2866,10 @@
       "renderWarningsTitle": "Advertencias de procesamiento",
       "renderErrorTitle": "Falló la vista previa en directo",
       "renderErrorHint": "Revisa la sintaxis de la plantilla o elige otra ejecución y vuelve a probar la vista previa en directo.",
-      "liveEmpty": "Aún no hay contenido de vista previa. La plantilla se procesará en unos instantes."
+      "liveEmpty": "Aún no hay contenido de vista previa. La plantilla se procesará en unos instantes.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "Variables",
@@ -2784,8 +2939,66 @@
     "versionLoaded": "Versión {{version}} de la plantilla cargada",
     "versionTools": "Herramientas de versiones",
     "visual": {
-      "tab": "Visual"
-    }
+      "tab": "Visual",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "Configuración",
@@ -2824,9 +3037,12 @@
         "cluster": "Tema",
         "members": "Afirmaciones",
         "updated": "Actualizado",
-        "subscribed": "Incluido"
-      }
-    }
+        "subscribed": "Incluido",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | Listas de seguimiento",
   "subViews": {
@@ -2885,5 +3101,122 @@
     "pageOf": "Página {{page}} de {{pages}}",
     "workspacePages": "Páginas de listas de seguimiento",
     "rulePages": "Páginas de reglas"
+  },
+  "discoveryChat": {
+    "title": "Descubrir fuentes",
+    "findFeedsButton": "Buscar fuentes",
+    "discoverWithAi": "Descubrir con IA",
+    "targetWatchlistLabel": "Lista de seguimiento destino",
+    "defaultWatchlistBadge": "Lista predeterminada",
+    "watchlistFallbackName": "Lista de seguimiento #{{id}}",
+    "clearChat": "Limpiar chat",
+    "openInChat": "Abrir en Chat",
+    "offlineTitle": "El servidor está sin conexión",
+    "offlineDescription": "Conéctate a tu servidor tldw en Ajustes antes de descubrir fuentes.",
+    "noModelTitle": "No hay ningún modelo de IA configurado",
+    "noModelDescription": "Configura o selecciona un modelo de IA en Ajustes -> Proveedores para empezar a descubrir fuentes.",
+    "unreachableModelTitle": "El modelo seleccionado no está disponible",
+    "unreachableModelDescription": "Comprueba la conexión de tu proveedor de modelos en Ajustes -> Proveedores o elige otro modelo.",
+    "openProviderSettings": "Ajustes -> Proveedores",
+    "noToolsTitle": "El modelo seleccionado no admite llamadas a herramientas en vivo",
+    "noToolsDescription": "Aún puedes pedir sugerencias de fuentes y usar los botones integrados de Probar URL para verificarlas en vivo.",
+    "capabilityWebSearchOff": "Búsqueda web desactivada",
+    "capabilityWebSearchOffHint": "La búsqueda web está desactivada. Pega URL o pide recomendaciones para verificar en vivo.",
+    "capabilityPreviewOff": "Vista previa en vivo desactivada",
+    "capabilityPreviewOffHint": "La vista previa en vivo de fuentes está desactivada por política del servidor.",
+    "emptyTitle": "Encuentra fuentes fiables para tu lista de seguimiento",
+    "emptyDescription": "Pide fuentes RSS, blogs, boletines o sitios monitorizados. Las fuentes descubiertas se verifican en vivo antes de añadirlas.",
+    "starterAiTech": "Buscar las mejores fuentes RSS de noticias sobre IA y tecnología",
+    "starterReliableNews": "Sugerir fuentes de noticias fiables para esta lista de seguimiento",
+    "starterCybersecurity": "Descubrir blogs y boletines sobre ciberseguridad",
+    "starterReleaseNotes": "Buscar notas de lanzamiento oficiales y blogs de ingeniería",
+    "thinking": "Buscando y verificando fuentes...",
+    "toolActivity": {
+      "webSearch": "Búsqueda web",
+      "verifyFeed": "Verificar fuente",
+      "addFeed": "Añadir fuente",
+      "readWatchlists": "Comprobar listas"
+    },
+    "untestedUrlsLabel": "URL mencionadas sin probar",
+    "testUrl": "Probar URL",
+    "inputLabel": "Consulta de descubrimiento",
+    "inputPlaceholder": "Pide fuentes RSS o blogs, o pega la URL de un sitio...",
+    "send": "Enviar",
+    "stop": "Detener",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Sitio",
+      "forum": "Foro"
+    },
+    "added": "Añadida",
+    "alreadyInWatchlist": "Ya está en la lista",
+    "itemCount_one": "{{count}} actualización reciente",
+    "itemCount_other": "{{count}} actualizaciones recientes",
+    "feedNameLabel": "Nombre de la fuente",
+    "openFeedUrl": "Abrir URL de la fuente: {{url}}",
+    "headlinesHeading": "Actualizaciones de muestra",
+    "addToWatchlist": "Añadir a la lista",
+    "addedToWatchlist": "Añadida a la lista",
+    "addAllVerified": "Añadir todas las verificadas ({{count}})",
+    "discoveredFeedsLabel": "Fuentes descubiertas para probar",
+    "testAndAdd": "Probar y añadir"
+  },
+  "starterLists": {
+    "toolbarButton": "Listas iniciales",
+    "emptyStateButton": "Explorar listas iniciales",
+    "modalTitle": "Listas iniciales de fuentes",
+    "loading": "Cargando listas iniciales de fuentes...",
+    "errorContext": "listas iniciales de fuentes",
+    "emptyCatalog": "No hay listas iniciales de fuentes disponibles.",
+    "noMatchingPacks": "Ninguna lista inicial coincide con tu filtro.",
+    "resetFilters": "Restablecer filtros",
+    "searchPlaceholder": "Buscar listas iniciales o fuentes...",
+    "searchLabel": "Buscar listas iniciales",
+    "domains": {
+      "filterLabel": "Filtrar por dominio",
+      "all": "Todas",
+      "news": "Noticias",
+      "general": "General",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} fuente",
+    "feedCount_other": "{{count}} fuentes",
+    "alreadyAddedCount": "{{count}} ya añadidas",
+    "backToLists": "Volver a las listas iniciales",
+    "targetMode": {
+      "label": "Destino",
+      "createNew": "Crear nueva lista de seguimiento",
+      "addToCurrent": "Añadir a la lista actual ({{name}})"
+    },
+    "watchlistNameLabel": "Nombre de la lista de seguimiento",
+    "watchlistNamePlaceholder": "Introduce un nombre para la lista",
+    "scheduleStarterMonitor": "Programar monitor inicial",
+    "schedulePresetLabel": "Programación del monitor",
+    "schedule": {
+      "daily": "Diariamente (08:00)",
+      "weekdays": "Días laborables (lun-vie 08:00)",
+      "hourly": "Cada hora",
+      "none": "Solo manual (sin programación)"
+    },
+    "timezoneLabel": "Zona horaria",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Fuentes de este paquete",
+    "selectAll": "Seleccionar todo",
+    "deselectAll": "Deseleccionar todo",
+    "selectedCount": "{{selected}} de {{total}} seleccionadas",
+    "inThisWatchlist": "En esta lista de seguimiento",
+    "inAnotherWatchlist": "En otra lista de seguimiento",
+    "paywallFree": "Sin muro de pago",
+    "allFeedsAlreadyAdded": "Todas las fuentes de este paquete ya están en esta lista",
+    "applyCreate": "Crear lista y añadir fuentes",
+    "applyAddToCurrent": "Añadir a la lista actual",
+    "applyOperation": "aplicar lista inicial",
+    "appliedCreatedTitle": "Se creó {{name}}",
+    "appliedUpdatedTitle": "Se actualizó {{name}}",
+    "appliedSummary_one": "Se añadió {{count}} fuente a {{name}}.",
+    "appliedSummary_other": "Se añadieron {{count}} fuentes a {{name}}.",
+    "appliedSummaryWithExisting_one": "Se añadió {{count}} fuente nueva ({{existing}} ya seguidas) a {{name}}.",
+    "appliedSummaryWithExisting_other": "Se añadieron {{count}} fuentes nuevas ({{existing}} ya seguidas) a {{name}}.",
+    "discoverMoreWithAi": "Descubrir más con IA"
   }
 }

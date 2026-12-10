@@ -2419,6 +2419,120 @@ def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Converge the two v86 schemas before recording Study publication."""
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
+
+    existing = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('document_chat_links', 'research_study_outputs')"
+        )
+    }
+    if "document_chat_links" not in existing:
+        for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
+            conn.execute(statement)
+    if "research_study_outputs" not in existing:
+        for statement in RESEARCH_STUDY_SCHEMA:
+            conn.execute(statement)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Replace the two constrained visual tables without firing inbound cascades."""
+    if not conn.in_transaction or conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise SchemaError("Persona visual catalog rebuild requires an isolated migration transaction.")
+    indexes = []
+    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V44_TO_V45):
+        if statement.startswith("CREATE TABLE IF NOT EXISTS persona_visual_packs ("):
+            conn.execute(statement.replace(
+                "CREATE TABLE IF NOT EXISTS persona_visual_packs (", "CREATE TABLE persona_visual_packs_v88 (",
+            ).replace("'static_image','live2d'", "'static_image','live2d','video_clips'"))
+        elif statement.startswith("CREATE TABLE IF NOT EXISTS persona_visual_assets ("):
+            conn.execute(statement.replace(
+                "CREATE TABLE IF NOT EXISTS persona_visual_assets (", "CREATE TABLE persona_visual_assets_v88 (",
+            ).replace("'preview','generated_candidate'", "'preview','generated_candidate','video_clip'"))
+        elif statement.startswith((
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_visual_packs_",
+            "CREATE INDEX IF NOT EXISTS idx_persona_visual_packs_",
+            "CREATE INDEX IF NOT EXISTS idx_persona_visual_assets_",
+        )):
+            indexes.append(statement)
+    conn.execute("ALTER TABLE persona_visual_packs_v88 ADD COLUMN companion_behavior_json TEXT")
+    conn.execute("INSERT INTO persona_visual_packs_v88 SELECT * FROM persona_visual_packs")
+    conn.execute("INSERT INTO persona_visual_assets_v88 SELECT * FROM persona_visual_assets")
+    conn.execute("DROP TABLE persona_visual_assets")
+    conn.execute("DROP TABLE persona_visual_packs")
+    conn.execute("ALTER TABLE persona_visual_packs_v88 RENAME TO persona_visual_packs")
+    conn.execute("ALTER TABLE persona_visual_assets_v88 RENAME TO persona_visual_assets")
+    for statement in indexes:
+        conn.execute(statement)
+    if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise SchemaError("Persona visual catalog rebuild failed foreign-key verification.")
+    conn.execute(
+        "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add private conversion sources and resumable publication receipts."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
+
+    for statement in PERSONA_VIDEO_CONVERSION_SCHEMA:
+        conn.execute(statement)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 89 WHERE schema_name = ? AND version = 88",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Track only committed conversation scope and liveness changes."""
+    conn.execute(
+        "ALTER TABLE conversations ADD COLUMN scope_epoch INTEGER NOT NULL DEFAULT 0 "
+        "CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
+    )
+    conn.execute(
+        """CREATE TRIGGER conversation_scope_epoch_advance
+           AFTER UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
+           WHEN OLD.scope_type IS NOT NEW.scope_type OR OLD.workspace_id IS NOT NEW.workspace_id
+             OR OLD.client_id IS NOT NEW.client_id OR OLD.deleted IS NOT NEW.deleted
+           BEGIN
+               UPDATE conversations SET scope_epoch = OLD.scope_epoch + 1 WHERE id = NEW.id;
+           END"""
+    )
+    conn.execute(
+        "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Issue private Workspace binding revisions without enabling storage of a binding."""
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        SQLITE_V91_TOOL_BINDING_GUARDS,
+    )
+
+    for ddl in (
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_eligibility_epoch TEXT "
+        "CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_binding_revision TEXT",
+        "UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))",
+        *SQLITE_V91_TOOL_BINDING_GUARDS.values(),
+    ):
+        conn.execute(ddl)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 91 WHERE schema_name = ? AND version = 90",
+        (ctx.schema_name,),
+    )
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2506,4 +2620,9 @@ SQLITE_STEPS: dict[int, str] = {
     83: "_migrate_from_v83_to_v84_sqlite",
     84: "migrate_sqlite_transcripts",
     85: "_migrate_from_v85_to_v86_sqlite",
+    86: "_migrate_from_v86_to_v87_sqlite",
+    87: "_migrate_from_v87_to_v88_sqlite",
+    88: "_migrate_from_v88_to_v89_sqlite",
+    89: "_migrate_from_v89_to_v90_sqlite",
+    90: "_migrate_from_v90_to_v91_sqlite",
 }

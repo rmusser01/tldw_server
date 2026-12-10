@@ -25,7 +25,6 @@ from functools import partial
 import asyncio
 import base64
 import contextlib
-import json as _json
 import os
 import re
 import uuid as _uuid
@@ -229,10 +228,30 @@ def project_history_context(
         _unsupported("participants")
     participant = participants[0]
     source = participant["source"]
-    if source["kind"] != "character" or source["id"] != str(expected_id):
+    snapshot_bound = (
+        conversation.get("assistant_binding_mode") == "snapshot_v1"
+        and conversation.get("character_id") is None
+        and conversation.get("assistant_id") == "snapshot:" + str(conversation.get("id"))
+        and source == payload["participants"][0]["source"]
+    )
+    if source["kind"] != "character":
         _unsupported("source_identity")
-    if settings.get("participantCharacterIds", [int(expected_id)]) != [int(expected_id)]:
-        _unsupported("participants")
+    if snapshot_bound:
+        if (
+            not isinstance(source.get("id"), str)
+            or not source["id"].isdigit()
+            or str(int(source["id"])) != source["id"]
+            or int(source["id"]) < 1
+        ):
+            _unsupported("source_identity")
+        source_char_id = int(source["id"])
+        if settings.get("participantCharacterIds", [source_char_id]) != [source_char_id]:
+            _unsupported("participants")
+    else:
+        if source["id"] != str(expected_id):
+            _unsupported("source_identity")
+        if settings.get("participantCharacterIds", [int(expected_id)]) != [int(expected_id)]:
+            _unsupported("participants")
     for effect in ("exemplars", "default_memory"):
         if participant.get(effect):
             _unsupported(effect)
@@ -259,10 +278,11 @@ def project_history_context(
     sampling = (effective or {}).get("sampling", defaults.get("sampling", {}))
     return (
         card,
-        int(expected_id),
+        None if snapshot_bound else int(expected_id),
         {
             "assistant_kind": kind or "character",
             "assistant_id": str(expected_id),
+            **({"assistant_binding_mode": "snapshot_v1"} if snapshot_bound else {}),
             "history_sampling": deepcopy(sampling),
             **({"history_dictionary_plan": dictionary_plan} if dictionary_plan is not None else {}),
             **({"history_world_book_plan": world_book_plan}
@@ -333,6 +353,86 @@ def require_history_skill_absence(base_path: Path, *, registry_may_be_visible: b
                 _unsupported("skills_installed")
     except (OSError, UnicodeError, SkillParseError) as exc:
         raise HistorySelectionError("unsupported_history_context_skills_unresolved") from exc
+
+
+def _resolve_history_window_params(request_data: Any) -> tuple[int, str, str]:
+    """Return ``(history_limit, history_order, db_order)`` from request fields."""
+    requested_history_limit = getattr(request_data, "history_message_limit", None)
+    if requested_history_limit is None:
+        history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
+    else:
+        try:
+            history_limit = int(requested_history_limit)
+        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+            history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
+        history_limit = max(0, min(cs._MAX_HISTORY_MESSAGES, history_limit))
+
+    requested_history_order = getattr(request_data, "history_message_order", None)
+    if requested_history_order:
+        history_order = str(requested_history_order).strip().lower()
+        if history_order not in {"asc", "desc"}:
+            history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
+    else:
+        history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
+    db_order = "ASC" if history_order == "asc" else "DESC"
+    return history_limit, history_order, db_order
+
+
+def _apply_versioned_history_to_request(
+    *,
+    request_data: Any,
+    request_messages: list[dict[str, Any]],
+    runtime_state: dict[str, Any],
+    history_snapshot: Any,
+    selected_content: Any,
+    character_card: Any,
+    continue_prefix: Any,
+    assistant_context: dict[str, Any],
+    historical_msgs: list[dict[str, Any]],
+    server_existing_input: Any,
+    admission: Any,
+    history_selection: Any,
+    regenerate_reply_id: Any,
+    continue_reply_id: Any,
+    overlap_cut: int,
+) -> tuple[int, str | None]:
+    """Populate formatted versioned history and runtime_state admission fields."""
+    if regenerate_reply_id is not None or continue_reply_id is not None:
+        overlap_cut = len(request_messages)
+    effective_target_provider = (
+        (runtime_state or {}).get("resolved_target_provider")
+        or getattr(request_data, "api_provider", None)
+    )
+    effective_target_model = (
+        (runtime_state or {}).get("resolved_target_model")
+        or getattr(request_data, "model", None)
+    )
+    formatted_history = cs._history_for_request(
+        history_snapshot,
+        selected_content,
+        character_card,
+        continue_prefix,
+        target_provider=effective_target_provider,
+        target_model=effective_target_model,
+    )
+    if server_existing_input is not None:
+        existing_dictionary_content = assistant_context.pop("history_dictionary_user_content", [])
+        if existing_dictionary_content:
+            formatted_history[-1]["content"] = existing_dictionary_content[0]
+    historical_msgs.extend(formatted_history)
+    assistant_parent_message_id = (
+        selected_content[-1]["id"]
+        if server_existing_input is not None
+        else admission["input_message_id"]
+    )
+    runtime_state["assistant_parent_message_id"] = assistant_parent_message_id
+    if server_existing_input is not None:
+        runtime_state["tldw_history_server_existing_input_v1"] = history_selection.model_dump(mode="json")
+    else:
+        runtime_state["tldw_history_admission_v1"] = admission
+    if continue_prefix is not None:
+        runtime_state["history_continue_prefix"] = continue_prefix
+    return overlap_cut, assistant_parent_message_id
 
 
 async def build_context_and_messages(
@@ -657,24 +757,7 @@ async def build_context_and_messages(
             )
 
     # History loading (configurable limit/order; filter missing roles, normalize assistant names)
-    requested_history_limit = getattr(request_data, "history_message_limit", None)
-    if requested_history_limit is None:
-        history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
-    else:
-        try:
-            history_limit = int(requested_history_limit)
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-            history_limit = cs.DEFAULT_HISTORY_MESSAGE_LIMIT
-        history_limit = max(0, min(cs._MAX_HISTORY_MESSAGES, history_limit))
-
-    requested_history_order = getattr(request_data, "history_message_order", None)
-    if requested_history_order:
-        history_order = str(requested_history_order).strip().lower()
-        if history_order not in {"asc", "desc"}:
-            history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
-    else:
-        history_order = cs.DEFAULT_HISTORY_MESSAGE_ORDER
-    db_order = "ASC" if history_order == "asc" else "DESC"
+    history_limit, history_order, db_order = _resolve_history_window_params(request_data)
 
     historical_msgs: list[dict[str, Any]] = []
     historical_ids: list[str | None] = []
@@ -700,13 +783,16 @@ async def build_context_and_messages(
                     conv_id, history_limit, 0, db_order,
                     **({"strict_images": True} if reuse_saved_turn else {})),
             )
+        metadata_map: dict[str, dict[str, Any]] = {}
+        history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
+        if history_message_ids:
+            try:
+                metadata_map = await cs._message_metadata_map(chat_db, history_message_ids)
+            except cs._CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
+                cs.logger.debug("Metadata map lookup failed for conversation {}: {}", conv_id, meta_err)
         for db_msg in raw_hist:
             sender_val = str(db_msg.get("sender", "") or "")
-            metadata = None
-            try:
-                metadata = await asyncio.to_thread(chat_db.get_message_metadata, db_msg.get("id"))
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
-                cs.logger.debug("Metadata lookup failed for message {}: {}", db_msg.get("id"), meta_err)
+            metadata = metadata_map.get(db_msg.get("id")) if db_msg.get("id") else None
 
             tool_calls_meta = metadata.get("tool_calls") if metadata else None
             extra_meta = metadata.get("extra") if metadata else None
@@ -787,7 +873,11 @@ async def build_context_and_messages(
                     hist_entry["tool_calls"] = tool_calls_meta
                 if function_call_meta and not hist_entry.get("tool_calls"):
                     hist_entry["function_call"] = function_call_meta
-                if content_placeholder_reason in {"tool_calls", "function_call"} or (
+                if role == "assistant" and cs.is_saved_call_placeholder(
+                    db_msg.get("content"), content_placeholder_reason, tool_calls_meta, function_call_meta
+                ):
+                    hist_entry["content"] = None
+                elif (
                     content_placeholder_reason == "empty_tool_result"
                     and role == "tool"
                     and db_msg.get("version") == 1
@@ -796,6 +886,9 @@ async def build_context_and_messages(
                     hist_entry["content"] = ""
                 if role == "tool" and tool_call_id_meta:
                     hist_entry["tool_call_id"] = tool_call_id_meta
+                    tool_name = extra_meta.get("tool_name")
+                    if isinstance(tool_name, str) and tool_name:
+                        hist_entry["name"] = cs.sanitize_sender_name(tool_name)
                 if role == "tool" and not tool_call_id_meta:
                     cs.logger.debug(
                         "Skipping tool message {} without tool_call_id metadata.",
@@ -875,7 +968,7 @@ async def build_context_and_messages(
                          for message_id in tail_ids]
             if any(row is None for row in tail_rows):
                 raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
-        tail_metadata = {row["id"]: await asyncio.to_thread(chat_db.get_message_metadata, row["id"]) for row in tail_rows}
+        tail_metadata = await cs._message_metadata_map(chat_db, [row["id"] for row in tail_rows if row.get("id")])
         requested_user = request_messages[-1]
         if requested_user.get("role") != "user":
             raise cs.HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
@@ -921,7 +1014,7 @@ async def build_context_and_messages(
             msg.get("role") in {"assistant", "tool"} for msg in request_messages
         )
         all_user_roles = all(msg.get("role") == "user" for msg in request_messages)
-        def _msg_sig(msg: dict[str, Any]) -> str:
+        def _msg_sig(msg: dict[str, Any]) -> bytes:
             payload = {
                 "role": msg.get("role"),
                 "content": (cs._retry_content_components(retry_history_content.get(id(msg), msg.get("content"))) if reuse_saved_turn and msg.get("role") == "user" else cs._normalize_history_overlap_content(msg.get("content"), assistant=msg.get("role") == "assistant")),
@@ -929,10 +1022,7 @@ async def build_context_and_messages(
                 "function_call": msg.get("function_call"),
                 "tool_call_id": msg.get("tool_call_id"),
             }
-            try:
-                return _json.dumps(payload, sort_keys=True, default=str)
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-                return str(payload)
+            return cs._hash_message_signature(payload)
 
         if has_non_user_role:
             # Overlap detection assumes chronological ordering for comparison.
@@ -947,30 +1037,24 @@ async def build_context_and_messages(
             # an interrupted saved user. Only explicit Retry may reuse it.
             if request_messages[-1].get("role") == "user" and not retry_user_message_id:
                 req_sigs = req_sigs[:-1]
-            max_k = min(len(hist_sigs), len(req_sigs))
-            overlap_start = None
-            overlap_k = 0
-            for k in range(max_k, 0, -1):
-                tail = hist_sigs[-k:]
-                for i in range(0, len(req_sigs) - k + 1):
-                    if req_sigs[i:i + k] == tail:
-                        overlap_start = i
-                        overlap_k = k
-                        break
-                if overlap_k:
-                    break
+            overlap_start, overlap_k = cs._find_history_tail_overlap(hist_sigs, req_sigs)
             if not overlap_k:
                 # A restored client can lag behind an interrupted canonical
                 # turn. Trim only its exact historical PREFIX, including an
                 # assistant, proven within the loaded history window. Later
                 # canonical rows remain model context; do not replay them.
-                for k in range(max_k, 0, -1):
-                    if not any(message.get("role") == "assistant" for message in request_messages[:k]):
-                        continue
-                    if any(hist_sigs[i:i + k] == req_sigs[:k] for i in range(len(hist_sigs) - k + 1)):
-                        overlap_start = 0
-                        overlap_k = k
-                        break
+                prefix_has_assistant: list[bool] = []
+                seen_assistant = False
+                for message in request_messages:
+                    seen_assistant = seen_assistant or message.get("role") == "assistant"
+                    prefix_has_assistant.append(seen_assistant)
+                prefix_k = cs._longest_request_prefix_in_history(
+                    hist_sigs, req_sigs,
+                    has_assistant_prefix=prefix_has_assistant[:len(req_sigs)],
+                )
+                if prefix_k:
+                    overlap_start = 0
+                    overlap_k = prefix_k
             if overlap_k and overlap_start is not None:
                 overlap_cut = overlap_start + overlap_k
                 if overlap_cut > 0:
@@ -1006,23 +1090,23 @@ async def build_context_and_messages(
                         )
 
     if versioned:
-        if regenerate_reply_id is not None or continue_reply_id is not None:
-            overlap_cut = len(request_messages)
-        formatted_history = cs._history_for_request(history_snapshot, selected_content, character_card, continue_prefix)
-        if server_existing_input is not None:
-            existing_dictionary_content = assistant_context.pop("history_dictionary_user_content", [])
-            if existing_dictionary_content:
-                formatted_history[-1]["content"] = existing_dictionary_content[0]
-        historical_msgs.extend(formatted_history)
-        assistant_parent_message_id = (selected_content[-1]["id"] if server_existing_input is not None
-            else admission["input_message_id"])
-        runtime_state["assistant_parent_message_id"] = assistant_parent_message_id
-        if server_existing_input is not None:
-            runtime_state["tldw_history_server_existing_input_v1"] = history_selection.model_dump(mode="json")
-        else:
-            runtime_state["tldw_history_admission_v1"] = admission
-        if continue_prefix is not None:
-            runtime_state["history_continue_prefix"] = continue_prefix
+        overlap_cut, assistant_parent_message_id = _apply_versioned_history_to_request(
+            request_data=request_data,
+            request_messages=request_messages,
+            runtime_state=runtime_state,
+            history_snapshot=history_snapshot,
+            selected_content=selected_content,
+            character_card=character_card,
+            continue_prefix=continue_prefix,
+            assistant_context=assistant_context,
+            historical_msgs=historical_msgs,
+            server_existing_input=server_existing_input,
+            admission=admission,
+            history_selection=history_selection,
+            regenerate_reply_id=regenerate_reply_id,
+            continue_reply_id=continue_reply_id,
+            overlap_cut=overlap_cut,
+        )
 
     if retry_user_message_id and any(message.get("role") == "user" for message in request_messages[overlap_cut:-1]):
         raise cs.HTTPException(status_code=409, detail="This retry contains extra unsaved user messages. Resolve the local conversation before retrying.")

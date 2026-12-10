@@ -88,9 +88,10 @@ def test_surface_reaches_gateway_document_generation(spy):
     assert spy.surfaces == ["chat.document_generation"]
 
 
-def test_surface_reaches_gateway_memory_extraction(spy):
+def test_surface_reaches_gateway_memory_extraction(spy, stub_llm_registry):
     from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import extract_character_memories
 
+    stub_llm_registry.reply = reply('{"memories": []}')
     extract_character_memories([{"sender": "user", "content": "hi"}], "A", "B", [], api_endpoint="e2e-fake", api_key="k", model="m")
     assert spy.surfaces == ["character.memory_extraction"]
 

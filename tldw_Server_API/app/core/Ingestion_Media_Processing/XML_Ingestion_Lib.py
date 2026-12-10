@@ -39,7 +39,8 @@ def _read_xml_source(import_file) -> tuple[str, str]:
     if isinstance(import_file, (str, Path)):
         path = Path(import_file)
         display_name = display_name or path.name
-        xml_text = path.read_text(encoding="utf-8", errors="ignore")
+        with path.open(encoding="utf-8", errors="ignore", newline="") as source:
+            xml_text = source.read()
         return xml_text, display_name or "uploaded.xml"
 
     file_like = getattr(import_file, "file", None)
@@ -125,9 +126,7 @@ def import_xml_handler(import_file, title, author, keywords, system_prompt,
             'language': 'english'  # Add language detection if needed
         }
 
-        # Use improved_chunking_process with xml method to get structured chunks
-        chunk_options['method'] = 'xml'
-        chunks = improved_chunking_process(DET.tostring(root, encoding='unicode'), chunk_options)  # type: ignore[union-attr]
+        chunks = improved_chunking_process(xml_text, chunk_options)
 
         # Convert chunks to segments format expected by add_media_with_keywords
         segments = []

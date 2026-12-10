@@ -10,6 +10,7 @@ export interface DocumentFigure {
   format: string
   data_url?: string
   caption?: string
+  bbox?: number[]
 }
 
 export interface DocumentFiguresResponse {

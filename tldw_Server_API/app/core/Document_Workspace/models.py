@@ -43,6 +43,14 @@ class DocumentRenderRequest(BaseModel):
     _plain_title = field_validator("title")(DocumentDraftPage.plain_text.__func__)
 
 
+class PdfHighlightRect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+
+
 class PdfAnnotation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     page: int = Field(strict=True, ge=1)
@@ -50,3 +58,4 @@ class PdfAnnotation(BaseModel):
     note: str = Field(default="", max_length=6000)
     color: Literal["yellow", "green", "blue", "pink"]
     kind: Literal["highlight", "page_note"]
+    rects: list[PdfHighlightRect] | None = Field(default=None, max_length=256)

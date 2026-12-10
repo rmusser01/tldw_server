@@ -30,6 +30,7 @@ ADR required: no. Preserve literal code in the existing one-line preview utility
 The new cases reproduced missing header names and stripped Markdown-like code before the fix. All 122 focused Markdown and Notes tests, WebUI typecheck, and scoped ESLint passed. The shared UI typecheck reproduced the six existing diagnostics on dev. Bandit found no Python files in scope. Three-way verification and sample execution also passed with PR #3725.
 Combined review added regressions for indented literal fences, spaces inside code strings, and deduplication of a repeated title. The Notes list and graph show the preserved whitespace within their existing preview bounds.
 Combined Markdown PR: https://github.com/rmusser01/tldw_server/pull/4038
+The dev refresh separates the Notes row prose fixture from a fenced SQL fixture. Ordinary prose still removes Markdown emphasis and expands wikilinks. The fenced fixture retains punctuation and its double space while omitting fence delimiters. The new row regression failed on clean dev and passed with the draft.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

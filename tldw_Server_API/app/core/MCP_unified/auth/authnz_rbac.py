@@ -7,13 +7,19 @@ Uses the project's AuthNZ roles/permissions tables instead of in-memory roles.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 
 from .rbac import Action, Resource
+
+
+_TOOL_EXECUTE_WILDCARD = "tools.execute:*"
 
 
 @lru_cache(maxsize=256)
@@ -69,6 +75,73 @@ def _map_to_permission(resource: Resource, action: Action, resource_id: str | No
     return None
 
 
+@dataclass(frozen=True)
+class PermissionContext:
+    """Pre-resolved RBAC state for one user, sufficient for pure permission checks.
+
+    Resolved once per request (e.g. per ``tools/list``) so that checking many
+    tools does not re-run the admin/override/role queries for each tool.
+    """
+
+    user_id: Any
+    is_admin: bool = False
+    user_overrides: dict[str, bool] = field(default_factory=dict)
+    role_permissions: frozenset[str] = frozenset()
+    denied_all: bool = False
+
+
+async def _read_permission_decision(
+    fetchone: Callable[[str, tuple[int | str, ...]], Awaitable[Mapping[str, object] | None]],
+    user_id: int | str,
+    permission: str,
+    *,
+    tool_execute: bool,
+    read_override_expiry: bool = False,
+) -> bool | Mapping[str, object]:
+    """Return a role decision or the selected explicit override; propagate read failures."""
+    admin = await fetchone(
+        """
+        SELECT 1 FROM user_roles ur
+        JOIN roles r ON r.id = ur.role_id
+        WHERE ur.user_id = ? AND r.name = 'admin'
+        LIMIT 1
+        """,
+        (user_id,),
+    )
+    if admin is not None:
+        return True
+
+    candidates = (permission, _TOOL_EXECUTE_WILDCARD) if tool_execute else (permission,)
+    select_override = "SELECT up.granted, up.expires_at" if read_override_expiry else "SELECT up.granted"
+    # A user wildcard overrides even an exact role grant.
+    for name in candidates:
+        override = await fetchone(
+            select_override + """
+            FROM user_permissions up
+            JOIN permissions p ON p.id = up.permission_id
+            WHERE up.user_id = ? AND p.name = ?
+            """,
+            (user_id, name),
+        )
+        if override is not None:
+            return override
+
+    for name in candidates:
+        role_grant = await fetchone(
+            """
+            SELECT 1 FROM user_roles ur
+            JOIN role_permissions rp ON rp.role_id = ur.role_id
+            JOIN permissions p ON p.id = rp.permission_id
+            WHERE ur.user_id = ? AND p.name = ?
+            LIMIT 1
+            """,
+            (user_id, name),
+        )
+        if role_grant is not None:
+            return True
+    return False
+
+
 class AuthNZRBAC:
     """RBAC checker that consults AuthNZ DB (roles, permissions, overrides)."""
 
@@ -102,9 +175,41 @@ class AuthNZRBAC:
 
         pool = await self._get_pool()
         uid = int(user_id) if isinstance(user_id, str) and user_id.isdigit() else user_id
+
+        async def fetchone(query: str, params: tuple[int | str, ...]) -> Mapping[str, object] | None:
+            return await pool.fetchone(query, *params)
+
         try:
-            # Admin bypass: if user has admin role, allow
-            is_admin = await pool.fetchone(
+            decision = await _read_permission_decision(
+                fetchone,
+                uid,
+                perm,
+                tool_execute=resource == Resource.TOOL and action == Action.EXECUTE,
+            )
+            return decision if isinstance(decision, bool) else bool(decision.get("granted", 0))
+        except Exception as e:
+            logger.debug("AuthNZ RBAC check failed ({})", type(e).__name__)
+            # Fail safe: deny if DB unavailable
+            return False
+
+    async def resolve_permission_context(self, user_id: str | None) -> PermissionContext:
+        """Resolve a user's admin flag, explicit overrides and role permissions.
+
+        Uses 1 query for admins (short-circuiting on the admin check) and 3
+        queries for non-admins (admin check, user overrides, role-derived
+        permissions) so callers that check many permissions per request (e.g.
+        ``tools/list``) pay a fixed cost instead of 1-5 queries per tool.
+
+        Fails safe: on error or missing user the context denies everything,
+        mirroring ``check_permission``'s fail-safe behavior.
+        """
+        if not user_id:
+            # Parity with check_permission: deny without querying.
+            return PermissionContext(user_id=user_id)
+        try:
+            pool = await self._get_pool()
+            uid = int(user_id) if isinstance(user_id, str) and user_id.isdigit() else user_id
+            admin_row = await pool.fetchone(
                 """
                 SELECT 1 FROM user_roles ur
                 JOIN roles r ON r.id = ur.role_id
@@ -113,68 +218,86 @@ class AuthNZRBAC:
                 """,
                 uid,
             )
-            if is_admin is not None:
-                return True
-
-            # Explicit user permission overrides
-            row = await pool.fetchone(
+            if admin_row is not None:
+                return PermissionContext(user_id=uid, is_admin=True)
+            override_rows = await pool.fetchall(
                 """
-                SELECT up.granted FROM user_permissions up
+                SELECT p.name, up.granted FROM user_permissions up
                 JOIN permissions p ON p.id = up.permission_id
-                WHERE up.user_id = ? AND p.name = ?
+                WHERE up.user_id = ?
                 """,
-                uid, perm,
+                uid,
             )
-            if row is not None:
-                return bool(row.get("granted", 0))
-
-            # Explicit user wildcard for tools.execute:*
-            if resource == Resource.TOOL and action == Action.EXECUTE:
-                row_wildcard = await pool.fetchone(
-                    """
-                    SELECT up.granted FROM user_permissions up
-                    JOIN permissions p ON p.id = up.permission_id
-                    WHERE up.user_id = ? AND p.name = ?
-                    """,
-                    uid, "tools.execute:*",
-                )
-                if row_wildcard is not None:
-                    return bool(row_wildcard.get("granted", 0))
-
-            # Role-based permissions
-            row2 = await pool.fetchone(
+            role_rows = await pool.fetchall(
                 """
-                SELECT 1 FROM user_roles ur
+                SELECT DISTINCT p.name FROM user_roles ur
                 JOIN role_permissions rp ON rp.role_id = ur.role_id
                 JOIN permissions p ON p.id = rp.permission_id
-                WHERE ur.user_id = ? AND p.name = ?
-                LIMIT 1
+                WHERE ur.user_id = ?
                 """,
-                uid, perm,
+                uid,
             )
-            if row2 is not None:
-                return True
-
-            # Fallback: wildcard permission for tools.execute:*
-            if resource == Resource.TOOL and action == Action.EXECUTE:
-                wildcard = "tools.execute:*"
-                row3 = await pool.fetchone(
-                    """
-                    SELECT 1 FROM user_roles ur
-                    JOIN role_permissions rp ON rp.role_id = ur.role_id
-                    JOIN permissions p ON p.id = rp.permission_id
-                    WHERE ur.user_id = ? AND p.name = ?
-                    LIMIT 1
-                    """,
-                    uid, wildcard,
-                )
-                if row3 is not None:
-                    return True
-            return False
+            overrides = {
+                str(row["name"]): bool(row["granted"])
+                for row in override_rows
+                if row is not None and row["name"] is not None
+            }
+            role_permissions = frozenset(
+                str(row["name"]) for row in role_rows if row is not None and row["name"] is not None
+            )
         except Exception as e:
-            logger.debug("AuthNZ RBAC check failed ({})", type(e).__name__)
+            logger.debug("AuthNZ RBAC context resolution failed ({})", type(e).__name__)
             # Fail safe: deny if DB unavailable
+            return PermissionContext(user_id=user_id, denied_all=True)
+        return PermissionContext(
+            user_id=uid,
+            is_admin=False,
+            user_overrides=overrides,
+            role_permissions=role_permissions,
+        )
+
+    def check_permission_with_context(
+        self,
+        ctx: PermissionContext,
+        resource: Resource,
+        action: Action,
+        resource_id: str | None = None,
+    ) -> bool:
+        """Pure in-memory permission check against a pre-resolved context.
+
+        Ports ``check_permission``'s decision order exactly: mapping (deny when
+        unmapped), admin bypass, exact user override, tool-execute wildcard
+        override, exact role permission, tool-execute wildcard role permission.
+        """
+        perm = _map_to_permission(resource, action, resource_id)
+        if not perm:
+            logger.warning(
+                "Denied MCP permission check due to missing mapping",
+                resource=resource.value,
+                action=action.value,
+                resource_id=resource_id,
+            )
             return False
+        if ctx.denied_all:
+            return False
+        if ctx.is_admin:
+            return True
+        override = ctx.user_overrides.get(perm)
+        if override is not None:
+            return override
+        if resource == Resource.TOOL and action == Action.EXECUTE:
+            wildcard_override = ctx.user_overrides.get(_TOOL_EXECUTE_WILDCARD)
+            if wildcard_override is not None:
+                return wildcard_override
+        if perm in ctx.role_permissions:
+            return True
+        if (
+            resource == Resource.TOOL
+            and action == Action.EXECUTE
+            and _TOOL_EXECUTE_WILDCARD in ctx.role_permissions
+        ):
+            return True
+        return False
 
     async def _ensure_permission_exists(self, name: str, description: str = "", category: str = "tools") -> None:
         """Insert permission into catalog if missing (idempotent)."""

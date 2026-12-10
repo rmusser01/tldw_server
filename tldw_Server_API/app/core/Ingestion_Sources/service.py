@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
-import sqlite3
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any
@@ -10,6 +8,9 @@ from typing import Any
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     ensure_postgres_source_item_presence,
+    ingestion_source_belongs_to_user,
+    ingestion_source_schema_statements,
+    migrate_sqlite_ingestion_sources,
     postgres_source_schema_is_ready,
     update_ingestion_source_record,
 )
@@ -22,8 +23,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.models import (
     SOURCE_POLICIES,
     SOURCE_TYPES,
 )
-
-_SQLITE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class _PostgresReadCursor:
@@ -101,6 +100,9 @@ def _with_service_connection(function):
         return await function(_service_connection(db), *args, **kwargs)
 
     return wrapped
+
+
+source_belongs_to_user = _with_service_connection(ingestion_source_belongs_to_user)
 
 
 def _utc_now_text() -> str:
@@ -185,215 +187,14 @@ def normalize_source_payload(data: dict[str, Any]) -> dict[str, Any]:
 
 @_with_service_connection
 async def ensure_ingestion_sources_schema(db) -> None:
-    if db.backend == "postgres" and await postgres_source_schema_is_ready(db):
-        await ensure_postgres_source_item_presence(db)
-        return
-
-    sqlite_schema_script = """
-        CREATE TABLE IF NOT EXISTS ingestion_sources (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            source_type TEXT NOT NULL,
-            sink_type TEXT NOT NULL,
-            policy TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            schedule_enabled INTEGER NOT NULL DEFAULT 0,
-            schedule_config_json TEXT NOT NULL DEFAULT '{}',
-            config_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_state (
-            source_id INTEGER PRIMARY KEY,
-            active_job_id TEXT,
-            last_successful_snapshot_id INTEGER,
-            last_sync_started_at TEXT,
-            last_sync_completed_at TEXT,
-            last_sync_status TEXT,
-            last_error TEXT,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_snapshots (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            snapshot_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            summary_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            normalized_relative_path TEXT NOT NULL,
-            content_hash TEXT,
-            sync_status TEXT NOT NULL DEFAULT 'pending',
-            binding_json TEXT NOT NULL DEFAULT '{}',
-            present_in_source INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(source_id, normalized_relative_path),
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_item_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            item_path TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_artifacts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_id INTEGER NOT NULL,
-            snapshot_id INTEGER,
-            artifact_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            storage_path TEXT,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE,
-            FOREIGN KEY(snapshot_id) REFERENCES ingestion_source_snapshots(id) ON DELETE SET NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_user_id
-            ON ingestion_sources(user_id, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_scheduler
-            ON ingestion_sources(enabled, schedule_enabled, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_state_active_job
-            ON ingestion_source_state(active_job_id, source_id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_snapshots_source_status_id
-            ON ingestion_source_snapshots(source_id, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_artifacts_source_kind_status
-            ON ingestion_source_artifacts(source_id, artifact_kind, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_item_events_source_item
-            ON ingestion_item_events(source_id, item_path, id DESC);
-        """
-    postgres_schema_script = """
-        CREATE TABLE IF NOT EXISTS ingestion_sources (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            source_type TEXT NOT NULL,
-            sink_type TEXT NOT NULL,
-            policy TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            schedule_enabled INTEGER NOT NULL DEFAULT 0,
-            schedule_config_json TEXT NOT NULL DEFAULT '{}',
-            config_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_state (
-            source_id INTEGER PRIMARY KEY,
-            active_job_id TEXT,
-            last_successful_snapshot_id INTEGER,
-            last_sync_started_at TEXT,
-            last_sync_completed_at TEXT,
-            last_sync_status TEXT,
-            last_error TEXT,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_snapshots (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            snapshot_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            summary_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_items (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            normalized_relative_path TEXT NOT NULL,
-            content_hash TEXT,
-            sync_status TEXT NOT NULL DEFAULT 'pending',
-            binding_json TEXT NOT NULL DEFAULT '{}',
-            present_in_source INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(source_id, normalized_relative_path),
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_item_events (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            item_path TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE
-        );
-
-        CREATE TABLE IF NOT EXISTS ingestion_source_artifacts (
-            id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-            source_id INTEGER NOT NULL,
-            snapshot_id INTEGER,
-            artifact_kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            storage_path TEXT,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(source_id) REFERENCES ingestion_sources(id) ON DELETE CASCADE,
-            FOREIGN KEY(snapshot_id) REFERENCES ingestion_source_snapshots(id) ON DELETE SET NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_user_id
-            ON ingestion_sources(user_id, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_sources_scheduler
-            ON ingestion_sources(enabled, schedule_enabled, id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_state_active_job
-            ON ingestion_source_state(active_job_id, source_id);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_snapshots_source_status_id
-            ON ingestion_source_snapshots(source_id, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_source_artifacts_source_kind_status
-            ON ingestion_source_artifacts(source_id, artifact_kind, status, id DESC);
-
-        CREATE INDEX IF NOT EXISTS idx_ingestion_item_events_source_item
-            ON ingestion_item_events(source_id, item_path, id DESC);
-        """
-    schema_script = (
-        postgres_schema_script if db.backend == "postgres" else sqlite_schema_script
-    )
-    statement_lines: list[str] = []
-    for line in schema_script.splitlines():
-        statement_lines.append(line)
-        statement = "\n".join(statement_lines).strip()
-        if statement and sqlite3.complete_statement(statement):
-            await db.execute(statement)
-            statement_lines.clear()
-    if any(line.strip() for line in statement_lines):
-        raise IngestionSourceSchemaError(
-            "Incomplete ingestion sources schema statement"
-        )
+    """Explicitly bootstrap a standalone source store outside the serving paths."""
     if db.backend == "sqlite":
-        await _ensure_sqlite_column(
-            db,
-            table_name="ingestion_source_items",
-            column_name="present_in_source",
-            column_sql="INTEGER NOT NULL DEFAULT 1",
-        )
-    else:
-        await ensure_postgres_source_item_presence(db)
+        await migrate_sqlite_ingestion_sources(db)
+        return
+    if not await postgres_source_schema_is_ready(db):
+        for statement in ingestion_source_schema_statements(postgres=True):
+            await db.execute(statement)
+    await ensure_postgres_source_item_presence(db)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -403,34 +204,6 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
     if callable(keys):
         return {key: row[key] for key in row.keys()}
     return dict(row)
-
-
-def _validate_sqlite_identifier(identifier: str) -> str:
-    normalized = str(identifier or "").strip()
-    if not _SQLITE_IDENTIFIER_PATTERN.fullmatch(normalized):
-        raise IngestionSourceValidationError(f"Received unsafe SQL identifier: {identifier!r}")
-    return normalized
-
-
-async def _ensure_sqlite_column(
-    db,
-    *,
-    table_name: str,
-    column_name: str,
-    column_sql: str,
-) -> None:
-    validated_table_name = _validate_sqlite_identifier(table_name)
-    validated_column_name = _validate_sqlite_identifier(column_name)
-    try:
-        pragma_cur = await db.execute(f"PRAGMA table_info({validated_table_name})")
-        columns = {row["name"] for row in await pragma_cur.fetchall()}
-    except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
-        return
-    if validated_column_name in columns:
-        return
-    await db.execute(
-        f"ALTER TABLE {validated_table_name} ADD COLUMN {validated_column_name} {column_sql}"
-    )
 
 
 @_with_service_connection
@@ -554,7 +327,10 @@ def _deserialize_source_artifact_row(row: Any) -> dict[str, Any]:
 
 
 @_with_service_connection
-async def get_source_by_id(db, *, source_id: int, user_id: int | None = None) -> dict[str, Any]:
+async def get_source_by_id(
+    db, *, source_id: int, user_id: int | None = None, for_update: bool = False,
+) -> dict[str, Any]:
+    """Read a source, optionally serializing admission or publication with owner updates."""
     query = """
         SELECT
             s.id,
@@ -584,6 +360,9 @@ async def get_source_by_id(db, *, source_id: int, user_id: int | None = None) ->
     if user_id is not None:
         query += " AND s.user_id = ?"
         params.append(int(user_id))
+    if for_update and db.backend == "postgres":
+        # SQLite's guarded transaction already holds a BEGIN IMMEDIATE reservation.
+        query += " FOR UPDATE OF s"
     cursor = await db.execute(query, tuple(params))
     row = await cursor.fetchone()
     return _deserialize_source_row(row)
@@ -754,9 +533,11 @@ async def list_sources_for_retention_cleanup(db) -> list[dict[str, Any]]:
 
 
 @_with_service_connection
-async def list_sources_by_user(db, *, user_id: int) -> list[dict[str, Any]]:
-    cursor = await db.execute(
-        """
+async def list_sources_by_user(
+    db, *, user_id: int, after_id: int = 0, limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """List an owner's sources in ID order, applying the bound before decoding JSON."""
+    query = """
         SELECT
             s.id,
             s.user_id,
@@ -779,11 +560,14 @@ async def list_sources_by_user(db, *, user_id: int) -> list[dict[str, Any]]:
         FROM ingestion_sources s
         JOIN ingestion_source_state st ON st.source_id = s.id
         LEFT JOIN ingestion_source_snapshots ss ON ss.id = st.last_successful_snapshot_id
-        WHERE s.user_id = ?
+        WHERE s.user_id = ? AND s.id > ?
         ORDER BY s.id ASC
-        """,
-        (int(user_id),),
-    )
+    """
+    params = [int(user_id), after_id]
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(limit)
+    cursor = await db.execute(query, tuple(params))
     rows = await cursor.fetchall()
     return [_deserialize_source_row(row) for row in rows]
 
@@ -902,6 +686,85 @@ async def list_source_snapshots(
         result["summary"] = _json_loads(result.pop("summary_json", None), {})
         results.append(result)
     return results
+
+
+@_with_service_connection
+async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, Any] | None:
+    """Find a stage predating bound Jobs payloads without claiming a modern upload."""
+    first_page_query = (
+        "SELECT id, summary_json FROM ingestion_source_snapshots WHERE source_id = ? "
+        "AND snapshot_kind = 'archive_snapshot' AND status = 'staged'"
+    )
+    query = first_page_query
+    params = (source_id,)
+    while True:
+        cursor = await db.execute(query + " ORDER BY id DESC LIMIT 32", params)
+        rows = await cursor.fetchall()
+        for row in rows:
+            if not _json_loads(row["summary_json"], {}).get("upload_job"):
+                return await get_source_snapshot_by_id(db, snapshot_id=row["id"])
+        if len(rows) < 32:
+            return None
+        query = first_page_query + " AND id < ?"
+        params = (source_id, rows[-1]["id"])
+
+
+@_with_service_connection
+async def lock_archive_source(db, *, source_id: int, user_id: int) -> dict[str, Any]:
+    """Serialize archive publication/replays through the transaction's source-state row."""
+    if db.backend == "postgres":
+        await db.execute(
+            "SELECT source_id FROM ingestion_source_state WHERE source_id = ? "
+            "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?) FOR UPDATE",
+            (source_id, source_id, user_id),
+        )
+        return await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
+    await db.execute(
+        "UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ? "
+        "AND EXISTS (SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?)",
+        (source_id, source_id, user_id),
+    )
+    return await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
+
+
+@_with_service_connection
+async def pending_archive_uploads(db, *, after_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+    """Read a bounded page of upload intents committed before their queue acknowledgement."""
+    cursor = await db.execute(
+        """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status = 'pending_enqueue' AND snap.id > ? AND snap.snapshot_kind = 'archive_snapshot'
+        ORDER BY snap.id LIMIT ?
+        """, (after_id, limit),
+    )
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
+async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """Read a descending page so newer arrivals cannot prolong a sweep."""
+    query = """
+        SELECT snap.id AS snapshot_id, snap.source_id, src.user_id
+        FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
+        WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
+        """
+    params = (limit,)
+    if before_id is not None:
+        query += " AND snap.id < ?"
+        params = (before_id, limit)
+    cursor = await db.execute(query + " ORDER BY snap.id DESC LIMIT ?", params)
+    return [_row_to_dict(row) for row in await cursor.fetchall()]
+
+
+@_with_service_connection
+async def acknowledge_archive_enqueue(db, *, source_id: int, snapshot_id: int) -> None:
+    """A fast worker may already have finished before the submitting thread returns."""
+    await db.execute(
+        "UPDATE ingestion_source_snapshots SET status = 'staged' "
+        "WHERE id = ? AND source_id = ? AND status = 'pending_enqueue'",
+        (snapshot_id, source_id),
+    )
 
 
 @_with_service_connection
@@ -1150,7 +1013,13 @@ async def list_source_items(
     *,
     source_id: int,
     include_absent: bool = True,
+    user_id: int | None = None,
+    after_path: str | None = None,
+    present_in_source: bool | None = None,
+    sync_status: str | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
+    """List item history, leaving worker reads complete and bounding API pages in SQL."""
     query = """
         SELECT
             id,
@@ -1166,9 +1035,26 @@ async def list_source_items(
         WHERE source_id = ?
     """
     params: list[Any] = [int(source_id)]
+    if user_id is not None:
+        query += " AND source_id IN (SELECT id FROM ingestion_sources WHERE user_id = ?)"
+        params.append(user_id)
+    if after_path is not None:
+        query += " AND normalized_relative_path > ?"
+        params.append(after_path)
     if not include_absent:
-        query += " AND present_in_source = 1"
+        present_in_source = True
+    if present_in_source is not None:
+        query += " AND present_in_source = ?"
+        params.append(int(present_in_source))
+    if sync_status == "degraded":
+        query += " AND sync_status IN ('degraded_ingestion_error', 'degraded_sink_error')"
+    elif sync_status is not None:
+        query += " AND sync_status = ?"
+        params.append(sync_status)
     query += " ORDER BY normalized_relative_path ASC"
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(limit)
     cursor = await db.execute(query, tuple(params))
     rows = await cursor.fetchall()
     return [_deserialize_source_item_row(row) for row in rows]
@@ -1475,3 +1361,69 @@ async def finish_source_sync_job(
         (int(source_id),),
     )
     return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def lock_source_state(db, source_id: int) -> dict[str, Any]:
+    """Serialize only this source on PostgreSQL. SQLite takes its catalog writer lock."""
+    if db.backend == "postgres":
+        cursor = await db.execute(
+            "SELECT active_job_id FROM ingestion_source_state WHERE source_id = ? FOR UPDATE",
+            (source_id,),
+        )
+        return _row_to_dict(await cursor.fetchone())
+    await db.execute("UPDATE ingestion_source_state SET source_id = source_id WHERE source_id = ?", (source_id,))
+    cursor = await db.execute("SELECT active_job_id FROM ingestion_source_state WHERE source_id = ?", (source_id,))
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def source_attempt(db, source_id: int, job_uuid: str) -> dict[str, Any]:
+    """Load the exact job incarnation and its durable publication result."""
+    cursor = await db.execute(
+        "SELECT lease_id, result_json FROM ingestion_source_attempts WHERE source_id = ? AND job_uuid = ?",
+        (source_id, job_uuid),
+    )
+    return _row_to_dict(await cursor.fetchone())
+
+
+@_with_service_connection
+async def set_source_attempt(db, source_id: int, job_uuid: str, lease_id: str) -> None:
+    """Transfer an unpublished source job to its currently admitted Jobs delivery."""
+    await db.execute(
+        """INSERT INTO ingestion_source_attempts(source_id, job_uuid, lease_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, job_uuid) DO UPDATE SET lease_id = excluded.lease_id
+        WHERE ingestion_source_attempts.result_json IS NULL""",
+        (source_id, job_uuid, lease_id),
+    )
+
+
+@_with_service_connection
+async def record_source_result(db, source_id: int, job_uuid: str, lease_id: str, result: dict) -> None:
+    """Record the acknowledgement payload atomically with source state and snapshot."""
+    cursor = await db.execute(
+        """UPDATE ingestion_source_attempts SET result_json = ?
+        WHERE source_id = ? AND job_uuid = ? AND lease_id = ? AND result_json IS NULL""",
+        (_json_dumps(result), source_id, job_uuid, lease_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("Source publication attempt changed")
+
+
+@_with_service_connection
+async def source_sink_acks(db, source_id: int) -> dict[str, str]:
+    """Read the last sink receipt incorporated into each source item."""
+    cursor = await db.execute(
+        "SELECT item_path, receipt_id FROM ingestion_source_sink_acks WHERE source_id = ?", (source_id,)
+    )
+    return {row["item_path"]: row["receipt_id"] for row in await cursor.fetchall()}
+
+
+@_with_service_connection
+async def acknowledge_sink_receipt(db, source_id: int, path: str, receipt_id: str) -> None:
+    """Advance the path receipt in the same transaction as its binding and event."""
+    await db.execute(
+        """INSERT INTO ingestion_source_sink_acks(source_id, item_path, receipt_id) VALUES (?, ?, ?)
+        ON CONFLICT(source_id, item_path) DO UPDATE SET receipt_id = excluded.receipt_id""",
+        (source_id, path, receipt_id),
+    )

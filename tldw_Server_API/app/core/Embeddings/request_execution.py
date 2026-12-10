@@ -1,13 +1,10 @@
-"""Credentials, adapter calls, OAuth retry and the request executor for embeddings (TASK-13950.28)."""
+"""Credentials, the owned-batch OAuth retry and the request executor for embeddings (TASK-13950.28)."""
 
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
-import os
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -18,24 +15,17 @@ import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
 import tldw_Server_API.app.core.Embeddings.request_policy as _policy
 import tldw_Server_API.app.core.Embeddings.workflow_runner as _workflow_runner
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry as _embeddings_adapter_registry
 import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
-from tldw_Server_API.app.core.Chat.Chat_Deps import (
-    ChatAPIError,
-    ChatAuthenticationError,
-    ChatBadRequestError,
-    ChatConfigurationError,
-    ChatProviderError,
-)
+from tldw_Server_API.app.core.Embeddings.execution_coordinator import RecordFallback, RecordProviderFailure
 from tldw_Server_API.app.core.Embeddings.orchestrator import EmbeddingExecutorOutput, EmbeddingRequestOrchestrator
 from tldw_Server_API.app.core.Embeddings.provider_resolution import resolve_provider_model
 from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     _EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
     EmbeddingProvider,
+    _embeddings_credential_http_exception,
     get_or_create_counter,
 )
 from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
@@ -51,16 +41,12 @@ from tldw_Server_API.app.core.Embeddings.request_types import (
 )
 from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
-    validated_indexed_embedding_data,
 )
 from tldw_Server_API.app.core.Embeddings.workflow_runner import EmbeddingInlineWorkflowRunner, PreExecuteHook
 from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError as CircuitBreakerError
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
-from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsAdapterUnavailableError
 from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
     PROVIDER_APP_CONFIG_KEYS,
-    runtime_base_url_override_provenance,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
@@ -69,7 +55,7 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     resolve_static_server_fallback_from_snapshot,
 )
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import capture_provider_override_call_snapshot
-from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
+from tldw_Server_API.app.core.testing import env_flag_enabled
 
 User = Any  # annotation only: core must not import the api's User
 
@@ -88,50 +74,6 @@ EMBEDDINGS_PROVIDERS_REQUIRE_KEY = {
     "cohere",
     "google",
 }
-
-
-_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
-    "invalid_provider_credentials": "The selected provider credentials are invalid.",
-    "credential_store_unavailable": "Provider credential storage is temporarily unavailable.",
-    "credential_scope_revoked": "The selected provider credential scope is no longer available.",
-    "provider_disabled": "The selected provider is disabled by administrator policy.",
-    "model_not_allowed": "The selected model is not allowed for this provider.",
-    "model_denied": "The selected model is disabled by administrator policy.",
-}
-
-
-_EMBEDDINGS_CREDENTIAL_ERROR_CODES = frozenset(
-    {"missing_provider_credentials", *_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES}
-)
-
-
-def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
-    """Return whether a bounded HTTP error represents credential or policy state."""
-    try:
-        detail = exc.detail
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        return False
-    return (
-        isinstance(detail, dict)
-        and detail.get("error_code") in _EMBEDDINGS_CREDENTIAL_ERROR_CODES
-    )
-
-
-def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
-    """Map a typed credential-resolution failure to a bounded public response."""
-    code = getattr(exc, "policy_code", exc.code)
-    message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES.get(code)
-    if message is None:
-        code = "invalid_provider_credentials"
-        message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]
-    return HTTPException(
-        status_code=(
-            status.HTTP_403_FORBIDDEN
-            if code in ADMIN_POLICY_CODES
-            else status.HTTP_503_SERVICE_UNAVAILABLE
-        ),
-        detail={"error_code": code, "message": message},
-    )
 
 
 async def _resolve_embeddings_byok(
@@ -348,47 +290,6 @@ def _credentials_require_cache_isolation(
     return isinstance(source, str) and source.strip().lower() in {"user", "team", "org"}
 
 
-def _build_embeddings_adapter_request(
-    texts: list[str],
-    *,
-    provider: str,
-    model: str,
-    dimensions: int | None,
-    credentials: ResolvedByokCredentials,
-) -> dict[str, Any]:
-    """Build an isolated adapter request from one resolved credential snapshot."""
-    app_config = getattr(credentials, "app_config", None)
-    request: dict[str, Any] = {
-        "input": texts if len(texts) > 1 else texts[0],
-        "model": model,
-        "api_key": getattr(credentials, "api_key", None),
-        "app_config": copy.deepcopy(app_config) if isinstance(app_config, dict) else {},
-        "credentials_resolved": True,
-    }
-    base_url = _resolve_embeddings_adapter_base_url(provider, credentials)
-    if base_url:
-        request["base_url"] = base_url
-        request["_runtime_base_url_override"] = runtime_base_url_override_provenance()
-    if (
-        dimensions is not None
-        and (provider or "").strip().lower() == "openai"
-        and _policy._supports_openai_dimensions(model)
-    ):
-        request["dimensions"] = dimensions
-    return request
-
-
-def _extract_validated_adapter_vectors(
-    result: object,
-    *,
-    expected: int,
-) -> list[list[float]] | None:
-    """Validate indexed adapter data and reconstruct vectors in input order."""
-    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
-        return None
-    return validated_indexed_embedding_data(result["data"], expected=expected)
-
-
 async def _await_explicit_sync_embeddings(
     awaitable: Awaitable[Any],
     *,
@@ -474,166 +375,6 @@ async def _create_owned_provider_batches(
         await _mark_usage_once()
         all_vectors.extend(validated)
     return all_vectors
-
-
-def _sync_embeddings_adapter(provider: str) -> Any | None:
-    """Return the adapter the LLM_EMBEDDINGS_ADAPTERS_ENABLED path calls; None when it has no sync path."""
-    adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
-    return adapter if getattr(adapter, "supports_sync_embed", True) else None
-
-
-@dataclass(frozen=True, slots=True)
-class _EmbeddingAdapterFailure:
-    """Non-sensitive adapter failure metadata returned across the dispatch boundary."""
-
-    kind: str
-    error_type: str
-    status_code: int | None = None
-
-
-async def _invoke_embeddings_adapter(
-    adapter: object,
-    adapter_request: dict[str, Any],
-    *,
-    on_cancel_result: Callable[[Any], Awaitable[None] | None] | None = None,
-) -> tuple[object | None, _EmbeddingAdapterFailure | None]:
-    """Invoke a sync adapter without retaining raw provider exception objects."""
-    result: object | None = None
-    failure: _EmbeddingAdapterFailure | None = None
-    try:
-        result = await _bounded_daemon.await_bounded_sync_call(
-            lambda: adapter.embed(adapter_request),
-            pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
-            exhaustion_message="Embeddings adapter capacity is exhausted",
-            on_cancel_result=on_cancel_result,
-        )
-    except EmbeddingsAdapterUnavailableError as exc:
-        failure = _EmbeddingAdapterFailure("unavailable", type(exc).__name__)
-    except ChatAuthenticationError as exc:
-        status_code = 403 if exc.status_code == 403 else 401
-        failure = _EmbeddingAdapterFailure(
-            "authentication",
-            type(exc).__name__,
-            status_code,
-        )
-    except ChatBadRequestError as exc:
-        failure = _EmbeddingAdapterFailure("bad_request", type(exc).__name__, 400)
-    except ChatConfigurationError as exc:
-        failure = _EmbeddingAdapterFailure("configuration", type(exc).__name__)
-    except ChatProviderError as exc:
-        failure = _EmbeddingAdapterFailure("provider", type(exc).__name__)
-    except ChatAPIError as exc:
-        status_code = getattr(exc, "status_code", None)
-        try:
-            status_code = int(status_code) if status_code is not None else None
-        except (TypeError, ValueError):
-            status_code = None
-        failure = _EmbeddingAdapterFailure(
-            "authentication" if status_code in {401, 403} else "http",
-            type(exc).__name__,
-            status_code,
-        )
-    except HTTPException as exc:
-        failure = _EmbeddingAdapterFailure(
-            "authentication" if exc.status_code in {401, 403} else "http",
-            type(exc).__name__,
-            exc.status_code,
-        )
-    except EmbeddingDomainError as exc:
-        failure = _EmbeddingAdapterFailure("provider", type(exc).__name__)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
-    return result, failure
-
-
-async def _execute_embeddings_adapter_with_oauth_retry(
-    adapter: object,
-    texts: list[str],
-    *,
-    provider: str,
-    model: str,
-    dimensions: int | None,
-    credentials: ResolvedByokCredentials,
-    refresh_credentials: Callable[[], Awaitable[ResolvedByokCredentials]] | None,
-) -> tuple[object | None, _EmbeddingAdapterFailure | None, ResolvedByokCredentials]:
-    """Execute an adapter and retry one OpenAI OAuth 401 with a fresh snapshot."""
-
-    def _touch_valid_late_result(
-        snapshot: ResolvedByokCredentials,
-    ) -> Callable[[Any], Awaitable[None]]:
-        async def _touch(result: Any) -> None:
-            if _extract_validated_adapter_vectors(result, expected=len(texts)) is not None:
-                await snapshot.touch_last_used()
-
-        return _touch
-
-    try:
-        request = _build_embeddings_adapter_request(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-        )
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        return None, _EmbeddingAdapterFailure("execution", type(exc).__name__), credentials
-
-    result, failure = await _invoke_embeddings_adapter(
-        adapter,
-        request,
-        on_cancel_result=_touch_valid_late_result(credentials),
-    )
-    should_refresh = (
-        failure is not None
-        and failure.kind == "authentication"
-        and failure.status_code == 401
-        and provider == "openai"
-        and getattr(credentials, "auth_source", None) == "oauth"
-        and refresh_credentials is not None
-    )
-    if not should_refresh:
-        return result, failure, credentials
-
-    try:
-        refreshed = await refresh_credentials()
-    except HTTPException as exc:
-        _record_oauth_401_retry(provider, "refresh_failed")
-        raise exc from None
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        _record_oauth_401_retry(provider, "refresh_failed")
-        return (
-            None,
-            _EmbeddingAdapterFailure("authentication", type(exc).__name__, 401),
-            credentials,
-        )
-    if not getattr(refreshed, "api_key", None):
-        _record_oauth_401_retry(provider, "refresh_missing_api_key")
-        return None, failure, credentials
-
-    try:
-        retry_request = _build_embeddings_adapter_request(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=refreshed,
-        )
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-        _record_oauth_401_retry(provider, "retry_failed")
-        return None, _EmbeddingAdapterFailure("execution", type(exc).__name__), refreshed
-    retry_result, retry_failure = await _invoke_embeddings_adapter(
-        adapter,
-        retry_request,
-        on_cancel_result=_touch_valid_late_result(refreshed),
-    )
-    if retry_failure is None:
-        _record_oauth_401_retry(provider, "success")
-    elif retry_failure.kind == "authentication" and retry_failure.status_code == 401:
-        _record_oauth_401_retry(provider, "retry_auth_failed")
-        retry_failure = failure
-    else:
-        _record_oauth_401_retry(provider, "retry_failed")
-    return retry_result, retry_failure, refreshed
 
 
 class _EndpointEmbeddingCache:
@@ -798,46 +539,6 @@ class _EndpointEmbeddingExecutor:
         await self._touch_credentials(credentials, provider)
         return vectors
 
-    async def create_adapter(
-        self,
-        texts: list[str],
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-    ) -> EmbeddingExecutorOutput | None:
-        provider = (provider or "").strip().lower()
-        try:
-            EmbeddingProvider(provider)
-        except ValueError as exc:
-            raise EmbeddingPolicyError(
-                "unknown_provider",
-                f"Unknown provider: {provider}",
-                provider=provider,
-                model=model,
-            ) from exc
-
-        credentials = await self._resolve_provider_credentials(provider, model)
-        self._ensure_provider_key(provider, model, credentials)
-        adapter_vectors = await self._try_adapter_execution(
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-        )
-        if adapter_vectors is not None:
-            credentials = self._credential_cache.get(
-                self._credential_cache_key(provider, model),
-                credentials,
-            )
-            await self._touch_credentials(credentials, provider)
-            return EmbeddingExecutorOutput(
-                adapter_vectors,
-                embeddings_from_adapter=True,
-            )
-        return None
-
     async def _resolve_provider_credentials(
         self,
         provider: str,
@@ -911,78 +612,6 @@ class _EndpointEmbeddingExecutor:
                     provider=provider,
                     model=model,
                 )
-
-    async def _try_adapter_execution(
-        self,
-        texts: list[str],
-        *,
-        provider: str,
-        model: str,
-        dimensions: int | None,
-        credentials: ResolvedByokCredentials,
-    ) -> list[list[float]] | None:
-        try:
-            adapters_enabled = is_truthy(os.getenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", ""))
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            adapters_enabled = False
-        if not adapters_enabled:
-            return None
-
-        adapter = None
-        lookup_failure: _EmbeddingAdapterFailure | None = None
-        try:
-            adapter = _sync_embeddings_adapter(provider)
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
-            lookup_failure = _EmbeddingAdapterFailure("execution", type(exc).__name__)
-        if lookup_failure is not None:
-            logger.debug(
-                "Embeddings adapter lookup failed",
-                extra=_safe_adapter_failure_metadata(lookup_failure),
-            )
-            raise _adapter_failure_to_domain_error(lookup_failure, provider, model)
-        if adapter is None:
-            return None
-
-        async def _refresh_credentials() -> ResolvedByokCredentials:
-            return await self._resolve_provider_credentials(
-                provider,
-                model,
-                force_oauth_refresh=True,
-            )
-
-        result, failure, _used_credentials = await _execute_embeddings_adapter_with_oauth_retry(
-            adapter,
-            texts,
-            provider=provider,
-            model=model,
-            dimensions=dimensions,
-            credentials=credentials,
-            refresh_credentials=_refresh_credentials,
-        )
-        if failure is not None:
-            logger.debug(
-                "Embeddings adapter execution failed",
-                extra=_safe_adapter_failure_metadata(failure),
-            )
-            if failure.kind == "unavailable":
-                return None
-            if failure.kind == "authentication":
-                _runtime._raise_provider_auth_http_exception(failure.status_code)
-            raise _adapter_failure_to_domain_error(failure, provider, model)
-
-        vectors = self._extract_adapter_vectors(result, expected=len(texts))
-        if vectors is not None:
-            return vectors
-        raise EmbeddingProviderError(
-            "provider_malformed_response",
-            "Embedding provider returned an invalid response",
-            provider=provider,
-            model=model,
-        )
-
-    @staticmethod
-    def _extract_adapter_vectors(result: object, *, expected: int) -> list[list[float]] | None:
-        return _extract_validated_adapter_vectors(result, expected=expected)
 
     async def _create_provider_batches(
         self,
@@ -1164,68 +793,6 @@ def _http_exception_to_embedding_domain_error(
     )
 
 
-def _safe_adapter_failure_metadata(
-    failure: _EmbeddingAdapterFailure,
-) -> dict[str, Any]:
-    """Return the already-bounded metadata from an adapter invocation failure."""
-    metadata: dict[str, Any] = {
-        "failure_kind": failure.kind,
-        "error_type": failure.error_type,
-    }
-    if failure.status_code is not None:
-        metadata["status_code"] = failure.status_code
-    return metadata
-
-
-def _adapter_failure_to_domain_error(
-    failure: _EmbeddingAdapterFailure,
-    provider: str,
-    model: str,
-) -> EmbeddingDomainError:
-    """Convert non-sensitive adapter failure metadata into a public domain error."""
-    if failure.kind == "bad_request" or failure.status_code == 400:
-        return EmbeddingInputError(
-            "invalid_input_type",
-            "Invalid embedding provider request",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.kind == "configuration":
-        return EmbeddingProviderError(
-            "provider_unavailable",
-            "Embedding provider configuration invalid",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.status_code == 429:
-        return EmbeddingRateLimitError(
-            "provider_rate_limited",
-            "Embedding provider rate limited the request",
-            retryable=True,
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    if failure.status_code == 502:
-        return EmbeddingProviderError(
-            "provider_malformed_response",
-            "Embedding provider returned an invalid response",
-            provider=provider,
-            model=model,
-            cause_class=failure.error_type,
-        )
-    return EmbeddingProviderError(
-        "provider_unavailable",
-        "Embedding provider request failed",
-        retryable=True,
-        provider=provider,
-        model=model,
-        cause_class=failure.error_type,
-    )
-
-
 def _is_nonretryable_provider_http_error(exc: HTTPException) -> bool:
     try:
         code = int(getattr(exc, "status_code", 0) or 0)
@@ -1266,6 +833,8 @@ def _build_embedding_request_orchestrator(
     user_metadata: dict[str, Any] | None,
     context: EmbeddingRequestContext,
     executor: _EndpointEmbeddingExecutor | None = None,
+    record_fallback: RecordFallback | None = None,
+    record_provider_failure: RecordProviderFailure | None = None,
 ) -> EmbeddingRequestOrchestrator:
     try:
         settings_config = _config.settings.get("EMBEDDING_CONFIG", {}) or {}
@@ -1316,7 +885,8 @@ def _build_embedding_request_orchestrator(
             else _record_orchestrator_dimension_adjustment
         ),
         provider_preflight=endpoint_executor.preflight_provider,
-        execution_path="adapter" if context.adapters_enabled else "legacy",
+        record_fallback=record_fallback,
+        record_provider_failure=record_provider_failure,
     )
 
 

@@ -6,7 +6,9 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -56,13 +58,13 @@ def _is_transient_chroma_segment_error(error: BaseException) -> bool:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     ChromaStorageError,
     ExistingClient,
     GuardedClient,
     StorageSession,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 # Import embeddings creation lazily/safely to avoid hard dependency at import time
 try:
@@ -91,6 +93,25 @@ from tldw_Server_API.app.core.Embeddings.audit_adapter import (
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze  # Assuming this is correct
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 from tldw_Server_API.app.core.Utils.Utils import logger  # Assuming this is 'logging' aliased or a custom logger
+
+CONTEXTUAL_CONCURRENCY_DEFAULT = 8
+CONTEXTUAL_CONCURRENCY_MAX = 64
+
+
+def _resolve_contextual_concurrency() -> int:
+    """Resolve bounded-concurrency worker count for contextual chunking.
+
+    Reads EMBEDDINGS_CONTEXTUAL_CONCURRENCY (int clamped to [1, 64]); defaults to 8.
+    """
+    raw = os.getenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return max(1, min(value, CONTEXTUAL_CONCURRENCY_MAX))
+        except ValueError:
+            pass
+    return CONTEXTUAL_CONCURRENCY_DEFAULT
 
 
 #
@@ -415,6 +436,8 @@ class ChromaDBManager:
                         try:
                             facade._sdk()
                         except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
+                            if session.media_recovery_required:
+                                raise
                             if not allow_stub_fallback:
                                 raise RuntimeError("ChromaDB client initialization failed") from e
                             stub_key = f"{self.user_id}::{str(user_db_base_dir_str)}"
@@ -430,6 +453,9 @@ class ChromaDBManager:
                         self.client = cached_state.client
                         self._lock = cached_state.lock
                         self._persistent_client_cache_key = cache_key
+
+        if isinstance(self.client, _InMemoryChromaClient):
+            self._lock = self.client.media_publication_lock
 
         # Default embedding model_id for this manager instance.
         # Already initialized above; keep values consistent for non-stub client path.
@@ -711,6 +737,58 @@ class ChromaDBManager:
             logger.error(f"User '{self.user_id}': Error in situate_context with LLM '{provider}': {e}", exc_info=True)
             return ""
 
+    def _situate_contexts_concurrently(
+        self,
+        provider: Optional[str],
+        model_override: Optional[str],
+        jobs: list[tuple[str, str, Optional[float]]],
+    ) -> list[str]:
+        """Run situate_context for many chunks with bounded thread concurrency.
+
+        situate_context is a synchronous (network-bound) call, so a
+        ThreadPoolExecutor is used instead of asyncio. Results are returned in
+        the same order as ``jobs``. A failing call yields an empty-string
+        summary for that chunk only, matching situate_context's own fallback
+        for LLM errors.
+
+        Max in-flight calls default to 8, overridable via the
+        EMBEDDINGS_CONTEXTUAL_CONCURRENCY environment variable.
+        """
+        if not jobs:
+            return []
+        max_workers = _resolve_contextual_concurrency()
+        max_workers = min(max_workers, len(jobs))
+        if max_workers <= 1:
+            summaries: list[str] = []
+            for doc_content, chunk_content, temperature in jobs:
+                try:
+                    summaries.append(
+                        self.situate_context(provider, model_override, doc_content, chunk_content, temperature)
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for a chunk: {e}")
+                    summaries.append("")
+            return summaries
+
+        results: list[str] = [""] * len(jobs)
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="contextual-chunk") as pool:
+            futures = {
+                pool.submit(
+                    self.situate_context, provider, model_override, doc_content, chunk_content, temperature
+                ): index
+                for index, (doc_content, chunk_content, temperature) in enumerate(jobs)
+            }
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for chunk {index}: {e}")
+                    results[index] = ""
+        return results
+
     def _estimate_token_count(self, text: str) -> int:
         """Rough token estimate without external tokenizer.
 
@@ -760,6 +838,116 @@ class ChromaDBManager:
         except LLMPolicyRefusal:
             logger.warning(f"User '{self.user_id}': claims_policy_refused: skipped ingestion-time claims for media_id {media_id}.")
             return []
+
+    def _collect_contextual_jobs(
+        self,
+        chunks: Sequence[dict[str, Any]],
+        *,
+        content: str,
+        context_window_size: Any,
+        use_full_doc_context: bool,
+        include_outline: bool,
+        doc_outline: Optional[str],
+    ) -> tuple[list[tuple[str, str, Optional[float]]], list[dict[str, Any]]]:
+        """Phase 1 of contextual embedding: the document context to situate each chunk in.
+
+        Returns ``(contextual_jobs, contextual_prepared)``, both aligned with
+        ``chunks``: one ``(combined_context_doc, chunk_text, ctx_temp)`` job and
+        one ``{"meta", "chunk_text", "doc_index"}`` record per chunk. A windowed
+        chunk records the window it was given in its metadata.
+        """
+        contextual_jobs: list[tuple[str, str, Optional[float]]] = []
+        contextual_prepared: list[dict[str, Any]] = []
+        for doc_index, chunk in enumerate(chunks):
+            chunk_text = chunk['text']
+
+            # Compute document context per chosen strategy
+            meta = chunk.get('metadata', {}) or {}
+            start_idx = meta.get('start_char', meta.get('start_index'))
+            end_idx = meta.get('end_char', meta.get('end_index'))
+            # Default window size if needed
+            default_window_chars = 1200
+            effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
+
+            if use_full_doc_context:
+                combined_context_doc = content
+            else:
+                # Build a window slice
+                windowed_doc = content
+                if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
+                    try:
+                        s = max(0, int(start_idx) - int(effective_cws))
+                        e = min(len(content), int(end_idx) + int(effective_cws))
+                        windowed_doc = content[s:e]
+                        meta['context_window_start'] = s
+                        meta['context_window_end'] = e
+                        meta['context_window_size_used'] = int(effective_cws)
+                    except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                        windowed_doc = content
+                # Combine outline with window when available
+                if include_outline and doc_outline:
+                    combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
+                else:
+                    combined_context_doc = windowed_doc
+
+            # Resolve contextualization temperature (chunk-scope)
+            ctx_temp = None
+            try:
+                tval = self.embedding_config.get("contextual_llm_temperature")
+                if tval is not None:
+                    ctx_temp = float(tval)
+            except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                ctx_temp = None
+
+            contextual_jobs.append((combined_context_doc, chunk_text, ctx_temp))
+            contextual_prepared.append({
+                "meta": meta,
+                "chunk_text": chunk_text,
+                "doc_index": doc_index,
+            })
+        return contextual_jobs, contextual_prepared
+
+    def _assemble_contextual_texts(
+        self,
+        contextual_prepared: list[dict[str, Any]],
+        context_summaries: Sequence[str],
+        *,
+        file_name: str,
+        prepend_header_to_embedding: bool,
+        store_context_header_in_docs: bool,
+        docs_for_chroma: list[str],
+    ) -> list[str]:
+        """Phase 3 of contextual embedding: the text to embed per chunk, in chunk order.
+
+        Records the AutoContext-style header and the summary reference in each
+        chunk's metadata and, when ``store_context_header_in_docs`` is set, puts
+        the header-prefixed chunk into ``docs_for_chroma``.
+        """
+        texts_for_embedding_generation: list[str] = []
+        for prepared, context_summary in zip(contextual_prepared, context_summaries):
+            meta = prepared["meta"]
+            chunk_text = prepared["chunk_text"]
+
+            # Build an AutoContext-style header for downstream reuse
+            section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
+            safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
+            context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
+
+            # Persist header and summary reference in metadata
+            meta['context_header'] = context_header
+            meta['contextual_summary_ref'] = context_summary
+
+            # Build text to embed; keep the explicit Contextual Summary marker for compatibility
+            if prepend_header_to_embedding:
+                text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
+            else:
+                text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
+
+            # Optionally store header inline with the text in Chroma documents
+            if store_context_header_in_docs and docs_for_chroma:
+                docs_for_chroma[prepared["doc_index"]] = f"{context_header}\n\n{chunk_text}"
+            texts_for_embedding_generation.append(text_to_embed)
+        return texts_for_embedding_generation
 
     def process_and_store_content(self,
                                   content: str,
@@ -1056,83 +1244,38 @@ class ChromaDBManager:
                 )
 
             if create_embeddings:
-                docs_for_chroma = []  # This will hold the text that's actually stored in Chroma
-                texts_for_embedding_generation = []  # This will hold the text used to generate embeddings
+                docs_for_chroma = [chunk['text'] for chunk in chunks]  # Text actually stored in Chroma
+                if not create_contextualized:
+                    texts_for_embedding_generation = list(docs_for_chroma)
+                else:
+                    # Phase 1: prepare per-chunk inputs. Contextualization jobs are
+                    # collected and executed with bounded concurrency below.
+                    contextual_jobs, contextual_prepared = self._collect_contextual_jobs(
+                        chunks,
+                        content=content,
+                        context_window_size=context_window_size,
+                        use_full_doc_context=use_full_doc_context,
+                        include_outline=include_outline,
+                        doc_outline=doc_outline,
+                    )
 
-                for chunk in chunks:
-                    chunk_text = chunk['text']
-                    docs_for_chroma.append(chunk_text)  # Store original chunk text in Chroma document
+                    # Phase 2: bounded-concurrency contextual summaries (order-preserving,
+                    # per-chunk failures fall back to an empty summary)
+                    context_summaries = self._situate_contexts_concurrently(
+                        ctx_provider,
+                        effective_llm_model_for_context,
+                        contextual_jobs,
+                    )
 
-                    if create_contextualized:
-                        # Compute document context per chosen strategy
-                        meta = chunk.get('metadata', {}) or {}
-                        start_idx = meta.get('start_char', meta.get('start_index'))
-                        end_idx = meta.get('end_char', meta.get('end_index'))
-                        # Default window size if needed
-                        default_window_chars = 1200
-                        effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
-
-                        if use_full_doc_context:
-                            combined_context_doc = content
-                        else:
-                            # Build a window slice
-                            windowed_doc = content
-                            if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
-                                try:
-                                    s = max(0, int(start_idx) - int(effective_cws))
-                                    e = min(len(content), int(end_idx) + int(effective_cws))
-                                    windowed_doc = content[s:e]
-                                    meta['context_window_start'] = s
-                                    meta['context_window_end'] = e
-                                    meta['context_window_size_used'] = int(effective_cws)
-                                except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                                    windowed_doc = content
-                            # Combine outline with window when available
-                            if include_outline and doc_outline:
-                                combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
-                            else:
-                                combined_context_doc = windowed_doc
-
-                        # Resolve contextualization temperature (chunk-scope)
-                        ctx_temp = None
-                        try:
-                            tval = self.embedding_config.get("contextual_llm_temperature")
-                            if tval is not None:
-                                ctx_temp = float(tval)
-                        except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                            ctx_temp = None
-
-                        context_summary = self.situate_context(
-                            ctx_provider,
-                            effective_llm_model_for_context,
-                            combined_context_doc,
-                            chunk_text,
-                            ctx_temp,
-                        )
-
-                        # Build an AutoContext-style header for downstream reuse
-                        section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
-                        safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
-                        context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
-
-                        # Persist header and summary reference in metadata
-                        meta['context_header'] = context_header
-                        meta['contextual_summary_ref'] = context_summary
-
-                        # Build text to embed; keep the explicit Contextual Summary marker for compatibility
-                        if prepend_header_to_embedding:
-                            text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
-                        else:
-                            text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
-
-                        # Optionally store header inline with the text in Chroma documents
-                        if store_context_header_in_docs and docs_for_chroma:
-                            docs_for_chroma[-1] = f"{context_header}\n\n{chunk_text}"
-                        texts_for_embedding_generation.append(text_to_embed)
-                        # If you want to store the contextualized text in Chroma's document field:
-                        # docs_for_chroma[-1] = text_to_embed
-                    else:
-                        texts_for_embedding_generation.append(chunk_text)
+                    # Phase 3: assemble embedding texts in original chunk order
+                    texts_for_embedding_generation = self._assemble_contextual_texts(
+                        contextual_prepared,
+                        context_summaries,
+                        file_name=file_name,
+                        prepend_header_to_embedding=prepend_header_to_embedding,
+                        store_context_header_in_docs=store_context_header_in_docs,
+                        docs_for_chroma=docs_for_chroma,
+                    )
 
                 if not texts_for_embedding_generation:
                     logger.warning(
@@ -1314,7 +1457,8 @@ class ChromaDBManager:
     def store_in_chroma(self, collection_name: Optional[str], texts: list[str],
                         embeddings: Union[np.ndarray, list[list[float]]],  # Type hint improved
                         ids: list[str], metadatas: list[dict[str, Any]],
-                        embedding_model_id_for_dim_check: Optional[str] = None):
+                        embedding_model_id_for_dim_check: Optional[str] = None, *,
+                        before_upsert: Optional[Callable[[Collection], None]] = None):
         """Stores embeddings and associated data into a ChromaDB collection."""
         if not texts or not ids or not metadatas or embeddings is None or len(
                 embeddings) == 0:  # Check embeddings has content
@@ -1349,6 +1493,7 @@ class ChromaDBManager:
             logger.info(
                 f"User '{self.user_id}': Attempting to store {len(embeddings_list)} embeddings (dim: {new_embedding_dim}) "
                 f"in ChromaDB Collection: '{target_collection.name}'.")
+            prepared = before_upsert is None
             try:
                 cleaned_metadatas = [self._clean_metadata(metadata) for metadata in metadatas]
 
@@ -1408,6 +1553,9 @@ class ChromaDBManager:
                 # Batch upsert for potentially large number of embeddings
                 # ChromaDB's upsert handles batching internally, but if we had extremely large lists,
                 # we might do it with self._batched here. For now, single upsert is fine.
+                if before_upsert is not None:
+                    before_upsert(target_collection)
+                    prepared = True
                 target_collection.upsert(
                     documents=texts,
                     embeddings=embeddings_list,
@@ -1418,7 +1566,7 @@ class ChromaDBManager:
                     f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} items to '{target_collection.name}'.")
 
             except chromadb.errors.ChromaError as ce:  # Catch specific ChromaDB errors
-                if _is_transient_chroma_segment_error(ce):
+                if prepared and _is_transient_chroma_segment_error(ce):
                     for retry_attempt, retry_delay in enumerate(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS, start=1):
                         logger.warning(
                             f"User '{self.user_id}': Retrying ChromaDB upsert for collection "
@@ -1742,14 +1890,58 @@ class ChromaDBManager:
             use_simhash = bool(_settings.get("INGEST_DEDUP_USE_SIMHASH", True))
             simhash_hamming_thresh = int(_settings.get("INGEST_SIMHASH_HAMMING_THRESHOLD", 3))
 
-            for ch in chunks:
+            # Candidate index, exact for both rules and in the all-pairs scan's order.
+            # A Jaccard duplicate of a chunk shares at least ceil(threshold * size)
+            # of its shingles, so it shares one of its rarest
+            # `size - required + 1` shingles: probing those against canonical
+            # chunks indexed by every shingle finds each Jaccard duplicate. The
+            # SimHash gate is served by 16-bit bands: two hashes that differ in
+            # fewer bits than there are bands always share one.
+            import math
+
+            shingle_sets = [shingles(ch.get('text') or '') for ch in chunks]
+            frequency: dict[str, int] = {}
+            for shingle_set in shingle_sets:
+                for shingle in shingle_set:
+                    frequency[shingle] = frequency.get(shingle, 0) + 1
+            _BAND_WIDTH = 16
+            _BAND_COUNT = 64 // _BAND_WIDTH
+            _BAND_MASK = (1 << _BAND_WIDTH) - 1
+            band_buckets: dict[tuple[int, int], list[int]] = {}
+            shingle_index: dict[str, list[int]] = {}
+
+            def _bands(value: int) -> list[tuple[int, int]]:
+                return [
+                    (band, (value >> (band * _BAND_WIDTH)) & _BAND_MASK)
+                    for band in range(_BAND_COUNT)
+                ]
+
+            for ch, sh in zip(chunks, shingle_sets):
                 txt = ch.get('text') or ''
                 md = ch.get('metadata') or {}
                 uid = str(md.get('chunk_uid') or md.get('chunk_index') or f"idx_{len(filtered)}")
-                sh = shingles(txt)
                 sh_val = _simhash64(txt) if use_simhash else 0
                 is_dup = False
-                for (cuid, cset, csim) in canon:
+                candidate_indexes: set[int] = set()
+                if threshold is None or threshold <= 0:
+                    candidate_indexes.update(range(len(canon)))
+                else:
+                    required = math.ceil(threshold * len(sh))
+                    while required > 1 and (required - 1) / len(sh) >= threshold:
+                        required -= 1
+                    probe = sorted(sh, key=lambda shingle: (frequency[shingle], shingle))
+                    del probe[max(1, len(sh) - required + 1):]  # keep only the rarest
+                    for shingle in probe:
+                        candidate_indexes.update(shingle_index.get(shingle, ()))
+                if sh_val:
+                    if simhash_hamming_thresh >= _BAND_COUNT:
+                        # Bands only guarantee a shared band up to 3 differing bits.
+                        candidate_indexes.update(range(len(canon)))
+                    else:
+                        for bkey in _bands(sh_val):
+                            candidate_indexes.update(band_buckets.get(bkey, ()))
+                for position in sorted(candidate_indexes):
+                    cuid, cset, csim = canon[position]
                     inter = len(sh & cset)
                     union = max(1, len(sh | cset))
                     jac = inter / union
@@ -1764,8 +1956,14 @@ class ChromaDBManager:
                             is_dup = True
                             break
                 if not is_dup:
+                    position = len(canon)
                     canon.append((uid, sh, sh_val))
                     filtered.append(ch)
+                    for shingle in sh:
+                        shingle_index.setdefault(shingle, []).append(position)
+                    if sh_val:
+                        for bkey in _bands(sh_val):
+                            band_buckets.setdefault(bkey, []).append(position)
             # Annotate duplicates in metadata for traceability
             if duplicate_map:
                 for ch in chunks:
@@ -1880,6 +2078,32 @@ class ChromaDBManager:
                 # Depending on severity, either return 0 or raise
                 raise RuntimeError(f"Failed to count items in collection: {e}") from e
 
+    def require_media_recovery(self):
+        if isinstance(self._lock, StorageSession):
+            self._lock.media_recovery_required = True
+
+    def media_publication_database(self):
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import publication_database
+
+        if isinstance(self.client, _InMemoryChromaClient):
+            return publication_database(self.user_chroma_path, self.client.media_publication_state())
+        if not isinstance(self._lock, StorageSession) or self.existing_only:
+            raise ChromaStorageError("media_vector_publication_unsupported", retryable=False)
+        return publication_database(self._lock.path, None)
+
+    def publish_media_vectors(self, media_id: int, generation: int, *, texts, embeddings, metadatas, model):
+        """Replace this owner's generated chunks while preserving concurrent publications."""
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import replace_media_vectors
+
+        return replace_media_vectors(
+            self, media_id, generation, texts=texts, embeddings=embeddings, metadatas=metadatas, model=model
+        )
+
+    @property
+    def is_persistent(self) -> bool:
+        """Whether projection writes survive the lifetime of this process."""
+        return self._persistent_client_cache_key is not None
+
     def storage_access(self):
         """Hold a complete session across related validation/read/write operations.
 
@@ -1891,7 +2115,12 @@ class ChromaDBManager:
     def get_existing_collection_strict(self, collection_name: str) -> Collection:
         """Strict lookup: only NotFoundError means a proven absent collection."""
         with self._lock:
-            return self.client.get_collection(name=collection_name)
+            try:
+                return self.client.get_collection(name=collection_name)
+            except KeyError as exc:
+                if isinstance(self.client, _InMemoryChromaClient):
+                    raise NotFoundError(f"Collection {collection_name} does not exist") from exc
+                raise
 
     def get_collection(self, collection_name: str) -> Collection:
         """
@@ -2001,6 +2230,7 @@ class _InMemorySystem:
 class _InMemoryCollection:
     def __init__(self, name: str, metadata: Optional[dict[str, Any]] = None):
         self.name = name
+        self.id = str(uuid.uuid4())
         self._metadata: dict[str, Any] = dict(metadata or {})
         self._docs: dict[str, str] = {}
         self._embs: dict[str, list[float]] = {}
@@ -2133,8 +2363,17 @@ class _InMemoryCollection:
 
 class _InMemoryChromaClient:
     def __init__(self):
+        self.media_publication_lock = threading.RLock()
+        self._publication_db = None
         self._collections: dict[str, _InMemoryCollection] = {}
         self._system = _InMemorySystem()
+
+    def media_publication_state(self):
+        import sqlite3
+
+        if self._publication_db is None:
+            self._publication_db = sqlite3.connect(":memory:", check_same_thread=False)
+        return self._publication_db
 
     def close(self):
         return None

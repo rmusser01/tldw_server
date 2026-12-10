@@ -73,6 +73,8 @@ class EchoTTSAdapter(TTSAdapter):
     MAX_TEXT_LENGTH = 768
     MAX_TEXT_BYTES = 767
     DEFAULT_BLOCK_SIZE = 160
+    MAX_SEQUENCE_LENGTH = 640  # Output latent frames in the model's training window.
+    MAX_NUM_STEPS = 80  # Upper sampler setting offered by the upstream Echo UI.
 
     def __init__(self, config: Optional[dict[str, Any]] = None):
         super().__init__(config)
@@ -202,6 +204,15 @@ class EchoTTSAdapter(TTSAdapter):
         )
 
     async def generate(self, request: TTSRequest) -> TTSResponse:
+        extras = request.extra_params if isinstance(request.extra_params, dict) else {}
+        # Snapshot the two inference dimensions before loading models or creating a lazy stream.
+        extras = {
+            **extras,
+            "sequence_length": self._generation_count(
+                extras, "sequence_length", self.MAX_SEQUENCE_LENGTH, self.MAX_SEQUENCE_LENGTH,
+            ),
+            "num_steps": self._generation_count(extras, "num_steps", 40, self.MAX_NUM_STEPS),
+        }
         if not await self.ensure_initialized():
             raise TTSProviderNotConfiguredError(
                 "Echo-TTS adapter not initialized",
@@ -213,10 +224,6 @@ class EchoTTSAdapter(TTSAdapter):
                 f"Format {request.format.value} not supported by Echo-TTS",
                 provider=self.PROVIDER_KEY,
             )
-
-        extras = request.extra_params or {}
-        if not isinstance(extras, dict):
-            extras = {}
 
         max_chars, max_bytes = self._resolve_chunk_limits(extras)
         chunk_flag = self._resolve_chunking_flag(extras)
@@ -389,12 +396,6 @@ class EchoTTSAdapter(TTSAdapter):
 
     async def generate_stream(self, request: TTSRequest):
         """Legacy streaming entrypoint used by older tests."""
-        if not await self.ensure_initialized():
-            raise TTSProviderNotConfiguredError(
-                "Echo-TTS adapter not initialized",
-                provider=self.PROVIDER_KEY,
-            )
-
         request.stream = True
         response = await self.generate(request)
         if response.audio_stream is None:
@@ -523,14 +524,13 @@ class EchoTTSAdapter(TTSAdapter):
             # Register model for memory monitoring (best-effort)
             try:
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.PROVIDER_KEY,
                     model_instance=self._model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("_model", self._release_evicted_model),
                     model_key=str(self.model_repo),
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
                 pass
 
@@ -639,7 +639,7 @@ class EchoTTSAdapter(TTSAdapter):
         speaker_mask: Any,
         extras: dict[str, Any],
     ):
-        seq_len = self._resolve_sequence_length(extras)
+        seq_len = extras["sequence_length"]
         rng_seed = self._coerce_int(extras.get("rng_seed"), 0)
         cfg_scale_text = self._coerce_float(extras.get("cfg_scale_text"), 3.0)
         cfg_scale_speaker = self._coerce_float(extras.get("cfg_scale_speaker"), 8.0)
@@ -651,7 +651,7 @@ class EchoTTSAdapter(TTSAdapter):
         speaker_kv_scale = self._coerce_optional_float(extras.get("speaker_kv_scale"))
         speaker_kv_min_t = self._coerce_optional_float(extras.get("speaker_kv_min_t"))
         speaker_kv_max_layers = self._coerce_optional_int(extras.get("speaker_kv_max_layers"))
-        num_steps = self._coerce_int(extras.get("num_steps"), 40)
+        num_steps = extras["num_steps"]
 
         return inference.sample_euler_cfg_independent_guidances(
             model=self._model,
@@ -723,7 +723,7 @@ class EchoTTSAdapter(TTSAdapter):
             channels=1,
         )
 
-        seq_len = self._resolve_sequence_length(extras)
+        seq_len = extras["sequence_length"]
         block_size = self.DEFAULT_BLOCK_SIZE
         if block_size <= 0:
             block_size = 160
@@ -745,7 +745,7 @@ class EchoTTSAdapter(TTSAdapter):
         speaker_kv_scale = self._coerce_optional_float(extras.get("speaker_kv_scale"))
         speaker_kv_min_t = self._coerce_optional_float(extras.get("speaker_kv_min_t"))
         speaker_kv_max_layers = self._coerce_optional_int(extras.get("speaker_kv_max_layers"))
-        num_steps = self._coerce_int(extras.get("num_steps"), 40)
+        num_steps = extras["num_steps"]
 
         async def stream():
             init_scale = 0.999
@@ -768,8 +768,12 @@ class EchoTTSAdapter(TTSAdapter):
             full_text_mask = torch.cat([text_mask, text_mask_uncond, text_mask], dim=0)
             full_speaker_mask = torch.cat([speaker_mask, speaker_mask, speaker_mask_uncond], dim=0)
 
+            # Echo's prefix encoder reshapes whole patches. Pad only its cache input,
+            # so the final block still decodes exactly the requested number of frames.
+            patch_size = self._model.speaker_patch_size
+            prefix_length = seq_len + (-seq_len % patch_size)
             prefix_latent = torch.zeros(
-                (batch_size, sum(block_sizes), 80),
+                (batch_size, prefix_length, 80),
                 device=device,
                 dtype=torch.float32,
             )
@@ -1042,8 +1046,23 @@ class EchoTTSAdapter(TTSAdapter):
                 details={"error": str(exc)},
             ) from exc
 
-    def _resolve_sequence_length(self, extras: dict[str, Any]) -> int:
-        return self._coerce_int(extras.get("sequence_length"), 640)
+    def _generation_count(self, extras: dict[str, Any], key: str, default: int, maximum: int) -> int:
+        """Resolve positive whole counts, including integer strings from legacy clients."""
+        value = extras.get(key, default)
+        try:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise ValueError
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError
+            count = int(value)
+            if 1 <= count <= maximum:
+                return count
+        except (ValueError, OverflowError):
+            pass
+        raise TTSValidationError(
+            f"Echo-TTS {key} must be an integer between 1 and {maximum}",
+            provider=self.PROVIDER_KEY,
+        )
 
     def _resolve_chunking_flag(self, extras: dict[str, Any]) -> Optional[bool]:
         for key in ("chunk_text", "enable_chunking", "chunking"):

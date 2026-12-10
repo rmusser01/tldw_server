@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -58,6 +58,8 @@ vi.mock("react-i18next", () => ({
       key: string,
       defaultValueOrOptions?: string | { defaultValue?: string; [key: string]: unknown }
     ) => {
+      if (key === "option:notesSearch.serverUnavailableTitle") return "Servidor de notas no disponible"
+      if (key === "option:notesSearch.serverUnavailableDescription") return "Tus cambios se guardan en este dispositivo."
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
       if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
       return key
@@ -153,11 +155,12 @@ const renderPage = () => {
     }
   })
   queryClients.push(queryClient)
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <NotesManagerPage />
     </QueryClientProvider>
   )
+  return queryClient
 }
 
 const failListWith = (error: Error) => {
@@ -186,13 +189,28 @@ describe("NotesManagerPage NL-16 server unavailable", { timeout: 60_000 }, () =>
     }
   })
 
-  it("tells the writer the server is unreachable and that edits stay on this device", async () => {
-    failListWith(new Error("Failed to fetch (GET /api/v1/notes/?limit=20&offset=0)"))
-    renderPage()
+  it("announces a new outage in the existing polite status region", async () => {
+    mockBgRequest.mockResolvedValue({ items: [], pagination: { total_items: 0, total_pages: 1 } })
+    const queryClient = renderPage()
+    const announcement = screen.getByTestId("notes-server-unavailable-announcement")
+    expect(announcement).toHaveAttribute("role", "status")
+    expect(announcement).toHaveAttribute("aria-live", "polite")
+    expect(announcement).toBeEmptyDOMElement()
+    await waitFor(() =>
+      expect(queryClient.getQueryCache().find({ queryKey: ["notes"], exact: false })?.state.status).toBe("success")
+    )
 
-    const banner = await screen.findByTestId("notes-server-unavailable-banner", undefined, { timeout: 10_000 })
-    expect(banner).toHaveTextContent("Notes server unavailable")
-    expect(banner).toHaveTextContent("kept on this device")
+    failListWith(new Error("Failed to fetch (GET /api/v1/notes/?limit=20&offset=0)"))
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["notes"] })
+    })
+
+    const banner = await screen.findByTestId("notes-server-unavailable-banner")
+    expect(banner).toHaveAttribute("data-ds-component", "RecoveryCallout")
+    expect(within(banner).getByRole("heading", { name: "Servidor de notas no disponible" })).toBeVisible()
+    expect(banner).toHaveTextContent("Tus cambios se guardan en este dispositivo.")
+    expect(screen.getByTestId("notes-server-unavailable-announcement")).toBe(announcement)
+    expect(announcement).toHaveTextContent("Servidor de notas no disponible. Tus cambios se guardan en este dispositivo.")
   })
 
   it("does not blame the server for a permission error", async () => {
@@ -206,5 +224,6 @@ describe("NotesManagerPage NL-16 server unavailable", { timeout: 60_000 }, () =>
       { timeout: 10_000 }
     )
     expect(screen.queryByTestId("notes-server-unavailable-banner")).not.toBeInTheDocument()
+    expect(screen.getByTestId("notes-server-unavailable-announcement")).toBeEmptyDOMElement()
   })
 })

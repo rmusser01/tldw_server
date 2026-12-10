@@ -2,6 +2,7 @@ import React from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ConfigProvider } from "antd"
+import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { apiSend } from "@/services/api-send"
 import { usePromptStudioStore } from "@/store/prompt-studio"
@@ -26,7 +27,7 @@ const getRequests = () => vi.mocked(apiSend).mock.calls.map(([request]) => reque
 function mount() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(<ConfigProvider theme={{ token: { motion: false } }}>
-    <QueryClientProvider client={client}><EvaluationsTab /></QueryClientProvider>
+    <MemoryRouter><QueryClientProvider client={client}><EvaluationsTab /></QueryClientProvider></MemoryRouter>
   </ConfigProvider>)
 }
 async function openDetail() {

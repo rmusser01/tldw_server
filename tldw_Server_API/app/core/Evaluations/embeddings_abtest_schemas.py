@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+SignificanceMetric = Literal["ndcg", "recall_at_k", "mrr", "hit_at_k"]
 
 
 class ABTestArm(BaseModel):
@@ -42,6 +44,9 @@ class ABTestQuery(BaseModel):
     model_config = ConfigDict(extra='forbid')
     text: str = Field(description="Query text")
     expected_ids: list[int] | None = Field(default=None, description="Optional ground truth media ids")
+    expected_chunk_ids: list[Annotated[str, Field(pattern=r"^mid[0-9]+_ch[0-9]+$")]] | None = Field(
+        default=None, description="Ground truth chunk IDs for chunk metrics, e.g. mid17_ch0",
+    )
     metadata: dict[str, str] | None = Field(default=None, description="Optional query metadata")
 
 
@@ -70,3 +75,13 @@ class EmbeddingsABTestConfig(BaseModel):
     limits: ABTestLimits | None = None
     reuse_existing: bool | None = Field(default=True, description="Reuse matching collections if available")
     cleanup_policy: ABTestCleanupPolicy | None = None
+
+    def with_default_chunking(self) -> EmbeddingsABTestConfig:
+        """Apply the chunking used by HTTP creation and historical Jobs payloads."""
+        if self.chunking is not None:
+            return self
+        return self.model_copy(update={"chunking": ABTestChunking(method="sentences", size=200, overlap=20)})
+
+
+class ABTestDefinitionConflict(ValueError):
+    """The requested definition disagrees with a saved experiment or key."""

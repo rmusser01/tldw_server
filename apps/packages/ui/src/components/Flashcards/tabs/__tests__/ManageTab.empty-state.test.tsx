@@ -107,6 +107,12 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useCreateDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRestoreFlashcardMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useTrashedFlashcardsQuery: () => ({ data: { items: [], total: 0, count: 0 }, isLoading: false, isFetching: false }),
+
   DOCUMENT_VIEW_SUPPORTED_SORTS: ["due", "created"],
   getFlashcardDocumentQueryKey: vi.fn(() => ["flashcards:document", 1]),
   useDecksQuery: vi.fn(),
@@ -306,21 +312,21 @@ describe("ManageTab count and no-card empty state", () => {
     expect(screen.getByTestId("flashcards-fab-create")).toHaveAccessibleName("Create card")
   })
 
-  it("treats workspace deck visibility as an active empty-result filter", () => {
+  it("treats personal-only scope filter as an active empty-result filter", () => {
     renderManageTab({
-      initialShowWorkspaceDecks: true
+      initialShowWorkspaceDecks: false
     })
 
     expect(screen.getByText("No cards match your filters")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-manage-search")).toBeInTheDocument()
-    expect(screen.getByTestId("flashcards-manage-show-workspace-decks")).toBeChecked()
+    expect(screen.getByTestId("flashcards-manage-show-workspace-decks")).not.toBeChecked()
     expect(screen.getByTestId("flashcards-density-toggle")).toBeInTheDocument()
   })
 
   it.each([0, 1, 2])("localizes the unselected summary for %i cards through actual ICU", async count => {
     const instance = await realEnglish()
     setCount(count)
-    renderManageTab({ initialShowWorkspaceDecks: true }, instance)
+    renderManageTab({ initialShowWorkspaceDecks: false }, instance)
     expect(within(screen.getByTestId("flashcards-manage-selection-summary")).getByText(new RegExp(`^${count} ${count === 1 ? "card" : "cards"}$`, "i"))).toBeVisible()
   })
 

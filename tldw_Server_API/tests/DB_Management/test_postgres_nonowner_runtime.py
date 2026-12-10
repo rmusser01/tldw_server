@@ -141,6 +141,16 @@ def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrat
         db.close_connection()
 
 
+def test_nonowner_login_can_tombstone_its_owned_source(migrated_runtime):
+    db = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+    try:
+        assert db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+        assert get_media_by_id(db, migrated_runtime.source_id, include_deleted=True) is None  # nosec B101
+        assert not db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+    finally:
+        db.close_connection()
+
+
 @pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
 def test_media_type_facets_follow_each_ordinary_readers_library(migrated_runtime):
     with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
@@ -188,6 +198,165 @@ def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated
         assert db.get_note_by_id(f.note_id)["content"] == "Migrated note content"  # nosec B101
         created = db.add_note("X01 new runtime note", "New note after migration")
         assert db.get_note_by_id(created)["content"] == "New note after migration"  # nosec B101
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("pin_source", ["ordinary-read", "prepared"])
+async def test_shared_chacha_preview_uses_a_bounded_reader_as_the_nonowner_login(
+    migrated_runtime, monkeypatch, request, pin_source,
+):
+    from threading import Event
+
+    from anyio import CancelScope
+    from psycopg_pool import PoolTimeout
+
+    from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
+    from tldw_Server_API.app.core.DB_Management import content_backend
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        chacha_operation,
+        current_connection_state,
+        current_operation_holds_connection,
+    )
+    from tldw_Server_API.app.core.DB_Management.chacha.preview_pin import prepare_workspace_preview_pin
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
+    runtime = migrated_runtime
+    config = configparser.ConfigParser()
+    config.read_dict({"Database": {"pg_pool_size": "2"}})
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setenv("TLDW_CONTENT_PG_DSN", runtime.backend.config.postgres_connection_string())
+    monkeypatch.setattr(content_backend, "_cached_backend", None)
+    monkeypatch.setattr(content_backend, "_cached_backend_signature", None)
+    monkeypatch.setattr(chacha_module, "load_comprehensive_config", lambda: config)
+    backend = content_backend.get_content_backend(config)
+    assert backend is not None
+    pool = backend.get_pool()
+    request.addfinalizer(pool.close_all)
+    assert pool.config.pool_size == 2
+    db = CharactersRAGDB(":memory:", client_id="101", config=config)
+
+    def read_ready():
+        return db.workspace_store.preview_storage_ready(owner_id="101")
+
+    def read_session():
+        return db.ctx.read_committed_revision_row(
+            """SELECT pg_backend_pid() AS pid, session_user::text AS login, current_user::text AS effective_role,
+                      current_setting('transaction_read_only') AS read_only,
+                      current_setting('statement_timeout') AS statement_timeout,
+                      current_setting('app.current_user_id') AS owner_id,
+                      current_setting('row_security') AS row_security""",
+            postgres_guard="", sqlite_guard="", params=(), owner_id="101",
+        )
+
+    getconn = pool._pool.getconn
+    checkouts = []
+
+    def observe_checkout(*, timeout=None):
+        try:
+            conn = getconn(timeout=timeout)
+        except PoolTimeout:
+            checkouts.append((timeout, None))
+            raise
+        checkouts.append((timeout, conn.info.backend_pid))
+        return conn
+
+    def take_checkouts():
+        recorded = checkouts.copy()
+        checkouts.clear()
+        return recorded
+
+    def check_reader(pin_pid):
+        [(timeout, reader_pid)] = take_checkouts()
+        assert timeout == 1.0 and reader_pid not in (None, pin_pid)
+        return reader_pid
+
+    run_in_worker = tool_policy_preview.run_revision_in_worker
+    started, finished = Event(), Event()
+
+    async def observe_reader(read, **kwargs):
+        started.clear()
+        finished.clear()
+
+        def track():
+            started.set()
+            try:
+                return read()
+            finally:
+                finished.set()
+
+        return await run_in_worker(track, **kwargs)
+
+    monkeypatch.setattr(pool._pool, "getconn", observe_checkout)
+    monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", observe_reader)
+    read_revision = tool_policy_preview.read_workspace_preview_revision
+    pinned = None
+    returned = Event()
+    checkin = pool.return_connection
+
+    def observe_return(conn):
+        checkin(conn)
+        if conn is pinned:
+            returned.set()
+
+    monkeypatch.setattr(pool, "return_connection", observe_return)
+    try:
+        with scoped_context(user_id=101, is_admin=False), chacha_operation(independent=True):
+            try:
+                assert await read_revision(db, read_ready) is None
+                assert not current_operation_holds_connection(db) and take_checkouts() == []
+
+                if pin_source == "prepared":
+                    assert await prepare_workspace_preview_pin(db, owner_id="101", can_attach=lambda: True) is pool
+                else:
+                    db.workspace_store.list_workspaces()
+                pin = current_connection_state(db).conn
+                pinned = pin
+                pin_pid = pin.info.backend_pid
+                assert take_checkouts() == [(1.0 if pin_source == "prepared" else None, pin_pid)]
+                assert pin.info.user == runtime.role and pin.info.transaction_status.name == "IDLE"
+                with pin.transaction():
+                    pin_roles = pin.execute(
+                        "SELECT session_user::text AS login, current_user::text AS effective_role"
+                    ).fetchone()
+                assert pin_roles == {"login": runtime.role, "effective_role": runtime.role}
+                assert pin.info.transaction_status.name == "IDLE"
+                session = await read_revision(db, read_session)
+                assert session is not None and session.pop("pid") == check_reader(pin_pid)
+                assert session == {
+                    "login": runtime.role, "effective_role": runtime.role, "read_only": "on",
+                    "statement_timeout": "1s", "owner_id": "101", "row_security": "on",
+                }
+                assert await read_revision(db, read_ready) is True
+                check_reader(pin_pid)
+
+                with pool.connection(timeout=1.0) as spare:
+                    assert spare.info.backend_pid != pin_pid
+                    assert take_checkouts() == [(1.0, spare.info.backend_pid)]
+                    with pytest.raises(CharactersRAGDBError, match="Query execution failed"):
+                        await read_revision(db, read_ready)
+                    assert take_checkouts() == [(1.0, None)]
+
+                assert await read_revision(db, read_ready) is True
+                check_reader(pin_pid)
+                assert current_connection_state(db).conn is pin and pin.info.transaction_status.name == "IDLE"
+            finally:
+                # A deadline can release the caller before its reader finishes.
+                with CancelScope(shield=True):
+                    if started.is_set():
+                        assert await run_in_worker(finished.wait, 6.0)
+
+        if pin_source == "prepared":
+            # Checkin must complete even while this request loop cannot run another callback.
+            assert returned.wait(4)
+
+        def check_both_slots():
+            with pool.connection(timeout=1.0) as first, pool.connection(timeout=1.0) as second:
+                assert first.info.backend_pid != second.info.backend_pid
+
+        await run_in_worker(check_both_slots)
     finally:
         db.close_all_connections()
 
@@ -242,6 +411,8 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "DROP INDEX idx_media_media_fts_tsv",
         "DROP INDEX idx_keywords_keyword_identity",
         "DROP INDEX idx_keywords_lower_keyword",
+        "DROP INDEX ux_data_table_columns_table_column_live",
+        "CREATE UNIQUE INDEX ux_data_table_rows_table_row ON data_table_rows(table_id, row_id)",
         "DROP INDEX idx_keywords_non_ascii",
         "ALTER TABLE media DROP COLUMN source_hash CASCADE",
         "DROP TABLE audio_presets",
@@ -250,6 +421,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "CREATE POLICY media_open ON media USING (true) WITH CHECK (true)",
         "ALTER POLICY media_visibility_access ON media USING (true)",
         "ALTER POLICY media_visibility_access ON media WITH CHECK (true)",
+        "DROP POLICY media_tombstone_update ON media",
+        "ALTER POLICY media_tombstone_update ON media USING (true)",
+        "ALTER POLICY media_tombstone_update ON media WITH CHECK (true)",
         "GRANT UPDATE(version) ON schema_version TO {runtime}",
         "ALTER TABLE document_reading_progress DROP COLUMN cfi",
         "ALTER TABLE document_annotations DROP COLUMN client_id CASCADE",
@@ -289,6 +463,8 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "missing-index",
         "missing-keyword-identity",
         "missing-keyword-lower",
+        "missing-data-table-live-id",
+        "obsolete-data-table-global-id",
         "missing-keyword-non-ascii",
         "missing-column",
         "missing-addon",
@@ -297,6 +473,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "extra-policy",
         "weakened-read",
         "weakened-write",
+        "missing-tombstone-policy",
+        "tombstone-old-row-scope",
+        "tombstone-new-row-scope",
         "version-column-grant",
         "document-column",
         "annotation-client-column",
@@ -882,3 +1061,99 @@ def test_media_identity_owner_refusal_rolls_back_entire_schema_change(migrated_r
         and "ux_media_owner_url" not in names
         and "ux_media_clone_url" not in names
     )  # nosec B101 -- rejected migration commits neither new indexes nor removal of old guarantees.
+
+
+def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime):
+    """An owner installs the schema once. A new unprivileged pool can generate, read and delete."""
+    from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService
+    from tldw_Server_API.app.core.DB_Management.backends.base import AuthorizationDeniedError
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+    runtime = migrated_runtime.backend
+    flags = runtime.execute(
+        "SELECT has_schema_privilege(current_user,'public','CREATE') AS ddl, has_table_privilege(current_user,'db_schema_version','UPDATE') AS can_migrate"
+    ).first
+    assert flags == {"ddl": False, "can_migrate": False}  # nosec B101
+    policies = runtime.execute("""SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity
+        AND relname IN ('generated_documents','generation_jobs','user_prompt_configs','user_prompts')""").rows
+    assert {r["relname"] for r in policies} == {
+        "generated_documents",
+        "generation_jobs",
+        "user_prompt_configs",
+        "user_prompts",
+    }  # nosec B101
+    with chacha_operation(independent=True):
+        a = CharactersRAGDB(":memory:", client_id="101", backend=runtime)
+        b = CharactersRAGDB(":memory:", client_id="202", backend=runtime)
+        try:
+            first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
+            doc_id = first.create_manual_document(title="DML only", content="stored")
+            assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
+            assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
+            assert other.delete_generated_document(doc_id) is False  # nosec B101
+            # A plain table read exercises the database policy independently of the store's owner predicates.
+            assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+            # Empty app.current_user_id must fail closed under NULLIF RLS for both reads and forged empty-owner writes.
+            with runtime.transaction() as conn:
+                runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
+            with pytest.raises(AuthorizationDeniedError):
+                with runtime.transaction() as conn:
+                    runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                    runtime.execute(
+                        "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
+                        "VALUES ('','summary','forged','body','ollama','m')",
+                        connection=conn,
+                    )
+            assert first.delete_generated_document(doc_id)  # nosec B101
+        finally:
+            a.close_all_connections()
+            b.close_all_connections()
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("ALTER TABLE generated_documents NO FORCE ROW LEVEL SECURITY",),
+        ("ALTER TABLE generation_jobs DISABLE ROW LEVEL SECURITY",),
+        ("ALTER TABLE user_prompts ALTER COLUMN client_id DROP DEFAULT",),
+        ("ALTER TABLE user_prompt_configs ALTER COLUMN client_id DROP NOT NULL",),
+        ("ALTER POLICY document_owner ON generated_documents USING (client_id = current_setting('app.current_user_id', true))",),
+        ("ALTER POLICY document_owner ON generated_documents WITH CHECK (true)",),
+        ("CREATE POLICY document_open ON generated_documents USING (true) WITH CHECK (true)",),
+        ("DROP INDEX idx_user_prompts_active_document_type",),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(document_type) WHERE is_active = TRUE",
+        ),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(client_id, document_type)",
+        ),
+        ("DROP TABLE user_prompt_configs",),
+    ],
+    ids=[
+        "no-force-rls",
+        "disabled-rls",
+        "dropped-owner-default",
+        "nullable-owner-column",
+        "policy-omits-nullif",
+        "weakened-with-check",
+        "extra-permissive-policy",
+        "missing-active-prompt-index",
+        "global-active-prompt-index",
+        "unfiltered-active-prompt-index",
+        "missing-table",
+    ],
+)
+def test_nonowner_document_schema_reopen_rejects_catalog_drift(migrated_runtime, drift):
+    """Warm/non-owner ChaCha reopen must fail closed on document storage catalog drift without DDL."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        for statement in drift:
+            conn.execute(statement)
+    with pytest.raises(CharactersRAGDBError, match="Document generator PostgreSQL") as exc:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert isinstance(exc.value.__cause__, SchemaError)  # nosec B101

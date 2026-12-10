@@ -200,6 +200,7 @@ def validate_postgres_content_backend(
             required_policies = {
                 "media": [
                     "media_visibility_access",
+                    "media_tombstone_update",
                 ],
                 "sync_log": [
                     "sync_scope_admin",

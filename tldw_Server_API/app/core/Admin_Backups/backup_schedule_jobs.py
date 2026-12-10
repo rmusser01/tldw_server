@@ -93,6 +93,25 @@ def parse_backup_schedule_job_payload(payload: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def completed_backup_job_result(job: dict[str, Any], *, schedule_id: str, run_id: str) -> dict[str, Any] | None:
+    """Return matching terminal Jobs evidence for an archive completed before run receipts existed."""
+    result = job.get("result")
+    if job.get("status") != "completed" or not isinstance(result, dict):
+        return None
+    if (result.get("status"), result.get("schedule_id"), result.get("run_id")) != ("succeeded", schedule_id, run_id):
+        return None
+    if not {"backup_id", "dataset", "user_id"} <= result.keys():
+        return None
+    payload = job.get("payload") or {}
+    if result["dataset"] != payload.get("dataset") or (
+        payload.get("target_user_id") is not None and result["user_id"] != payload["target_user_id"]
+    ):
+        return None
+    if result["backup_id"] is not None and not isinstance(result["backup_id"], str):
+        return None
+    return result
+
+
 __all__ = [
     "BACKUP_SCHEDULE_DOMAIN",
     "BACKUP_SCHEDULE_JOB_TYPE",

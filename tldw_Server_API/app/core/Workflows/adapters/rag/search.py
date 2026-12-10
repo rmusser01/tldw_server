@@ -15,6 +15,7 @@ from typing import Any
 
 from defusedxml import ElementTree as DET
 from defusedxml.common import DefusedXmlException
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
@@ -128,15 +129,24 @@ async def run_rag_search_adapter(config: dict[str, Any], context: dict[str, Any]
 
     # Media DB only: with no notes, character or ChaCha handle passed, the pipeline opens no
     # ChaCha retriever, so this step needs no ChaCha operation. Passing one needs one (ADR-080, TASK-13897).
-    result = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        query=rendered_query,
-        sources=sources,
-        search_mode=search_mode,
-        top_k=top_k,
-        hybrid_alpha=hybrid_alpha,
-        media_db_path=media_db_path,
-        **kwargs,
-    ))
+    try:
+        result = await run_rag_pipeline(RagRunConfig.from_kwargs(
+            query=rendered_query,
+            sources=sources,
+            search_mode=search_mode,
+            top_k=top_k,
+            hybrid_alpha=hybrid_alpha,
+            media_db_path=media_db_path,
+            **kwargs,
+        ))
+    except HTTPException as exc:
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+        if not is_embeddings_refusal(exc):
+            raise
+        # An admin denial or a bad embeddings configuration: the step reports its code, as it does missing_user_id.
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return {"documents": [], "metadata": {"error": str(detail.get("error_code") or "provider_request_invalid")}}
 
     docs = []
     for d in result.documents:

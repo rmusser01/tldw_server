@@ -457,7 +457,10 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
 async def _build_chat_history_context(state: ChatCompletionCall, deps: Any) -> None:
     """Build the character and history context, the saver for this turn and the templated prompt."""
     # --- Character/Conversation Context, History, and Current Turn ---
-    state.continuation_runtime: dict[str, Any] = {}
+    state.continuation_runtime: dict[str, Any] = {
+        "resolved_target_provider": state.target_api_provider,
+        "resolved_target_model": state.model,
+    }
     if state.native_history_selection is not None:
         from tldw_Server_API.app.core.Chat.persistence_service import (
             native_history_owner_key,

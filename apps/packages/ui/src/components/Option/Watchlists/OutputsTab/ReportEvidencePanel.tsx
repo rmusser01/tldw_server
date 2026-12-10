@@ -1,11 +1,13 @@
-import React, { useMemo } from "react"
-import { Empty, Spin, Table, Tag, Tooltip } from "antd"
+import React, { useCallback, useMemo } from "react"
+import { Button, Empty, Spin, Table, Tag } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { useTranslation } from "react-i18next"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui"
 import { getWatchlistOutputEvidence } from "@/services/watchlists"
+import { useWatchlistsStore } from "@/store/watchlists"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import type {
   WatchlistOutputEvidenceResponse,
   WatchlistReportEvidenceItem,
@@ -22,6 +24,7 @@ interface ReportEvidencePanelProps {
   outputId: number
   evidenceResponse?: WatchlistOutputEvidenceResponse | null
   compact?: boolean
+  onOpenInUpdates?: () => void
 }
 
 const formatExcludedReason = (reason: string): string => {
@@ -35,13 +38,27 @@ const formatExcludedReason = (reason: string): string => {
     .join(" ")
 }
 
+const formatEvidenceTimestamp = (value: string | null | undefined): string => {
+  if (!value) return "-"
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return value
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short"
+  }).format(parsed)
+}
+
 export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
   outputId,
   evidenceResponse,
-  compact = false
+  compact = false,
+  onOpenInUpdates
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const { isConstrained } = useWatchlistsViewport()
+  const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
+  const setItemsSearchQuery = useWatchlistsStore((s) => s.setItemsSearchQuery)
+  const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
   const evidenceQuery = useWatchlistsQuery("output-evidence", outputId, ({ signal }) => getWatchlistOutputEvidence(outputId, signal), {
     enabled: !evidenceResponse
@@ -49,12 +66,70 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
   const response = evidenceResponse ?? evidenceQuery.data
   const loading = evidenceQuery.isFetching
   const error = !evidenceResponse && evidenceQuery.error
-    ? evidenceQuery.error.message || "evidence_unavailable"
+    ? sanitizeServerErrorMessage(
+        evidenceQuery.error,
+        t("watchlists:reports.evidence.errorFallback", "Evidence snapshot could not be loaded.")
+      )
     : null
 
   const snapshot = response?.snapshot ?? null
   const readiness = response?.readiness ?? snapshot?.readiness ?? null
   const readinessWarnings = Array.isArray(readiness?.warnings) ? readiness.warnings : []
+
+  const handleOpenInUpdates = useCallback(
+    (item: WatchlistReportEvidenceItem) => {
+      if (item.source_id != null) {
+        setItemsSelectedSourceId(item.source_id)
+      }
+      if (item.title) {
+        setItemsSearchQuery(item.title)
+      }
+      setActiveTab("items")
+      onOpenInUpdates?.()
+    },
+    [onOpenInUpdates, setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId]
+  )
+
+  const renderAlertEvidence = useCallback(
+    (item: WatchlistReportEvidenceItem) => (
+      <div className="space-y-1">
+        {item.alerts.length > 0 ? (
+          item.alerts.map((alert) => {
+            const snippet = alert.matched_text || alert.snippet
+            return (
+              <div key={alert.id} className="flex flex-wrap items-center gap-1.5">
+                <Tag color={alert.severity === "critical" ? "red" : "gold"}>
+                  {alert.severity}
+                </Tag>
+                {snippet ? (
+                  <span className="text-xs text-text-muted break-words">{snippet}</span>
+                ) : null}
+              </div>
+            )
+          })
+        ) : (
+          <span className="text-text-subtle">-</span>
+        )}
+      </div>
+    ),
+    []
+  )
+
+  const renderReviewState = useCallback(
+    (item: WatchlistReportEvidenceItem) => (
+      <div className="flex flex-wrap gap-1">
+        <Tag color={item.reviewed ? "green" : "gold"}>
+          {item.reviewed
+            ? t("watchlists:reports.evidence.reviewed", "Reviewed")
+            : t("watchlists:reports.evidence.needsReview", "Needs review")}
+        </Tag>
+        {item.queued_for_briefing && (
+          <Tag color="blue">{t("watchlists:reports.evidence.queued", "Queued")}</Tag>
+        )}
+      </div>
+    ),
+    [t]
+  )
 
   const includedColumns: ColumnsType<WatchlistReportEvidenceItem> = useMemo(
     () => [
@@ -79,86 +154,45 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
         title: t("watchlists:reports.evidence.columns.published", "Published"),
         dataIndex: "published_at",
         key: "published_at",
-        render: (value) => value || "-"
+        render: (value: string | null | undefined) => formatEvidenceTimestamp(value)
       },
       {
         title: t("watchlists:reports.evidence.columns.alerts", "Alert evidence"),
         key: "alerts",
-        render: (_, item) => (
-          <div className="flex flex-wrap gap-1">
-            {item.alerts.length > 0 ? (
-              item.alerts.map((alert) => (
-                <Tooltip key={alert.id} title={alert.matched_text || alert.snippet}>
-                  <Tag color={alert.severity === "critical" ? "red" : "gold"}>
-                    {alert.severity}
-                  </Tag>
-                </Tooltip>
-              ))
-            ) : (
-              <span className="text-text-subtle">-</span>
-            )}
-          </div>
-        )
+        render: (_, item) => renderAlertEvidence(item)
       },
       {
         title: t("watchlists:reports.evidence.columns.state", "Review/queue state"),
         key: "state",
-        render: (_, item) => (
-          <div className="flex flex-wrap gap-1">
-            <Tag color={item.reviewed ? "green" : "gold"}>
-              {item.reviewed
-                ? t("watchlists:reports.evidence.reviewed", "Reviewed")
-                : t("watchlists:reports.evidence.needsReview", "Needs review")}
-            </Tag>
-            {item.queued_for_briefing && (
-              <Tag color="blue">{t("watchlists:reports.evidence.queued", "Queued")}</Tag>
-            )}
-          </div>
-        )
+        render: (_, item) => renderReviewState(item)
       },
       {
         title: t("watchlists:reports.evidence.columns.link", "Link"),
         key: "link",
         render: (_, item) => {
           const safeUrl = safeExternalUrl(item.url)
-          return safeUrl ? (
-          <a href={safeUrl} target="_blank" rel="noreferrer">
-            {t("watchlists:reports.evidence.openSource", "Open source")}
-          </a>
-        ) : "-"
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="link"
+                size="small"
+                className="px-0"
+                data-testid={`report-evidence-open-updates-${item.id}`}
+                onClick={() => handleOpenInUpdates(item)}
+              >
+                {t("watchlists:reports.evidence.openInUpdates", "Open in Updates")}
+              </Button>
+              {safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noreferrer">
+                  {t("watchlists:reports.evidence.openSource", "Open source")}
+                </a>
+              ) : null}
+            </div>
+          )
         }
       }
     ],
-    [t]
-  )
-
-  const renderAlertEvidence = (item: WatchlistReportEvidenceItem) => (
-    <div className="flex flex-wrap gap-1">
-      {item.alerts.length > 0 ? (
-        item.alerts.map((alert) => (
-          <Tooltip key={alert.id} title={alert.matched_text || alert.snippet}>
-            <Tag color={alert.severity === "critical" ? "red" : "gold"}>
-              {alert.severity}
-            </Tag>
-          </Tooltip>
-        ))
-      ) : (
-        <span className="text-text-subtle">-</span>
-      )}
-    </div>
-  )
-
-  const renderReviewState = (item: WatchlistReportEvidenceItem) => (
-    <div className="flex flex-wrap gap-1">
-      <Tag color={item.reviewed ? "green" : "gold"}>
-        {item.reviewed
-          ? t("watchlists:reports.evidence.reviewed", "Reviewed")
-          : t("watchlists:reports.evidence.needsReview", "Needs review")}
-      </Tag>
-      {item.queued_for_briefing && (
-        <Tag color="blue">{t("watchlists:reports.evidence.queued", "Queued")}</Tag>
-      )}
-    </div>
+    [handleOpenInUpdates, renderAlertEvidence, renderReviewState, t]
   )
 
   const renderConstrainedIncludedEvidence = (items: WatchlistReportEvidenceItem[]) => (
@@ -166,55 +200,64 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
       {items.map((item) => {
         const safeUrl = safeExternalUrl(item.url)
         return (
-        <article
-          key={item.id}
-          className="rounded-lg border border-border bg-surface p-3"
-          data-testid={`report-evidence-included-card-${item.id}`}
-        >
-          <div className="space-y-1">
-            <div className="font-medium text-text">{item.title || `Update #${item.id}`}</div>
-            {item.summary && (
-              <div className="text-xs text-text-muted line-clamp-2">{item.summary}</div>
-            )}
-          </div>
+          <article
+            key={item.id}
+            className="rounded-lg border border-border bg-surface p-3"
+            data-testid={`report-evidence-included-card-${item.id}`}
+          >
+            <div className="space-y-1">
+              <div className="font-medium text-text">{item.title || `Update #${item.id}`}</div>
+              {item.summary && (
+                <div className="text-xs text-text-muted line-clamp-2">{item.summary}</div>
+              )}
+            </div>
 
-          <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-            <div>
-              <div className="text-xs font-medium text-text-subtle">
-                {t("watchlists:reports.evidence.columns.source", "Source")}
+            <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+              <div>
+                <div className="text-xs font-medium text-text-subtle">
+                  {t("watchlists:reports.evidence.columns.source", "Source")}
+                </div>
+                <span className="text-text-muted">
+                  {item.source_name || `Source #${item.source_id ?? "-"}`}
+                </span>
               </div>
-              <span className="text-text-muted">
-                {item.source_name || `Source #${item.source_id ?? "-"}`}
-              </span>
-            </div>
-            <div>
-              <div className="text-xs font-medium text-text-subtle">
-                {t("watchlists:reports.evidence.columns.published", "Published")}
+              <div>
+                <div className="text-xs font-medium text-text-subtle">
+                  {t("watchlists:reports.evidence.columns.published", "Published")}
+                </div>
+                <span className="text-text-muted">{formatEvidenceTimestamp(item.published_at)}</span>
               </div>
-              <span className="text-text-muted">{item.published_at || "-"}</span>
-            </div>
-            <div>
-              <div className="text-xs font-medium text-text-subtle">
-                {t("watchlists:reports.evidence.columns.alerts", "Alert evidence")}
+              <div>
+                <div className="text-xs font-medium text-text-subtle">
+                  {t("watchlists:reports.evidence.columns.alerts", "Alert evidence")}
+                </div>
+                {renderAlertEvidence(item)}
               </div>
-              {renderAlertEvidence(item)}
-            </div>
-            <div>
-              <div className="text-xs font-medium text-text-subtle">
-                {t("watchlists:reports.evidence.columns.state", "Review/queue state")}
+              <div>
+                <div className="text-xs font-medium text-text-subtle">
+                  {t("watchlists:reports.evidence.columns.state", "Review/queue state")}
+                </div>
+                {renderReviewState(item)}
               </div>
-              {renderReviewState(item)}
             </div>
-          </div>
 
-          {safeUrl ? (
-            <div className="mt-3">
-              <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
-                {t("watchlists:reports.evidence.openSource", "Open source")}
-              </a>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <Button
+                type="link"
+                size="small"
+                className="min-h-11 px-0"
+                data-testid={`report-evidence-open-updates-${item.id}`}
+                onClick={() => handleOpenInUpdates(item)}
+              >
+                {t("watchlists:reports.evidence.openInUpdates", "Open in Updates")}
+              </Button>
+              {safeUrl ? (
+                <a href={safeUrl} target="_blank" rel="noreferrer" className="text-sm text-primary hover:underline">
+                  {t("watchlists:reports.evidence.openSource", "Open source")}
+                </a>
+              ) : null}
             </div>
-          ) : null}
-        </article>
+          </article>
         )
       })}
     </div>
@@ -291,7 +334,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
           {t(
             "watchlists:reports.evidence.capturedAt",
             "Immutable snapshot captured at {{time}}",
-            { time: snapshot.generated_at }
+            { time: formatEvidenceTimestamp(snapshot.generated_at) }
           )}
         </div>
         <div className="flex flex-wrap gap-2 text-xs text-text-muted">
@@ -337,6 +380,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
           aria-label={t("watchlists:reports.evidence.tableAria", "Evidence table")}
           size="small"
           pagination={false}
+          scroll={{ x: "max-content" }}
         />
       )}
 
