@@ -648,7 +648,7 @@ def test_failed_nested_turn_preserves_surrounding_caller_work(study_database):
         )
         # The caller handles a failed turn and continues its own transaction.
         with pytest.raises(CharactersRAGDBError):
-            db.append_study_assistant_turn(
+            db.study_assistant_store.append_study_assistant_turn(
                 thread_id=thread_id,
                 action="freeform",
                 input_modality="text",
