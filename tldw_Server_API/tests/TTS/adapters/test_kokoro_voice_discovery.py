@@ -55,3 +55,13 @@ def test_process_voice_unknown_name_still_falls_back_and_warns(monkeypatch):
                         lambda msg, *a, **k: warnings.append(msg))
     assert KokoroAdapter({})._process_voice("nobody") == "af_bella"
     assert warnings
+
+
+@pytest.mark.parametrize("content", [b"", b"not a zip"])
+def test_unreadable_onnx_bundle_keeps_discovery_best_effort(tmp_path, content):
+    bundle = tmp_path / "voices-v1.0.bin"
+    bundle.write_bytes(content)
+    adapter = KokoroAdapter({"kokoro_use_onnx": True, "kokoro_voices_json": str(bundle)})
+    adapter._load_dynamic_voices()
+    assert adapter._dynamic_voices == []
+    assert set(adapter.VOICES) <= set(adapter.known_voice_ids())
