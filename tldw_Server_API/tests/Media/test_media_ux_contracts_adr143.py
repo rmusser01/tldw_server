@@ -507,19 +507,10 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
     )
     empty_col = collections_db.create_media_collection(name="Empty Semantic Set", kind="media")
 
-    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: collections_db))
-
     embed_mock = AsyncMock(return_value=[[0.1, 0.2, 0.3]])
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
         embed_mock,
-    )
-    monkeypatch.setattr(embeddings_ep, "_refuse_unimplemented_provider", lambda provider: None)
-    monkeypatch.setattr(embeddings_ep, "_refuse_admin_denied_provider", lambda provider, model: None)
-    monkeypatch.setattr(
-        embeddings_ep._media_embeddings,
-        "_resolve_model_provider",
-        lambda model, provider: ("test-model", "openai"),
     )
 
     recorded_queries: list[dict[str, object]] = []
@@ -551,11 +542,12 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
                     app.dependency_overrides[call] = lambda: None
 
     client = TestClient(app)
+    model = {"model": "text-embedding-3-small", "provider": "openai"}
 
     # Empty collection returns empty immediately without calling embedding service or Chroma
     empty_res = client.post(
         "/api/v1/media/embeddings/search",
-        json={"query": "attention", "top_k": 10, "collection_id": empty_col.id},
+        json={"query": "attention", "top_k": 10, "collection_id": empty_col.id, **model},
     )
     assert empty_res.status_code == 200
     assert empty_res.json() == {"results": [], "count": 0}
@@ -570,9 +562,15 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
             "top_k": 10,
             "collection_id": col.id,
             "filters": {"type": "pdf"},
+            **model,
         },
     )
-    assert scoped_res.status_code == 200
+    assert scoped_res.status_code == 200, scoped_res.text
+    assert embed_mock.await_args.kwargs["texts"] == ["attention"]
+    assert (embed_mock.await_args.kwargs["provider"], embed_mock.await_args.kwargs["model_id"]) == (
+        "openai",
+        "text-embedding-3-small",
+    )
     assert len(recorded_queries) == 1
     assert recorded_queries[0]["where"] == {
         "$and": [
@@ -587,7 +585,7 @@ def test_embeddings_search_scoped_by_collection_id(collections_db, monkeypatch):
     # Non-existent collection returns 404
     missing_res = client.post(
         "/api/v1/media/embeddings/search",
-        json={"query": "attention", "top_k": 10, "collection_id": 999999},
+        json={"query": "attention", "top_k": 10, "collection_id": 999999, **model},
     )
     assert missing_res.status_code == 404
 
