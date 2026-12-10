@@ -1,7 +1,7 @@
 import React from "react"
-import { Dropdown } from "antd"
 import type { MenuProps } from "antd"
 import { MoreHorizontal } from "lucide-react"
+import { MenuButton } from "@/components/a11y/MenuButton"
 
 /**
  * The tab menu a ConversationContextMenu offers, for a visible button inside
@@ -19,27 +19,21 @@ export const ConversationMenuContext = React.createContext<{
  */
 export const ConversationMenuButton = () => {
   const menu = React.useContext(ConversationMenuContext)
-  const [open, setOpen] = React.useState(false)
   if (!menu) return null
   return (
-    <Dropdown
-      menu={{ items: menu.items, onClick: () => setOpen(false) }}
-      trigger={["click"]}
-      open={open}
-      onOpenChange={setOpen}
-      destroyPopupOnHide
-    >
-      <button
-        type="button"
-        onClick={(event) => event.stopPropagation()}
-        className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
-        aria-label={menu.label}
-        title={menu.label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-      >
-        <MoreHorizontal className="size-3" aria-hidden="true" />
-      </button>
-    </Dropdown>
+    <MenuButton menu={{ items: menu.items }}>
+      {(triggerProps) => (
+        <button
+          {...triggerProps}
+          type="button"
+          onClick={(event) => event.stopPropagation()}
+          className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+          aria-label={menu.label}
+          title={menu.label}
+        >
+          <MoreHorizontal className="size-3" aria-hidden="true" />
+        </button>
+      )}
+    </MenuButton>
   )
 }
