@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -78,9 +79,12 @@ def trash_cutoff(now: datetime, retention_days: int) -> str:
 def retention_started_at(now: datetime, *, path: Path) -> datetime:
     """Return when Trash retention first ran on this server, recording ``now`` if it never did.
 
-    The record is created once, exclusively, and never rewritten: turning the job
-    off and on again, or a restart, keeps the first date. When two processes start
-    at once, the one that creates the file wins and the other reads its date.
+    The record is created once and never rewritten: turning the job off and on
+    again, or a restart, keeps the first date. It is written in full to a staged
+    file and then hard-linked into place, which fails if the record exists, so
+    it only ever appears complete: a reader never sees it half-written, a crash
+    leaves no record (and the next pass records one), and when two processes
+    start at once the first link wins and the other reads its date.
 
     Raises:
         ValueError: The record exists but cannot be read; no note is purged until
@@ -93,14 +97,19 @@ def retention_started_at(now: datetime, *, path: Path) -> datetime:
         pass
     started = now.astimezone(timezone.utc)
     path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, staged_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    staged = Path(staged_name)
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return _read_retention_marker(path)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump({"first_enabled_at": started.isoformat()}, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"first_enabled_at": started.isoformat()}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            return _read_retention_marker(path)
+    finally:
+        staged.unlink(missing_ok=True)
     logger.info("Notes Trash retention first ran at {}; notes already in Trash get the full window from then", started)
     return started
 

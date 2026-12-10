@@ -473,6 +473,57 @@ async def test_turning_retention_off_and_on_again_keeps_the_first_run(monkeypatc
     assert started[0] == started[1]
 
 
+def test_the_record_never_appears_half_written(_marker_in_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another process reading while it is written must find either nothing or the whole record."""
+    real_fsync = service.os.fsync
+    seen_while_writing: list[bool] = []
+
+    def fsync(descriptor: int) -> None:
+        seen_while_writing.append(_marker_in_tmp.exists())
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(service.os, "fsync", fsync)
+
+    assert service.retention_started_at(NOW, path=_marker_in_tmp) == NOW
+    assert seen_while_writing == [False]
+    assert json.loads(_marker_in_tmp.read_text(encoding="utf-8")) == {"first_enabled_at": NOW.isoformat()}
+
+
+def test_a_crash_while_recording_leaves_no_record(_marker_in_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty record would keep retention off for good; a crash leaves nothing, and the next pass records."""
+    real_fsync = service.os.fsync
+
+    def crash(_descriptor: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(service.os, "fsync", crash)
+    with pytest.raises(OSError, match="disk full"):
+        service.retention_started_at(NOW, path=_marker_in_tmp)
+    assert list(_marker_in_tmp.parent.iterdir()) == []
+
+    monkeypatch.setattr(service.os, "fsync", real_fsync)
+    later = NOW + timedelta(days=1)
+    assert service.retention_started_at(later, path=_marker_in_tmp) == later
+
+
+def test_two_processes_recording_at_once_agree_on_the_first(
+    _marker_in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = NOW - timedelta(minutes=1)
+    real_link = service.os.link
+
+    def the_other_process_wins(source: Any, target: Any) -> None:
+        monkeypatch.setattr(service.os, "link", real_link)
+        assert service.retention_started_at(other, path=_marker_in_tmp) == other
+        real_link(source, target)
+
+    monkeypatch.setattr(service.os, "link", the_other_process_wins)
+
+    assert service.retention_started_at(NOW, path=_marker_in_tmp) == other
+    assert service.retention_started_at(NOW + timedelta(days=2), path=_marker_in_tmp) == other
+    assert [item.name for item in _marker_in_tmp.parent.iterdir()] == [_marker_in_tmp.name]
+
+
 def test_an_unreadable_record_purges_nothing(_marker_in_tmp: Path) -> None:
     _marker_in_tmp.parent.mkdir(parents=True)
     _marker_in_tmp.write_text("{not json", encoding="utf-8")
