@@ -415,6 +415,9 @@ def test_a_result_that_lands_at_the_deadline_is_returned(st, monkeypatch):
         def done(self):
             return self.inner.done()
 
+        def cancelled(self):
+            return self.inner.cancelled()
+
         def cancel(self):
             return self.inner.cancel()
 
@@ -423,6 +426,41 @@ def test_a_result_that_lands_at_the_deadline_is_returned(st, monkeypatch):
     _runtime_stub(monkeypatch)
 
     assert _blocking(timeout=1) == [VECTOR]
+
+
+def test_a_call_cancelled_at_the_deadline_raises_a_bridge_error(st, monkeypatch):
+    class CancelledAtDeadline:
+        """Its wait reports the deadline passed just as a stop cancels the call."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        def result(self, timeout=None):
+            if timeout is not None:
+                self.inner.cancel()
+                raise TimeoutError
+            return self.inner.result()
+
+        def done(self):
+            return self.inner.done()
+
+        def cancelled(self):
+            return self.inner.cancelled()
+
+        def cancel(self):
+            return self.inner.cancel()
+
+    async def slow(*_args, **_kwargs):
+        await asyncio.sleep(30)
+
+    real_submit = st._Bridge.submit
+    monkeypatch.setattr(st._Bridge, "submit", lambda self, *args: CancelledAtDeadline(real_submit(self, *args)))
+    _runtime_stub(monkeypatch, slow)
+
+    with pytest.raises(st.EmbeddingsBridgeError) as exc_info:
+        _blocking(timeout=1)
+    # Not a raw concurrent.futures.CancelledError, and not mislabelled as a timeout.
+    assert (type(exc_info.value), exc_info.value.code) == (st.EmbeddingsBridgeError, "cancelled")
 
 
 def test_completed_calls_leave_no_future_or_task_behind(st, monkeypatch):

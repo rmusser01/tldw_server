@@ -179,8 +179,8 @@ class _Bridge:
 
         # The bridge never refreshes the override store: the AuthNZ pool would bind to a loop that dies with it.
         llm_provider_overrides.exclude_loop_from_recovery(self.loop)
-        self.thread.start()
         try:
+            self.thread.start()
             if not self._ready.wait(_START_TIMEOUT_SECONDS):
                 raise TimeoutError("the embeddings loop thread did not become ready")
             asyncio.run_coroutine_threadsafe(self._setup(), self.loop).result(_START_TIMEOUT_SECONDS)
@@ -321,6 +321,9 @@ def run(args: tuple[Any, ...], kwargs: dict[str, Any], timeout: float | None) ->
     try:
         return future.result(deadline)
     except TimeoutError:
+        if future.cancelled():
+            # A stop cancelled it between the wait and this check.
+            raise EmbeddingsBridgeError("shutdown" if bridge.stopping else "cancelled") from None
         if future.done():
             # It landed between the wait and this check, or the runtime raised its own TimeoutError: hand that over.
             return future.result()
