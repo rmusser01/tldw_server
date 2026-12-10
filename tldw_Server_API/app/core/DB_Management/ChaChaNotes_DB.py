@@ -321,6 +321,10 @@ class ConflictError(CharactersRAGDBError):
         return f"{base} ({', '.join(details)})" if details else base
 
 
+class NoteAlreadyExistsError(ConflictError):
+    """An insert encountered an existing note with the requested ID."""
+
+
 class OwnerScopeRequiredError(CharactersRAGDBError):
     """A PostgreSQL owner-scoped helper was called with no owner and no opt-out."""
 
@@ -1298,6 +1302,7 @@ class CharactersRAGDB:
             object_hash: str,
             expected_product_version: int | None = None,
             projection_timestamp: str | None = None,
+            create_envelope_id: str | None = None,
             conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
