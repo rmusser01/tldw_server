@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { Building2, ChevronDown, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { api } from '@/lib/api-client';
+import { subscribeAuthChange } from '@/lib/auth';
 import { Organization } from '@/types';
 import { usePermissions } from '@/components/PermissionGuard';
 import { getScopedItem, setScopedItem, removeScopedItem } from '@/lib/scoped-storage';
@@ -50,6 +51,8 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
   const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
   const [loading, setLoading] = useState(true);
   const { isSuperAdmin, user, loading: permLoading } = usePermissions();
+  const userId = user?.id;
+  const activeRequest = useRef<symbol | null>(null);
 
   // Org-scoped means the user is NOT a super admin but might be an org admin
   const isOrgScoped = !permLoading && !isSuperAdmin() && user !== null;
@@ -68,18 +71,23 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
   }, []);
 
   const loadOrganizations = useCallback(async () => {
+    if (userId == null || permLoading) return;
+    const request = Symbol();
+    activeRequest.current = request;
     try {
       setLoading(true);
       const orgs = await api.getOrganizations();
+      if (activeRequest.current !== request) return;
       const orgList = Array.isArray(orgs) ? orgs : [];
       setOrganizations(orgList);
     } catch (error) {
+      if (activeRequest.current !== request) return;
       logger.error('Failed to load organizations', { component: 'OrgContextProvider', error: error instanceof Error ? error.message : String(error) });
       setOrganizations([]);
     } finally {
-      setLoading(false);
+      if (activeRequest.current === request) setLoading(false);
     }
-  }, []);
+  }, [userId, permLoading]);
 
   useEffect(() => {
     if (organizations.length === 0 || selectedOrg) {
@@ -117,17 +125,20 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
   }, [handleSetSelectedOrg, isOrgScoped, organizations, selectedOrg]);
 
   useEffect(() => {
-    if (permLoading) {
-      return;
-    }
-    if (!user) {
+    const clear = () => {
+      activeRequest.current = null;
       setOrganizations([]);
       setSelectedOrg(null);
       setLoading(false);
-      return;
-    }
+    };
+    clear();
+    const unsubscribe = subscribeAuthChange(clear);
     void loadOrganizations();
-  }, [loadOrganizations, permLoading, user]);
+    return () => {
+      activeRequest.current = null;
+      unsubscribe();
+    };
+  }, [loadOrganizations]);
 
   return (
     <OrgContext.Provider

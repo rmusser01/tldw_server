@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, Suspense, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, Suspense, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { api, ApiError } from '@/lib/api-client';
 import { hasStoredAuth, subscribeAuthChange } from '@/lib/auth';
@@ -89,8 +89,10 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
   const [roles, setRoles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(false);
+  const activeRequest = useRef<symbol | null>(null);
 
   const clearAuthState = useCallback((didAuthFail: boolean) => {
+    activeRequest.current = null;
     setUser(null);
     setPermissions([]);
     setPermissionHints([]);
@@ -100,10 +102,14 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
   }, []);
 
   const loadUserPermissions = useCallback(async () => {
+    const request = Symbol();
+    activeRequest.current = request;
+    const current = () => activeRequest.current === request && hasStoredAuth();
     try {
       setLoading(true);
       setAuthError(false);
       const userData = await api.getCurrentUser();
+      if (!current()) return;
       setUser(userData);
 
       // UI-only role hints. Backend authorization must enforce real permissions.
@@ -132,13 +138,16 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
       // NOTE: UI gating only. Backend must enforce authorization.
       try {
         const effective = await api.getUserEffectivePermissions(userData.id.toString());
+        if (!current()) return;
         const serverPermissions = Array.isArray(effective?.permissions) ? effective.permissions : [];
         setPermissions(serverPermissions);
       } catch (error) {
+        if (!current()) return;
         logger.error('Failed to load server permissions', { component: 'PermissionProvider', error: error instanceof Error ? error.message : String(error) });
         setPermissions([]);
       }
     } catch (error) {
+      if (!current()) return;
       logger.error('Failed to load user permissions', { component: 'PermissionProvider', error: error instanceof Error ? error.message : String(error) });
       // Only set authError for 401/403 to trigger login redirect.
       // Other errors (network, 5xx, etc.) should show loading state, not redirect.
@@ -151,7 +160,7 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
       setPermissionHints([]);
       setRoles([]);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, []);
 
@@ -165,13 +174,15 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
 
   useEffect(() => {
     void refreshPermissions();
-  }, [refreshPermissions]);
-
-  useEffect(() => {
-    return subscribeAuthChange(() => {
+    const unsubscribe = subscribeAuthChange(() => {
+      clearAuthState(false);
       void refreshPermissions();
     });
-  }, [refreshPermissions]);
+    return () => {
+      activeRequest.current = null;
+      unsubscribe();
+    };
+  }, [clearAuthState, refreshPermissions]);
 
   const hasPermission = (permission: string | string[]): boolean => {
     if (permissions.includes('*')) return true;
