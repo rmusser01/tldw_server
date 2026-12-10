@@ -214,9 +214,9 @@ def test_unknown_operation_literal_is_preserved_and_reopen_rejected(pg_database_
 def test_actual_worker_keeps_pack_membership_citation_and_sync_owner(request, tmp_path, monkeypatch, kind, order):
     with stores(request, tmp_path, kind, order) as (db, media, _backend, note, _before):
 
-        async def acquire(owner):
-            assert owner == "2"
-            return db, media
+        async def get_notes(owner):
+            assert owner == 2
+            return db
 
         async def model(self, *, system_prompt, user_prompt):
             assert "Synthetic evidence" in user_prompt
@@ -236,7 +236,8 @@ def test_actual_worker_keeps_pack_membership_citation_and_sync_owner(request, tm
                 }
             )
 
-        monkeypatch.setattr(worker, "_get_databases_for_user", acquire)
+        monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
+        monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: media)
         monkeypatch.setattr(
             generation_service, "_resolve_generation_provider_and_model", lambda *_: ("fixture", "fixture", {})
         )

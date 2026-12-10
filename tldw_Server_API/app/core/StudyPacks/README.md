@@ -37,6 +37,12 @@ StudyPacks generates flashcard study packs from notes, media, and chat messages.
 - Media DB and transcript/chunk helpers provide media evidence when media sources are selected.
 - LLM provider configuration is resolved by the generation service.
 
+## Jobs redelivery
+
+The worker stores the original Jobs result in the same ChaChaNotes transaction as the deck, cards, citations, study pack and any supersession. A redelivery after that commit returns the stored result, even if the source or model is unavailable. Two deliveries can generate drafts concurrently. Only one transaction publishes content for a given owner and Jobs UUID. Older Jobs rows without a UUID use their numeric ID. Packs created before receipt support have no recorded Jobs identity.
+
+On PostgreSQL deployments with separate schema and runtime roles, initialize ChaChaNotes once as the Study Pack table owner during upgrade. This installs the receipt relation with forced owner isolation and copies the runtime role’s existing Study Pack read, insert and update grants.
+
 ## Extension Points
 
 - For a new source type, extend `source_resolver.py`, `types.py`, `study_pack_schemas.py`, and source-resolution tests.

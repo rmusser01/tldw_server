@@ -3218,6 +3218,10 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 
         conn.execute(SINK_RECEIPT_DDL)
+        if target_version >= 91:
+            from .chacha.migrations.study_pack_jobs import ensure_sqlite_study_pack_job_receipts
+
+            ensure_sqlite_study_pack_job_receipts(conn)
         self.ensure_message_metadata_table()
         self._ensure_persona_live_voice_session_summaries_table()
         self._ensure_conversation_settings_table()

@@ -557,9 +557,9 @@ async def test_regeneration_rechecks_the_original_media_selections(
     ]
     prompts = []
 
-    async def databases(owner):
-        assert int(owner) == 1
-        return db, MediaDatabase(db_path=str(media_path), client_id="selected-clips")
+    async def get_notes(owner):
+        assert owner == 1
+        return db
 
     async def model(self, *, system_prompt, user_prompt):
         if system_prompt.startswith("Verify each flashcard"):
@@ -573,7 +573,8 @@ async def test_regeneration_rechecks_the_original_media_selections(
             }]} for item in items
         ]})
 
-    monkeypatch.setattr(worker, "_get_databases_for_user", databases)
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
+    monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: MediaDatabase(db_path=str(media_path), client_id="selected-clips"))
     monkeypatch.setattr(worker.StudyPackGenerationService, "_call_generation_model", model)
     jm = _jobs_manager(jobs_db_path)
 

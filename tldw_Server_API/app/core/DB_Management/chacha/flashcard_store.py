@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -4960,3 +4960,40 @@ class FlashcardStore:
                 return True
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Failed to supersede study pack: {exc}") from exc  # noqa: TRY003
+
+    def get_study_pack_job_result(self, owner_id: str, job_key: str) -> dict[str, Any] | None:
+        """Read the original Jobs result even if the user has since edited the pack."""
+        row = self._ctx.execute_query(
+            "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
+            (owner_id, job_key), read_only=True,
+        ).fetchone()
+        return json.loads(row["result_json"]) if row else None
+
+    def publish_study_pack_job(
+        self,
+        owner_id: str,
+        job_key: str,
+        write_result: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Elect one content writer; a competing delivery reads its committed result."""
+        with self._ctx.transaction() as conn:
+            claim = conn.execute(
+                "INSERT INTO study_pack_job_receipts (client_id, job_key) VALUES (?, ?) "
+                "ON CONFLICT (client_id, job_key) DO NOTHING RETURNING job_key",
+                (owner_id, job_key),
+            ).fetchone()
+            if claim is None:
+                # PostgreSQL may have waited on the other transaction to commit.
+                row = conn.execute(
+                    "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
+                    (owner_id, job_key),
+                ).fetchone()
+                if row is None or row["result_json"] is None:
+                    raise CharactersRAGDBError("Missing committed study pack job result")
+                return json.loads(row["result_json"])
+            result = write_result()
+            conn.execute(
+                "UPDATE study_pack_job_receipts SET result_json = ? WHERE client_id = ? AND job_key = ?",
+                (json.dumps(result), owner_id, job_key),
+            )
+            return result
