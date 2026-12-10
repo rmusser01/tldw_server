@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncInvalidDomainError,
     SyncMaterializationBusyError,
     SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
     SyncStoreError,
 )
 from tldw_Server_API.app.core.Sync_Contracts.models import (
@@ -88,6 +89,7 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     SyncObjectState,
     SyncRestoreManifestStats,
     blob_upload_session_is_expired,
+    is_server_note_create,
     normalize_sync_timestamp,
     resolve_personal_context_ingress_result_revision,
 )
@@ -7980,7 +7982,9 @@ class SyncDatabase:
                 envelope_status=envelope.status,
                 connection=conn,
             )
-            self._require_expected_current_head(envelope, connection=conn)
+            self._require_expected_current_head(
+                envelope, connection=conn, create_only=is_server_note_create(envelope, dataset_row["owner_user_id"]),
+            )
             self._require_provenance_lifecycle(envelope, connection=conn)
             return self._insert_envelope_in_transaction(envelope, connection=conn)
 
@@ -8241,12 +8245,15 @@ class SyncDatabase:
         connection: Any,
         planned_head: SyncEnvelopeCreate | None = None,
         allow_unstored_product_base: bool = False,
+        create_only: bool = False,
     ) -> None:
         """CAS one accepted envelope against its preflighted object head."""
 
         if envelope.status != "accepted":
             return
         if planned_head is not None:
+            if create_only:
+                raise SyncNoteAlreadyExistsError()
             expected_cursor = 0
             expected_revision = planned_head.object_revision
             expected_hash = planned_head.payload_hash
@@ -8273,6 +8280,12 @@ class SyncDatabase:
                     connection=connection,
                 )
             )
+            if create_only and (
+                row is not None
+                or self.get_object_state(envelope.dataset_id, envelope.domain, envelope.object_id, connection=connection)
+                is not None
+            ):
+                raise SyncNoteAlreadyExistsError()
             if row is None:
                 if (
                     allow_unstored_product_base
@@ -8656,6 +8669,7 @@ class SyncDatabase:
                         connection=conn,
                         planned_head=planned_heads.get(key),
                         allow_unstored_product_base=trusted_notes_task_coordinator,
+                        create_only=is_server_note_create(envelope, dataset_row["owner_user_id"]),
                     )
                     self._require_provenance_lifecycle(
                         envelope, connection=conn, planned_heads=planned_heads, plan=plan,

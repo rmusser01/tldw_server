@@ -91,6 +91,29 @@ class NoteProvenanceStore:
         if result.rowcount != 1:
             raise ConflictError("Knowledge provenance acknowledgment already completed or not claimed")
 
+    def claim_sync_note_create(
+        self, *, dataset_id: str, envelope_id: str, note_id: str, payload_hash: str, conn: Any
+    ) -> bool:
+        """Claim a journal create in the product transaction, returning False for its committed replay."""
+        # Public request keys are bare hex digests. Keep the journal namespace disjoint.
+        key = "sync-note-create:" + self._receipt_key(json.dumps([dataset_id, envelope_id]))
+        fingerprint = self._receipt_key(json.dumps([note_id, payload_hash]))
+        owner = self._db.owner_user_id
+        result = conn.execute(
+            """INSERT INTO notes_provenance_receipts(owner_user_id, request_key, request_fingerprint)
+               VALUES (?, ?, ?) ON CONFLICT(owner_user_id, request_key) DO NOTHING""",
+            (owner, key, fingerprint),
+        )
+        if result.rowcount == 1:
+            return True
+        row = conn.execute(
+            "SELECT request_fingerprint FROM notes_provenance_receipts WHERE owner_user_id = ? AND request_key = ?",
+            (owner, key),
+        ).fetchone()
+        if row is None or row["request_fingerprint"] != fingerprint:
+            raise ConflictError("Notes create projection identity changed")
+        return False
+
     def _parent(self, note_id: str, conn: Any, *, lock: bool = False) -> dict[str, Any] | None:
         """Read or lock the retained parent with an explicit authenticated owner."""
         query = "SELECT id, deleted FROM notes WHERE id = ? AND client_id = ?"
