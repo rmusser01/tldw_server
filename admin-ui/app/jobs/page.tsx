@@ -93,12 +93,6 @@ type JobRelationship = {
   source: 'parent_ref' | 'child_ref';
 };
 
-const parseTimestampMs = (value?: string | null): number | null => {
-  if (!value) return null;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
 const formatJobDateTime = (value?: string | null) =>
   formatDateTime(value, { fallback: '—' });
 
