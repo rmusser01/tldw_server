@@ -151,3 +151,73 @@ def test_recipe_run_caught_by_a_bridge_stop_is_retried(owner_dir, monkeypatch):
     assert isinstance(error, RecipeRunJobError)
     assert error.retryable is True
     assert str(error) == "shutdown"
+
+
+# ---- the same on the query path: only the ["amber"] query call is refused or blocked (M6) ---
+
+
+def _refuse_or_block_only_the_query(monkeypatch, on_query) -> list[list[str]]:
+    """The index build embeds with a stub; the ``["amber"]`` query call goes to ``on_query`` (the runtime's own)."""
+    seen: list[list[str]] = []
+
+    async def build_or_query(texts, *args, **kwargs):
+        seen.append(list(texts))
+        if list(texts) == ["amber"]:
+            return await on_query(texts, *args, **kwargs)
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", build_or_query)
+    return seen
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_a_refused_query_fails_the_run_with_the_code(case, owner_dir, monkeypatch):
+    seen = _refuse_or_block_only_the_query(monkeypatch, provider_runtime.create_embeddings_batch_async)
+    deny(case)
+    media_id = _insert("434", "ochre painting")
+    before = _collections()
+
+    with pytest.raises(RecipeRunJobError) as error:
+        _run(owner_dir, "434", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
+
+    assert seen == [["ochre painting"], ["amber"]]  # the build embedded; the query was refused
+    assert str(error.value) == case
+    assert error.value.retryable is (case == UNREADABLE_STORE)
+    assert _collections() == before  # the private collection is removed
+
+
+def test_a_query_caught_by_a_bridge_stop_is_retried(owner_dir, monkeypatch):
+    from tldw_Server_API.app.core.Embeddings import sync_loop_thread
+
+    started = threading.Event()
+
+    async def blocked(*_args, **_kwargs):
+        started.set()
+        await asyncio.sleep(30)
+
+    seen = _refuse_or_block_only_the_query(monkeypatch, blocked)
+    media_id = _insert("435", "ochre painting")
+    db, jobs, _run_record, _job_id = _submit(
+        owner_dir, "435", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]}
+    )
+    job = _claim(jobs)
+    outcome: dict[str, BaseException] = {}
+
+    def work() -> None:
+        try:
+            handle_recipe_run_job(job, db=db)
+        except BaseException as exc:  # noqa: BLE001 - the test inspects what the job raised
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    assert started.wait(10)
+    sync_loop_thread.stop()
+    worker.join(10)
+
+    assert seen == [["ochre painting"], ["amber"]]  # the stop caught the query, not the build
+    error = outcome["error"]
+    assert isinstance(error, RecipeRunJobError)
+    assert error.retryable is True
+    assert str(error) == "Retrieval index temporarily unavailable"  # the pipeline's retryable mapping
