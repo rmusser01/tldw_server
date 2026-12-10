@@ -35,6 +35,7 @@ from collections.abc import Sequence
 from typing import Any, Callable
 
 from cachetools import LRUCache
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
@@ -934,24 +935,33 @@ async def _resolve_rag_query_source(
         }
     )
 
-    result = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        query=query,
-        sources=sources,
-        media_db_path=str(media_db.db_path_str),
-        notes_db_path=str(get_user_chacha_db_path(user_id)),
-        character_db_path=str(get_user_chacha_db_path(user_id)),
-        search_mode=search_mode,
-        fts_level=fts_level,
-        top_k=top_k,
-        min_score=min_score,
-        enable_generation=False,
-        enable_citations=False,
-        enable_monitoring=False,
-        enable_observability=False,
-        user_id=str(user_id),
-        media_db=media_db,
-        chacha_db=chacha_db,
-    ))
+    try:
+        result = await run_rag_pipeline(RagRunConfig.from_kwargs(
+            query=query,
+            sources=sources,
+            media_db_path=str(media_db.db_path_str),
+            notes_db_path=str(get_user_chacha_db_path(user_id)),
+            character_db_path=str(get_user_chacha_db_path(user_id)),
+            search_mode=search_mode,
+            fts_level=fts_level,
+            top_k=top_k,
+            min_score=min_score,
+            enable_generation=False,
+            enable_citations=False,
+            enable_monitoring=False,
+            enable_observability=False,
+            user_id=str(user_id),
+            media_db=media_db,
+            chacha_db=chacha_db,
+        ))
+    except HTTPException as exc:
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+        if not is_embeddings_refusal(exc):
+            raise
+        # An admin denial or a bad embeddings configuration: a retry cannot help, so the table fails with the code.
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        raise DataTablesJobError(str(detail.get("error_code") or "provider_request_invalid"), retryable=False) from None
 
     documents = []
     if hasattr(result, "documents"):
