@@ -5,6 +5,11 @@ thread and blocks on the result, so it gets the cache, circuit breaker, admin po
 gets. The thread starts on the first call, never at import. ``stop`` ends it and the next call starts a new one; only
 the ``atexit`` handler, ``shutdown``, closes the bridge for good.
 
+``provider_runtime`` registers ``shutdown`` with ``atexit`` after its own ``cleanup_on_exit``, so at exit (last
+registered, first run) the bridge latches and stops before the runtime closes the bridge loop's clients. The
+``AsyncEmbeddingService`` exit hook is registered lazily, on the first service in the process, so it can run before
+``shutdown`` and shut the bridge loop's service down first; ``stop`` tolerates that.
+
 What a synchronous caller should know:
 
 - It does not coalesce with app-loop requests: the bridge loop has its own batcher and ``AsyncEmbeddingService``.
@@ -23,12 +28,12 @@ are imported inside functions, and the fork hook touches only modules already in
 from __future__ import annotations
 
 import asyncio
-import atexit
 import concurrent.futures
 import contextvars
 import os
 import sys
 import threading
+import time
 import traceback
 from typing import Any
 
@@ -152,13 +157,12 @@ class _Bridge:
         self.tasks: set[asyncio.Task] = set()
         self.semaphore: asyncio.Semaphore | None = None
         self.loop = asyncio.new_event_loop()
-        self.loop.set_default_executor(
-            concurrent.futures.ThreadPoolExecutor(
-                max(1, settings.sync_bridge_workers),
-                thread_name_prefix="embeddings-bridge",
-                initializer=_mark_bridge_executor_thread,
-            )
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max(1, settings.sync_bridge_workers),
+            thread_name_prefix="embeddings-bridge",
+            initializer=_mark_bridge_executor_thread,
         )
+        self.loop.set_default_executor(self._executor)
         self._ready = threading.Event()
         self.thread = threading.Thread(target=self._run, name=THREAD_NAME, daemon=True)
 
@@ -176,12 +180,15 @@ class _Bridge:
         # The bridge never refreshes the override store: the AuthNZ pool would bind to a loop that dies with it.
         llm_provider_overrides.exclude_loop_from_recovery(self.loop)
         self.thread.start()
-        if not self._ready.wait(_START_TIMEOUT_SECONDS):
-            raise EmbeddingsBridgeError("unavailable", detail="the embeddings loop thread did not start")
         try:
+            if not self._ready.wait(_START_TIMEOUT_SECONDS):
+                raise TimeoutError("the embeddings loop thread did not become ready")
             asyncio.run_coroutine_threadsafe(self._setup(), self.loop).result(_START_TIMEOUT_SECONDS)
-        except TimeoutError:
-            raise EmbeddingsBridgeError("unavailable", detail="the embeddings loop thread did not start") from None
+        except Exception as exc:  # noqa: BLE001 - any start failure must leave no thread behind
+            # This bridge is never published, so nothing else would stop it: the thread closes its loop once stopped.
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self._executor.shutdown(wait=False)
+            raise EmbeddingsBridgeError("unavailable", detail="the embeddings loop thread did not start") from exc
 
     async def _setup(self) -> None:
         from tldw_Server_API.app.core.Embeddings import provider_runtime
@@ -239,18 +246,22 @@ class _Bridge:
             if self.stopping:
                 return
             self.stopping = True
-        if self.pid == os.getpid() and self.thread.is_alive():
+        deadline = time.monotonic() + timeout
+        live = self.pid == os.getpid() and self.thread.is_alive()
+        if live:
             try:
                 asyncio.run_coroutine_threadsafe(self._close_on_loop(), self.loop).result(timeout)
             except (TimeoutError, concurrent.futures.CancelledError, RuntimeError) as exc:
                 logger.warning("Embeddings bridge cleanup did not finish: {}", type(exc).__name__)
-            self.thread.join(timeout)  # the thread closes its loop when the loop stops
         with self.lock:
             pending = list(self.futures)
         for future in pending:
-            # Its caller gets the retryable "shutdown" now. A cancel (not set_exception) is the state a future still
-            # chained to a running task accepts: the task is cancelled too, and nothing logs "unexpected state".
+            # Its caller gets the retryable "shutdown" now, before the join. A cancel (not set_exception) is the state a
+            # future still chained to a running task accepts: the task is cancelled too, and nothing logs "unexpected".
             future.cancel()
+        if live:
+            # One deadline covers the cleanup wait and the join. The thread closes its loop when the loop stops.
+            self.thread.join(max(0.0, deadline - time.monotonic()))
         if self.thread.is_alive():
             logger.warning("Embeddings bridge thread did not stop within {} s; leaving the daemon thread", timeout)
         _drop_singleton(self)
@@ -311,7 +322,8 @@ def run(args: tuple[Any, ...], kwargs: dict[str, Any], timeout: float | None) ->
         return future.result(deadline)
     except TimeoutError:
         if future.done():
-            raise  # the runtime's own TimeoutError, not the deadline
+            # It landed between the wait and this check, or the runtime raised its own TimeoutError: hand that over.
+            return future.result()
         future.cancel()
         raise EmbeddingsBridgeTimeout("timeout", detail=f"no result within {deadline} s") from None
     except (asyncio.CancelledError, concurrent.futures.CancelledError):
@@ -341,7 +353,6 @@ def reset_for_tests() -> None:
         _state.bridge = None
 
 
-atexit.register(shutdown)
 
 
 def _after_fork_in_child() -> None:

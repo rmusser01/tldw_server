@@ -199,6 +199,14 @@ def _caught(fn: Callable[[], Any]) -> Callable[[], None]:
     return body
 
 
+def _wait_for_pending(bridge, count: int, budget: float = 5.0) -> None:
+    """Wait until ``count`` calls are submitted to ``bridge``; fail loudly if they never are."""
+    deadline = time.monotonic() + budget
+    while len(bridge.futures) < count:
+        assert time.monotonic() < deadline, f"only {len(bridge.futures)} of {count} calls reached the bridge"
+        time.sleep(0.005)
+
+
 def _refused(code: str) -> float:
     from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
 
@@ -311,7 +319,7 @@ def test_a_submit_racing_a_stop_fails_fast_with_a_retryable_shutdown(st, monkeyp
     assert entered.wait(5)
     bridge = st._state.bridge
     threading.Thread(target=racing, daemon=True).start()
-    time.sleep(0.3)  # the racing call is submitted, queued behind the wedged one
+    _wait_for_pending(bridge, 2)  # the racing call is submitted, queued behind the wedged one
     stopper = threading.Thread(target=st.stop, kwargs={"timeout": 0.2}, daemon=True)
     try:
         stop_started = time.monotonic()
@@ -333,6 +341,88 @@ def test_a_submit_racing_a_stop_fails_fast_with_a_retryable_shutdown(st, monkeyp
         release.set()
         stopper.join(10)
         bridge.thread.join(10)
+
+
+def test_a_wedged_stop_takes_one_timeout_and_releases_callers_before_the_join(st, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    async def wedge(*_args, **_kwargs):
+        entered.set()
+        release.wait(10)  # blocks the bridge loop thread, so the cleanup never runs in time
+        return [list(VECTOR)]
+
+    _runtime_stub(monkeypatch, wedge)
+    in_flight = _caught(_blocking)
+    threading.Thread(target=in_flight, daemon=True).start()
+    assert entered.wait(5)
+    bridge = st._state.bridge
+    real_join = bridge.thread.join
+    pending_at_join: list[int] = []
+
+    def join(timeout=None):
+        pending_at_join.append(len(bridge.futures))
+        return real_join(timeout)
+
+    monkeypatch.setattr(bridge.thread, "join", join)
+    try:
+        started = time.monotonic()
+        st.stop(timeout=0.4)
+        took = time.monotonic() - started
+
+        assert took < 0.6  # one timeout covers the cleanup wait and the join, never two
+        assert pending_at_join == [0]  # callers were released before the join
+        deadline = time.monotonic() + 3
+        while "ended" not in in_flight.box and time.monotonic() < deadline:
+            time.sleep(0.01)
+        _assert_shutdown(in_flight.box.get("value"), st)
+    finally:
+        release.set()
+        real_join(10)
+
+
+def test_a_failed_start_leaves_no_thread_and_is_unavailable(st, monkeypatch):
+    async def broken_setup(_self):
+        raise RuntimeError("setup failed")
+
+    monkeypatch.setattr(st._Bridge, "_setup", broken_setup)
+    calls = _runtime_stub(monkeypatch)
+
+    with pytest.raises(st.EmbeddingsBridgeError) as exc_info:
+        _blocking()
+
+    assert (exc_info.value.code, exc_info.value.retryable) == ("unavailable", True)
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert calls == [] and st._state.bridge is None
+    deadline = time.monotonic() + 5
+    while _bridge_threads() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert _bridge_threads() == []  # the half-started loop thread was stopped
+
+
+def test_a_result_that_lands_at_the_deadline_is_returned(st, monkeypatch):
+    class LateFuture:
+        """Its wait reports the deadline passed just as the call completes, as a wait that woke too late does."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        def result(self, timeout=None):
+            if timeout is not None:
+                self.inner.result(5)
+                raise TimeoutError
+            return self.inner.result()
+
+        def done(self):
+            return self.inner.done()
+
+        def cancel(self):
+            return self.inner.cancel()
+
+    real_submit = st._Bridge.submit
+    monkeypatch.setattr(st._Bridge, "submit", lambda self, *args: LateFuture(real_submit(self, *args)))
+    _runtime_stub(monkeypatch)
+
+    assert _blocking(timeout=1) == [VECTOR]
 
 
 def test_completed_calls_leave_no_future_or_task_behind(st, monkeypatch):
@@ -361,7 +451,7 @@ def test_stop_cancels_calls_waiting_on_the_semaphore(st, monkeypatch, caplog):
     threading.Thread(target=first, daemon=True).start()
     assert entered.wait(5)
     threading.Thread(target=second, daemon=True).start()
-    time.sleep(0.3)  # the second call is now queued on the semaphore
+    _wait_for_pending(st._state.bridge, 2)  # the second call is submitted; it queues on the semaphore
     loop = st._state.bridge.loop
 
     stop_started = time.monotonic()
@@ -444,6 +534,20 @@ def test_bridge_uses_its_own_batcher_and_service(st, monkeypatch):
         assert seen["loop"] is st._state.bridge.loop
         assert seen["batcher"]._loop is seen["loop"] and seen["service"]._loop is seen["loop"]
         assert seen["batcher"] is not app_batcher and seen["service"] is not app_service
+
+        service_shutdowns: list[bool] = []
+        real_service_shutdown = seen["service"].shutdown
+
+        async def recorded_shutdown():
+            service_shutdowns.append(True)
+            await real_service_shutdown()
+
+        monkeypatch.setattr(seen["service"], "shutdown", recorded_shutdown)
+        st.stop()
+        # The stop pops the bridge loop's batcher and service and shuts them down.
+        assert seen["loop"] not in rb._batchers_by_loop and seen["loop"] not in ae._async_services
+        assert service_shutdowns == [True]
+        assert seen["batcher"]._shutdown_requested is True
     finally:
         _on(app_loop, ae._shutdown_service(app_service))
         with ae._service_lock:
@@ -547,7 +651,11 @@ rt.create_embeddings_batch_blocking(["x"], "huggingface", "m")  # start
 st.stop()
 st.reset_for_tests()
 rt.create_embeddings_batch_blocking(["x"], "huggingface", "m")  # start again
-print("registered", registered.count("tldw_Server_API.app.core.Embeddings.sync_loop_thread.shutdown"), flush=True)
+shutdown = "tldw_Server_API.app.core.Embeddings.sync_loop_thread.shutdown"
+cleanup = "tldw_Server_API.app.core.Embeddings.provider_runtime.cleanup_on_exit"
+print("registered", registered.count(shutdown), flush=True)
+# atexit runs last-registered first: the bridge latches before the runtime closes the bridge loop's clients.
+print("latches first", registered.index(shutdown) > registered.index(cleanup), flush=True)
 """
 
 
@@ -555,6 +663,7 @@ def test_atexit_handler_is_registered_once():
     result = _run_program(_ATEXIT_PROGRAM)
     assert result.returncode == 0, result.stderr[-2000:]
     assert "registered 1" in result.stdout
+    assert "latches first True" in result.stdout
 
 
 def test_stale_pid_bridge_is_discarded(st, monkeypatch):
@@ -750,18 +859,23 @@ def test_blocking_call_raises_on_a_thread_with_a_running_loop(st, monkeypatch):
     calls = _runtime_stub(monkeypatch)
     before = _refused("on_event_loop")
 
+    config, override, _ = EMBEDDING_CALL_TARGET_GOLDEN["unconfigured_override"]
+
     async def on_the_app_loop():
-        with pytest.raises(st.EmbeddingsBridgeError) as exc_info:
+        with pytest.raises(st.EmbeddingsBridgeError) as low_level:
             _blocking()
-        return exc_info.value
+        # The adapter checks the raise rule before it resolves: no ValueError for the unconfigured override.
+        with pytest.raises(st.EmbeddingsBridgeError) as adapter:
+            rt.create_embeddings_batch_for_config_blocking(["x"], config, override)
+        return low_level.value, adapter.value
 
     with _error_records() as records:
-        error = asyncio.run(on_the_app_loop())
+        errors = asyncio.run(on_the_app_loop())
 
-    assert error.code == "on_event_loop"
+    assert [error.code for error in errors] == ["on_event_loop", "on_event_loop"]
     assert calls == [] and st._state.bridge is None  # nothing scheduled, no bridge started
     assert any("on_event_loop" in r["message"] and "on_the_app_loop" in r["message"] for r in records)
-    assert _refused("on_event_loop") == before + 1
+    assert _refused("on_event_loop") == before + 2
 
 
 def test_blocking_call_raises_on_the_bridge_thread(st, monkeypatch):
@@ -1063,6 +1177,9 @@ def _governor_spies(monkeypatch) -> list[str]:
 
 
 def test_blocking_call_drops_user_id_and_never_touches_the_governor(monkeypatch):
+    """The HF engine path runs the batcher, where ``user_id`` gates ``check_rate_limit_async`` (the governor sits behind
+    it). The app-loop control below shows the spy is on that path, so ``touched == []`` holds only because the bridge
+    dropped ``user_id``."""
     real = rt.create_embeddings_batch_async
     seen: list[Any] = []
 
@@ -1078,8 +1195,12 @@ def test_blocking_call_drops_user_id_and_never_touches_the_governor(monkeypatch)
     assert rt.create_embeddings_batch_blocking(
         [text], "huggingface", HF_MODEL, metadata={"user_id": "7", "k": 1}, timeout=30
     ) == [VECTOR]
-    assert seen == [{"k": 1}]
     assert touched == []
+    assert seen == [{"k": 1}]
+
+    control = f"governor-control-{uuid.uuid4().hex}"
+    assert asyncio.run(real([control], "huggingface", HF_MODEL, metadata={"user_id": "7"})) == [VECTOR]
+    assert touched == ["check_rate_limit_async"]  # with user_id, the same path reaches the rate limiter
 
 
 def test_app_loop_governor_is_untouched_by_the_bridge(st, monkeypatch):

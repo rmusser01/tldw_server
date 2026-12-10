@@ -582,6 +582,9 @@ def cleanup_on_exit():
         pass
 
 atexit.register(cleanup_on_exit)
+# Registered after cleanup_on_exit, so it runs first (atexit is last-in, first-out): the bridge latches and stops before
+# the cleanup closes the bridge loop's clients, so a late caller gets the retryable "shutdown".
+atexit.register(_sync_bridge.shutdown)
 
 _EMBEDDING_CACHE_KEY_PBKDF2_ITERATIONS = 10_000
 
@@ -1370,6 +1373,7 @@ def create_embeddings_batch_for_config_blocking(
     The config selects the model (``embedding_call_target``; an unconfigured override is a ``ValueError``), and a spec
     the runtime would run differently is refused with ``EmbeddingsBridgeError("config_mismatch")``.
     """
+    _sync_bridge.refuse_if_on_event_loop()  # before resolution, so a config error cannot hide the programming error
     provider, model, api_key, api_url = embedding_call_target(user_app_config, model_id_override)
     if api_url:
         try:
