@@ -44,7 +44,7 @@ export function MenuButton({
       const popup = document.getElementById(menuId)
       if (!popup) return
       const focusTarget = getFirstVisibleFocusableElement(
-        '[role="menuitem"]:not([aria-disabled="true"])',
+        ':is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])',
         popup
       ) ?? popup
       // Focusing during placement must not scroll the page to the portal.

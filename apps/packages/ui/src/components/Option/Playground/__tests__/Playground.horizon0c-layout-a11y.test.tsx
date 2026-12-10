@@ -58,7 +58,7 @@ describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", (
     expect(mcpControl).toContain("aria-expanded={mcpPopoverOpen}")
     expect(modeLauncher).toContain("aria-expanded={open}")
     expect(sendControl).toContain("aria-expanded={attachmentMenuOpen}")
-    expect(sendControl).toContain("aria-expanded={sendMenuOpen}")
+    expect(sendControl).toMatch(/<MenuButton\s+open={sendMenuOpen}/)
   })
 
   it("sets ignoreIfEditable on useChatShortcuts and useQuickChatShortcuts", () => {
