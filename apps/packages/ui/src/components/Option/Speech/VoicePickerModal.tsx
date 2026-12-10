@@ -121,6 +121,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
 
   const standalone = externalProvidersInfo === undefined
   const catalogScope = useTtsCatalogScope(open && standalone)
+  const previewScopeKey = JSON.stringify(catalogScope.key)
   const { data: fetchedProvidersInfo, isLoading: fetchingProviders } = useTtsProvidersCatalog(catalogScope)
   const isLoading = standalone ? open && (!catalogScope.ready || fetchingProviders) : providersLoading
   const providersInfo = standalone ? fetchedProvidersInfo : externalProvidersInfo
@@ -318,7 +319,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
       stopPreview()
       setPreviewingVoice(null)
     }
-  }, [open, catalogScope.revision, stopPreview])
+  }, [open, previewScopeKey, stopPreview])
 
   const renderVoiceList = (group: ProviderGroup) => (
     <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">

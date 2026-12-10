@@ -991,6 +991,8 @@
     "ffmpegWarningTitle": "ffmpeg not detected",
     "ffmpegWarningBody": "Some audio processing features require ffmpeg. Install it for full functionality.",
     "noProviderTitle": "No TTS provider detected on your server",
+    "providersLoadFailed": "Could not load speech providers",
+    "retryProviders": "Retry speech catalog",
     "noProviderDescription": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup.",
     "progressSegments": "{{completed}}/{{total}} segments",
     "voice": {
@@ -1000,6 +1002,7 @@
     },
     "preferences": {
       "saveFailed": "Could not save speech choices",
+      "sessionOnly": "Speech selections are saved only for this session.",
       "temporary": "These choices are temporary. Switch backends to restore remembered choices."
     },
     "pricing": {

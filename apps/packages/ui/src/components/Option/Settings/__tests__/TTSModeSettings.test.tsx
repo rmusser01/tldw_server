@@ -721,6 +721,30 @@ describe("TTSModeSettings explicit backend discovery", () => {
     expect(setTTSSettingsMock).toHaveBeenCalledWith(expect.not.objectContaining({ tldwTtsBackend: expect.anything() }))
   })
 
+  it("loads the current selection on reopen even when an older snapshot is cached", async () => {
+    const first = await renderSettings()
+    await screen.findByRole("combobox", { name: "tldw TTS backend" })
+    first.unmount()
+
+    const snapshot = await loadTtsBackendPreferences(await captureTtsPreferenceScope(), "settings")
+    await saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(snapshot.record, {
+      backend: "gateway:company", model: "Vendor/Exact-Case", voice: "Guide",
+      voiceMode: "catalog", format: "wav", allowFallback: true
+    }))
+    render(<QueryClientProvider client={first.client}><TTSModeSettings /></QueryClientProvider>)
+
+    await waitFor(() => expect(screen.getByTestId("tts-preview-button")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+    await waitFor(() => expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ backend: "gateway:company", voice: "Guide" })
+    ))
+    await selectAntOption("tldw TTS voice", "Narrator")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", voice: "Narrator", format: "wav"
+    }))
+  })
+
   it("uses newly saved Settings defaults when returning to an untouched Playground", async () => {
     const { client } = await renderSettings()
     const scope = await captureTtsPreferenceScope()

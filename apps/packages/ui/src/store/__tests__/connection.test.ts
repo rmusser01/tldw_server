@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { TtsPreferenceScope } from "@/services/settings/tts-backend-preferences"
 
 const preferences = vi.hoisted(() => ({
-  captureTtsPreferenceScope: vi.fn(async () => null as readonly [number, string, string] | null),
+  captureTtsPreferenceScope: vi.fn(async () => null as TtsPreferenceScope | null),
   removeCurrentTtsBackendPreferences: vi.fn(async () => undefined)
 }))
 
@@ -955,6 +956,27 @@ describe("connection store stability", () => {
     expect(mockedClient.clearManualSingleUserCredentials).toHaveBeenCalledOnce()
     expect(useConnectionStore.getState().state.phase).toBe(ConnectionPhase.UNCONFIGURED)
     expect(outcome).toBe("speech-preferences-not-cleared")
+  })
+
+  it("warns on reset when it cannot verify the outgoing speech preference owner", async () => {
+    const outgoing = [0, null, null] as const
+    preferences.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
+
+    const outcome = await useConnectionStore.getState().restartOnboarding()
+
+    expect(preferences.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
+    expect(useConnectionStore.getState().state.phase).toBe(ConnectionPhase.UNCONFIGURED)
+    expect(outcome).toBe("speech-preferences-not-cleared")
+  })
+
+  it("clears session-only speech preferences without a warning on unconfigured reset", async () => {
+    const outgoing = [0, null, null] as const
+    mockedClient.getConfig.mockResolvedValue(null)
+    preferences.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
+
+    await expect(useConnectionStore.getState().restartOnboarding()).resolves.toBeUndefined()
+
+    expect(preferences.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
   })
 
   it("revokes readiness immediately on onboarding restart and discards its pending health check", async () => {

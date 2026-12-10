@@ -3164,6 +3164,12 @@
   "tts_noProviderTitle": {
     "message": "No TTS provider detected on your server"
   },
+  "tts_providersLoadFailed": {
+    "message": "Could not load speech providers"
+  },
+  "tts_retryProviders": {
+    "message": "Retry speech catalog"
+  },
   "tts_noProviderDescription": {
     "message": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup."
   },
@@ -5309,6 +5315,9 @@
   },
   "tts_preferences_saveFailed": {
     "message": "Could not save speech choices"
+  },
+  "tts_preferences_sessionOnly": {
+    "message": "Speech selections are saved only for this session."
   },
   "tts_preferences_temporary": {
     "message": "These choices are temporary. Switch backends to restore remembered choices."

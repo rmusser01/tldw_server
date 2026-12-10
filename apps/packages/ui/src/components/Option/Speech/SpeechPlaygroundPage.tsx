@@ -48,7 +48,7 @@ import { readTtsCatalog, runTtsCatalogAction, useTtsCatalogScope } from "@/hooks
 import { useTtsPlaygroundPreferences } from "@/hooks/useTtsPlaygroundPreferences"
 import {
   chooseTtsBackendSelection, isCanonicalTtsGateway, LEGACY_TTS_SELECTION,
-  restoreTtsBackendSelection, withoutTtsSelectionFields,
+  restoreTtsBackendSelection, supportsTtsPreferencePersistence, withoutTtsSelectionFields,
   type TtsBackendSelection
 } from "@/services/settings/tts-backend-preferences"
 import { TtsPriceComparison } from "./TtsPriceComparison"
@@ -928,6 +928,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     hasAudio,
     ffmpegAvailable,
     providersInfo,
+    providersError,
     providersLoading,
     providersRefreshing,
     refetchTtsProviders,
@@ -946,6 +947,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     inferredProviderKey: isTldw ? inferTldwProviderFromModel(legacyModel) : null,
     scope: preferenceScope
   })
+  const catalogLoadFailed = catalogScope.ready && !providersInfo && Boolean(providersError)
   const gateway = providersInfo?.supports_explicit_backend === true && configuredTldwBackend
     ? providersInfo.providers[configuredTldwBackend] : undefined
   const tldwSelection = !playground.transient && configuredTldwBackend && providersInfo
@@ -971,17 +973,18 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const previewSelection = (patch: Partial<TtsBackendSelection>) =>
     updatePlaygroundSelection({ ...tldwSelection, ...patch }, { transient: true })
   const multiRender = useMultiRenderState(providersInfo)
-  const renderScope = React.useRef(preferenceScope.revision)
+  const renderScopeKey = JSON.stringify(preferenceScope.key)
+  const renderScope = React.useRef(renderScopeKey)
   const clearRenderStrips = multiRender.clearAll
   React.useLayoutEffect(() => {
-    if (renderScope.current === preferenceScope.revision) return
-    renderScope.current = preferenceScope.revision
+    if (renderScope.current === renderScopeKey) return
+    renderScope.current = renderScopeKey
     clearRenderStrips()
     setUseVoiceRoles(false)
     setVoiceCards([])
     setVoicePickerOpen(false)
     setVoicePickerTargetStripId(null)
-  }, [clearRenderStrips, preferenceScope.revision])
+  }, [clearRenderStrips, renderScopeKey])
   const voicePickerTarget = multiRender.renders.find((item) => item.id === voicePickerTargetStripId)?.config
 
   const { data: customVoices = [] } = useQuery<TldwCustomVoice[]>({
@@ -2312,6 +2315,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         "Open Settings -> Speech to connect the tldw audio/speech API before generating server TTS."
       )
     }
+    if (isTldw && catalogLoadFailed) {
+      return t("playground:tts.providersLoadFailed", "Could not load speech providers")
+    }
     if (isTldw && (providersInfo === undefined || !playground.ready)) {
       return t(
         "playground:tts.playDisabledProviderLoading",
@@ -3122,6 +3128,18 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                     />
 
                     {/* Error banners */}
+                    {catalogLoadFailed && (
+                      <StatePanel
+                        state="unavailable"
+                        role="status"
+                        title={t("playground:tts.providersLoadFailed", "Could not load speech providers")}
+                        primaryAction={{
+                          label: t("playground:tts.retryProviders", "Retry speech catalog"),
+                          onClick: () => { void refetchTtsProviders() },
+                          loading: providersRefreshing
+                        }}
+                      />
+                    )}
                     {isTldw && !hasAudio && (
                       <StatePanel
                         state="setup_required"
@@ -3304,6 +3322,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                     <div className="text-xs text-text-subtle">
                       {previewWordCount} words · {previewSegments.length} segments ({responseSplitting}) · Est. ~{formatDuration(estimatedDurationSeconds)}
                     </div>
+                    {isTldw && preferenceScope.ready && (!preferenceScope.key[1] || !supportsTtsPreferencePersistence()) && (
+                      <p className="text-xs text-text-subtle">
+                        {t("playground:tts.preferences.sessionOnly", "Speech selections are saved only for this session.")}
+                      </p>
+                    )}
 
                     {/* Compose & Compare: Render Strips Zone */}
                     {catalogScope.ready && (

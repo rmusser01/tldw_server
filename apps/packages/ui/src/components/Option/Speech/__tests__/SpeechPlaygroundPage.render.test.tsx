@@ -1145,6 +1145,27 @@ describe("SpeechPlaygroundPage", () => {
     }
   )
 
+  it("offers a catalog retry after a failed load without dropping the speech draft", (): void => {
+    ttsSettingsRef.current.ttsProvider = "tldw"
+    const refetchTtsProviders = vi.fn()
+    ttsProviderDataRef.current = {
+      ...ttsProviderDataRef.current,
+      providersInfo: undefined,
+      providersLoading: false,
+      providersError: new Error("Server unavailable"),
+      refetchTtsProviders
+    }
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+    fireEvent.change(screen.getByLabelText("Enter some text to hear it spoken."), {
+      target: { value: "Retain this narration." }
+    })
+
+    expect(screen.getByTestId("tts-play-disabled-reason")).toHaveTextContent("Could not load speech providers")
+    fireEvent.click(screen.getByRole("button", { name: "Retry speech catalog" }))
+    expect(refetchTtsProviders).toHaveBeenCalledOnce()
+    expect(screen.getByDisplayValue("Retain this narration.")).toBeInTheDocument()
+  })
+
   it("disables server TTS generation when the selected provider is not reported", (): void => {
     inferTldwProviderFromModelMock.mockReturnValue("kitten_tts")
     ttsSettingsRef.current = {

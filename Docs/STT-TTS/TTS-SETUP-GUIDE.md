@@ -102,9 +102,12 @@ freely and click **Save** to update both the default and its remembered choices.
 Speech Playground starts from that account's Settings default and remembers its
 own changes without changing Settings. Applying a preset or replaying a clip does
 not replace those remembered choices. Previously shared browser choices are not
-imported; select them again on the intended account. Signing out or resetting
-the connection clears that owner's remembered selections for this browser;
-switching between accounts keeps each account's choices separate.
+imported; select them again on the intended account. Browsers without Web Locks
+(for example, over plain HTTP on a LAN) keep these choices only until you
+reload or close the tab. Signing out or resetting the connection clears the verified
+account's remembered selections from this browser. If the account cannot be
+verified or the records cannot be removed, the app warns instead of claiming
+they were cleared. Switching accounts keeps each account's choices separate.
 
 Set the gateway's native formats to those the upstream accepts for the chosen
 model. The [OpenRouter speech models catalog](https://openrouter.ai/docs/guides/overview/multimodal/tts#model-discovery)
@@ -119,8 +122,9 @@ USD character rates per 1,000 characters and shows the source and freshness.
 Per-token and per-second rates keep their own units and are not ranked against
 character rates. Unknown and expired prices are never shown as free. Settings
 also shows the selected model's rate when available. Use **Refresh speech
-catalog** to recheck rates in the Playground. The app also refreshes the
-scoped catalog on focus and reconnection, subject to the discovery cache.
+catalog** to recheck rates in the Playground, or **Retry speech catalog** if
+the initial load fails. The app also refreshes the scoped catalog on focus
+and reconnection, subject to the discovery cache.
 
 Set `model_prices` beside `model_overrides` in an individual gateway's YAML
 definition. Use exact model IDs and quote decimal rates, as in this example:

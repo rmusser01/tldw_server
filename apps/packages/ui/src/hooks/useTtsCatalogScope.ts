@@ -50,7 +50,10 @@ export function useTtsCatalogScope(enabled: boolean) {
     queryKey: ["tldw-tts-catalog-owner", revision],
     queryFn: () => readTtsCatalog(revision, resolveRecipePersistenceOwnerView),
     enabled,
-    staleTime: Infinity,
+    // An unavailable owner is not proof that this connection is anonymous.
+    staleTime: (query) => query.state.data ? Infinity : 0,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     retry: false,
     placeholderData: undefined
   })

@@ -67,6 +67,7 @@ export const useTtsProviderData = ({
   const catalogScope = scope ? { ...scope, ready: scope.ready && hasAudio } : standaloneScope
   const {
     data: providersInfo,
+    error: providersError,
     isLoading: providersLoading,
     isFetching: providersRefreshing,
     refetch: refetchTtsProviders
@@ -138,6 +139,7 @@ export const useTtsProviderData = ({
     hasAudio,
     ffmpegAvailable: capabilities?.ffmpegAvailable ?? null,
     providersInfo,
+    providersError,
     providersLoading: hasAudio && (!catalogScope.ready || providersLoading),
     providersRefreshing,
     refetchTtsProviders,

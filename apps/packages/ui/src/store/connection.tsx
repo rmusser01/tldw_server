@@ -1098,10 +1098,12 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
       await import("@/services/settings/tts-backend-preferences")
     const outgoing = await captureTtsPreferenceScope().catch(() => null)
     if (revision !== getAuthConnectionRevision()) return
-    const speechPreferencesCleared = outgoing
+    const speechCleanupSucceeded = outgoing
       ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
       : false
     const client = await getTldwClient()
+    const ownerUnverified = speechCleanupSucceeded && !outgoing?.[1] &&
+      !isHostedTldwDeployment() && (await client.getConfig().catch(() => undefined)) !== null
     if (revision !== getAuthConnectionRevision()) return
     await client.clearManualSingleUserCredentials()
     if (typeof window !== "undefined" && revision === getAuthConnectionRevision()) {
@@ -1127,7 +1129,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         knowledgeError: null
       }
     })
-    if (!speechPreferencesCleared) return "speech-preferences-not-cleared"
+    if (!speechCleanupSucceeded || ownerUnverified) return "speech-preferences-not-cleared"
   },
 
   async setConfigPartial(config: Partial<TldwConfig>) {
