@@ -1,6 +1,7 @@
 import { skipToken, useQuery } from "@tanstack/react-query"
-import { Alert, Button, Card, Modal, Spin } from "antd"
+import { Button, Card, Modal, Spin } from "antd"
 import { useState } from "react"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { sharingKeys } from "@/hooks/useSharing"
 import { listLinkedChatbooks, readLinkedChatbook } from "@/services/linked-chatbooks"
 
@@ -21,7 +22,7 @@ export function LinkedChatbooks() {
     gcTime: 0,
     retry: false
   })
-  if (library.isError) return <Alert type="error" message={library.error.message} />
+  if (library.isError) return <Alert variant="error" title={library.error.message} />
   if (!library.data?.items.length) return null
   return (
     <Card title="Shared Chatbooks">
@@ -38,7 +39,7 @@ export function LinkedChatbooks() {
           <Button onClick={() => setSelectedId(null)}>Close preview</Button>
         }>
           {preview.isFetching ? <Spin aria-label="Loading Chatbook preview" /> : preview.isError ? (
-            <Alert type="error" message={preview.error.message} />
+            <Alert variant="error" title={preview.error.message} />
           ) : preview.data ? (
             <>
               {preview.data.name !== selection.name && <h3>{preview.data.name}</h3>}
