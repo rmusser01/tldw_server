@@ -1,7 +1,7 @@
 ---
 id: TASK-16153
 title: Score Prompt Studio bootstrap candidates on held-out cases
-status: To Do
+status: In Progress
 labels:
 - prompt-studio
 - evaluation
@@ -41,6 +41,7 @@ The bootstrap optimizer currently derives demonstrations and evaluates the resul
 The user selected an automatic reproducible split with a preview for the first release. Start with BootstrapOptimizer.optimize and the durable optimization result. Derive and display membership before provider work. Reuse the frozen membership and inputs for both versions and for a retry. Record the seed or split rule, metric and case fingerprints. When too few cases remain, explain what is missing and leave single-input comparisons available. ADR required: yes for durable split provenance and score interpretation. ADR-055 governs Studio persistence. ADR-133 provides a related Evaluations precedent.
 Design and implementation plan drafted on 2026-12-10. Stages 3 and 4 cover automatic preview, snapshot admission, execution and paired reporting. The server work can start alongside TASK-16152. ADR required: yes. Proposed ADR-154 records the held-out scoring contract. Implementation is pending.
 Stages 3 and 4 now specify rendered-input grouping, frozen signatures, approved demonstrations, durable idempotent dispatch and per-side outcomes. End-to-end worker tests inspect actual model messages, faults on either side of enqueue and graded zeros, timeouts and interrupted runs. ADR required: yes. Proposed Docs/ADR/154-prompt-studio-held-out-bootstrap-scoring.md defines the protocol. TASK-16155 follows delivery of all three prerequisite tasks.
+Implemented the reproducible split preview, accepted snapshot, recoverable Jobs receipt and paired candidate scoring. The UI-to-worker check reopened the same report and run IDs after refreshing a stale preview.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

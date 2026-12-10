@@ -380,6 +380,37 @@ Creation, detail and list responses include recorded public model settings. With
 overrides are excluded from the recorded settings. Older records can have null names or
 descriptions.
 
+### Compare two revisions and save a reviewed answer
+
+In Chatbook, open **Library → Prompts → Open Prompt Studio**. Choose two saved Studio versions, enter the variables once and run Compare. Each side calls `POST /api/v1/prompt-studio/prompts/execute` with its own version ID and the same variables and model. Retry repeats the failed side with the original inputs.
+
+For clients, `GET /api/v1/prompt-studio/prompts/{prompt_id}/lineage` lists live versions in the project and returns `metadata.family_uuid`. Enable reviewed save when `metadata.reviewed_case_capture_v1` is true. A confirmed capture is an ordinary `POST /api/v1/prompt-studio/test-cases/create` request with a `review_capture` object. For example, if version 42 assigned an owner who never volunteered, the reviewer can save this case:
+
+```json
+{
+  "project_id": 7, "name": "Follow-up without an owner",
+  "description": "No speaker accepted ownership.",
+  "inputs": {"transcript": "We should arrange a follow-up."},
+  "expected_outputs": {"response": "Unassigned"},
+  "review_capture": {
+    "capture_uuid": "b27fe438-9a71-4af2-93d2-bb59ad9cbd0d",
+    "source_prompt_id": 42, "grading_mode": "exact_response",
+    "run_inputs": {"transcript": "We should arrange a follow-up."},
+    "observed_output": "Sam", "provider": "ollama", "model": "local-model"
+  }
+}
+```
+
+Generate a capture UUID for each confirmed draft and retry with the same body and key if the response is lost. Changed content under that key returns 409. A `human_review` case omits the reference answer. From a later version, pass its ID as `family_prompt_id` to the project case list. Get the original observed answer from authorized case detail. Rerun with `POST /api/v1/prompt-studio/test-cases/run`. Its `results[].scores` and the saved run detail distinguish an exact pass (1), an exact miss (0), and human review (null).
+
+### Preview and score a bootstrap candidate
+
+Send the detailed bootstrap create body to `POST /api/v1/prompt-studio/optimizations/bootstrap/preview`. Inspect `data.training_ids`, `held_out_ids`, `aliases` and `exclusions` before launching. Identical rendered requests share one vote. Conflicting expectations, ungradable cases and human-review cases appear as exclusions. When the source is a prior candidate, Studio also excludes its recorded training examples and cases that render to the same task. Launch requires at least three eligible groups.
+
+Submit the same body and the returned `digest` as `preview_digest` to `POST /api/v1/prompt-studio/optimizations/create`. Set an `Idempotency-Key` per confirmed launch and keep it across retries. A new launch with stale evidence returns `409 preview_changed`. Reusing a key for different content returns `409 idempotency_conflict`. Retry a `503 dispatch_pending` response with the original key to recover the accepted job.
+
+Read `final_metrics.held_out` on the authorized optimization detail. Each pair identifies its representative case and each side's outcome, score, reason and run ID. Only fully graded pairs count toward coverage. A zero is a valid grade. A tie, missing pair or lack of usable training examples retains the source version. Use the graded-pair count and both means to interpret the result on this particular held-out set.
+
 ### Create Optimization Job
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/create" \

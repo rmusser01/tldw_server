@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, json_or_none
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import public_row, summary_metrics
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -17,6 +18,12 @@ ACTIVE_STATUSES = ("pending", "running")
 # worker cannot overwrite a run that already finished.
 GUARDED_STATUS_TARGETS = frozenset({"running", "completed", "failed", "cancelled"})
 
+_PUBLIC_COLUMNS = (
+    "id, uuid, project_id, name, initial_prompt_id, optimized_prompt_id, optimizer_type, optimization_config, "
+    "test_case_ids, initial_metrics, final_metrics, improvement_percentage, iterations_completed, max_iterations, "
+    "bootstrap_samples, status, error_message, total_tokens, total_cost, client_id, started_at, completed_at, "
+    "created_at, deleted"
+)
 _JSON_FIELDS = frozenset({"optimization_config", "initial_metrics", "final_metrics", "test_case_ids"})
 # Column names are interpolated into UPDATE, so only these may be set.
 _UPDATABLE_FIELDS = _JSON_FIELDS | {
@@ -86,7 +93,7 @@ class OptimizationsRepository:
             with db._write_lock, db.transaction() as conn:
                 cursor = db._cursor_exec(conn, insert_sql, payload)
                 row = cursor.fetchone()
-                return db._row_to_dict(cursor, row) if row else {}
+                return public_row(db._row_to_dict(cursor, row)) if row else {}
 
         try:
             optimization = run_with_contention_retry(_insert)
@@ -102,14 +109,14 @@ class OptimizationsRepository:
 
     def get(self, optimization_id: int, *, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         db = self.session
-        query = "SELECT * FROM prompt_studio_optimizations WHERE id = ?"
+        query = f"SELECT {_PUBLIC_COLUMNS} FROM prompt_studio_optimizations WHERE id = ?"  # nosec B608
         if not include_deleted:
             query += " AND deleted = FALSE"
 
         def _read() -> Optional[dict[str, Any]]:
             cursor = db._execute(query, (optimization_id,))
             row = cursor.fetchone()
-            return db._row_to_dict(cursor, row) if row else None
+            return public_row(db._row_to_dict(cursor, row)) if row else None
 
         try:
             return run_with_contention_retry(_read)
@@ -139,7 +146,7 @@ class OptimizationsRepository:
             conditions.append("deleted = FALSE")
         where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
         list_sql = (
-            f"SELECT * FROM prompt_studio_optimizations{where_clause}"  # nosec B608
+            f"SELECT {_PUBLIC_COLUMNS} FROM prompt_studio_optimizations{where_clause}"  # nosec B608
             " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
 
@@ -147,6 +154,9 @@ class OptimizationsRepository:
             count_row = db._execute(f"SELECT COUNT(*) FROM prompt_studio_optimizations{where_clause}", params).fetchone()  # nosec B608
             cursor = db._execute(list_sql, [*params, per_page, (page - 1) * per_page])
             rows = [db._row_to_dict(cursor, row) for row in cursor.fetchall() if row]
+            for record in rows:
+                if record.get("final_metrics"):
+                    record["final_metrics"] = summary_metrics(record["final_metrics"])
             return (int(count_row[0]) if count_row and count_row[0] is not None else 0), rows
 
         try:
@@ -228,7 +238,32 @@ class OptimizationsRepository:
                 row = cursor.fetchone()
                 if not row and not guarded:
                     raise InputError(f"Optimization {optimization_id} not found")  # noqa: TRY003
-                return db._row_to_dict(cursor, row) if row else None
+                if not row:
+                    return None
+                record = db._row_to_dict(cursor, row)
+                if updates.get("status") in ("cancelled", "failed") and record.get("holdout_snapshot"):
+                    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+                        held_out_report,
+                    )
+
+                    checkpoint = json.loads(record["holdout_checkpoint"])
+                    metrics = record.get("final_metrics") or {}
+                    if updates["status"] == "cancelled":
+                        reason = "cancelled"
+                    else:
+                        # Jobs bounds these diagnostics before persisting them. Unknown text stays private.
+                        reason = {
+                            "LLM quota exceeded": "quota_exhausted",
+                            "Prompt Studio job owner is unavailable": "access_revoked",
+                            "Prompt Studio project access is unavailable": "access_revoked",
+                            "Provider credentials are unavailable": "credentials_unavailable",
+                        }.get(updates.get("error_message"), "execution_stopped")
+                    report = held_out_report(json.loads(record["holdout_snapshot"]), checkpoint["sides"],
+                                             candidate_id=checkpoint["candidate_id"], reason=reason)
+                    record["final_metrics"] = {**metrics, "held_out": report}
+                    db._cursor_exec(conn, "UPDATE prompt_studio_optimizations SET final_metrics = ? WHERE id = ?",
+                                    (json.dumps(record["final_metrics"]), optimization_id))
+                return public_row(record)
 
         try:
             updated = run_with_contention_retry(_update)
@@ -242,6 +277,8 @@ class OptimizationsRepository:
             return _result(current, False)
 
         log_payload = {key: _loggable(value) for key, value in updates.items()}
+        if "final_metrics" in log_payload:
+            log_payload["final_metrics"] = summary_metrics(log_payload["final_metrics"])
         if set_started_at:
             log_payload["started_at"] = "CURRENT_TIMESTAMP"
         if set_completed_at:

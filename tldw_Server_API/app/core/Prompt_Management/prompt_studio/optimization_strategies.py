@@ -6,7 +6,6 @@ import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Optional
-from uuid import uuid4
 
 import numpy as np
 from loguru import logger
@@ -18,6 +17,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores 
     CaseScores,
     collect_evaluation_failures,
     report_evaluation_failures,
+    reviewed_grading_mode,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
@@ -359,6 +359,8 @@ class IterativeRefinementOptimizer:
         errors = []
 
         for run in test_runs:
+            if reviewed_grading_mode(run) == "human_review":
+                continue
             if not run.get("success") or run.get("scores", {}).get("aggregate_score", 0) < 0.8:
                 error_info = {
                     "test_case": run.get("test_case_name"),
@@ -441,31 +443,16 @@ Suggest specific refinements to fix these errors:"""
         base_system = prompt.get("system_prompt") or ""
         new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
 
-        # Create new prompt
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, signature_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            str(uuid4()),
+        candidate = self.db.create_prompt(
             prompt["project_id"],
-            prompt.get("signature_id"),
             f"{prompt['name']} (Refined)",
-            new_system,
-            prompt.get("user_prompt"),
-            (prompt.get("version_number") or 0) + 1,
-            base_prompt_id,
-            self.db.client_id
-        ))
-
-        new_prompt_id = cursor.lastrowid
-        conn.commit()
-
-        return new_prompt_id
+            signature_id=prompt.get("signature_id"),
+            system_prompt=new_system,
+            user_prompt=prompt.get("user_prompt"),
+            version_number=(prompt.get("version_number") or 0) + 1,
+            parent_version_id=base_prompt_id,
+        )
+        return candidate["id"]
 
     async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
                               model_config: dict[str, Any],
@@ -796,27 +783,14 @@ Mutated user prompt:"""
         unique_suffix = f"{int(datetime.utcnow().timestamp()*1000)}-{random.randint(0, 99999):05d}"
         prompt_name = f"Genetic Prompt {unique_suffix}"
 
-        # Create prompt
-        cursor.execute("""
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            str(uuid4()),
+        candidate = self.db.create_prompt(
             project_id,
             prompt_name,
-            individual.get("system_prompt"),
-            individual.get("user_prompt", ""),
-            1,
-            base_prompt_id,
-            self.db.client_id
-        ))
-
-        prompt_id = cursor.lastrowid
-        conn.commit()
-
-        return prompt_id
+            system_prompt=individual.get("system_prompt"),
+            user_prompt=individual.get("user_prompt", ""),
+            parent_version_id=base_prompt_id,
+        )
+        return candidate["id"]
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""

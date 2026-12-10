@@ -139,7 +139,7 @@ class TestCaseManager:
                        is_golden: Optional[bool] = None, tags: Optional[list[str]] = None,
                        search: Optional[str] = None, include_deleted: bool = False,
                        page: int = 1, per_page: int = 20,
-                       return_pagination: bool = False) -> Union[dict[str, Any], list[dict[str, Any]]]:
+                       return_pagination: bool = False, family_uuid: Optional[str] = None) -> Union[dict[str, Any], list[dict[str, Any]]]:
         """Delegate to the database layer for filtered test case retrieval."""
 
         try:
@@ -153,6 +153,7 @@ class TestCaseManager:
                 page=page,
                 per_page=per_page,
                 return_pagination=return_pagination,
+                **({"family_uuid": family_uuid} if family_uuid is not None else {}),
             )
         except Exception as exc:  # noqa: BLE001
             raise DatabaseError(f"Failed to list test cases: {exc}") from exc

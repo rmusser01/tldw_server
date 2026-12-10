@@ -1,6 +1,6 @@
 # Prompt Studio: compare two versions, save a regression case, and score on held-out cases
 
-Design for review · 2026-12-10 · tldw_chatbook and tldw_server
+Implemented on the Chatbook and server feature branches · 2026-12-10
 
 A reviewer should be able to answer two questions. “What happens to this troublesome input if I adopt the rewrite?” takes two model calls. “Does the candidate improve across my cases?” takes a separate, reproducible evaluation. The first journey starts in Chatbook and can produce a case for the second.
 
@@ -10,7 +10,7 @@ A reviewer should be able to answer two questions. “What happens to this troub
 | [TASK-16153](<../../backlog/tasks/task-16153 - Score-Prompt-Studio-bootstrap-candidates-on-held-out-cases.md>) | In parallel, give the bootstrap optimizer separate examples for building and evaluating its candidate. The user selected an automatic reproducible split with a preview. |
 | [TASK-16155](<../../backlog/tasks/task-16155 - Measure-the-contribution-of-rewrites-and-few-shot-examples-in-Studio.md>) | Follow-up after all three ship. Compare the original and rewrite, each with and without the same examples. |
 
-[Implementation plan](../superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md)
+[Implementation plan and verification record](../superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md#verification-record)
 
 ## 1. Compare and save
 
@@ -53,7 +53,7 @@ The new client enables reviewed capture only when the server supports the comple
 
 **Preview.** **Score on held-out cases** opens the project’s case selector. Show the metric, model, membership and exclusions before any model call. Validate ownership, access, grader support and eligibility. Exclude human-review-only cases and cases with no usable grading contract. Keep existing permission checks for program evaluation. Capture each eligible case’s grader and settings.
 
-**What counts as one input.** Render each case with the saved baseline, its resolved signature, and its normal legacy or structured renderer, before adding bootstrap demonstrations. Group by the canonical serialized provider-visible task request, including the effective system instructions and the ordered roles and contents. Ignore unused input keys and case metadata. Report render failures as exclusions. Within a group, identical frozen grading contracts and expectations count once, using the lowest case ID as representative. List its duplicate IDs in the preview. Exclude the whole group with a reason if its contracts or expectations disagree. Each eligible group then has one vote, one representative to execute, and one side of the split.
+**What counts as one input.** Render each case with the saved baseline, its resolved signature, and its normal legacy or structured renderer, before adding bootstrap demonstrations. Group by the canonical serialized provider-visible task request, including the effective system instructions and the ordered roles and contents. Ignore unused input keys and case metadata. Report render failures as exclusions. Within a group, identical frozen grading contracts and expectations count once, using the lowest case ID as representative. List its duplicate IDs in the preview. Exclude the whole group with a reason if its contracts or expectations disagree. Each eligible group then has one vote, one representative to execute, and one side of the split. If the baseline already contains a Studio training example, exclude its source case and equivalent rendered tasks under `prior_demonstration`. Store the task digest before adding measured examples so the check survives another round and a new case ID.
 
 **Split rule.** For `bootstrap_holdout_v1`, serialize the rendered request deterministically with sorted object keys, UTF-8, fixed separators and finite, normalized numbers. Preserve message order and exact text. Order groups by SHA-256 of the canonical JSON tuple containing the protocol, project ID and rendered request, with the canonical request bytes as tie-breaker. Use the first `max(2, ceil(group_count / 5))` for evaluation and the remainder for training. Require at least three distinct eligible rendered groups. Show raw case count, eligible group count, exclusions, aliases and both partitions. Use the same normalization on SQLite and PostgreSQL. The report gives the sample size alongside any observed improvement.
 

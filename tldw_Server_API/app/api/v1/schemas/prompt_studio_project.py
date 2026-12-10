@@ -7,7 +7,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .prompt_studio_base import ConstraintDefinition, FieldDefinition, ProjectStatus, TimestampMixin, UUIDMixin
+from .prompt_studio_base import (
+    ConstraintDefinition,
+    FieldDefinition,
+    PageListResponse,
+    PaginationMetadata,
+    ProjectStatus,
+    TimestampMixin,
+    UUIDMixin,
+)
 
 ########################################################################################################################
 # Project Schemas
@@ -108,6 +116,7 @@ class FewShotExample(BaseModel):
     inputs: dict[str, Any]
     outputs: dict[str, Any]
     explanation: Optional[str] = None
+    source_case_id: Optional[int] = Field(None, gt=0, description="Training case for a held-out bootstrap example")
 
 class PromptBase(BaseModel):
     """Base prompt model"""
@@ -175,6 +184,31 @@ class PromptVersion(BaseModel):
     user_prompt: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+class LineageMember(BaseModel):
+    """Identity-only projection for a saved family member."""
+
+    id: int
+    uuid: str
+    name: str
+    version_number: int
+    parent_version_id: int | None
+    family_uuid: UUID
+
+
+class LineageMetadata(PaginationMetadata):
+    """Pagination and capabilities of the authorized family."""
+
+    family_uuid: UUID
+    reviewed_case_capture_v1: bool
+
+
+class LineageResponse(PageListResponse):
+    """A stable page of live members of one prompt family."""
+
+    data: list[LineageMember]
+    metadata: LineageMetadata
+
 
 class PromptCompareRequest(BaseModel):
     """Request to compare two prompt versions"""

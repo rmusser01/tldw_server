@@ -8,7 +8,7 @@
 
 ## Decision
 
-Freeze the baseline rendering inputs and group cases by the baseline request the model sees before adding demonstrations. Split eligible groups reproducibly, build at most one candidate from eligible training answers, and score both versions on the same held-out representatives. Each accepted runnable optimization has one recoverable Jobs identity.
+Freeze the baseline rendering inputs and group cases by the baseline request the model sees before adding demonstrations. Split eligible groups reproducibly, build at most one candidate from eligible training answers, and score both versions on the same held-out representatives. Exclude known training demonstrations already present in the baseline, including equivalent rendered tasks with new case IDs. If the candidate’s demonstrations would truncate a held-out question, record that side as failed and retain the original. Each accepted runnable optimization has one recoverable Jobs identity.
 
 ## Context
 

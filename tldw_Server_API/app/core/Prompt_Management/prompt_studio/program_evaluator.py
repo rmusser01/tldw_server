@@ -292,6 +292,14 @@ class ProgramEvaluator:
             return None
         return candidate
 
+    def execution_settings(self) -> dict[str, Any]:
+        """Identify the policy and resource limits a reproducible evaluation requires."""
+        return {
+            "timeout_seconds": self._resolve_timeout_seconds(),
+            "memory_mb": self._resolve_memory_mb(),
+            "import_whitelist": sorted(self._resolve_import_whitelist()),
+        }
+
     def _resolve_timeout_seconds(self) -> float:
         raw = os.getenv("PROMPT_STUDIO_CODE_EVAL_TIMEOUT_MS")
         if raw is None:

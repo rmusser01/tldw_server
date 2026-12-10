@@ -1,0 +1,255 @@
+"""Private, project-scoped state for measured bootstrap optimizations."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError
+
+PRIVATE_FIELDS = (
+    "holdout_snapshot",
+    "holdout_checkpoint",
+    "launch_actor",
+    "launch_key",
+    "launch_digest",
+    "dispatch_job_id",
+)
+
+
+class AdmissionConflict(ValueError):
+    """A submitted preview or launch receipt disagrees with current state."""
+
+
+def ensure_bootstrap_columns(conn: Any, *, postgres: bool) -> None:
+    """Keep private state on the existing RLS-protected optimization table."""
+    if postgres:
+        rows = conn.execute(
+            "SELECT attname FROM pg_attribute WHERE attrelid = 'prompt_studio_optimizations'::regclass "
+            "AND NOT attisdropped"
+        ).fetchall()
+        present = {r[0] for r in rows}
+    else:
+        present = {r[1] for r in conn.execute("PRAGMA table_info(prompt_studio_optimizations)").fetchall()}
+    for name in PRIVATE_FIELDS:
+        if name not in present:
+            modifier = "IF NOT EXISTS " if postgres else ""
+            conn.execute(f"ALTER TABLE prompt_studio_optimizations ADD COLUMN {modifier}{name} TEXT")  # nosec B608 - fixed fields
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_ps_bootstrap_launch ON prompt_studio_optimizations "
+        "(project_id, launch_actor, launch_key) WHERE launch_key IS NOT NULL"
+    )
+
+
+def summary_metrics(metrics: dict) -> dict:
+    """Keep individual pairs on the authorized optimization detail only."""
+    if isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict):
+        return {**metrics, "held_out": {k: v for k, v in metrics["held_out"].items() if k != "pairs"}}
+    return metrics
+
+
+def public_row(row: dict) -> dict:
+    """Remove private receipts, candidate contents, and frozen execution inputs."""
+    return {k: v for k, v in row.items() if k not in PRIVATE_FIELDS}
+
+
+class BootstrapRepository:
+    """Own atomic admission, dispatch acknowledgement and lease-fenced worker writes."""
+
+    def __init__(self, db: Any):
+        self.db = db
+        self.postgres = db.backend_type == BackendType.POSTGRESQL
+
+    @contextmanager
+    def selection(self, project_id: int, prompt_id: int, case_ids: list[int]) -> Iterator[None]:
+        """Keep all sources stable across render, digest comparison and receipt insert."""
+        with self.db._write_lock, self.db.transaction() as conn:
+            if self.postgres:
+                # Project lock serializes scoped receipts. Shared source locks prevent edits until commit.
+                conn.execute("SELECT id FROM prompt_studio_projects WHERE id = ? FOR UPDATE", (project_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT signature_id FROM prompt_studio_prompts WHERE project_id = ? AND id = ? FOR SHARE",
+                    (project_id, prompt_id),
+                ).fetchone()
+                if row and row[0] is not None:
+                    conn.execute(
+                        "SELECT id FROM prompt_studio_signatures WHERE project_id = ? AND id = ? FOR SHARE",
+                        (project_id, row[0]),
+                    ).fetchone()
+                placeholders = ", ".join("?" for _ in case_ids)
+                conn.execute(
+                    f"SELECT id FROM prompt_studio_test_cases WHERE project_id = ? "  # nosec B608 - placeholders only
+                    f"AND id IN ({placeholders}) ORDER BY id FOR SHARE",
+                    (project_id, *case_ids),
+                ).fetchall()
+            yield
+
+    def receipt(self, project_id: int, actor: str, key: str | None, digest: str) -> tuple[dict, str | None] | None:
+        """Look up an authorized, accepted submission before rebuilding its preview."""
+        if key is None:
+            return None
+        row = self.db._execute(
+            "SELECT id, launch_digest, dispatch_job_id FROM prompt_studio_optimizations "
+            "WHERE project_id = ? AND launch_actor = ? AND launch_key = ? AND deleted = FALSE",
+            (project_id, actor, key),
+        ).fetchone()
+        if not row:
+            return None
+        if row[1] != digest:
+            raise AdmissionConflict("idempotency_conflict")
+        return self.db.get_optimization(row[0]), row[2]
+
+    def admit(
+        self, *, snapshot: dict, actor: str, key: str | None, digest: str, create_fields: dict, case_ids: list[int]
+    ) -> dict:
+        """Insert receipt, frozen sources, initial side allocation and dispatch intent together."""
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
+
+        preview = snapshot["preview"]
+        reason = "pending" if preview["ready"] else "insufficient_groups"
+        report = held_out_report(snapshot, {}, reason=reason)
+        sides = {str(p["case_id"]): {k: p[k] for k in ("baseline", "candidate")} for p in report["pairs"]}
+        checkpoint = {"attempt": -1, "lease": None, "candidate_id": None, "demonstrations": [], "sides": sides}
+        record = self.db.create_optimization(**create_fields)
+        self.db._execute(
+            "UPDATE prompt_studio_optimizations SET holdout_snapshot = ?, holdout_checkpoint = ?, "
+            "launch_actor = ?, launch_key = ?, launch_digest = ? WHERE id = ?",
+            (json.dumps(snapshot, allow_nan=False), json.dumps(checkpoint), actor, key, digest, record["id"]),
+        )
+        updates = {"test_case_ids": case_ids, "final_metrics": {"held_out": report}}
+        if not preview["ready"]:
+            updates.update(status="completed", optimized_prompt_id=snapshot["prompt"]["id"])
+        return self.db.update_optimization(record["id"], updates, set_completed_at=not preview["ready"])
+
+    def acknowledge(self, optimization_id: int, job_id: str) -> None:
+        """A distinct Jobs ID cannot overwrite the accepted dispatch receipt."""
+        with self.db._write_lock, self.db.transaction() as conn:
+            row = conn.execute(
+                "UPDATE prompt_studio_optimizations SET dispatch_job_id = ? WHERE id = ? AND "
+                "(dispatch_job_id IS NULL OR dispatch_job_id = ?) RETURNING id",
+                (job_id, optimization_id, job_id),
+            ).fetchone()
+            if not row:
+                raise ConflictError("Dispatch receipt changed")
+
+    def state(self, optimization_id: int, *, lock: bool = False) -> dict | None:
+        sql = (
+            "SELECT holdout_snapshot, holdout_checkpoint, status FROM prompt_studio_optimizations "
+            "WHERE id = ? AND deleted = FALSE"
+        )
+        if lock and self.postgres:
+            sql += " FOR UPDATE"
+        row = self.db._execute(sql, (optimization_id,)).fetchone()
+        if not row or not row[0]:
+            return None
+        return {"snapshot": json.loads(row[0]), **json.loads(row[1]), "status": row[2]}
+
+    def _save(self, optimization_id: int, state: dict) -> None:
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import held_out_report
+
+        checkpoint = {k: state[k] for k in ("attempt", "lease", "candidate_id", "demonstrations", "sides")}
+        checkpoint["training_exhausted"] = state.get("training_exhausted", False)
+        report = held_out_report(
+            state["snapshot"], state["sides"], candidate_id=state["candidate_id"], reason="running"
+        )
+        self.db._execute(
+            "UPDATE prompt_studio_optimizations SET holdout_checkpoint = ?, final_metrics = ? WHERE id = ?",
+            (json.dumps(checkpoint), json.dumps({"held_out": report}), optimization_id),
+        )
+
+    def claim(
+        self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None
+    ) -> bool:
+        """Fence stale claims and coordinate lease replacement under the Studio row lock."""
+        with self.db._write_lock, self.db.transaction():
+            state = self.state(optimization_id, lock=True)
+            if not state or state["status"] not in ("pending", "running") or not lease or attempt < state["attempt"]:
+                return False
+            if validate_lease is not None and not validate_lease():
+                return False
+            if attempt == state["attempt"] and state["lease"] != lease and validate_lease is None:
+                return False
+            state.update(attempt=attempt, lease=lease)
+            self._save(optimization_id, state)
+            return True
+
+    @contextmanager
+    def worker_transition(self, optimization_id: int, validate_lease: Callable[[], bool]) -> Iterator[None]:
+        """Serialize worker status writes with new claims and verify the live lease inside the lock."""
+        with self.db._write_lock, self.db.transaction():
+            if not self.state(optimization_id, lock=True) or not validate_lease():
+                raise ConflictError("Bootstrap lease lost")
+            yield
+
+    def _owned(
+        self, optimization_id: int, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None
+    ) -> dict | None:
+        state = self.state(optimization_id, lock=True)
+        if (
+            state
+            and state["status"] in ("pending", "running")
+            and state["attempt"] == attempt
+            and state["lease"] == lease
+            and (validate_lease is None or validate_lease())
+        ):
+            return state
+        return None
+
+    def candidate(
+        self,
+        optimization_id: int,
+        *,
+        attempt: int,
+        lease: str,
+        demonstrations: list,
+        create: Callable[[], dict],
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> int:
+        """Create one family-aware candidate inside the same transaction as its receipt."""
+        with self.db._write_lock, self.db.transaction():
+            state = self._owned(optimization_id, attempt, lease, validate_lease)
+            if state is None:
+                raise ConflictError("Bootstrap lease lost")
+            if state["candidate_id"] is None:
+                state.update(candidate_id=create()["id"], demonstrations=demonstrations)
+                self._save(optimization_id, state)
+            return state["candidate_id"]
+
+    def finish_without_candidate(
+        self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool]
+    ) -> None:
+        """Checkpoint completed training even when it produced no eligible demonstration."""
+        with self.db._write_lock, self.db.transaction():
+            state = self._owned(optimization_id, attempt, lease)
+            if state is None or state["candidate_id"] is not None or not validate_lease():
+                raise ConflictError("Bootstrap training lease lost")
+            state["training_exhausted"] = True
+            self._save(optimization_id, state)
+
+    def checkpoint(
+        self,
+        optimization_id: int,
+        *,
+        attempt: int,
+        lease: str,
+        case_id: int,
+        side: str,
+        outcome: dict,
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Record one attempted side exactly once and update the authorized partial report."""
+        with self.db._write_lock, self.db.transaction():
+            state = self._owned(optimization_id, attempt, lease, validate_lease)
+            if state is None:
+                return False
+            pair = state["sides"][str(case_id)]
+            if side not in pair or outcome.get("outcome") not in ("failed", "graded"):
+                raise ValueError("Invalid held-out side checkpoint")
+            if pair[side]["outcome"] != "not_run":
+                return pair[side] == outcome
+            pair[side] = outcome
+            self._save(optimization_id, state)
+            return True

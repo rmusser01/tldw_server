@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     is_unique_violation,
     json_or_none,
 )
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import inherited_family
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -102,14 +103,17 @@ class PromptsRepository:
                 uuid, project_id, signature_id, version_number, name, system_prompt,
                 user_prompt, prompt_format, prompt_schema_version, prompt_definition,
                 few_shot_examples, modules_config, parent_version_id,
-                change_description, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                change_description, client_id, family_uuid
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
         """
 
         def _insert() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
-                cursor = db._cursor_exec(conn, insert_sql, payload)
+                family = prompt_uuid
+                if parent_version_id is not None:
+                    family = inherited_family(db, conn, project_id, parent_version_id)
+                cursor = db._cursor_exec(conn, insert_sql, (*payload, family))
                 row = cursor.fetchone()
                 return db._row_to_dict(cursor, row) if row else {}
 
@@ -197,6 +201,26 @@ class PromptsRepository:
             },
         }
 
+    def list_family(
+        self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return live version summaries in immutable insertion order."""
+        if page < 1 or per_page < 1:
+            raise InputError("Page and per_page must be positive.")
+        db = self.session
+        where = " FROM prompt_studio_prompts WHERE project_id = ? AND family_uuid = ? AND deleted = FALSE"
+        params = (project_id, family_uuid)
+        try:
+            count = db._execute("SELECT COUNT(*)" + where, params).fetchone()[0]
+            cursor = db._execute(
+                "SELECT id, uuid, name, version_number, parent_version_id, family_uuid"
+                + where + " ORDER BY id LIMIT ? OFFSET ?",
+                (*params, per_page, (page - 1) * per_page),
+            )
+            return [db._row_to_dict(cursor, row) for row in cursor.fetchall()], int(count)
+        except DB_ERRORS as exc:
+            raise DatabaseError("Failed to list the Prompt Studio family") from exc
+
     def delete(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
         db = self.session
         if hard_delete:
@@ -253,11 +277,12 @@ class PromptsRepository:
             with db._write_lock, db.transaction() as conn:
                 if db._cursor_exec(conn, "SELECT 1 FROM prompt_studio_prompts WHERE id = ?", (prompt_id,)).fetchone():
                     return
+                root_uuid = str(uuid.uuid4())
                 db._cursor_exec(
                     conn,
-                    "INSERT OR IGNORE INTO prompt_studio_prompts (id, uuid, project_id, version_number, name, client_id)"
-                    " VALUES (?, ?, ?, 1, ?, ?)",
-                    (params[0], str(uuid.uuid4()), *params[1:]),
+                    "INSERT OR IGNORE INTO prompt_studio_prompts "
+                    "(id, uuid, family_uuid, project_id, version_number, name, client_id) VALUES (?, ?, ?, ?, 1, ?, ?)",
+                    (params[0], root_uuid, root_uuid, *params[1:]),
                 )
                 if db.backend_type == BackendType.POSTGRESQL:
                     # An explicit id does not advance the serial sequence; without this the

@@ -126,6 +126,7 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         )
 
     original_run_single_test = TestRunner.run_single_test
+    state["original_runner"] = original_run_single_test
 
     async def boundary_then_synthetic_score(
         self,
@@ -753,6 +754,14 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
 ):
     _label, db = prompt_studio_dual_backend_db
     _project, prompt, case = _seed_prompt_and_case(db)
+    case_ids = [case["id"]]
+    if strategy == "bootstrap":
+        # Three distinct model-visible inputs make a runnable bootstrap launch.
+        db.update_test_case(case["id"], {"expected_outputs": {"response": "not hello"}})
+        for i in range(2):
+            case_ids.append(db.create_test_case(_project["id"], f"Additional {i}", inputs={"text": str(i)},
+                                                expected_outputs={"response": "not hello"})["id"])
+        monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     adapter_requests: list[tuple[str, dict[str, Any]]] = []
 
     class _Adapter:
@@ -820,7 +829,7 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
                     "provider": "openai",
                     "model_name": "gpt-3.5-turbo",
                 },
-                "test_case_ids": [case["id"]],
+                "test_case_ids": case_ids,
                 "config": {"max_iterations": 1},
             }
         ),
@@ -832,10 +841,23 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     job = _get_job_by_id(job_id)
     assert job["payload"]["optimizer_type"] == strategy
     assert job["payload"]["optimization_config"]["optimizer_type"] == strategy
-    assert job["payload"]["test_case_ids"] == [case["id"]]
+    assert job["payload"]["test_case_ids"] == case_ids
     optimization_id = int(job["payload"]["optimization_id"])
 
-    result = await jobs_worker._handle_job(job)
+    if strategy == "bootstrap":
+        manager = jobs_worker._jobs_manager()
+        leased = manager.acquire_next_job(domain="prompt_studio", queue=job["queue"], lease_seconds=60,
+                                          worker_id="bootstrap-provider-test")
+        assert leased["uuid"] == job["uuid"]
+        result = await jobs_worker._handle_job(leased, job_manager=manager)
+        report = db.get_optimization(optimization_id)["final_metrics"]["held_out"]
+        assert report["graded_pair_count"] == 2
+        assert report["recommended_prompt_id"] == prompt["id"]
+        assert "pairs" not in result["final_metrics"]["held_out"]
+        replay = await jobs_worker._handle_job(leased, job_manager=manager)
+        assert replay["final_metrics"]["held_out"] == result["final_metrics"]["held_out"]
+    else:
+        result = await jobs_worker._handle_job(job)
     row = db.get_optimization(optimization_id) or {}
 
     assert row.get("status") == "completed"
@@ -1197,3 +1219,83 @@ async def test_cancelled_queued_job_reconciles_prompt_optimization_without_provi
     assert any(thread_id != caller_thread_id for thread_id in close_thread_ids)
     assert optimization_runtime_boundary["instances"] == []
     assert optimization_runtime_boundary["adapter_requests"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["expired", "replaced", "account", "project", "admin", "cancelled"])
+async def test_measured_worker_stops_between_sides_under_live_authority(
+    isolated_db, monkeypatch, optimization_runtime_boundary, stop
+):
+    from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
+    from tldw_Server_API.tests.prompt_studio.integration.test_reviewed_bootstrap_worker import admit
+
+    db = isolated_db
+    payload, opt_id, _, preview = await admit(db, monkeypatch, actor="9" if stop == "admin" else "7")
+    manager = jobs_worker._jobs_manager()
+    created = manager.create_job(
+        domain="prompt_studio", queue="default", job_type="optimization", payload=payload,
+        project_id=payload["project_id"], owner_user_id="7",
+    )
+    leased = manager.acquire_next_job(domain="prompt_studio", queue="default", lease_seconds=60, worker_id="initial")
+    assert leased["uuid"] == created["uuid"]
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
+    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    calls = []
+    monkeypatch.setattr(TestRunner, "_call_adapter", lambda self, **kwargs: calls.append(kwargs) or "Unassigned")
+    checkpoint = db.checkpoint_bootstrap_side
+    stopped = False
+
+    class Users:
+        @classmethod
+        async def from_pool(cls):
+            return cls()
+
+        async def get_user_by_id(self, _user_id):
+            return {"is_active": not (stop == "account" and stopped)}
+
+    monkeypatch.setattr(jobs_worker, "_auth_mode", lambda: "multi_user")
+    monkeypatch.setattr(jobs_worker, "AuthnzUsersRepo", Users)
+    monkeypatch.setattr(User_DB_Handling, "_enrich_user_with_rbac", lambda *a, **kw: ([], [], not stopped))
+    get_project = db.get_project
+
+    def current_project(project_id, **kwargs):
+        live = get_project(project_id, **kwargs)
+        return {**live, "user_id": "8"} if stop == "project" and stopped else live
+
+    monkeypatch.setattr(db, "get_project", current_project)
+
+    def change_authority(*args, **kwargs):
+        nonlocal stopped
+        result = checkpoint(*args, **kwargs)
+        if stopped:
+            return result
+        stopped = True
+        if stop in {"expired", "replaced"}:
+            with manager._connect() as conn:
+                conn.execute("UPDATE jobs SET leased_until = '2000-01-01' WHERE id = ?", (created["id"],))
+            if stop == "replaced":
+                new = manager.acquire_next_job(
+                    domain="prompt_studio", queue="default", lease_seconds=60, worker_id="next"
+                )
+                assert new and new["lease_id"] != leased["lease_id"]
+                assert db.claim_bootstrap_attempt(
+                    opt_id, attempt=int(new["retry_count"]) + 1, lease=new["lease_id"], validate_lease=lambda: True
+                )
+        elif stop == "cancelled":
+            assert manager.cancel_job(created["id"], reason="Stop held-out evaluation")
+        return result
+
+    monkeypatch.setattr(db, "checkpoint_bootstrap_side", change_authority)
+    with pytest.raises(jobs_worker.PromptStudioJobError):
+        await jobs_worker._handle_job(leased, job_manager=manager)
+    assert stopped and len(calls) == 1
+    row = db.get_optimization(opt_id)
+    report = row["final_metrics"]["held_out"]
+    assert report["not_run_side_count"] == 2 * len(preview["held_out_ids"]) - 1
+    if stop in {"expired", "replaced"}:
+        assert row["status"] == "running"
+    elif stop == "cancelled":
+        assert row["status"] == report["decision_reason"] == "cancelled"
+    else:
+        assert row["status"] == "failed"
+        assert report["decision_reason"] == "access_revoked"
