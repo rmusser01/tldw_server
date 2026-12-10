@@ -117,11 +117,13 @@ def test_postgres_inline_tool_call_backfill_consumes_native_result(pg_restricted
                 }
             )
             assert message_id is not None
-            before = instance.get_message_by_id(message_id)
-            assert before is not None
-            assert instance.get_message_metadata(message_id) is None
+            admission = instance.capture_chat_write_admission()
+            with instance.transaction():
+                before = instance.get_message_by_id(message_id)
+                assert before is not None
+                assert instance.get_message_metadata(message_id) is None
 
-            counts = instance.backfill_tool_calls_from_inline(strip_inline=True, limit=1)
+            counts = instance.backfill_tool_calls_from_inline(strip_inline=True, limit=1, admission=admission)
 
             assert counts == {"scanned": 1, "matched": 1, "backfilled": 1, "stripped": 1}
             metadata = instance.get_message_metadata(message_id)

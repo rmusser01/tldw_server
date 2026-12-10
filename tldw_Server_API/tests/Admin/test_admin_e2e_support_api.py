@@ -415,6 +415,8 @@ def test_prepare_admin_webhooks_rejects_unrelated_completed_state(
 
 
 def test_admin_e2e_seed_returns_stable_fixture_ids(e2e_client):
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
     response = e2e_client.post(
         '/api/v1/test-support/admin-e2e/seed',
         headers=_admin_e2e_headers(),
@@ -427,6 +429,61 @@ def test_admin_e2e_seed_returns_stable_fixture_ids(e2e_client):
     assert payload['fixtures']['alerts'][0]['alert_id']
     assert payload['fixtures']['alerts'][0]['alert_identity'].startswith('alert:')
     assert payload['fixtures']['alerts'][0]['message'] == 'CPU high'
+    chat_path = DatabasePaths.get_chacha_db_path(payload['users']['requester']['id'])
+    original = chat_path.stat()
+    # A process can exit after publishing and before removing its staging link.
+    chat_path.with_name('.admin-e2e-chat-orphan').hardlink_to(chat_path)
+    repeated = e2e_client.post(
+        '/api/v1/test-support/admin-e2e/seed',
+        headers=_admin_e2e_headers(),
+        json={'scenario': 'dsr_jwt_admin'},
+    )
+    assert repeated.status_code == 200, repeated.text
+    after = chat_path.stat()
+    assert (after.st_dev, after.st_ino, after.st_mtime_ns) == (
+        original.st_dev, original.st_ino, original.st_mtime_ns,
+    )
+
+
+@pytest.mark.parametrize('existing', ['chat', 'journal', 'symlink', 'owner-directory-symlink'])
+def test_admin_e2e_dsr_seed_refuses_existing_chat_storage(e2e_client, tmp_path, existing):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    route = '/api/v1/test-support/admin-e2e/seed'
+    headers = _admin_e2e_headers()
+    principals = e2e_client.post(route, headers=headers, json={'scenario': 'jwt_admin'})
+    assert principals.status_code == 200, principals.text
+    user_id = principals.json()['users']['requester']['id']
+    chat_path = DatabasePaths.get_chacha_db_path(user_id)
+    media_path = DatabasePaths.get_media_db_path(user_id)
+    protected = chat_path
+    if existing == 'chat':
+        db = CharactersRAGDB(chat_path, str(user_id))
+        db.add_conversation({'title': 'Existing user chat'})
+        db.close_connection()
+    elif existing == 'journal':
+        protected = chat_path.with_name(chat_path.name + '-journal')
+        protected.write_bytes(b'existing journal')
+    elif existing == 'symlink':
+        protected = tmp_path / 'another-store.db'
+        protected.write_bytes(b'existing target')
+        chat_path.symlink_to(protected)
+    else:
+        target_dir = tmp_path / 'another-owner'
+        target_dir.mkdir()
+        chat_path.parent.rmdir()
+        chat_path.parent.symlink_to(target_dir, target_is_directory=True)
+        protected = target_dir / chat_path.name
+        protected.write_bytes(b'existing owner database')
+    media_path.write_bytes(b'existing media')
+    contents = protected.read_bytes()
+
+    refused = e2e_client.post(route, headers=headers, json={'scenario': 'dsr_jwt_admin'})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()['detail'] == 'admin_e2e_chat_fixture_path_unavailable'
+    assert protected.read_bytes() == contents
+    assert media_path.read_bytes() == b'existing media'
 
 
 def test_admin_e2e_seed_returns_debug_role_principals(e2e_client):

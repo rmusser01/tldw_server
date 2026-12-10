@@ -1741,6 +1741,33 @@ class CharactersRAGDB:
             self.close_connection()
             raise CharactersRAGDBError(f"Unexpected database initialization error: {e}") from e  # noqa: TRY003
 
+    @classmethod
+    def open_existing_sqlite_for_owner(cls, db_path: Path, client_id: str) -> CharactersRAGDB:
+        """Reopen the exact recorded SQLite owner without running migrations."""
+        from .chacha.native_catalog_convergence import qualify_chat_catalogs
+        from .sqlite_policy import _sqlite_readonly_uri
+
+        if not db_path.is_absolute() or db_path != db_path.resolve() or not db_path.is_file():
+            raise ConflictError("native_owner_namespace_missing", entity="conversations")
+        try:
+            with contextlib.closing(sqlite3.connect(_sqlite_readonly_uri(db_path), uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                if qualify_chat_catalogs(conn, postgres=False, require_storage=True, require_erasure=True) != (True, True):
+                    raise ValueError("chat_catalog_convergence_unqualified")
+                row = conn.execute(
+                    "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?",
+                    (client_id,),
+                ).fetchone()
+        except (sqlite3.Error, ValueError):
+            raise ConflictError("native_erasure_catalog_unqualified", entity="conversations") from None
+        if row is None:
+            raise ConflictError("native_owner_namespace_missing", entity="conversations")
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(db_path)))
+        return cls(db_path, client_id, backend=backend, expected_owner_namespace_id=row[0])
+
     def capture_chat_write_admission(self) -> NativeAdmission:
         """Capture original trusted namespace/epoch before accepting asynchronous work."""
         from tldw_Server_API.app.core.DB_Management.chacha.native_fork_store import NativeForkStoreError
@@ -3748,89 +3775,74 @@ class CharactersRAGDB:
             logger.warning(f"get_conversation_citations failed for conversation {conversation_id}: {e}")
             return []
 
-    def backfill_tool_calls_from_inline(self, strip_inline: bool = False, limit: int | None = None) -> dict[str, int]:
-        """Scan assistant messages for an inline "[tool_calls]: <json>" suffix and backfill message_metadata.
-
-        - Extracts JSON array/object after the last occurrence of "[tool_calls]:" (case-sensitive).
-        - Persists it into `message_metadata.tool_calls_json`.
-        - If `strip_inline=True`, removes the suffix from message content using optimistic locking.
-
-        Returns counts: { scanned, matched, backfilled, stripped }
-        """
+    def backfill_tool_calls_from_inline(
+        self,
+        strip_inline: bool = False,
+        limit: int | None = None,
+        *,
+        admission: NativeAdmission,
+    ) -> dict[str, int]:
+        """Backfill owned live assistant messages under the maintenance admission."""
         counts = {"scanned": 0, "matched": 0, "backfilled": 0, "stripped": 0}
         pattern = re.compile(r"\[tool_calls\]\s*:\s*(\{.*|\[.*)$", re.DOTALL)
-
-        def _extract(content: str) -> dict[str, Any] | None:
-            if not content:
-                return None
-            m = pattern.search(content)
-            if not m:
-                return None
-            json_str = m.group(1).strip()
-            try:
-                data = json.loads(json_str)
-                # Normalize: ensure list for tool_calls when object provided
-                tool_calls = data.get('tool_calls') if isinstance(data, dict) and 'tool_calls' in data else data
-                if isinstance(tool_calls, (list, dict)):
-                    return {"tool_calls": tool_calls, "prefix_end": m.start(), "json_end": m.end()}
-                return None  # noqa: TRY300
-            except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                return None
-
-        try:
-            rows: list[dict[str, Any]] = []
-            params: tuple[str] | tuple[str, int]
-            if self.backend_type == BackendType.SQLITE:
-                query = "SELECT id, content, version FROM messages WHERE sender = ? AND deleted = 0"
-                params = ("assistant",)
-                if limit and isinstance(limit, int):
-                    query += " LIMIT ?"
-                    params = ("assistant", limit)
-                cur = self.execute_query(query, params)
-                rows = [dict(r) for r in cur.fetchall()]
-            else:
-                q = "SELECT id, content, version FROM messages WHERE sender = %s AND deleted = false"
-                params = ("assistant",)
-                if limit and isinstance(limit, int):
-                    q += " LIMIT %s"
-                    params = ("assistant", limit)
-                res = self.backend.execute(q, params)
-                fetched = res.rows
-                # The backend normalizes native result rows to named dictionaries.
-                for r in fetched:
-                    with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                        rows.append({"id": r["id"], "content": r["content"], "version": r["version"]})
-
+        with self.savepoint_transaction() as conn:
+            self.require_chat_write_admission(admission, conn=conn)
+            query = (
+                "SELECT m.id, m.conversation_id, m.content, m.version, c.source_incarnation_id "
+                "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.client_id = ? AND c.client_id = ? AND m.sender = 'assistant' "
+                "AND m.deleted = FALSE AND c.deleted = FALSE "
+                "ORDER BY m.conversation_id, m.id"
+            )
+            params: tuple[str, str] | tuple[str, str, int] = (self.client_id, self.client_id)
+            if limit and isinstance(limit, int):
+                query += " LIMIT ?"
+                params = (*params, limit)
+            rows = self.execute_query(query, params, read_only=True).fetchall()
             for row in rows:
                 counts["scanned"] += 1
-                mid = row.get('id')
-                if not isinstance(mid, str) or not mid:
+                message_id = row["id"]
+                if not isinstance(message_id, str) or not message_id:
                     continue
-                content = row.get('content') or ""
-                version = row.get('version') or 1
-                extracted = _extract(content)
-                if not extracted:
+                content = row["content"] or ""
+                match = pattern.search(content)
+                if match is None:
+                    continue
+                try:
+                    data = json.loads(match[1].strip())
+                except (ValueError, RecursionError):
+                    continue
+                tool_calls = data.get("tool_calls", data) if isinstance(data, dict) else data
+                if not isinstance(tool_calls, (list, dict)):
                     continue
                 counts["matched"] += 1
-                tool_calls = extracted.get('tool_calls')
-                # Persist tool_calls array/object
-                try:
-                    if self.add_message_metadata(mid, tool_calls=tool_calls):
-                        counts["backfilled"] += 1
-                except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                    pass
-                # Optionally strip inline suffix
+
+                conversation = self.workspace_chat_startups.lock_conversation(row["conversation_id"], conn=conn)
+                if (
+                    conversation is None or conversation["deleted"] or conversation["client_id"] != self.client_id
+                    or conversation["source_incarnation_id"] != row["source_incarnation_id"]
+                ):
+                    continue
+                current = conn.execute(
+                    "SELECT 1 FROM messages WHERE id = ? AND conversation_id = ? AND client_id = ? "
+                    "AND version = ? AND content = ? AND deleted = FALSE",
+                    (message_id, row["conversation_id"], self.client_id, row["version"], content),
+                ).fetchone()
+                if current is None:
+                    continue
                 if strip_inline:
-                    try:
-                        # Trim content up to prefix_end
-                        new_content = content[: int(extracted.get('prefix_end') or len(content))].rstrip()
-                        self.update_message(mid, {"content": new_content}, expected_version=version)
-                        counts["stripped"] += 1
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                        # If version changed, skip silently
-                        pass
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"backfill_tool_calls_from_inline encountered an error: {e}")
+                    # The metadata writer may advance the message version. Both
+                    # edits roll back together if either write fails.
+                    if not self.update_message(
+                        message_id, {"content": content[:match.start()].rstrip()}, row["version"], conn=conn,
+                    ):
+                        raise CharactersRAGDBError("Tool-call backfill could not update the inline content.")
+                    counts["stripped"] += 1
+                stored = self.message_store._get_message_metadata_for_merge(message_id, conn)
+                extra = stored.get("extra") if stored else None
+                if not self.message_store._add_message_metadata_with_conn(message_id, tool_calls, extra, conn):
+                    raise CharactersRAGDBError("Tool-call backfill could not persist metadata.")
+                counts["backfilled"] += 1
         return counts
 
     def _apply_postgres_migration_script(self, script: str, conn, *, expected_version: int) -> None:
