@@ -443,12 +443,10 @@ records across reloads. Settings' active selection and history are indivisible.
 
 ## Task 4: Stage 4 — Certify the normal OpenRouter TTS route
 
-**Status** Offline implementation verified (TASK-13140.5). The single authorized
-live attempt on 2026-12-10 passed discovery, but the isolated tldw speech
-endpoint returned HTTP 500 before reaching OpenRouter. The speech adapter now
-passes a URL string to the outbound client, and the real-policy regression
-passes offline. Live certification remains pending; the sanitized receipt and
-spend bound are recorded in TASK-13140.5.
+**Status** Complete (TASK-13140.5). On 2026-12-10, the isolated server at the
+fixed commit 99fe90f760 passed fresh discovery and one live speech request.
+The response was 19,550 bytes of native MP3, decoded successfully, and used no
+fallback. The sanitized receipt and verified spend bound are in TASK-13140.5.
 
 **ADR check** No new ADR. The probe exercises the existing Audio API and gateway
 egress contracts in [ADR-011](../../ADR/011-audio-api-semantics.md) and
@@ -528,7 +526,7 @@ attest which internal OpenRouter endpoint generated the audio.
   both review regressions, and a disabled live test that skips. A broader
   backend run passed 408 tests and the focused WebUI run passed 215. Scoped
   Ruff and Bandit passed.
-- [ ] **Run with the designated test credential.** Confirm the model/voice and provider-side
+- [x] **Run with the designated test credential.** Confirm the model/voice and provider-side
   test spend limit before enabling the live command. Supply the local port,
   key, model, and voice in the test environment and activate the explicit flag:
 
