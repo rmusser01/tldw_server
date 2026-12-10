@@ -2058,6 +2058,10 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/admin/rate-limit-events${queryParams ? `?${queryParams}` : ''}`);
   },
+  getResourceGovernorAudiences: (data: { audiences: Array<{ scope: string; scope_id: string }>; user_id?: number }, signal?: AbortSignal) =>
+    requestJson<{ items: Array<{ scope: string; scope_id: string; users: number | null; requests_24h: number | null; includes_user: boolean | null }> }>(
+      '/resource-governor/audiences', { method: 'POST', body: JSON.stringify(data), signal },
+    ),
   getResourceGovernorPolicy: async (signal?: AbortSignal) => {
     type RecordRow = { id: string; payload: Record<string, unknown>; version: number | null; updated_at?: string };
     const snapshot = await requestJson<{ store: string; version: number; policies: Record<string, Record<string, unknown>> }>(

@@ -31,6 +31,7 @@ vi.mock('@/components/ui/toast', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getResourceGovernorPolicy: vi.fn(),
+    getResourceGovernorAudiences: vi.fn(),
     updateResourceGovernorPolicy: vi.fn(),
     deleteResourceGovernorPolicy: vi.fn(),
     getUsers: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock('@/lib/api-client', () => ({
 
 type ApiMock = {
   getResourceGovernorPolicy: ReturnType<typeof vi.fn>;
+  getResourceGovernorAudiences: ReturnType<typeof vi.fn>;
   updateResourceGovernorPolicy: ReturnType<typeof vi.fn>;
   deleteResourceGovernorPolicy: ReturnType<typeof vi.fn>;
   getUsers: ReturnType<typeof vi.fn>;
@@ -67,6 +69,12 @@ beforeEach(() => {
   toastErrorMock.mockClear();
   apiMock.getResourceGovernorPolicy.mockResolvedValue(catalogue());
   apiMock.updateResourceGovernorPolicy.mockResolvedValue({});
+  apiMock.getResourceGovernorAudiences.mockImplementation(async ({ audiences, user_id }) => ({
+    items: audiences.map((a: { scope: string; scope_id: string }) => ({
+      ...a, users: a.scope === 'global' ? 2 : 1, requests_24h: a.scope === 'global' ? 3 : 2,
+      includes_user: user_id ? a.scope === 'global' || (a.scope === 'user' && a.scope_id === String(user_id)) : null,
+    })),
+  }));
   apiMock.getUsers.mockResolvedValue([
     { id: 42, username: 'alice' },
     { id: 7, username: 'bob' },
@@ -240,7 +248,8 @@ describe('ResourceGovernor policy form', () => {
     await waitFor(() => {
       expect(screen.queryByText('Loading scope context...')).not.toBeInTheDocument();
     });
-    await user.selectOptions(screen.getByLabelText('User'), '42');
+    await user.type(screen.getByLabelText('User'), 'ali');
+    await user.click(await screen.findByRole('button', { name: /alice/i }));
     await user.click(screen.getByRole('button', { name: 'Resolve Policy' }));
 
     expect(
@@ -336,30 +345,25 @@ describe('ResourceGovernor policy form', () => {
     expect(badge.textContent).toContain('rejections');
   });
 
-  it('renders user autocomplete Select for policy resolution when users are loaded', async () => {
+  it('loads batched estimates once per refresh without paging users, memberships or raw usage', async () => {
+    apiMock.getResourceGovernorPolicy.mockResolvedValue(catalogue([
+      { id: 'global', scope: 'global' }, { id: 'org', scope: 'org', scope_id: 10 },
+    ]));
+    apiMock.getResourceGovernorAudiences.mockResolvedValue({ items: [
+      { scope: 'global', scope_id: '', users: 1000, requests_24h: 10000 },
+      { scope: 'org', scope_id: '10', users: null, requests_24h: null },
+    ] });
     const user = userEvent.setup();
     render(<ResourceGovernorPage />);
-
-    // Wait for scope context to finish loading
-    await waitFor(() => {
-      expect(screen.queryByText('Loading scope context...')).not.toBeInTheDocument();
-    });
-
-    // The resolution section should render a <select> (design system Select) populated with users
-    const userSelect = screen.getByLabelText('User');
-    expect(userSelect.tagName).toBe('SELECT');
-
-    // Verify the user options are populated from getUsersPage mock
-    const options = within(userSelect as HTMLElement).getAllByRole('option');
-    // First option is the placeholder "Select a user..."
-    expect(options.length).toBeGreaterThanOrEqual(3);
-    expect(options[0].textContent).toContain('Select a user');
-    expect(options[1].textContent).toContain('alice');
-    expect(options[2].textContent).toContain('bob');
-
-    // Selecting a user should update the value
-    await user.selectOptions(userSelect, '42');
-    expect((userSelect as HTMLSelectElement).value).toBe('42');
+    await screen.findByText(/10000 requests in 24h/);
+    expect(apiMock.getResourceGovernorAudiences).toHaveBeenCalledTimes(1);
+    const row = screen.getByText('org', { selector: 'code' }).closest('tr')!;
+    expect(within(row).getByText(/incomplete/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(apiMock.getResourceGovernorAudiences).toHaveBeenCalledTimes(2));
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
+    expect(apiMock.getUserOrgMemberships).not.toHaveBeenCalled();
+    expect(apiMock.getLlmUsage).not.toHaveBeenCalled();
   });
 
   it('resolves policy scope when admins select a user by name', async () => {
@@ -388,8 +392,8 @@ describe('ResourceGovernor policy form', () => {
     await waitFor(() => {
       expect(screen.queryByText('Loading scope context...')).not.toBeInTheDocument();
     });
-    const users = screen.getByRole('combobox', { name: 'User' });
-    await user.selectOptions(users, within(users).getByRole('option', { name: /alice/ }));
+    await user.type(screen.getByLabelText('User'), 'ali');
+    await user.click(await screen.findByRole('button', { name: /alice/i }));
     await user.click(screen.getByRole('button', { name: 'Resolve Policy' }));
 
     expect(

@@ -14,6 +14,8 @@ import { Badge } from '@/components/ui/badge';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api-client';
+import { UserPicker } from '@/components/users/UserPicker';
+import type { User } from '@/types';
 import { ApiError } from '@/lib/http';
 import { formatDateTime } from '@/lib/format';
 import { RateLimitEvent, normalizeRateLimitEventsPayload, parseRateLimitEventsFromMetricsText } from '@/lib/rate-limit-events';
@@ -50,37 +52,6 @@ const configuredLimits = (payload: Record<string, unknown>) => {
   return parts.join(', ');
 };
 
-type UsersPageResponse = {
-  items?: ScopeUser[];
-  total?: number;
-  page?: number;
-  pages?: number;
-  limit?: number;
-};
-
-type ScopeUser = {
-  id: number;
-  username?: string;
-  email?: string;
-  role?: string;
-  roles?: string[];
-};
-
-type OrgMembershipItem = {
-  org_id?: number | string;
-};
-
-type LlmUsageLogItem = {
-  user_id?: number | null;
-};
-
-type LlmUsageLogResponse = {
-  items?: LlmUsageLogItem[];
-  total?: number;
-  limit?: number;
-  page?: number;
-};
-
 type PolicyResolutionStep = {
   policy: ResourcePolicy;
   priority: number;
@@ -88,7 +59,7 @@ type PolicyResolutionStep = {
 };
 
 type PolicyResolutionResult = {
-  user: ScopeUser;
+  user: User;
   resourceType: string;
   steps: PolicyResolutionStep[];
   winner: PolicyResolutionStep | null;
@@ -107,40 +78,29 @@ const RESOURCE_TYPES = [
 ] as const;
 
 const POLICY_SCOPES = ['global', 'org', 'user', 'role'] as const;
-const USERS_PAGE_LIMIT = 100;
 const USAGE_LOOKBACK_HOURS = 24;
 
 const formatPolicyDate = (value?: string | null) =>
   formatDateTime(value, { fallback: '—' });
 
-const toIsoHoursAgo = (hours: number) => {
-  const date = new Date(Date.now() - hours * 60 * 60 * 1000);
-  return date.toISOString();
-};
+type AudienceEstimate = Awaited<ReturnType<typeof api.getResourceGovernorAudiences>>['items'][number];
+const audienceKey = (scope: string, id?: string | number | null) => JSON.stringify([scope, String(id ?? '')]);
 
-const normalizeUsersPageItems = (payload: unknown): ScopeUser[] => {
-  if (Array.isArray(payload)) return payload as ScopeUser[];
-  if (payload && typeof payload === 'object' && Array.isArray((payload as UsersPageResponse).items)) {
-    return (payload as UsersPageResponse).items ?? [];
+async function loadAudienceEstimates(policies: ResourcePolicy[], userId?: number, signal?: AbortSignal) {
+  const groups = new Map<string, { scope: string; scope_id: string }>();
+  for (const policy of policies) {
+    if (POLICY_SCOPES.some(scope => scope === policy.scope)) {
+      groups.set(audienceKey(policy.scope, policy.scope_id), { scope: policy.scope, scope_id: String(policy.scope_id ?? '') });
+    }
   }
-  return [];
-};
-
-const normalizeMembershipItems = (payload: unknown): OrgMembershipItem[] => {
-  if (Array.isArray(payload)) return payload as OrgMembershipItem[];
-  if (payload && typeof payload === 'object' && Array.isArray((payload as { items?: OrgMembershipItem[] }).items)) {
-    return (payload as { items: OrgMembershipItem[] }).items;
+  const audiences = Array.from(groups.values());
+  const estimates: Record<string, AudienceEstimate> = {};
+  for (let offset = 0; offset < audiences.length; offset += 200) {
+    const result = await api.getResourceGovernorAudiences({ audiences: audiences.slice(offset, offset + 200), user_id: userId }, signal);
+    for (const item of result.items) estimates[audienceKey(item.scope, item.scope_id)] = item;
   }
-  return [];
-};
-
-const normalizeLlmUsageItems = (payload: unknown): LlmUsageLogItem[] => {
-  if (Array.isArray(payload)) return payload as LlmUsageLogItem[];
-  if (payload && typeof payload === 'object' && Array.isArray((payload as LlmUsageLogResponse).items)) {
-    return (payload as LlmUsageLogResponse).items ?? [];
-  }
-  return [];
-};
+  return estimates;
+}
 
 const getPolicyPriority = (policy: ResourcePolicy) =>
   Number.isFinite(policy.priority) ? Number(policy.priority) : 0;
@@ -171,13 +131,12 @@ export default function ResourceGovernorPage() {
   const [editingPolicy, setEditingPolicy] = useState<ResourcePolicy | null>(null);
   const [formSaving, setFormSaving] = useState(false);
   const [deletingPolicyId, setDeletingPolicyId] = useState<string | null>(null);
-  const [scopeUsers, setScopeUsers] = useState<ScopeUser[]>([]);
-  const [orgMembershipsByUserId, setOrgMembershipsByUserId] = useState<Record<string, Set<string>>>({});
-  const [requests24hByUserId, setRequests24hByUserId] = useState<Record<string, number>>({});
+  const [audienceEstimates, setAudienceEstimates] = useState<Record<string, AudienceEstimate>>({});
   const [scopeContextLoading, setScopeContextLoading] = useState(false);
   const [scopeContextError, setScopeContextError] = useState('');
-  const [resolutionUserId, setResolutionUserId] = useState('');
-  const [userSuggestions] = useState<Array<{ id: number; username: string }>>([]);
+  const [resolutionUser, setResolutionUser] = useState<User | null>(null);
+  const resolutionVersion = useRef(0);
+  const listVersion = useRef(0);
   const [resolutionResourceType, setResolutionResourceType] = useState<string>('llm');
   const [resolutionResult, setResolutionResult] = useState<PolicyResolutionResult | null>(null);
   const [resolutionError, setResolutionError] = useState('');
@@ -194,112 +153,6 @@ export default function ResourceGovernorPage() {
     policy_headroom: Array<{ policy_id: string; resource_type: string | null; utilization_pct: number; total_denials: number; total_decisions: number }>;
   } | null>(null);
   const [rateLimitSummaryLoading, setRateLimitSummaryLoading] = useState(false);
-
-  const fetchAllUsers = useCallback(async (): Promise<ScopeUser[]> => {
-    const users: ScopeUser[] = [];
-    let page = 1;
-    let pages = 1;
-    while (page <= pages) {
-      const payload = await api.getUsersPage({
-        page: String(page),
-        limit: String(USERS_PAGE_LIMIT),
-      });
-      const items = normalizeUsersPageItems(payload);
-      users.push(...items);
-
-      if (payload && typeof payload === 'object') {
-        const pageCount = Number((payload as UsersPageResponse).pages);
-        const total = Number((payload as UsersPageResponse).total);
-        const limit = Number((payload as UsersPageResponse).limit || USERS_PAGE_LIMIT);
-        if (Number.isFinite(pageCount) && pageCount > 0) {
-          pages = pageCount;
-        } else if (Number.isFinite(total) && total > 0) {
-          pages = Math.max(1, Math.ceil(total / Math.max(limit, 1)));
-        }
-      }
-
-      if (items.length === 0) break;
-      page += 1;
-    }
-    return users;
-  }, []);
-
-  const fetchRequests24hByUser = useCallback(async (): Promise<Record<string, number>> => {
-    const requestsByUser: Record<string, number> = {};
-    const start = toIsoHoursAgo(USAGE_LOOKBACK_HOURS);
-    let page = 1;
-    let totalPages = 1;
-    const limit = 500;
-
-    while (page <= totalPages) {
-      const payload = await api.getLlmUsage({
-        start,
-        end: new Date().toISOString(),
-        page: String(page),
-        limit: String(limit),
-      });
-      const items = normalizeLlmUsageItems(payload);
-      items.forEach((item) => {
-        if (item.user_id == null) return;
-        const userKey = String(item.user_id);
-        requestsByUser[userKey] = (requestsByUser[userKey] || 0) + 1;
-      });
-
-      let resolvedTotalPages = totalPages;
-      if (payload && typeof payload === 'object') {
-        const total = Number((payload as LlmUsageLogResponse).total);
-        const responseLimit = Number((payload as LlmUsageLogResponse).limit || limit);
-        if (Number.isFinite(total) && total > 0) {
-          resolvedTotalPages = Math.max(1, Math.ceil(total / Math.max(responseLimit, 1)));
-        }
-      }
-      totalPages = resolvedTotalPages;
-      if (items.length < limit) break;
-      page += 1;
-    }
-
-    return requestsByUser;
-  }, []);
-
-  const refreshScopeContext = useCallback(async () => {
-    try {
-      setScopeContextLoading(true);
-      setScopeContextError('');
-
-      const users = await fetchAllUsers();
-      setScopeUsers(users);
-
-      const membershipsResults = await Promise.allSettled(
-        users.map(async (user) => ({
-          userId: user.id,
-          memberships: normalizeMembershipItems(await api.getUserOrgMemberships(String(user.id))),
-        }))
-      );
-      const membershipsByUser: Record<string, Set<string>> = {};
-      membershipsResults.forEach((result) => {
-        if (result.status !== 'fulfilled') return;
-        const orgSet = new Set<string>();
-        result.value.memberships.forEach((membership) => {
-          if (membership.org_id != null) {
-            orgSet.add(String(membership.org_id));
-          }
-        });
-        membershipsByUser[String(result.value.userId)] = orgSet;
-      });
-      setOrgMembershipsByUserId(membershipsByUser);
-
-      const requests = await fetchRequests24hByUser();
-      setRequests24hByUserId(requests);
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to load scope context';
-      setScopeContextError(message);
-      setScopeUsers([]);
-      setOrgMembershipsByUserId({});
-      setRequests24hByUserId({});
-    } finally {
-      setScopeContextLoading(false);
-    }
-  }, [fetchAllUsers, fetchRequests24hByUser]);
 
   const loadRateLimitEvents = useCallback(async () => {
     try {
@@ -358,28 +211,40 @@ export default function ResourceGovernorPage() {
   }, []);
 
   const loadPolicies = useCallback(async (signal?: AbortSignal) => {
+    const version = ++listVersion.current;
     try {
       setLoading(true);
       setError('');
       const data = await api.getResourceGovernorPolicy(signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted || version !== listVersion.current) return;
       setPolicyStore(data.store);
       setSnapshotVersion(data.version);
-      setAllPolicies(data.items.map(describePolicy));
+      const policies = data.items.map(describePolicy);
+      setAllPolicies(policies);
+      setAudienceEstimates({});
+      setScopeContextError('');
+      setScopeContextLoading(true);
+      const current = () => !signal?.aborted && version === listVersion.current;
       await Promise.all([
-        refreshScopeContext(),
+        loadAudienceEstimates(policies, undefined, signal).then(result => {
+          if (current()) setAudienceEstimates(result);
+        }).catch(err => {
+          if (current()) setScopeContextError(err instanceof Error ? err.message : 'Audience estimates unavailable.');
+        }).finally(() => {
+          if (current()) setScopeContextLoading(false);
+        }),
         loadRateLimitEvents(),
         loadRateLimitSummary(),
       ]);
     } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (signal?.aborted || version !== listVersion.current) return;
       const message = err instanceof Error && err.message ? err.message : 'Failed to load policies';
       setError(message);
       setAllPolicies([]);
     } finally {
       setLoading(false);
     }
-  }, [loadRateLimitEvents, loadRateLimitSummary, refreshScopeContext]);
+  }, [loadRateLimitEvents, loadRateLimitSummary]);
 
   const policies = useMemo(() => {
     let filtered = allPolicies;
@@ -392,29 +257,7 @@ export default function ResourceGovernorPage() {
     return filtered;
   }, [allPolicies, scopeFilter, resourceTypeFilter]);
 
-  const doesPolicyMatchUserScope = useCallback((policy: ResourcePolicy, user: ScopeUser) => {
-    const scopeId = policy.scope_id != null ? String(policy.scope_id).trim() : '';
-    if (policy.scope === 'global') return true;
-    if (!scopeId) return false;
-    if (policy.scope === 'user') {
-      return String(user.id) === scopeId;
-    }
-    if (policy.scope === 'org') {
-      const orgIds = orgMembershipsByUserId[String(user.id)];
-      return orgIds?.has(scopeId) ?? false;
-    }
-    if (policy.scope === 'role') {
-      const normalizedScope = scopeId.toLowerCase();
-      const roles = [user.role, ...(user.roles || [])]
-        .filter((value): value is string => Boolean(value))
-        .map((value) => value.trim().toLowerCase())
-        .filter(Boolean);
-      return roles.includes(normalizedScope);
-    }
-    return false;
-  }, [orgMembershipsByUserId]);
-
-  const getPolicyMatchReason = useCallback((policy: ResourcePolicy, user: ScopeUser) => {
+  const getPolicyMatchReason = useCallback((policy: ResourcePolicy, user: User) => {
     const scopeId = policy.scope_id != null ? String(policy.scope_id).trim() : '';
     if (policy.scope === 'global') {
       return 'Global scope matches all users.';
@@ -430,23 +273,6 @@ export default function ResourceGovernorPage() {
     }
     return 'Scope matched.';
   }, []);
-
-  const getMatchingUsersForPolicy = useCallback((policy: ResourcePolicy): ScopeUser[] => {
-    return scopeUsers.filter((user) => doesPolicyMatchUserScope(policy, user));
-  }, [doesPolicyMatchUserScope, scopeUsers]);
-
-  const audienceEstimates = useMemo(() => {
-    const estimates: Record<string, { users: number; requests: number }> = {};
-    for (const policy of allPolicies) {
-      if (!POLICY_SCOPES.some(scope => scope === policy.scope)) continue;
-      const users = getMatchingUsersForPolicy(policy);
-      estimates[policy.id] = {
-        users: users.length,
-        requests: users.reduce((n, user) => n + (requests24hByUserId[user.id] || 0), 0),
-      };
-    }
-    return estimates;
-  }, [allPolicies, getMatchingUsersForPolicy, requests24hByUserId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -468,61 +294,35 @@ export default function ResourceGovernorPage() {
   };
 
   const handleResolvePolicy = async () => {
+    if (!resolutionUser) return;
+    const version = ++resolutionVersion.current;
+    setResolutionLoading(true);
+    setResolutionError('');
+    setResolutionResult(null);
     try {
-      setResolutionLoading(true);
-      setResolutionError('');
-      setResolutionResult(null);
-
-      const userIdValue = resolutionUserId.trim();
-      if (!userIdValue) {
-        setResolutionError('Enter a user ID to resolve policy scope.');
-        return;
+      const candidates = allPolicies.filter(policy => policy.enabled && policyResourceMatches(policy, resolutionResourceType));
+      const estimates = await loadAudienceEstimates(candidates, Number(resolutionUser.id));
+      if (resolutionVersion.current !== version) return;
+      const matches = candidates.flatMap(policy => {
+        const estimate = estimates[audienceKey(policy.scope, policy.scope_id)];
+        return estimate?.includes_user ? [{ policy, priority: getPolicyPriority(policy), reason: getPolicyMatchReason(policy, resolutionUser) }] : [];
+      }).sort((a, b) => a.priority - b.priority || a.policy.name.localeCompare(b.policy.name));
+      if (candidates.some(policy => estimates[audienceKey(policy.scope, policy.scope_id)]?.includes_user == null)) {
+        setResolutionError('Some audience information is unavailable. The lookup is incomplete.');
       }
-
-      const normalizedUserValue = userIdValue.toLowerCase();
-      const matchingSuggestion = userSuggestions.find(
-        (entry) =>
-          String(entry.id) === userIdValue ||
-          entry.username?.toLowerCase() === normalizedUserValue
-      );
-      const resolvedUserId = matchingSuggestion ? String(matchingSuggestion.id) : userIdValue;
-      const user = scopeUsers.find(
-        (entry) =>
-          String(entry.id) === resolvedUserId ||
-          entry.username?.toLowerCase() === normalizedUserValue
-      );
-      if (!user) {
-        setResolutionError(`User ${userIdValue} was not found in the current admin scope.`);
-        return;
-      }
-
-      const matchingSteps = allPolicies
-        .filter((policy) => policy.enabled)
-        .filter((policy) => policyResourceMatches(policy, resolutionResourceType))
-        .filter((policy) => doesPolicyMatchUserScope(policy, user))
-        .map((policy) => ({
-          policy,
-          priority: getPolicyPriority(policy),
-          reason: getPolicyMatchReason(policy, user),
-        }))
-        .sort((a, b) => {
-          if (a.priority !== b.priority) return a.priority - b.priority;
-          return a.policy.name.localeCompare(b.policy.name);
-        });
-
-      const winner = matchingSteps.length > 0
-        ? [...matchingSteps].sort((a, b) => b.priority - a.priority)[0]
-        : null;
-
-      setResolutionResult({
-        user,
-        resourceType: resolutionResourceType,
-        steps: matchingSteps,
-        winner,
-      });
+      setResolutionResult({ user: resolutionUser, resourceType: resolutionResourceType, steps: matches, winner: matches.at(-1) ?? null });
+    } catch (err) {
+      if (resolutionVersion.current === version) setResolutionError(err instanceof Error ? err.message : 'Audience lookup failed.');
     } finally {
-      setResolutionLoading(false);
+      if (resolutionVersion.current === version) setResolutionLoading(false);
     }
+  };
+
+  const changeResolution = () => {
+    resolutionVersion.current += 1;
+    setResolutionResult(null);
+    setResolutionError('');
+    setResolutionLoading(false);
   };
 
   const handleSavePolicy = async (event: React.FormEvent) => {
@@ -682,36 +482,15 @@ export default function ResourceGovernorPage() {
             </CardHeader>
             <CardContent className="grid gap-4">
               <div className="grid gap-4 md:grid-cols-3">
-                <div className="space-y-1">
-                  <Label htmlFor="resolution-user-id">User</Label>
-                  {scopeUsers.length > 0 ? (
-                    <Select
-                      id="resolution-user-id"
-                      value={resolutionUserId}
-                      onChange={(event) => setResolutionUserId(event.target.value)}
-                    >
-                      <option value="">Select a user...</option>
-                      {scopeUsers.map((user) => (
-                        <option key={user.id} value={String(user.id)}>
-                          {user.username || user.email || `User ${user.id}`} (ID: {user.id})
-                        </option>
-                      ))}
-                    </Select>
-                  ) : (
-                    <Input
-                      id="resolution-user-id"
-                      placeholder="e.g., 42"
-                      value={resolutionUserId}
-                      onChange={(event) => setResolutionUserId(event.target.value)}
-                    />
-                  )}
-                </div>
+                <UserPicker label="User" value={resolutionUser}
+                  onSelect={user => { changeResolution(); setResolutionUser(user); }}
+                  onClear={() => { changeResolution(); setResolutionUser(null); }} />
                 <div className="space-y-1">
                   <Label htmlFor="resolution-resource-type">Resource Type</Label>
                   <Select
                     id="resolution-resource-type"
                     value={resolutionResourceType}
-                    onChange={(event) => setResolutionResourceType(event.target.value)}
+                    onChange={event => { changeResolution(); setResolutionResourceType(event.target.value); }}
                   >
                     {RESOURCE_TYPES.map((type) => (
                       <option key={type} value={type}>
@@ -726,7 +505,7 @@ export default function ResourceGovernorPage() {
                     onClick={handleResolvePolicy}
                     loading={resolutionLoading}
                     loadingText="Resolving..."
-                    disabled={scopeContextLoading}
+                    disabled={!resolutionUser || resolutionLoading}
                   >
                     Resolve Policy
                   </Button>
@@ -782,7 +561,7 @@ export default function ResourceGovernorPage() {
               {resolutionResult && resolutionResult.steps.length === 0 ? (
                 <Alert>
                   <AlertDescription>
-                    No declared policy audience matched user {resolutionResult.user.id} for resource type {resolutionResult.resourceType}.
+                    No known policy audience matched user {resolutionResult.user.id} for resource type {resolutionResult.resourceType}.
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -1032,15 +811,19 @@ export default function ResourceGovernorPage() {
                   <TableBody>
                     {policies.map((policy) => {
                       const rowKey = policy.id;
+                      const estimate = audienceEstimates[audienceKey(policy.scope, policy.scope_id)];
                       const policyId = policy.id != null ? String(policy.id) : '';
                       const isDeleting = policyId !== '' && deletingPolicyId === policyId;
                       return (
                         <TableRow key={rowKey}>
                           <TableCell><code>{policy.id}</code>{policy.name !== policy.id && <div>{policy.name}</div>}</TableCell>
                           <TableCell>{Array.isArray(policy.payload.scopes) ? policy.payload.scopes.join(', ') : 'Default'}</TableCell>
-                          <TableCell>{scopeContextLoading ? '…' : audienceEstimates[policy.id] ? (
-                            <><span>{audienceEstimates[policy.id].users}</span> users, {audienceEstimates[policy.id].requests} requests in 24h</>
-                          ) : 'Unmeasured'}</TableCell>
+                          <TableCell>{scopeContextLoading ? '…' : !POLICY_SCOPES.some(scope => scope === policy.scope) ? 'Unmeasured' : (
+                            <>
+                              <span>{estimate?.users ?? 'Unavailable'}</span> users, {estimate?.requests_24h ?? 'unavailable'} requests in 24h
+                              {(estimate?.users == null || estimate.requests_24h == null) && <div>Estimate incomplete</div>}
+                            </>
+                          )}</TableCell>
                           <TableCell>{configuredLimits(policy.payload)}
                             <details><summary>Policy document</summary><pre className="whitespace-pre-wrap">{JSON.stringify(policy.payload, null, 2)}</pre></details>
                           </TableCell>

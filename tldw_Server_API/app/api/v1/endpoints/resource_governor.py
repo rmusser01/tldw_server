@@ -8,7 +8,8 @@ from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, get_auth_principal, get_db_transaction
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 
 router = APIRouter()
 
@@ -201,6 +202,27 @@ from tldw_Server_API.app.core.Resource_Governance.policy_admin import (
     PolicyVersionConflictError,
 )
 import tldw_Server_API.app.core.Resource_Governance.policy_admin as _policy_admin
+
+
+class PolicyAudience(BaseModel):
+    scope: Literal["global", "org", "user", "role"]
+    scope_id: str = Field(default="", max_length=128)
+
+
+class PolicyAudienceRequest(BaseModel):
+    audiences: list[PolicyAudience] = Field(max_length=200)
+    user_id: int | None = Field(None, gt=0)
+
+
+@router.post("/resource-governor/audiences", dependencies=[Depends(RequireRole("admin"))])
+async def governor_audiences(
+    body: PolicyAudienceRequest, principal: AuthPrincipal = Depends(get_auth_principal), db=Depends(get_db_transaction),
+):
+    """Estimate scoped users and grouped 24-hour LLM usage for a batch of declared audiences."""
+    from tldw_Server_API.app.services.governor_audiences import estimate_audiences
+
+    groups = [(item.scope, item.scope_id) for item in body.audiences]
+    return {"items": await estimate_audiences(db, principal, groups, body.user_id)}
 
 
 class PolicyUpsertRequest(BaseModel):

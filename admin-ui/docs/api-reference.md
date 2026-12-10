@@ -1009,6 +1009,9 @@ Router analytics. Subpaths: `status`, `status/breakdowns`, `quota`, `providers`,
 ### GET /resource-governor/policy
 Read the active store and snapshot version. Use `include=ids` for identifiers or `include=full` for effective policy documents. File-backed policies are read-only in the admin UI.
 
+### POST /resource-governor/audiences
+Estimate the eligible users and their LLM requests in the last 24 hours for up to 200 explicit audience selectors in one request. The server counts user-grouped usage and batches membership reads within the administrator's organization scope. Send `user_id` for an on-demand membership lookup. A missing source produces a null measure. Limiter dimensions such as `scopes: ["user"]` identify counters and do not establish an audience estimate.
+
 ### GET /resource-governor/policies
 List database-backed identifiers, versions, and update times. Add `include_payload=true` to return the complete configured documents alongside their versions.
 
