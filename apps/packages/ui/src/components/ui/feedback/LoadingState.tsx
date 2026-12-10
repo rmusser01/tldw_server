@@ -28,6 +28,8 @@ export interface LoadingStateProps {
   showLabels?: boolean
   /** Loading text/label */
   label?: string
+  /** Opt in to a live status region for the loading indicator. */
+  role?: "status"
   /** Size variant */
   size?: LoadingSize
   /** Cover the entire screen */
@@ -101,6 +103,7 @@ export const LoadingState = React.forwardRef<HTMLDivElement, LoadingStateProps>(
       sources,
       showLabels = false,
       label,
+      role,
       size = "md",
       fullscreen = false,
       overlay = false,
@@ -217,6 +220,7 @@ export const LoadingState = React.forwardRef<HTMLDivElement, LoadingStateProps>(
           ref={ref}
           className={cn("inline-flex items-center gap-2", className)}
           style={style}
+          role={role}
           data-testid={dataTestId}
           data-ds-component="LoadingState"
         >
@@ -239,6 +243,7 @@ export const LoadingState = React.forwardRef<HTMLDivElement, LoadingStateProps>(
             "fixed inset-0 z-50 flex items-center justify-center bg-bg/80 backdrop-blur-sm",
             className
           )}
+          role={role}
           data-testid={dataTestId}
           data-ds-component="LoadingState"
         >
@@ -260,6 +265,7 @@ export const LoadingState = React.forwardRef<HTMLDivElement, LoadingStateProps>(
           {children}
           <div
             className="absolute inset-0 flex items-center justify-center bg-bg/60 backdrop-blur-[2px]"
+            role={role}
             data-testid={dataTestId}
           >
             {renderSourceLabels()}
@@ -275,6 +281,7 @@ export const LoadingState = React.forwardRef<HTMLDivElement, LoadingStateProps>(
         ref={ref}
         className={cn("flex flex-col items-center px-2 py-4", className)}
         style={style}
+        role={role}
         data-testid={dataTestId}
         data-ds-component="LoadingState"
       >
