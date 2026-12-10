@@ -153,8 +153,8 @@ def test_list_returns_only_acp_schedules(scheduler):
     # List all schedules for the user
     all_schedules = svc.list(tenant_id="default", user_id="1", limit=100)
 
-    # Filter to ACP-only (as the endpoint would)
-    acp_only = [s for s in all_schedules if s.acp_config_json]
+    # The ACP endpoint requests a filtered page from the same scheduler service.
+    acp_only = svc.list(tenant_id="default", user_id="1", limit=100, acp_only=True)
     workflow_only = [s for s in all_schedules if not s.acp_config_json]
 
     acp_ids = [s.id for s in acp_only]

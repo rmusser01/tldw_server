@@ -415,6 +415,10 @@ ACP schedules are stored in the shared `workflow_schedules` table with
 submits due ACP work to the core Scheduler as `handler="acp_run"` on the `acp`
 queue. Plain workflow schedules continue to route to `workflow_run`.
 
+`GET /api/v1/acp/schedules` pages through the current user’s ACP schedules,
+newest first, with schedule ID as the tie-breaker. `limit` defaults to 50 and
+accepts 1 through 200. `offset` defaults to 0 and must be nonnegative.
+
 To change the time zone alone, send a `PUT` to
 `/api/v1/acp/schedules/{schedule_id}` with, for example,
 `{"timezone":"America/New_York"}`. Workflow schedules accept the same edit
