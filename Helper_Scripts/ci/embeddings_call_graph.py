@@ -18,8 +18,8 @@ Usage (run from the repository root, with `python -I`):
                                                 be reported, and whose offloaded or handed-off ones must not
 The allow-list is `embeddings_call_graph_allowlist.txt` next to this script (one "frame hands target how" per line, no
 line numbers; a lambda is keyed `<lambda>`; `how` names the receiving helper, so an entry admits only that helper).
-Outside --selftest, a sink in SYNC_SINKS / BLOCKING_SINKS that is not defined where the scan looks (renamed, or moved
-and re-exported) exits 1 in every mode, so the scan cannot pass vacuously.
+With --worktree, a sink in SYNC_SINKS / BLOCKING_SINKS that is not defined where the scan looks (renamed, or moved and
+re-exported) exits 1, so the scan cannot pass vacuously. Review mode only warns: older revisions predate the sinks.
 
 Resolution (static, by name):
   * `from m import f [as g]`, `import m [as a]`, relative and function-local imports; package re-exports;
@@ -376,8 +376,11 @@ def main(srcs=None, report=True, allowed=None):
     allfn = {f.key: f for m in mods.values() for f in m.funcs.values()}
     missing = sorted((SYNC_SINKS | BLOCKING_SINKS) - allfn.keys())
     if real and missing:  # a sink renamed or moved (even if re-exported) would make every check below vacuous
-        sys.exit(f"embeddings call graph: sink(s) not defined where the scan looks: {', '.join(missing)}. "
-                 "Point SYNC_SINKS / BLOCKING_SINKS at the module that defines them now.")
+        msg = (f"embeddings call graph: sink(s) not defined where the scan looks: {', '.join(missing)}. "
+               "Point SYNC_SINKS / BLOCKING_SINKS at the module that defines them now.")
+        if WORKTREE:
+            sys.exit(msg)
+        print(f"# warning: {msg}", file=sys.stderr)  # review mode: an older REV may predate the sinks
 
     def lookup(modn, name, depth=0):
         m = mods.get(modn)
