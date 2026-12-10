@@ -265,6 +265,7 @@ def _create_prompts_db_instance(
     # (user_id, db_version) remain compatible.
     db_path = _get_prompts_db_path_for_user(user_id, salt)
     db_instance = PromptsDatabase(db_path=str(db_path), client_id=client_id)
+    db_instance.user_id = str(user_id)
     db_instance.close_connection()
     return db_instance, db_path
 

@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.prompt_artifacts import FEATURE as PROMPT_ARTIFACTS
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 from tldw_Server_API.app.core.Sync_Contracts.reading_content import FEATURE as READING_CONTENT
 
@@ -2862,6 +2863,7 @@ class SyncV2Service:
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
             PERSONAL_COLLECTIONS: reading_available(self.settings, dataset),
+            PROMPT_ARTIFACTS: reading_available(self.settings, dataset),
             READING_BOOKMARKS: reading_available(self.settings, dataset),
             READING_CONTENT: reading_available(self.settings, dataset) and reading_content_enabled(),
             "manual_profile_reservation_v1": reading_available(self.settings, dataset),

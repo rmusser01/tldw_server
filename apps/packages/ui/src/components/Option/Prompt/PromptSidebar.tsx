@@ -1,9 +1,11 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import {
   PanelLeftClose,
   PanelLeftOpen,
   NotebookPen,
+  Library,
   Bot,
   FlaskConical,
   Trash2,
@@ -13,14 +15,12 @@ import {
 import { SmartCollections } from "./SmartCollections"
 import { FacetedFilters } from "./FacetedFilters"
 import { FilterPresets } from "./FilterPresets"
-import type { PromptSavedView } from "./prompt-workspace-types"
+import type { PromptSavedView, PromptSegment } from "./prompt-workspace-types"
 import type { TagMatchMode } from "./custom-prompts-utils"
 import type { FilterPreset } from "./useFilterPresets"
 
-type SegmentType = "custom" | "copilot" | "studio" | "trash"
-
 type WorkspaceItem = {
-  id: SegmentType
+  id: PromptSegment
   label: string
   icon: React.ReactNode
   badge?: number | null
@@ -33,8 +33,8 @@ type PromptSidebarProps = {
   collapsed: boolean
   onToggleCollapsed: () => void
   // Workspace segment
-  selectedSegment: SegmentType
-  onSegmentChange: (s: SegmentType) => void
+  selectedSegment: PromptSegment
+  onSegmentChange: (s: PromptSegment) => void
   trashCount?: number
   pendingSyncCount?: number
   isOnline?: boolean
@@ -94,6 +94,7 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
   onSavePreset,
   onDeletePreset,
 }) => {
+  const { t } = useTranslation("settings")
   const studioDisabled = !isOnline || hasStudio === false
   const workspaces: WorkspaceItem[] = [
     {
@@ -103,6 +104,7 @@ export const PromptSidebar: React.FC<PromptSidebarProps> = ({
       badge: pendingSyncCount > 0 ? pendingSyncCount : null,
       badgeTone: "warn"
     },
+    { id: "home", label: t("managePrompts.segmented.home", { defaultValue: "Home library" }), icon: <Library className="size-4" /> },
     { id: "copilot", label: "Copilot", icon: <Bot className="size-4" /> },
     {
       id: "studio",
