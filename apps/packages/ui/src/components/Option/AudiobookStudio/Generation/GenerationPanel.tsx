@@ -5,14 +5,14 @@ import {
   Button,
   Space,
   Progress,
-  Alert,
   Empty,
   Select,
   Switch
 } from "antd"
 import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
-import { Play, Square, AlertCircle, Check, Loader2 } from "lucide-react"
+import { Play, Square, Loader2 } from "lucide-react"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAudiobookStudioStore } from "@/store/audiobook-studio"
 import { useAudiobookGeneration } from "@/hooks/useAudiobookGeneration"
 import { getTTSSettings } from "@/services/tts"
@@ -188,18 +188,17 @@ export const GenerationPanel: React.FC = () => {
     <div className="space-y-4">
       {isBrowserTts && (
         <Alert
-          type="warning"
-          showIcon
-          icon={<AlertCircle className="h-4 w-4" />}
+          variant="warning"
           title={t(
             "audiobook:generation.browserWarningTitle",
             "Browser TTS cannot export audio"
           )}
-          description={t(
+        >
+          {t(
             "audiobook:generation.browserWarningDesc",
             "The browser TTS provider streams audio directly and cannot be saved to files. Please switch to a different TTS provider (tldw, ElevenLabs, or OpenAI) in your settings to generate downloadable audiobook files."
           )}
-        />
+        </Alert>
       )}
 
       <Card>
@@ -481,18 +480,17 @@ export const GenerationPanel: React.FC = () => {
 
           {completedCount === chapters.length && chapters.length > 0 && (
             <Alert
-              type="success"
-              showIcon
-              icon={<Check className="h-4 w-4" />}
+              variant="success"
               title={t(
                 "audiobook:generation.allComplete",
                 "All chapters generated successfully!"
               )}
-              description={t(
+            >
+              {t(
                 "audiobook:generation.allCompleteDesc",
                 "Go to the Output tab to download your audiobook files."
               )}
-            />
+            </Alert>
           )}
         </div>
       </Card>
