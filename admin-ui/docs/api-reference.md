@@ -196,7 +196,7 @@ Revoke an API key.
 Audit trail for a specific key.
 
 ### GET /admin/api-keys/{keyId}/usage
-Usage summary for a specific key.
+Returns usage for a registered key identified by its numeric directory ID or embedded key identifier. Platform administrators can read any uniquely identified key. An organization administrator must have an active membership in an organization where the key owner also has an active membership. An unknown, ambiguous or out-of-scope identifier returns `404`.
 
 **Response:** `ApiKeyUsageSummary`
 
