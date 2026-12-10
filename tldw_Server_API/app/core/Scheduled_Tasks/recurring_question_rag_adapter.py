@@ -98,10 +98,10 @@ async def execute_recurring_question_rag(
         from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 
         if is_embeddings_refusal(exc):
-            # An admin denial or a bad embeddings configuration: a retry cannot help, so the run fails with the code.
+            # An admin denial or a bad embeddings configuration fails the run with the code; a store outage retries.
             detail = exc.detail if isinstance(exc.detail, dict) else {}
             code = str(detail.get("error_code") or "provider_request_invalid")
-            raise RecurringQuestionRAGError(code, retryable=False) from exc
+            raise RecurringQuestionRAGError(code, retryable=code == "credential_store_unavailable") from exc
         raise RecurringQuestionRAGError(
             "rag_unavailable",
             retryable=True,

@@ -959,9 +959,10 @@ async def _resolve_rag_query_source(
 
         if not is_embeddings_refusal(exc):
             raise
-        # An admin denial or a bad embeddings configuration: a retry cannot help, so the table fails with the code.
+        # An admin denial or a bad embeddings configuration fails the table with the code; a store outage is retried.
         detail = exc.detail if isinstance(exc.detail, dict) else {}
-        raise DataTablesJobError(str(detail.get("error_code") or "provider_request_invalid"), retryable=False) from None
+        code = str(detail.get("error_code") or "provider_request_invalid")
+        raise DataTablesJobError(code, retryable=code == "credential_store_unavailable") from None
 
     documents = []
     if hasattr(result, "documents"):

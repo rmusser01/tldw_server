@@ -130,11 +130,24 @@ _DENIED = HTTPException(
 )
 
 
+_STORE_OUTAGE = HTTPException(
+    status_code=503,
+    detail={
+        "error_code": "credential_store_unavailable",
+        "message": "Provider credential storage is temporarily unavailable.",
+    },
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failure", "expected"),
-    [(_DENIED, ("model_denied", False)), (RuntimeError("rag down"), ("rag_unavailable", True))],
-    ids=["embeddings_refusal", "other_failure"],
+    [
+        (_DENIED, ("model_denied", False)),
+        (_STORE_OUTAGE, ("credential_store_unavailable", True)),  # an outage retries, as before K
+        (RuntimeError("rag down"), ("rag_unavailable", True)),
+    ],
+    ids=["embeddings_refusal", "store_outage", "other_failure"],
 )
 async def test_execute_recurring_question_rag_retries_only_what_a_retry_can_fix(failure, expected):
     request = build_rag_request_from_definition(
@@ -152,3 +165,4 @@ async def test_execute_recurring_question_rag_retries_only_what_a_retry_can_fix(
 
     assert (caught.value.code, caught.value.retryable) == expected  # nosec B101
     assert is_embeddings_refusal(_DENIED)  # nosec B101 - the refusal an admin-denied embedding model raises
+    assert is_embeddings_refusal(_STORE_OUTAGE)  # nosec B101 - and the one an unreadable override store raises

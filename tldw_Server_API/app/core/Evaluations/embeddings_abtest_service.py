@@ -94,13 +94,18 @@ class EmbeddingsABTestPolicyError(EmbeddingsABTestRunError):
 
 
 def _raise_if_embeddings_refusal(exc: HTTPException) -> None:
-    """Fail the run once with the refusal's code: a retry cannot change admin policy or the configuration."""
+    """Fail the run once with the refusal's code: a retry cannot change admin policy or the configuration.
+
+    An unreadable override store is the exception: that run is retried, as every queued embeddings job retries it.
+    """
     from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 
     if not is_embeddings_refusal(exc):
         return
     detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
     code = str(detail.get("error_code") or "provider_request_invalid")
+    if code == "credential_store_unavailable":
+        raise EmbeddingsABTestRunError(f"{code}: {detail.get('message') or ''}".rstrip(), retryable=True) from None
     raise EmbeddingsABTestPolicyError(
         f"{code}: {detail.get('message') or ''}".rstrip(),
         policy_type="embeddings_runtime",

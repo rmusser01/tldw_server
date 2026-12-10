@@ -494,7 +494,18 @@ async def test_retryable_llm_timeout_keeps_table_retriable(monkeypatch, tmp_path
     assert refreshed["last_error"] == "llm_timeout"
 
 
-async def test_embeddings_refusal_fails_the_table_without_retry(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("status_code", "code", "message", "retryable", "table_status"),
+    [
+        (403, "model_denied", "The selected model is disabled by administrator policy.", False, "failed"),
+        # A store outage is retried, as every queued embeddings job retries it (ADR-086).
+        (503, "credential_store_unavailable", "Provider credential storage is temporarily unavailable.", True, "queued"),
+    ],
+    ids=["policy_refusal", "store_outage"],
+)
+async def test_embeddings_refusal_fails_the_table_and_only_an_outage_retries(
+    monkeypatch, tmp_path, status_code, code, message, retryable, table_status
+):
     from fastapi import HTTPException
 
     from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
@@ -507,10 +518,7 @@ async def test_embeddings_refusal_fails_the_table_without_retry(monkeypatch, tmp
     table_id = int(table.get("id"))
 
     # The refusal an admin-denied embedding model raises out of the RAG pipeline (TASK-13950.221).
-    refusal = HTTPException(
-        status_code=403,
-        detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
-    )
+    refusal = HTTPException(status_code=status_code, detail={"error_code": code, "message": message})
     assert is_embeddings_refusal(refusal)
     pipeline_calls: list[str] = []
 
@@ -543,10 +551,10 @@ async def test_embeddings_refusal_fails_the_table_without_retry(monkeypatch, tmp
     with pytest.raises(DataTablesJobError) as exc:
         await jobs_worker._handle_job(job, jm)
 
-    assert (str(exc.value), exc.value.retryable) == ("model_denied", False)  # the Jobs SDK does not retry it
+    assert (str(exc.value), exc.value.retryable) == (code, retryable)  # the Jobs SDK retries only an outage
     assert pipeline_calls == ["denied query"]
     refreshed = db.get_data_table(table_id, include_deleted=True)
-    assert (refreshed["status"], refreshed["last_error"]) == ("failed", "model_denied")
+    assert (refreshed["status"], refreshed["last_error"]) == (table_status, code)
 
 
 async def test_llm_request_includes_adapter_timeout(monkeypatch, tmp_path):

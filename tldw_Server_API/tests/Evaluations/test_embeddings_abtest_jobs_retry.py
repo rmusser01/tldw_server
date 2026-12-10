@@ -109,16 +109,23 @@ class _ArmBuildManager:
         return []
 
 
+_ARM_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # in process: a provider call would run the engine
+_REFUSALS = {
+    "policy_refusal": (403, "model_denied", "The selected model is disabled by administrator policy."),
+    "store_outage": (503, "credential_store_unavailable", "Provider credential storage is temporarily unavailable."),
+}
+
+
 @pytest.fixture
-def denied_model_job_env(tmp_path, monkeypatch):
-    """Single-user Jobs and Evaluations DBs under tmp_path, a one-document media DB, and an admin denial."""
+def refused_model_job_env(tmp_path, monkeypatch):
+    """Single-user Jobs and Evaluations DBs under tmp_path, a one-document media DB and an engine that must not run.
+
+    The test then makes the override store deny the arm's model, or be unreadable.
+    """
     from types import SimpleNamespace
 
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
-        LLMProviderOverride,
-        set_llm_provider_overrides_cache_for_tests,
-    )
 
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("TEST_MODE", "true")
@@ -128,30 +135,47 @@ def denied_model_job_env(tmp_path, monkeypatch):
     monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", str(tmp_path / "evals.db"))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_db"))
     reset_settings()
-    # The admin denies the arm's model; the runtime refuses it before any provider call.
-    set_llm_provider_overrides_cache_for_tests(
-        {"openai": LLMProviderOverride(provider="openai", denied_models=["text-embedding-3-small"])}, healthy=True
-    )
+    engine_calls: list[str] = []
+
+    async def _engine(*_args, **_kwargs):
+        engine_calls.append("called")
+        raise AssertionError("the refused model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
     monkeypatch.setattr(service, "get_collection_manager", lambda **_kwargs: _ArmBuildManager())
     media_db = SimpleNamespace(get_media_by_id=lambda _media_id: {"content": "Alpha starts the alphabet."})
     monkeypatch.setattr(worker, "_build_media_db", lambda user_id: media_db)
-    yield
+    yield engine_calls
     reset_settings()
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", list(_REFUSALS))
 @pytest.mark.parametrize("stage", ["arm_build", "vector_query", "hybrid_query"])
-async def test_abtest_job_fails_once_on_an_embeddings_refusal(denied_model_job_env, monkeypatch, stage):
-    """An admin-denied model fails the run with its code; the job is not retried (TASK-13950.221)."""
+async def test_abtest_job_fails_once_on_a_refusal_and_retries_a_store_outage(
+    refused_model_job_env, monkeypatch, stage, refusal
+):
+    """A policy refusal fails the run with its code and no retry; an unreadable override store retries (TASK-13950.221)."""
     from fastapi import HTTPException
 
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as unified_pipeline
     from tldw_Server_API.app.core.Jobs.manager import JobManager as _JM
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    status_code, code, message = _REFUSALS[refusal]
+    if refusal == "policy_refusal":  # the admin denies the arm's model
+        overrides = {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[_ARM_MODEL])}
+        set_llm_provider_overrides_cache_for_tests(overrides, healthy=True)
+    else:  # the override store cannot be read
+        set_llm_provider_overrides_cache_for_tests({}, healthy=False)
 
     config = EmbeddingsABTestConfig(
-        arms=[ABTestArm(provider="openai", model="text-embedding-3-small")],
+        arms=[ABTestArm(provider="huggingface", model=_ARM_MODEL)],
         media_ids=[1] if stage == "arm_build" else [],
         chunking=ABTestChunking(method="words", size=200, overlap=20, language="en"),
         retrieval=ABTestRetrieval(k=3, search_mode="hybrid" if stage == "hybrid_query" else "vector"),
@@ -160,24 +184,21 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(denied_model_job_e
         reuse_existing=False,
     )
     svc = worker.get_unified_evaluation_service_for_user(1)
-    test_id, _ = svc.db.create_or_get_abtest(name=f"refusal-{stage}", config=config, created_by="1")
+    test_id, _ = svc.db.create_or_get_abtest(name=f"{refusal}-{stage}", config=config, created_by="1")
 
     async def built_collections(*_args, **_kwargs):
         return [{"arm_id": "arm-1", "collection_name": "abtest-refusal"}]
 
     hybrid_queries: list[str] = []
 
-    async def denied_pipeline(rcfg):
-        # The hybrid query's Media DB vector search, refused by the same policy.
+    async def refused_pipeline(rcfg):
+        # The hybrid query's Media DB vector search, refused by the same runtime.
         hybrid_queries.append(rcfg.request.query)
-        raise HTTPException(
-            status_code=403,
-            detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
-        )
+        raise HTTPException(status_code=status_code, detail={"error_code": code, "message": message})
 
     if stage != "arm_build":
         monkeypatch.setattr(service, "build_collections_vector_only", built_collections)
-    monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", denied_pipeline)
+    monkeypatch.setattr(unified_pipeline, "run_rag_pipeline", refused_pipeline)
 
     jm = JobManager()
     _JM.set_acquire_gate(False)
@@ -193,7 +214,8 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(denied_model_job_e
     assert job is not None
     with pytest.raises(worker.EmbeddingsABTestRunError) as exc:
         await worker.handle_abtest_job(job)
-    assert exc.value.retryable is False
+    outage = refusal == "store_outage"
+    assert exc.value.retryable is outage
     jm.fail_job(
         int(job["id"]),
         error=str(exc.value),
@@ -204,10 +226,12 @@ async def test_abtest_job_fails_once_on_an_embeddings_refusal(denied_model_job_e
         enforce=False,
     )
 
-    assert jm.acquire_next_job(domain="evaluations", queue="default", lease_seconds=10, worker_id="w2") is None
+    retried = jm.acquire_next_job(domain="evaluations", queue="default", lease_seconds=10, worker_id="w2")
+    assert (retried is not None) is outage
     row = svc.db.get_abtest(test_id)
     stats = json.loads(row.get("stats_json") or "{}")
-    assert (row.get("status"), stats.get("error")) == (
-        "failed", "model_denied: The selected model is disabled by administrator policy."
-    )
+    # The worker records a retried failure as last_error on a running test, a final one as error on a failed test.
+    recorded = ("running", stats.get("last_error")) if outage else ("failed", stats.get("error"))
+    assert (row.get("status"), recorded[1]) == (recorded[0], f"{code}: {message}")
     assert hybrid_queries == (["hello"] if stage == "hybrid_query" else [])
+    assert refused_model_job_env == []  # the engine never ran
