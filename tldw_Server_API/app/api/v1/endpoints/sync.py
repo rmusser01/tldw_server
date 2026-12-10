@@ -154,6 +154,8 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+
+from .personal_collections import install_exchange as install_personal_collections
 from .reading_bookmark_sync import install as install_reading_bookmarks
 
 router = APIRouter(route_class=NotesPublicationRoute)
@@ -191,6 +193,7 @@ def get_sync_v2_profile_service(
 
 
 install_reading_bookmarks(router, get_sync_v2_service, _sync_user_id)
+install_personal_collections(router, get_sync_v2_service, _sync_user_id)
 
 
 def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException:

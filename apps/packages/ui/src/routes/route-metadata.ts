@@ -149,6 +149,7 @@ export const AUDITED_ROOT_ROUTE_PATHS = [
   "/media-trash",
   "/items",
   "/collections",
+  "/personal-collections",
   "/reading",
   "/notes",
   "/shared",
@@ -594,6 +595,18 @@ export const ROUTE_METADATA = [
     nav: "secondary",
     requiresBackend: true,
     rationale: "Reading list, highlights, templates, and digest workspace."
+  }),
+  defineRoute({
+    path: "/personal-collections",
+    label: "Personal collections",
+    group: "media_library",
+    surface: "default_self_hosted",
+    availability: webAndExtension,
+    nav: "secondary",
+    commandPalette: "show",
+    requiresAuth: true,
+    requiresBackend: true,
+    rationale: "Edit named collections of ordered references to personal library items."
   }),
   defineRoute({
     path: "/reading",

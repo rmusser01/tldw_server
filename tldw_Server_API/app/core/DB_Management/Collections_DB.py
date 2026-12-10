@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
-from tldw_Server_API.app.core.DB_Management import reading_content_schema
+from tldw_Server_API.app.core.DB_Management import personal_collections, reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -802,6 +802,11 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "personal_collections",
+    "personal_collection_versions",
+    "personal_collection_creations",
+    "personal_collection_devices",
+    "personal_collection_receipts",
     "reading_content_devices",
     "reading_content_items",
     "reading_content_receipts",
@@ -822,6 +827,19 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_attempts",
 )
 
+_POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
+    "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
+    "THEN has_schema_privilege(current_user,'public','CREATE') "
+    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.personal_collections') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_versions') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_creations') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_devices') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_receipts') IS NOT NULL AS schema_current"
+)
+
 # These indexes also mark the completed historical column upgrades on an in-place SQLite restore.
 _COLLECTIONS_MIGRATED_INDEXES = {
     "idx_file_artifacts_export_status": ("file_artifacts", "export_status"),
@@ -835,6 +853,13 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "personal_collections": ("scan_id user_id id revision record_json record_bytes", "scan_id"),
+    "personal_collection_versions": ("user_id id owner_epoch revision head", "user_id id owner_epoch revision"),
+    "personal_collection_creations": ("user_id id request_hash", "user_id id"),
+    "personal_collection_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "personal_collection_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
     "reading_content_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
     "reading_content_items": (
         "scan_id user_id dataset_id portable_id kind native_key parent_id record_json native_hash pending revision",
@@ -997,6 +1022,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "content_item_note_links": ("user_id item_id note_id created_at", "user_id item_id note_id"),
 }
 _POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
+    "personal_collections": ["user_id id"],
     "reading_content_items": ["user_id dataset_id portable_id", "user_id dataset_id kind native_key"],
     "reading_bookmark_items": ["user_id portable_id", "user_id native_id"],
     "file_export_handoffs": ["user_id request_key", "file_id"],
@@ -1461,6 +1487,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     if backend.backend_type == BackendType.POSTGRESQL:
         schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL
         schema += reading_bookmark_exchange.ledger_schema(postgres=True)
+        schema += personal_collections.schema(postgres=True)
         schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
             build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
         )
@@ -1471,6 +1498,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
         backend.create_tables(
             SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL
             + reading_bookmark_exchange.ledger_schema(postgres=False)
+            + personal_collections.schema(postgres=False)
             + reading_content_schema.ledger_schema(postgres=False)
         )
 
@@ -1583,19 +1611,13 @@ class CollectionsDatabase:
 
     @staticmethod
     def _postgres_schema_state(backend: DatabaseBackend) -> tuple[bool, bool]:
-        """Read effective migration authority and the current audiobook upgrade marker together."""
-        row = backend.execute(
-            "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
-            "THEN has_schema_privilege(current_user,'public','CREATE') "
-            "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
-            "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
-        ).first
-        if not row or type(row.get("can_migrate")) is not bool or type(row.get("audiobook_revision")) is not bool:
+        """Read migration authority and upgrade markers, including after an in-place restore."""
+        row = backend.execute(_POSTGRES_COLLECTIONS_AUTHORITY_SQL).first
+        if not row or type(row.get("can_migrate")) is not bool or type(row.get("schema_current")) is not bool:
             raise DatabaseError("Collections PostgreSQL schema authority is unavailable")
-        if not row["can_migrate"] and not row["audiobook_revision"]:
-            raise DatabaseError("Collections PostgreSQL audiobook identifiers require owner migration")
-        return row["can_migrate"], row["audiobook_revision"]
+        if not row["can_migrate"] and not row["schema_current"]:
+            raise DatabaseError("Collections PostgreSQL schema requires owner migration")
+        return row["can_migrate"], row["schema_current"]
 
     @staticmethod
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
@@ -1806,12 +1828,12 @@ class CollectionsDatabase:
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            can_migrate, audiobook_revision = self._postgres_schema_state(backend)
+            can_migrate, schema_current = self._postgres_schema_state(backend)
             if can_migrate:
                 key = self._backend_target_key(backend)
-                if not audiobook_revision:
+                if not schema_current:
                     type(self)._bootstrapped_backend_targets.discard(key)
-                if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
+                if not schema_current or key not in type(self)._bootstrapped_backend_targets:
                     self._migrate_postgres_schema(backend)
                     if key:
                         type(self)._bootstrapped_backend_targets.add(key)

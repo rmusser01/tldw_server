@@ -53,6 +53,8 @@ def build_owned_ephemeral_collections_rls_sql() -> list[str]:
 
 
 COLLECTIONS_OWNER_TABLES = (
+    "personal_collection_versions",
+    "personal_collections", "personal_collection_creations", "personal_collection_devices", "personal_collection_receipts",
     "file_artifact_export_cleanup", "reading_import_receipts", "removed_presentation_renders",
     "reading_bookmark_devices", "reading_bookmark_items", "reading_bookmark_receipts",
     "reading_content_devices", "reading_content_items", "reading_content_receipts",
