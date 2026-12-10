@@ -57,6 +57,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
   let persistent: Storage
   let requests: Array<{ url: string; init?: RequestInit }>
   let unreadStatus: number
+  let cursorStatus: number
   const originalEnv = { ...process.env }
 
   beforeEach(async () => {
@@ -71,6 +72,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
     api.defaults.baseURL = "https://api.example.test/api/v1"
     requests = []
     unreadStatus = 200
+    cursorStatus = 200
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       requests.push({ url: String(url), init })
       if (String(url).includes("/unread-count")) {
@@ -85,7 +87,9 @@ describe("notification rotation through actual storage and WebUI transport", () 
           }
         }), { headers: { "Content-Type": "text/event-stream" } })
       }
-      return json({ items: [], total: 0 })
+      return cursorStatus === 200
+        ? json({ items: [], total: 0 })
+        : json({ detail: "Request denied" }, cursorStatus)
     }))
   })
 
@@ -188,7 +192,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
   })
 
   it.each(["same-tab", "cross-tab"] as const)("keeps permission denial terminal after %s rotation", async (channel) => {
-    unreadStatus = 403
+    cursorStatus = 403
     mount()
     await expectState("unavailable")
     await act(async () => rotate(channel))
@@ -197,7 +201,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
   })
 
   it("does not recover auth-required for another target's rotation", async () => {
-    unreadStatus = 401
+    cursorStatus = 401
     mount()
     await expectState("auth-required")
     await act(async () => persistent.set(REFRESH_ROTATION_KEY, {

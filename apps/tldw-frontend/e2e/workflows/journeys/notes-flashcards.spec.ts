@@ -100,6 +100,8 @@ test.describe('Notes -> Flashcards journey', () => {
         await expect(handoff).toBeVisible();
         await handoff.click();
         await expect(page).toHaveURL(/\/flashcards\?/);
+        await expect(page).not.toHaveURL(/[?&]generate_handoff=/);
+        await expect(page.getByRole('tab', { name: 'Create', exact: true })).toHaveAttribute('aria-selected', 'true');
         await expect(flashcards.generateTextarea).toBeVisible();
         await expect(flashcards.generateTextarea).toHaveValue(BIOLOGY_NOTE_CONTENT);
         await expect(page.getByTestId('flashcards-generate-source-context')).toContainText(
@@ -211,7 +213,7 @@ test.describe('Notes -> Flashcards journey', () => {
         evidence.savedCards = savedCards;
         await page.goto(`/flashcards?tab=manage&deck_id=${deck.id}`);
         await flashcards.assertPageReady();
-        await flashcards.switchToTab('manage');
+        await expect(page.getByRole('tab', { name: 'Library', exact: true })).toHaveAttribute('aria-selected', 'true');
         await flashcards.selectManageDeckByName(deckName);
         const stored = await readApi<FlashcardListResponse>(
           `/api/v1/flashcards?deck_id=${deck.id}&due_status=all&limit=100`

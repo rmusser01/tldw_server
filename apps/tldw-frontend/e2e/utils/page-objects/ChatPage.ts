@@ -20,15 +20,11 @@ export class ChatPage {
   } | null = null
 
   private allMessages(): Locator {
-    return this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    return this.messageList.getByTestId("chat-message")
   }
 
   private assistantMessages(): Locator {
-    return this.page.locator(
-      "article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message"
-    )
+    return this.messageList.locator('[data-testid="chat-message"][data-role="assistant"]')
   }
 
   private normalizeMessageText(text: string): string {
@@ -489,23 +485,12 @@ export class ChatPage {
   async getMessages(): Promise<Array<{ role: string; content: string }>> {
     const messages: Array<{ role: string; content: string }> = []
 
-    const messageElements = this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    const messageElements = this.allMessages()
     const count = await messageElements.count()
 
     for (let i = 0; i < count; i++) {
       const el = messageElements.nth(i)
-      const ariaLabel = (await el.getAttribute("aria-label")) || ""
-      const role =
-        /assistant message/i.test(ariaLabel)
-          ? "assistant"
-          : /user message/i.test(ariaLabel)
-            ? "user"
-            : ((await el.getAttribute("data-role")) ||
-              (await el.getAttribute("data-message-role")) ||
-        "unknown"
-            )
+      const role = (await el.getAttribute("data-role")) ?? "unknown"
       const content = await this.getMessageBodyText(el)
       messages.push({ role, content })
     }
