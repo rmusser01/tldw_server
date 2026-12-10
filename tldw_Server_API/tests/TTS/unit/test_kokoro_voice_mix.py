@@ -44,6 +44,13 @@ def test_blend_styles_is_weighted_mean():
     out = blend_styles(parse_recipe("af_bella(2)+af_sky(1)", styles), styles.__getitem__)
     assert out.shape == (510, 1, 256) and np.allclose(out, 2.0)
 
+def test_blend_styles_survives_huge_weights():
+    styles = {"af_bella": np.full((2, 1, 4), 1.0, np.float64), "af_sky": np.full((2, 1, 4), 4.0, np.float64)}
+    terms = [MixTerm("af_bella", 1e308), MixTerm("af_sky", 1e308)]
+    out = blend_styles(terms * 3, styles.__getitem__)
+    assert np.isfinite(out).all() and np.allclose(out, 2.5)
+
+
 def test_is_recipe():
     assert not is_recipe("af_bella") and is_recipe("af_bella+af_sky") and is_recipe("af_bella(2)")
 

@@ -20,7 +20,8 @@ def test_onnx_bundle_lists_english_voices_only(tmp_path):
     assert (lily.name, lily.gender, lily.language) == ("Lily", "female", "en-gb")
 
 def test_pytorch_voice_dir_lists_english_pt_files(tmp_path):
-    (tmp_path / "af_nicole.pt").write_bytes(b"x"); (tmp_path / "jf_alpha.pt").write_bytes(b"x")
+    (tmp_path / "af_nicole.pt").write_bytes(b"x")
+    (tmp_path / "jf_alpha.pt").write_bytes(b"x")
     adapter = KokoroAdapter({"kokoro_use_onnx": False, "kokoro_voices_json": str(tmp_path),
                              "kokoro_voice_dir": str(tmp_path)})
     adapter._load_dynamic_voices()
@@ -33,16 +34,19 @@ def test_pytorch_without_voice_files_falls_back_to_known_english_list(tmp_path):
     assert adapter.known_voice_ids() == set(KOKORO_ENGLISH_VOICES)
 
 def test_process_voice_keeps_discovered_ids_and_recipes(tmp_path):
-    bundle = tmp_path / "v.bin"; _write_bundle(bundle, ["af_nicole"])
+    bundle = tmp_path / "v.bin"
+    _write_bundle(bundle, ["af_nicole"])
     adapter = KokoroAdapter({"kokoro_use_onnx": True, "kokoro_voices_json": str(bundle)})
     adapter._load_dynamic_voices()
     assert adapter._process_voice("af_nicole") == "af_nicole"
     assert adapter._process_voice("af_bella+af_sky") == "af_bella+af_sky"
 
 def test_loading_twice_keeps_discovered_voices(tmp_path):
-    bundle = tmp_path / "v.bin"; _write_bundle(bundle, ["af_nicole"])
+    bundle = tmp_path / "v.bin"
+    _write_bundle(bundle, ["af_nicole"])
     adapter = KokoroAdapter({"kokoro_use_onnx": True, "kokoro_voices_json": str(bundle)})
-    adapter._load_dynamic_voices(); adapter._load_dynamic_voices()
+    adapter._load_dynamic_voices()
+    adapter._load_dynamic_voices()
     assert "af_nicole" in adapter.known_voice_ids()
 
 def test_process_voice_unknown_name_still_falls_back_and_warns(monkeypatch):

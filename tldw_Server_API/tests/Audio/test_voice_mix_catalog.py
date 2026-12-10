@@ -115,3 +115,20 @@ async def test_with_kokoro_mixes_does_not_mutate_input():
     out = await audio_tts._with_kokoro_mixes(original, None)
     assert original == {"kokoro": [{"id": "af_nicole"}], "openai": []}
     assert out is not original
+
+
+def test_catalog_falls_back_to_starters_when_user_db_is_unreadable(client, monkeypatch):
+    import sqlite3
+
+    real = audio_tts.mix_catalog_entries
+
+    def _boom(user_id, ids):
+        if user_id is not None:
+            raise sqlite3.DatabaseError("file is not a database")
+        return real(user_id, ids)
+
+    monkeypatch.setattr(audio_tts, "mix_catalog_entries", _boom)
+    resp = client.get("/api/v1/audio/voices/catalog?provider=kokoro")
+    assert resp.status_code == 200
+    kokoro = resp.json()["kokoro"]
+    assert "mix:starter-grace" in [v["id"] for v in kokoro] and not _user_mixes(kokoro)

@@ -5,6 +5,7 @@ import base64
 import contextlib
 import inspect
 import json
+import sqlite3
 import time
 from collections.abc import Mapping
 from typing import Any, Optional
@@ -242,7 +243,7 @@ async def _with_kokoro_mixes(
     ids = {v["id"] for v in voices["kokoro"]}
     try:
         mixes = await asyncio.to_thread(mix_catalog_entries, user_id, ids)
-    except DatabaseError:
+    except (DatabaseError, sqlite3.Error, OSError, ValueError):
         logger.warning("Saved voice mix lookup failed; listing starter mixes only")
         mixes = await asyncio.to_thread(mix_catalog_entries, None, ids)
     return {**voices, "kokoro": [*voices["kokoro"], *mixes]}

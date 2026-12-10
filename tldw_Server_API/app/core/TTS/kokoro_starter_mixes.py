@@ -10,6 +10,7 @@ the same ``TTSVoiceNotFoundError`` so one user cannot probe for another's IDs.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
@@ -18,7 +19,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.DB_Management.media_db.errors import MediaDatabaseFileNotFound
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaDatabaseFileNotFound
 from tldw_Server_API.app.core.TTS.kokoro_voice_mix import (
     MIX_ID_RE,
     MixTerm,
@@ -99,6 +100,14 @@ def _recipe_from_config(config: Any) -> tuple[str, dict[str, Any]] | None:
     return format_recipe(terms), norm
 
 
+def _explicit_weights(recipe: str) -> str:
+    """Single-voice recipes get ``(w)`` so they never pass as a bare voice id for non-Kokoro providers."""
+    terms = parse_recipe(recipe)
+    if len(terms) == 1:
+        return f"{terms[0].voice_id}({terms[0].weight:g})"
+    return recipe
+
+
 def _db_path(user_id: int) -> str:
     return str(DatabasePaths.get_media_db_path(user_id))
 
@@ -108,6 +117,9 @@ def _load_preset(user_id: int, preset_id: str) -> dict[str, Any] | None:
         with managed_media_database("tts_voice_mix", db_path=_db_path(user_id), existing_only=True) as db:
             return db.get_audio_preset(user_id=str(user_id), preset_id=preset_id, include_deleted=True)
     except MediaDatabaseFileNotFound:
+        return None
+    except (DatabaseError, sqlite3.Error):
+        logger.warning("Voice mix lookup failed; treating as not found")
         return None
 
 
@@ -119,7 +131,7 @@ async def resolve_mix_voice(voice: str, user_id: int | None) -> str:
         starter = _starter_by_id(voice)
         if starter is None:
             raise _not_found(voice)
-        return starter.recipe
+        return _explicit_weights(starter.recipe)
     if user_id is None:
         raise _not_found(voice)
     row = await asyncio.to_thread(_load_preset, user_id, voice.removeprefix("mix:"))
@@ -128,7 +140,7 @@ async def resolve_mix_voice(voice: str, user_id: int | None) -> str:
     built = _recipe_from_config(row.get("config"))
     if built is None:
         raise _not_found(voice)
-    return built[0]
+    return _explicit_weights(built[0])
 
 
 def _entry(
