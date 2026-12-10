@@ -866,6 +866,10 @@ Delete a feature flag.
 
 ## 24. Data Ops
 
+### GET /admin/audit-log/export and GET /admin/users/export
+
+The Data Ops preview requests one JSON row to count matches under the current filters and organization. Choose up to 1,000 rows per download and use the slice controls to reach subsequent rows. Each link fixes the format, filters, offset and limit. The count reflects the data at preview time. Concurrent changes can shift later offset-based downloads. The browser handles the response and its server-supplied filename directly. Cancelling a preview or download cancels the upstream request. A completed server-side batch is bounded by the selected limit.
+
 ### GET /admin/backups
 List backups.
 

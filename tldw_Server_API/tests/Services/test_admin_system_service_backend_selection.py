@@ -413,8 +413,9 @@ async def test_explicit_zero_audit_user_filter_is_scoped_and_parameterized(monke
     ],
 )
 async def test_audit_presets_filter_the_full_scoped_population_before_paging(monkeypatch, filters, expected):
-    import aiosqlite
     from unittest.mock import AsyncMock
+
+    import aiosqlite
 
     monkeypatch.setattr(svc.admin_scope_service, "get_admin_org_ids", AsyncMock(return_value=[41, 42]))
     async with aiosqlite.connect(":memory:") as db:
@@ -440,3 +441,41 @@ async def test_audit_presets_filter_the_full_scoped_population_before_paging(mon
             page = await svc.get_audit_log(principal=_admin_principal(), db=db, **args)
             assert page.total == len(expected)
             assert [entry.action for entry in page.entries] == expected[offset:offset + 1]
+
+
+@pytest.mark.asyncio
+async def test_export_bounded_slices_cover_all_10001_authorized_matches(monkeypatch):
+    import csv
+    import io
+    import json
+    from unittest.mock import AsyncMock
+
+    import aiosqlite
+
+    monkeypatch.setattr(svc.admin_scope_service, "get_admin_org_ids", AsyncMock(return_value=[41, 42]))
+    async with aiosqlite.connect(":memory:") as db:
+        await db.executescript("""
+            CREATE TABLE users(id INTEGER, username TEXT);
+            CREATE TABLE org_members(user_id INTEGER, org_id INTEGER);
+            CREATE TABLE audit_logs(id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT, resource_type TEXT,
+                resource_id INTEGER, details TEXT, ip_address TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+            INSERT INTO users VALUES (1, 'in-scope'), (2, 'other-org');
+            INSERT INTO org_members VALUES (1, 41), (2, 42);
+        """)
+        await db.executemany("INSERT INTO audit_logs(user_id, action) VALUES (?, ?)",
+                             [(1, "selected")] * 10001 + [(2, "selected"), (1, "excluded")])
+        filters = {"org_id": 41, "action": "selected", "user_id": None, "resource": None, "start": None,
+                   "end": None, "days": 30, "db": db, "principal": _admin_principal()}
+        preview, _, filename = await svc.export_audit_log(**filters, limit=1, offset=0, format="json")
+        assert filename == "audit_log.json"
+        payload = json.loads(preview)
+        assert payload["total"] == 10001 and len(payload["items"]) == 1
+        ids = []
+        for offset in range(0, payload["total"], 1000):
+            size = min(1000, payload["total"] - offset)
+            content, _, filename = await svc.export_audit_log(**filters, limit=size, offset=offset, format="csv")
+            assert filename == "audit_log.csv"
+            rows = list(csv.DictReader(io.StringIO(content)))
+            assert len(rows) == size
+            ids.extend(int(row["id"]) for row in rows)
+        assert ids == list(range(10001, 0, -1))

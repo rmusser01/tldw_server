@@ -1,13 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { useToast } from '@/components/ui/toast';
 import { useOrgContext } from '@/components/OrgContextSwitcher';
-import { downloadExportFile } from '@/lib/export-download';
+import { buildProxyUrl, requestJson } from '@/lib/http';
 import { Download } from 'lucide-react';
 import { Field } from '@/components/data-ops/Field';
 
@@ -16,16 +15,102 @@ const EXPORT_FORMATS = [
   { value: 'json', label: 'JSON' },
 ];
 
+function exportQuery(filters: Record<string, string>) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value.trim()) query.set(key, value.trim());
+  }
+  return query.toString();
+}
+
+type ExportSliceProps = {
+  endpoint: string;
+  query: string;
+  format: string;
+  previewLabel: string;
+  downloadLabel: string;
+};
+
+function ExportSlice({ endpoint, query, format, previewLabel, downloadLabel }: ExportSliceProps) {
+  const [total, setTotal] = useState<number | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(1000);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function path(fileFormat: string, size: number, start: number) {
+    const params = new URLSearchParams(query);
+    params.set('format', fileFormat);
+    params.set('limit', String(size));
+    params.set('offset', String(start));
+    return `${endpoint}?${params}`;
+  }
+
+  async function preview() {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setLoading(true);
+    setError('');
+    setTotal(null);
+    setOffset(0);
+    try {
+      const response = await requestJson<{ total: number }>(path('json', 1, 0), { signal: controller.signal });
+      if (!Number.isSafeInteger(response.total) || response.total < 0) throw new Error('Invalid export count');
+      if (!controller.signal.aborted) setTotal(response.total);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Export preview failed');
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  const selected = total === null ? 0 : Math.min(limit, total - offset);
+  const remaining = total === null ? 0 : total - offset - selected;
+  return (
+    <div className="space-y-2">
+      <Button onClick={preview} disabled={loading} loading={loading} loadingText="Counting rows…">{previewLabel}</Button>
+      {loading && <Button variant="outline" onClick={() => { active.current?.abort(); setLoading(false); }}>Cancel preview</Button>}
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {total === 0 && <p role="status">No matching rows.</p>}
+      {total !== null && total > 0 && (
+        <>
+          <label className="block text-sm">Rows per file
+            <Select value={limit} onChange={event => { setLimit(Number(event.target.value)); setOffset(0); }}>
+              {[100, 500, 1000].map(size => <option key={size} value={size}>{size.toLocaleString('en-US')}</option>)}
+            </Select>
+          </label>
+          <p role="status" className="text-sm">
+            Rows {(offset + 1).toLocaleString('en-US')}–{(offset + selected).toLocaleString('en-US')} of {total.toLocaleString('en-US')} at preview.
+            {' '}{selected.toLocaleString('en-US')} selected, {remaining.toLocaleString('en-US')} remaining after this slice.
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" disabled={offset === 0} onClick={() => setOffset(offset - limit)}>Previous slice</Button>
+            <Button variant="outline" disabled={remaining === 0} onClick={() => setOffset(offset + limit)}>Next slice</Button>
+            <a className="text-primary underline underline-offset-4" href={buildProxyUrl(path(format, selected, offset))}
+              target="_blank" rel="noopener">
+              {downloadLabel}
+            </a>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 type ExportsSectionProps = {
   refreshSignal: number;
 };
 
-export const ExportsSection = ({ refreshSignal }: ExportsSectionProps) => {
-  const { selectedOrg } = useOrgContext();
-  const { success, error: showError } = useToast();
+export function ExportsSection({ refreshSignal }: ExportsSectionProps) {
+  return <ExportForms key={refreshSignal} />;
+}
 
-  const [auditExporting, setAuditExporting] = useState(false);
-  const [userExporting, setUserExporting] = useState(false);
+function ExportForms() {
+  const { selectedOrg } = useOrgContext();
+
   const [auditStart, setAuditStart] = useState('');
   const [auditEnd, setAuditEnd] = useState('');
   const [auditAction, setAuditAction] = useState('');
@@ -38,69 +123,9 @@ export const ExportsSection = ({ refreshSignal }: ExportsSectionProps) => {
   const [userStatus, setUserStatus] = useState('');
   const [userFormat, setUserFormat] = useState('csv');
 
-  useEffect(() => {
-    if (refreshSignal === 0) return;
-    setAuditStart('');
-    setAuditEnd('');
-    setAuditAction('');
-    setAuditUserId('');
-    setAuditResource('');
-    setAuditFormat('csv');
-    setUserSearch('');
-    setUserRole('');
-    setUserStatus('');
-    setUserFormat('csv');
-  }, [refreshSignal]);
-
-  const handleAuditExport = async () => {
-    try {
-      setAuditExporting(true);
-      const params: Record<string, string> = { format: auditFormat };
-      if (auditStart) params.start = auditStart;
-      if (auditEnd) params.end = auditEnd;
-      if (auditAction.trim()) params.action = auditAction.trim();
-      if (auditUserId.trim()) params.user_id = auditUserId.trim();
-      if (auditResource.trim()) params.resource = auditResource.trim();
-      if (selectedOrg) params.org_id = String(selectedOrg.id);
-      const filename = `audit_log.${auditFormat}`;
-      await downloadExportFile({
-        endpoint: '/admin/audit-log/export',
-        params,
-        fallbackFilename: filename,
-        timeoutMs: 30_000,
-      });
-      success('Export ready', 'Audit log download started.');
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to export audit logs';
-      showError('Export failed', message);
-    } finally {
-      setAuditExporting(false);
-    }
-  };
-
-  const handleUserExport = async () => {
-    try {
-      setUserExporting(true);
-      const params: Record<string, string> = { format: userFormat };
-      if (userSearch.trim()) params.search = userSearch.trim();
-      if (userRole.trim()) params.role = userRole.trim();
-      if (userStatus.trim()) params.is_active = userStatus.trim();
-      if (selectedOrg) params.org_id = String(selectedOrg.id);
-      const filename = `users.${userFormat}`;
-      await downloadExportFile({
-        endpoint: '/admin/users/export',
-        params,
-        fallbackFilename: filename,
-        timeoutMs: 30_000,
-      });
-      success('Export ready', 'User export download started.');
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to export users';
-      showError('Export failed', message);
-    } finally {
-      setUserExporting(false);
-    }
-  };
+  const orgId = selectedOrg ? String(selectedOrg.id) : '';
+  const auditQuery = exportQuery({ start: auditStart, end: auditEnd, action: auditAction, user_id: auditUserId, resource: auditResource, org_id: orgId });
+  const userQuery = exportQuery({ search: userSearch, role: userRole, is_active: userStatus, org_id: orgId });
 
   return (
     <Card>
@@ -158,9 +183,8 @@ export const ExportsSection = ({ refreshSignal }: ExportsSectionProps) => {
                 </Select>
               </Field>
             </div>
-            <Button onClick={handleAuditExport} disabled={auditExporting} loading={auditExporting} loadingText="Exporting...">
-              Download audit logs
-            </Button>
+            <ExportSlice key={`${auditQuery}:${auditFormat}`} endpoint="/admin/audit-log/export"
+              query={auditQuery} format={auditFormat} previewLabel="Preview audit log export" downloadLabel="Download audit logs" />
           </div>
 
           <div className="space-y-3 rounded-lg border p-4">
@@ -200,12 +224,11 @@ export const ExportsSection = ({ refreshSignal }: ExportsSectionProps) => {
                 </Select>
               </Field>
             </div>
-            <Button onClick={handleUserExport} disabled={userExporting} loading={userExporting} loadingText="Exporting...">
-              Download users
-            </Button>
+            <ExportSlice key={`${userQuery}:${userFormat}`} endpoint="/admin/users/export"
+              query={userQuery} format={userFormat} previewLabel="Preview user export" downloadLabel="Download users" />
           </div>
         </div>
       </CardContent>
     </Card>
   );
-};
+}
