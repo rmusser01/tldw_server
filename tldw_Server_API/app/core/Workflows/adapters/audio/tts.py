@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.Workflows.adapters._common import (
     public_program_artifact_metadata,
     resolve_artifact_filename,
     resolve_artifacts_dir,
+    resolve_context_user_int,
     watchlist_artifact_metadata,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -187,7 +188,7 @@ async def run_tts_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     try:
         service = await get_tts_service_v2()
         async with AsyncFileWriter(out_path) as writer:
-            async for chunk in service.generate_speech(req, provider=provider):
+            async for chunk in service.generate_speech(req, provider=provider, user_id=resolve_context_user_int(context)):
                 # Cooperative cancel during streaming
                 try:
                     if callable(context.get("is_cancelled")) and context["is_cancelled"]():

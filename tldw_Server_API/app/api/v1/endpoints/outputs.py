@@ -369,6 +369,7 @@ async def create_output(
                         tts_voice=payload.tts_voice,
                         tts_speed=payload.tts_speed,
                         template_row=template_row,
+                        user_id=user_id,
                     )
                 except HTTPException:
                     raise

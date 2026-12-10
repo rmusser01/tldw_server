@@ -15,7 +15,7 @@ class _RecordingTTSService:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    async def generate_speech(self, request, provider=None, fallback=None):
+    async def generate_speech(self, request, provider=None, fallback=None, user_id=None):
         self.calls.append(
             {
                 "request": request,
@@ -27,7 +27,7 @@ class _RecordingTTSService:
 
 
 class _FailingTTSService:
-    async def generate_speech(self, request, provider=None, fallback=None):
+    async def generate_speech(self, request, provider=None, fallback=None, user_id=None):
         raise RuntimeError("tts stream backend exploded /private/tts-stream")
         yield b"unreachable"
 
