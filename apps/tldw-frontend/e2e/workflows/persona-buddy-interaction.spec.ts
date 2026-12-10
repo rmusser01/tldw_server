@@ -117,7 +117,9 @@ const buildAmbientVisualPack = (
   personaId: string,
   ambientState?: "look" | "walk"
 ) => {
-  const base = buildPersonaVisualPackFixture(personaId)
+  const base = buildPersonaVisualPackFixture(personaId, {
+    packId: `visual-pack-e2e-${personaId}`
+  })
   const assets = base.assets.map((asset) => ({
     ...asset,
     url: `/api/v1/persona/profiles/${encodeURIComponent(personaId)}/visual-packs/${encodeURIComponent(base.id)}/assets/${encodeURIComponent(asset.id)}/content`,
@@ -1186,15 +1188,22 @@ test.describe("Persona Buddy interaction", () => {
       await dock.getAttribute("data-companion-generation")
     )
 
+    const frame = authedPage.getByTestId("persona-visual-frame")
+    const previousBlobUrl = await frame.getAttribute("src")
+    expect(previousBlobUrl).toMatch(/^blob:/)
     await personaPicker.selectOption(SECOND_PERSONA_ID)
     await expect(
       authedPage.getByRole("button", {
         name: "Avatar for Second Persona"
       })
     ).toBeVisible()
-    await expect(
-      authedPage.getByTestId("persona-visual-frame")
-    ).toHaveAttribute("data-visual-state", "idle")
+    await expect(frame).toHaveAttribute("data-visual-state", "idle")
+    await expect(frame).toHaveAttribute("src", /^blob:/)
+    await expect(frame).not.toHaveAttribute("src", previousBlobUrl || "")
+    await expect(dock).toHaveAttribute(
+      "data-companion-effective-mode",
+      "expressive"
+    )
     await authedPage.clock.runFor(0)
     await expect
       .poll(async () =>
@@ -1242,10 +1251,10 @@ test.describe("Persona Buddy interaction", () => {
       "data-companion-requested-state",
       "speaking"
     )
-    await expect(frame).toHaveAttribute("src", idleBlobUrl || "")
     await expect(
       authedPage.getByTestId("persona-buddy-visual-diagnostic")
     ).toContainText("Visual asset did not load")
+    await expect(frame).toHaveAttribute("src", idleBlobUrl || "")
     expect(diagnostics.pageErrors).toHaveLength(0)
   })
 
@@ -1318,6 +1327,7 @@ test.describe("Persona Buddy interaction", () => {
     expect(Math.abs(transientOffset)).toBeLessThan(48)
     const boxDuringAmbient = await dock.boundingBox()
     expect(boxDuringAmbient).not.toBeNull()
+    expect(boxDuringAmbient?.x).not.toBe(boxBeforeAmbient?.x)
     expect(boxDuringAmbient?.y).toBe(boxBeforeAmbient?.y)
     expect(boxDuringAmbient?.x ?? 0).toBeGreaterThanOrEqual(16)
     expect(
