@@ -2260,9 +2260,14 @@ def test_first_claim_unrepresentable_utc_observation_returns_committed_lease(tmp
 
 
 @pytest.mark.pg_jobs
-def test_first_claim_breach_respects_postgres_runtime_owner(workflow_pg_case, monkeypatch):
-    installer = workflow_pg_case.installer
-    runtime = workflow_pg_case.manager
+def test_first_claim_breach_respects_postgres_runtime_owner(jobs_pg_dsn, monkeypatch):
+    from uuid import uuid4
+
+    import psycopg
+
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg
+
+    installer = JobManager(backend="postgres", db_url=jobs_pg_dsn)
     scope = {"domain": "latency", "queue": "default", "job_type": "work"}
     monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1")
     installer.upsert_sla_policy(**scope, max_queue_latency_seconds=1, enabled=True)
@@ -2270,12 +2275,27 @@ def test_first_claim_breach_respects_postgres_runtime_owner(workflow_pg_case, mo
     with closing(installer._connect()) as conn, conn:
         conn.execute("UPDATE jobs SET created_at=NOW() - INTERVAL '1 hour' WHERE id=%s", (queued["id"],))
     filters = {"after_id": 0, "job_id": queued["id"], "event_types": ["job.sla_breached"]}
-    with runtime.scoped_rls_context(is_admin=False, domain_allowlist="latency", owner_user_id="owner"):
-        assert runtime.acquire_next_job(**scope, owner_user_id="owner", worker_id="reader", lease_seconds=30)
-        assert len(runtime.list_job_attachments(queued["id"])) == 1
-        events = runtime.list_job_events_after(**filters)
-        assert len(events) == 1 and events[0]["owner_user_id"] == "owner"
-    for owner, domain in (("other", "latency"), (None, "latency"), ("owner", "other-domain")):
-        with runtime.scoped_rls_context(is_admin=False, domain_allowlist=domain, owner_user_id=owner):
-            assert runtime.list_job_events_after(**filters) == []
-            assert runtime.list_job_attachments(queued["id"]) == []
+    role = f"jobs_latency_{uuid4().hex[:12]}"
+    monkeypatch.setenv("JOBS_PG_RLS_ENABLE", "true")
+    monkeypatch.setenv("JOBS_PG_RLS_ROLE", role)
+    monkeypatch.setenv("JOBS_PG_SKIP_SCHEMA_INIT", "true")
+    try:
+        ensure_jobs_rls_policies_pg(jobs_pg_dsn)
+        runtime = JobManager(backend="postgres", db_url=jobs_pg_dsn)
+        with runtime._connect() as conn, runtime._pg_cursor(conn) as cur:
+            cur.execute("SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            assert cur.fetchone() == {"rolname": role, "rolsuper": False, "rolbypassrls": False}
+        with runtime.scoped_rls_context(is_admin=False, domain_allowlist="latency", owner_user_id="owner"):
+            assert runtime.acquire_next_job(**scope, owner_user_id="owner", worker_id="reader", lease_seconds=30)
+            assert len(runtime.list_job_attachments(queued["id"])) == 1
+            events = runtime.list_job_events_after(**filters)
+            assert len(events) == 1 and events[0]["owner_user_id"] == "owner"
+        for owner, domain in (("other", "latency"), (None, "latency"), ("owner", "other-domain")):
+            with runtime.scoped_rls_context(is_admin=False, domain_allowlist=domain, owner_user_id=owner):
+                assert runtime.list_job_events_after(**filters) == []
+                assert runtime.list_job_attachments(queued["id"]) == []
+    finally:
+        with psycopg.connect(jobs_pg_dsn, autocommit=True) as conn:
+            identifier = psycopg.sql.Identifier(role)
+            conn.execute(psycopg.sql.SQL("DROP OWNED BY {}").format(identifier))
+            conn.execute(psycopg.sql.SQL("DROP ROLE {}").format(identifier))
