@@ -680,7 +680,7 @@
     "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
-    "lines": 426,
+    "lines": 403,
     "params": 4,
     "reason": null
   },
@@ -695,7 +695,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline:unified_batch_pipeline": {
-    "lines": 362,
+    "lines": 336,
     "params": 7,
     "reason": null
   },
