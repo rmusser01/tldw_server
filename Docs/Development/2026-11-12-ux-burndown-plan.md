@@ -318,6 +318,25 @@ question below ("go with your recommendations"):
     shared profile read would add an auth/me on multi-user /chat. The read it
     guards carries `X-TLDW-Expected-User-ID`, which the server enforces.
 
+**Answered 2026-12-10** (Wave 10, all as recommended; the evidence is in
+`2026-11-12-ux-burndown/wave10-notes-scope.md`):
+
+28. NL-06: decision 17 stands over ADR-142 §5. A permanent delete
+    publishes an id-only tombstone under the #3198 rule, unless Sync
+    already tombstoned the note when it went to Trash. It never blocks.
+    Trash is purged automatically after 30 days, on by default. Earlier
+    revisions stay in the Sync log, as ADR-142 says, and ADR-142 §5 is
+    amended.
+29. NL-10: one migration adds a nullable `pinned_at` to notes and
+    conversations [13], with pin and unpin endpoints and a pinned-first
+    list sort. A pin changes neither the version nor `last_modified`.
+    Wave 10 is REST only; the Sync v2 pin domain lands with #3182.
+30. Wave 10 builds its backend lanes (NL-06, NL-10) first. Its frontend
+    lanes wait for the owner's open #3132 drafts (#4446, #4444, #4240,
+    #4332, #4202), which edit the same files, and build on them.
+31. XP-04: "Chat about this note" starts a new chat with the note attached
+    through decision 4's note chip. The note's text never goes in the URL.
+
 The original questions:
 
 
@@ -894,5 +913,5 @@ follow-ups).
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
 | 9 | Landed (#3953, 2026-12-04) |
-| 10 | In progress |
+| 10 | In progress: backend lanes first [30]; scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11–12 | Planned (see "Waves 9–12") |
