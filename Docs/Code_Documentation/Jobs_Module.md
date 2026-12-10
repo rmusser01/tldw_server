@@ -374,6 +374,7 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
     - `JOBS_METRICS_GAUGES_ENABLED=true` emits SLO gauges
     - `JOBS_METRICS_RECONCILE_ENABLE=true` enables periodic reconcile of counters/gauges
     - `JOBS_METRICS_RECONCILE_GROUPS_PER_TICK` (default 100) caps groups per loop to avoid heavy scans
+    - Each reconcile pass commits its counter updates together. The queue gauges reflect those committed counts. A failed pass leaves the previous counter and gauge values available for the next pass.
 
 ### Docker Compose (Postgres)
 

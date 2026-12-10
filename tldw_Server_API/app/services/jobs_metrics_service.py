@@ -28,6 +28,7 @@ from sqlite3 import Error as SQLiteError
 from typing import Any
 
 from loguru import logger
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.Jobs.metrics import set_queue_gauges
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -48,6 +49,7 @@ _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_PG_ERRORS,
 )
 
 
@@ -103,95 +105,100 @@ class JobsMetricsService:
             return 0
         jm = self.jm
         conn = jm._connect()
-        reconciled = 0
+        repairs: dict[tuple[str, str, str], tuple[int, int, int]] = {}
         try:
             if jm.backend == "postgres":
-                with jm._pg_cursor(conn) as cur:
-                    cur.execute(
+                with jm._pg_transaction(conn):
+                    # Reject a stale aggregate if admission or lifecycle updates raced the tick.
+                    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    with jm._pg_cursor(conn) as cur:
+                        cur.execute(
+                            (
+                                "SELECT j.domain, j.queue, j.job_type, c.updated_at AS cnt_updated "
+                                "FROM (SELECT DISTINCT domain, queue, job_type FROM jobs) j "
+                                "LEFT JOIN job_counters c ON (c.domain=j.domain AND c.queue=j.queue AND c.job_type=j.job_type) "
+                                "ORDER BY c.updated_at ASC NULLS FIRST, j.domain, j.queue, j.job_type LIMIT %s"
+                            ),
+                            (cap,),
+                        )
+                        groups = cur.fetchall() or []
+                        # One aggregate for every active group (was 3 COUNTs per group).
+                        cur.execute(
+                            "SELECT domain, queue, job_type, "
+                            "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= NOW()) THEN 1 ELSE 0 END) AS ready, "
+                            "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > NOW()) THEN 1 ELSE 0 END) AS sched, "
+                            "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
+                            "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
+                        )
+                        aggregate_by_key: dict[tuple[Any, Any, Any], tuple[int, int, int]] = {}
+                        for g in (cur.fetchall() or []):
+                            if isinstance(g, dict):
+                                key = (g["domain"], g["queue"], g["job_type"])
+                                vals = (int(g["ready"] or 0), int(g["sched"] or 0), int(g["proc"] or 0))
+                            else:
+                                key = (g[0], g[1], g[2])
+                                vals = (int(g[3] or 0), int(g[4] or 0), int(g[5] or 0))
+                            aggregate_by_key[key] = vals
+                        for g in groups:
+                            d = g["domain"] if isinstance(g, dict) else g[0]
+                            q = g["queue"] if isinstance(g, dict) else g[1]
+                            jt = g["job_type"] if isinstance(g, dict) else g[2]
+                            r_ready, r_sched, r_proc = aggregate_by_key.get((d, q, jt), (0, 0, 0))
+                            # Upsert counters
+                            cur.execute(
+                                (
+                                    "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) "
+                                    "VALUES(%s,%s,%s,%s,%s,%s,0,NOW()) "
+                                    "ON CONFLICT(domain,queue,job_type) DO UPDATE SET ready_count=EXCLUDED.ready_count, scheduled_count=EXCLUDED.scheduled_count, processing_count=EXCLUDED.processing_count, updated_at=NOW()"
+                                ),
+                                (d, q, jt, int(r_ready), int(r_sched), int(r_proc)),
+                            )
+                            repairs[(d, q, jt)] = (r_ready, r_sched, r_proc)
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    groups = conn.execute(
                         (
                             "SELECT j.domain, j.queue, j.job_type, c.updated_at AS cnt_updated "
                             "FROM (SELECT DISTINCT domain, queue, job_type FROM jobs) j "
                             "LEFT JOIN job_counters c ON (c.domain=j.domain AND c.queue=j.queue AND c.job_type=j.job_type) "
-                            "ORDER BY c.updated_at ASC NULLS FIRST, j.domain, j.queue, j.job_type LIMIT %s"
+                            "ORDER BY c.updated_at ASC, j.domain, j.queue, j.job_type LIMIT ?"
                         ),
                         (cap,),
-                    )
-                    groups = cur.fetchall() or []
+                    ).fetchall() or []
                     # One aggregate for every active group (was 3 COUNTs per group).
-                    cur.execute(
+                    aggregate_rows = conn.execute(
                         "SELECT domain, queue, job_type, "
-                        "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= NOW()) THEN 1 ELSE 0 END) AS ready, "
-                        "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > NOW()) THEN 1 ELSE 0 END) AS sched, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now')) THEN 1 ELSE 0 END) AS ready, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now')) THEN 1 ELSE 0 END) AS sched, "
                         "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
                         "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
-                    )
-                    aggregate_by_key: dict[tuple[Any, Any, Any], tuple[int, int, int]] = {}
-                    for g in (cur.fetchall() or []):
-                        if isinstance(g, dict):
-                            key = (g["domain"], g["queue"], g["job_type"])
-                            vals = (int(g["ready"] or 0), int(g["sched"] or 0), int(g["proc"] or 0))
-                        else:
-                            key = (g[0], g[1], g[2])
-                            vals = (int(g[3] or 0), int(g[4] or 0), int(g[5] or 0))
-                        aggregate_by_key[key] = vals
-                    for g in groups:
-                        d = g["domain"] if isinstance(g, dict) else g[0]
-                        q = g["queue"] if isinstance(g, dict) else g[1]
-                        jt = g["job_type"] if isinstance(g, dict) else g[2]
-                        r_ready, r_sched, r_proc = aggregate_by_key.get((d, q, jt), (0, 0, 0))
-                        # Upsert counters
-                        cur.execute(
+                    ).fetchall()
+                    aggregate_by_key = {
+                        (d, q, jt): (int(r or 0), int(s or 0), int(pc or 0))
+                        for d, q, jt, r, s, pc in aggregate_rows
+                    }
+                    for d, q, jt, _ in groups:
+                        q_ready, q_sched, p = aggregate_by_key.get((d, q, jt), (0, 0, 0))
+                        conn.execute(
                             (
-                                "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) "
-                                "VALUES(%s,%s,%s,%s,%s,%s,0,NOW()) "
-                                "ON CONFLICT(domain,queue,job_type) DO UPDATE SET ready_count=EXCLUDED.ready_count, scheduled_count=EXCLUDED.scheduled_count, processing_count=EXCLUDED.processing_count, updated_at=NOW()"
+                                "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) VALUES(?,?,?,?,?,?,0, DATETIME('now')) "
+                                "ON CONFLICT(domain,queue,job_type) DO UPDATE SET ready_count=excluded.ready_count, scheduled_count=excluded.scheduled_count, processing_count=excluded.processing_count, updated_at=DATETIME('now')"
                             ),
-                            (d, q, jt, int(r_ready), int(r_sched), int(r_proc)),
+                            (d, q, jt, int(q_ready), int(q_sched), int(p)),
                         )
-                        with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                            set_queue_gauges(d, q, jt, r_ready, r_proc, backlog=r_ready + r_sched, scheduled=r_sched)
-                        reconciled += 1
-            else:
-                # SQLite
-                groups = conn.execute(
-                    (
-                        "SELECT j.domain, j.queue, j.job_type, c.updated_at AS cnt_updated "
-                        "FROM (SELECT DISTINCT domain, queue, job_type FROM jobs) j "
-                        "LEFT JOIN job_counters c ON (c.domain=j.domain AND c.queue=j.queue AND c.job_type=j.job_type) "
-                        "ORDER BY c.updated_at ASC, j.domain, j.queue, j.job_type LIMIT ?"
-                    ),
-                    (cap,),
-                ).fetchall() or []
-                # One aggregate for every active group (was 3 COUNTs per group).
-                aggregate_rows = conn.execute(
-                    "SELECT domain, queue, job_type, "
-                    "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now')) THEN 1 ELSE 0 END) AS ready, "
-                    "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now')) THEN 1 ELSE 0 END) AS sched, "
-                    "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
-                    "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
-                ).fetchall()
-                aggregate_by_key = {
-                    (d, q, jt): (int(r or 0), int(s or 0), int(pc or 0))
-                    for d, q, jt, r, s, pc in aggregate_rows
-                }
-                for d, q, jt, _ in groups:
-                    q_ready, q_sched, p = aggregate_by_key.get((d, q, jt), (0, 0, 0))
-                    conn.execute(
-                        (
-                            "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) VALUES(?,?,?,?,?,?,0, DATETIME('now')) "
-                            "ON CONFLICT(domain,queue,job_type) DO UPDATE SET ready_count=excluded.ready_count, scheduled_count=excluded.scheduled_count, processing_count=excluded.processing_count, updated_at=DATETIME('now')"
-                        ),
-                        (d, q, jt, int(q_ready), int(q_sched), int(p)),
-                    )
-                    with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                        set_queue_gauges(d, q, jt, q_ready, p, backlog=q_ready + q_sched, scheduled=q_sched)
-                    reconciled += 1
-                with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                    conn.commit()
+                        repairs[(d, q, jt)] = (q_ready, q_sched, p)
         finally:
             with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
                 conn.close()
-        return reconciled
+
+        for (domain, queue, job_type), (ready, scheduled, processing) in repairs.items():
+            with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
+                set_queue_gauges(
+                    domain, queue, job_type, ready, processing,
+                    backlog=ready + scheduled, scheduled=scheduled,
+                )
+        return len(repairs)
 
     def run_forever(self) -> None:
         """Blocking loop for environments that prefer threads/processes over asyncio."""
