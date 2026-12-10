@@ -131,9 +131,9 @@ _TWO = [{"composite": "x", "speaker": "A"}, {"composite": "y", "speaker": "B"}]
 
 
 def test_a_custom_embedder_that_fails_once_is_retried():
-    calls: List[int] = []
+    calls: list[int] = []
 
-    async def flaky(chunks: List[str]) -> List[List[float]]:
+    async def flaky(chunks: list[str]) -> list[list[float]]:
         calls.append(len(chunks))
         if len(calls) == 1:
             raise ConnectionError("transient embedder failure")
@@ -146,7 +146,7 @@ def test_a_custom_embedder_that_fails_once_is_retried():
 
 
 def test_a_custom_embedder_that_keeps_failing_raises_its_own_error():
-    async def broken(_chunks: List[str]) -> List[List[float]]:
+    async def broken(_chunks: list[str]) -> list[list[float]]:
         raise ConnectionError("embedder down")
 
     with pytest.raises(ConnectionError, match="embedder down"):  # not "Event loop is closed"
