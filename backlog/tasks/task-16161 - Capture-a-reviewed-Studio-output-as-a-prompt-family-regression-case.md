@@ -16,6 +16,8 @@ references:
 - Docs/Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
 - Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
 - Docs/ADR/153-prompt-studio-reviewed-case-provenance.md
+- https://github.com/rmusser01/tldw_server/pull/4454
+- https://github.com/rmusser01/tldw_chatbook/pull/4059
 ---
 
 ## Description
