@@ -26,13 +26,15 @@ Let a Chatbook user decide whether to adopt a saved Studio prompt revision by tr
 - [ ] #2 One action executes both versions on the same captured variables, provider and model using the existing Studio execution path. The view identifies each version and displays its output or its own failure.
 - [ ] #3 Retrying a failed side reuses the captured input and target. A stale completion cannot replace the results of a newer comparison.
 - [ ] #4 A user can open an editable test-case draft from the input and explicitly save it to the project. Simply running or cancelling a comparison leaves both saved versions intact.
+- [ ] #5 Parent selection uses the stored project-scoped family_uuid. A surviving descendant stays in the family after a root or intermediate hard deletion. An empty provider completion offers retry on that side.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Start in Chatbook's server-backed Studio workflow. Use get_prompt_history, get_prompt and execute_prompt on saved IDs. Resolve the default parent by parent_version_id because a renamed prompt may have a different history listing. Capture the input, provider and model once for both calls. Check partial failure and edits during a run with a fake provider. ADR required: no. The proposal composes existing project-scoped execution and case APIs.
+Start in Chatbook's server-backed Studio workflow. Use the lineage read, get_prompt and execute_prompt on saved IDs. Resolve the default parent by parent_version_id among live family members. Capture the input, provider and model once for both calls. Check partial failure and edits during a run with a fake provider. The compare action reuses the existing project-scoped execution API.
 Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the compare-and-save journey with TASK-16154. Existing execution is reused. Proposed ADR-153 covers the shared lineage read. Implementation is pending.
+Stage 1 uses the indexed family_uuid read and parent_version_id only to preselect the live parent. Exercise backfill, every version writer and deletions on SQLite and PostgreSQL. Existing execution is reused. ADR required: yes for the shared durable family identity in proposed Docs/ADR/153-prompt-studio-reviewed-case-provenance.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
