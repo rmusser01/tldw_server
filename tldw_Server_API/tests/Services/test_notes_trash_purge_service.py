@@ -306,6 +306,26 @@ async def test_a_note_is_left_for_the_next_pass_when_sync_fails(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_a_note_deferred_past_twice_the_window_is_logged_as_a_warning(tmp_path: Path) -> None:
+    """Deferral never purges on its own, so a note stuck well past its window must reach the operator."""
+    db = _db(tmp_path, 1)
+    overdue = _trashed(db, "Trashed 11 months ago", "2026-01-01T00:00:00.000Z")
+    recent = _trashed(db, "Trashed 51 days ago", "2026-10-20T12:00:00.000Z")
+    warnings: list[str] = []
+    sink = logger.add(lambda message: warnings.append(str(message)), format="{message}", level="WARNING")
+    try:
+        result = await _pass({1: db}, resolve_sync_service=lambda _owner: _BrokenSyncService())
+    finally:
+        logger.remove(sink)
+
+    assert (result.purged, result.deferred) == (0, 2)
+    assert len([message for message in warnings if overdue in message]) == 1
+    assert [message for message in warnings if recent in message] == []
+    (logged,) = [message for message in warnings if overdue in message]
+    assert "owner 1" in logged
+
+
+@pytest.mark.asyncio
 async def test_a_pass_pages_through_owners(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "_OWNER_PAGE_SIZE", 2)
     dbs = {owner: _db(tmp_path, owner) for owner in (5, 4, 3, 2, 1)}

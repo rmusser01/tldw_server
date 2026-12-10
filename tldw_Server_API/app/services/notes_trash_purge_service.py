@@ -138,12 +138,17 @@ def purge_owner_trash(
     batch_size: int,
     sync_service: Any | None,
     stop_requested: Callable[[], bool] = lambda: False,
+    overdue_before: str | None = None,
 ) -> NotesTrashPurgeResult:
     """Purge one owner's expired Trash, a batch at a time, until none is left.
 
     Batches page by ``(last_modified, id)``, so a note left in Trash (skipped, or
     failed and logged) is not listed again in this run and the notes after it
     still go. It is tried again on the next pass.
+
+    A deferred note is logged at INFO by the purge. One that went to Trash
+    before ``overdue_before`` (the pass sets twice the retention window) is
+    logged once more as a WARNING, since deferral alone never ends.
     """
     total = NotesTrashPurgeResult()
     after: tuple[Any, str] | None = None
@@ -151,22 +156,52 @@ def purge_owner_trash(
         candidates = db.note_store.list_trash_purge_candidates(older_than=cutoff, limit=batch_size, after=after)
         if not candidates:
             break
-        total.extend(
-            purge_trashed_notes(
-                db,
-                user_id=owner_id,
-                candidates=candidates,
-                reason="retention_purged",
-                sync_service=sync_service,
-                # Unattended: a note Sync cannot publish now waits for the next pass.
-                defer_unpublished=True,
-                stop_requested=stop_requested,
-            )
+        batch = purge_trashed_notes(
+            db,
+            user_id=owner_id,
+            candidates=candidates,
+            reason="retention_purged",
+            sync_service=sync_service,
+            # Unattended: a note Sync cannot publish now waits for the next pass.
+            defer_unpublished=True,
+            stop_requested=stop_requested,
         )
+        if overdue_before is not None and batch.deferred_ids:
+            _warn_overdue_deferrals(owner_id, candidates, batch.deferred_ids, overdue_before)
+        total.extend(batch)
         if len(candidates) < batch_size:
             break
         after = (candidates[-1]["last_modified"], str(candidates[-1]["id"]))
     return total
+
+
+def _warn_overdue_deferrals(
+    owner_id: str, candidates: list[dict[str, Any]], deferred_ids: list[str], overdue_before: str
+) -> None:
+    limit = _as_utc(overdue_before)
+    trashed_at = {str(candidate["id"]): _as_utc(candidate.get("last_modified")) for candidate in candidates}
+    for note_id in deferred_ids:
+        went_to_trash = trashed_at.get(note_id)
+        if limit is not None and went_to_trash is not None and went_to_trash < limit:
+            logger.warning(
+                "Notes Trash retention: note {} of owner {} is more than twice the retention window past its "
+                "trash time and still waits for Sync to publish its purge; check the owner's Sync dataset "
+                "for an unresolved conflict or an envelope that never applied.",
+                note_id,
+                owner_id,
+            )
+
+
+def _as_utc(value: Any) -> datetime | None:
+    """Read a stored ``last_modified`` (ISO text on SQLite, a datetime on PostgreSQL) as aware UTC."""
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 async def run_notes_trash_purge_pass(
@@ -223,6 +258,7 @@ async def run_notes_trash_purge_pass(
                     db,
                     owner_id=str(owner),
                     cutoff=cutoff,
+                    overdue_before=trash_cutoff(now, 2 * retention_days),
                     batch_size=batch_size,
                     sync_service=sync_service,
                     stop_requested=stop_requested,
