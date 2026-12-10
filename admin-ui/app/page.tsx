@@ -127,8 +127,31 @@ const computeUserStats = (users: User[]) => ({
 });
 
 export default function DashboardPage() {
-  const router = useRouter();
   const { selectedOrg } = useOrgContext();
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
+  const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
+  return (
+    <OrganizationDashboard
+      key={selectedOrg?.id ?? 'all'}
+      orgId={selectedOrg?.id}
+      autoRefreshEnabled={autoRefreshEnabled}
+      onToggleAutoRefresh={() => setAutoRefreshEnabled((enabled) => !enabled)}
+      activityRange={activityRange}
+      setActivityRange={setActivityRange}
+    />
+  );
+}
+
+function OrganizationDashboard({
+  orgId, autoRefreshEnabled, onToggleAutoRefresh, activityRange, setActivityRange,
+}: {
+  orgId?: number;
+  autoRefreshEnabled: boolean;
+  onToggleAutoRefresh: () => void;
+  activityRange: DashboardActivityRange;
+  setActivityRange: (range: DashboardActivityRange) => void;
+}) {
+  const router = useRouter();
   const { success, warning, error: showError } = useToast();
   const [stats, setStats] = useState<DashboardUIStats>({
     users: 0,
@@ -164,7 +187,6 @@ export default function DashboardPage() {
   const [uptimeSummary, setUptimeSummary] = useState<DashboardUptimeSummary>(
     DEFAULT_DASHBOARD_UPTIME_SUMMARY
   );
-  const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
   const [activityWarnings, setActivityWarnings] = useState<string[]>([]);
   const [activityData, setActivityData] = useState<DashboardActivityPoint[]>(
     resolveDashboardActivityPoints(
@@ -191,10 +213,9 @@ export default function DashboardPage() {
   const [orgError, setOrgError] = useState('');
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [loading, setLoading] = useState(true);
-  const loadingRef = useRef(false);
+  const loadingRef = useRef<{ range: DashboardActivityRange } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
-  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [securityHealth, setSecurityHealth] = useState<SecurityHealthData | null>(null);
   const [securityHealthError, setSecurityHealthError] = useState('');
   const [realtimeStats, setRealtimeStats] = useState<RealtimeStats | null>(null);
@@ -205,30 +226,31 @@ export default function DashboardPage() {
   } | null>(null);
 
   const loadDashboardData = useCallback(async () => {
-    if (loadingRef.current) {
+    if (loadingRef.current?.range === activityRange) {
       return;
     }
 
     const confirmedDuringLoad = new Set<string>();
+    const load = { range: activityRange };
     try {
-      loadingRef.current = true;
+      loadingRef.current = load;
       confirmedDuringLoadRef.current = confirmedDuringLoad;
       setLoading(true);
       setError(null);
       setSecurityHealthError('');
 
-      const orgParams = selectedOrg ? { org_id: String(selectedOrg.id) } : undefined;
+      const orgParams = orgId === undefined ? undefined : { org_id: String(orgId) };
       const auditParams: Record<string, string> = {
         limit: '10',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const usageDailyParams: Record<string, string> = {
         limit: '200',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const llmUsageSummaryParams: Record<string, string> = {
         group_by: 'day',
-        ...(selectedOrg ? { org_id: String(selectedOrg.id) } : {}),
+        ...orgParams,
       };
       const activityQuery = getDashboardActivityQuery(activityRange);
 
@@ -281,6 +303,7 @@ export default function DashboardPage() {
         api.getRealtimeStats(),
       ]);
 
+      if (loadingRef.current !== load) return;
       const users = processUsers(usersResult);
       const orgs = processOrganizations(orgsResult);
       setOrganizations(orgs);
@@ -401,9 +424,9 @@ export default function DashboardPage() {
       setStats(nextStats);
 
       if (isBillingEnabled()) {
-        setBillingStats(
-          await fetchDashboardBillingStats(() => api.getSubscriptions())
-        );
+        const billing = await fetchDashboardBillingStats(() => api.getSubscriptions());
+        if (loadingRef.current !== load) return;
+        setBillingStats(billing);
       } else {
         setBillingStats(null);
       }
@@ -469,20 +492,24 @@ export default function DashboardPage() {
         setError(`Some dashboard data failed to load: ${failedLabels.join(', ')}`);
       }
     } catch (err: unknown) {
+      if (loadingRef.current !== load) return;
       logger.error('Failed to load dashboard data', { component: 'DashboardPage', error: err instanceof Error ? err.message : String(err) });
       setError('Failed to load dashboard statistics');
       setOperationalKpis(DEFAULT_DASHBOARD_OPERATIONAL_KPIS);
       setUptimeSummary(DEFAULT_DASHBOARD_UPTIME_SUMMARY);
     } finally {
-      loadingRef.current = false;
-      confirmedDuringLoadRef.current = null;
-      setLoading(false);
-      setLastRefreshed(new Date());
+      if (loadingRef.current === load) {
+        loadingRef.current = null;
+        confirmedDuringLoadRef.current = null;
+        setLoading(false);
+        setLastRefreshed(new Date());
+      }
     }
-  }, [activityRange, selectedOrg]);
+  }, [activityRange, orgId]);
 
   useEffect(() => {
     void loadDashboardData();
+    return () => { loadingRef.current = null; };
   }, [loadDashboardData]);
 
   // Auto-refresh: 60-second interval, paused when tab is not visible
@@ -680,6 +707,10 @@ export default function DashboardPage() {
   const recentOrganizations = organizations.slice(0, 3);
   const handleActivityRangeChange = (nextRange: DashboardActivityRange) => {
     if (nextRange === activityRange) return;
+    setLoading(true);
+    setActivityData([]);
+    setActivityWarnings([]);
+    setActivityOverlayRows([]);
     setActivityRange(nextRange);
   };
 
@@ -707,7 +738,7 @@ export default function DashboardPage() {
             onRefresh={loadDashboardData}
             lastRefreshed={lastRefreshed}
             autoRefreshEnabled={autoRefreshEnabled}
-            onAutoRefreshToggle={() => setAutoRefreshEnabled((prev) => !prev)}
+            onAutoRefreshToggle={onToggleAutoRefresh}
           />
 
           {error && (

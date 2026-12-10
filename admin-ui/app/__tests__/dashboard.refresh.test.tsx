@@ -6,6 +6,7 @@ import DashboardPage from '../page';
 import { api } from '@/lib/api-client';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null }));
 
 const createDeferred = <T,>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -44,7 +45,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => orgContext,
 }));
 
 vi.mock('@/components/ui/confirm-dialog', () => ({
@@ -68,13 +69,12 @@ vi.mock('@/components/dashboard/StatsGrid', () => ({
 }));
 
 vi.mock('@/components/dashboard/ActivitySection', () => ({
-  ActivitySection: ({ warnings }: { warnings?: string[] }) => (
-    <section aria-label="Dashboard activity">{warnings?.join(',')}</section>
+  ActivitySection: ({ warnings, onActivityRangeChange }: { warnings?: string[]; onActivityRangeChange: (range: string) => void }) => (
+    <>
+      <section aria-label="Dashboard activity">{warnings?.join(',')}</section>
+      <button onClick={() => onActivityRangeChange('30d')}>30-day activity</button>
+    </>
   ),
-}));
-
-vi.mock('@/components/dashboard/RecentActivityCard', () => ({
-  RecentActivityCard: () => <section aria-label="Recent activity">Recent activity</section>,
 }));
 
 vi.mock('@/components/dashboard/QuickActionsCard', () => ({
@@ -163,6 +163,7 @@ type ApiMock = {
 const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
+  orgContext.selectedOrg = null;
   apiMock.getDashboardStats.mockResolvedValue({});
   apiMock.getUsers.mockResolvedValue([]);
   apiMock.getOrganizations.mockResolvedValue([]);
@@ -203,6 +204,39 @@ afterEach(() => {
 });
 
 describe('DashboardPage refresh behavior', () => {
+  it('fetches the new organization immediately while paused and ignores a late earlier response', async () => {
+    const pending = createDeferred<unknown>();
+    orgContext.selectedOrg = { id: 12 };
+    apiMock.getAuditLogs.mockImplementation(({ org_id: orgId }) => {
+      if (orgId === '12') return pending.promise;
+      return { items: [{ id: 1, username: orgId ? 'operator-B' : 'all-operator', action: 'read', created_at: '2026-02-17T12:00:00Z' }] };
+    });
+    const view = render(<DashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Pause auto-refresh' }));
+    orgContext.selectedOrg = { id: 24 };
+    view.rerender(<DashboardPage />);
+    expect(apiMock.getAuditLogs).toHaveBeenCalledWith(expect.objectContaining({ org_id: '24' }));
+    expect(await screen.findByText('operator-B')).toBeInTheDocument();
+    await act(async () => pending.resolve({ items: [{ id: 2, username: 'operator-A', action: 'read' }] }));
+    expect(screen.queryByText('operator-A')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resume auto-refresh' })).toBeInTheDocument();
+    orgContext.selectedOrg = null;
+    view.rerender(<DashboardPage />);
+    expect(screen.queryByText('operator-B')).not.toBeInTheDocument();
+    expect(await screen.findByText('all-operator')).toBeInTheDocument();
+  });
+
+  it('starts the newly selected activity range before the first range settles', async () => {
+    const oldRange = createDeferred<unknown>();
+    apiMock.getDashboardActivity.mockReturnValueOnce(oldRange.promise)
+      .mockResolvedValue({ points: [], warnings: ['new-range-coverage'] });
+    render(<DashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: '30-day activity' }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Dashboard activity' }).textContent).toBe('new-range-coverage'));
+    await act(async () => oldRange.resolve({ points: [], warnings: ['old-range-coverage'] }));
+    expect(screen.getByRole('region', { name: 'Dashboard activity' }).textContent).toBe('new-range-coverage');
+  });
+
   it.each([
     [false, 'request_metrics_partial'],
     [true, 'request_metrics_unavailable,user_metrics_unavailable'],
