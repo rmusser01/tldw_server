@@ -380,12 +380,19 @@ def _introspect_sqlite_schema(
     configured_skips = {name.lower() for name in (skip_tables or [])}
     tables: dict[str, TableMeta] = {}
 
+    # SQLite exposes virtual tables and their generated storage separately.
+    # Earlier SQLite releases return no rows for this pragma and still use the name filters.
+    derived_tables = {
+        row["name"]
+        for row in conn.execute("PRAGMA main.table_list")
+        if row["type"] in {"virtual", "shadow"}
+    }
     cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     table_names = [row[0] for row in cursor.fetchall()]
 
     for raw_name in table_names:
         normalized = raw_name.lower()
-        if normalized.startswith('sqlite_'):
+        if raw_name in derived_tables or normalized.startswith('sqlite_'):
             continue
         if any(normalized.endswith(suffix) for suffix in _DEFAULT_SKIP_SUFFIXES):
             continue
