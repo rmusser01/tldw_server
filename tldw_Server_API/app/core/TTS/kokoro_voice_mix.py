@@ -120,6 +120,8 @@ def normalize_voice_mix_config(config: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(item, dict):
             raise ValueError("each voice must be an object with id and weight")
         voice_id = item.get("id")
+        if not isinstance(voice_id, str) or voice_id not in KOKORO_ENGLISH_VOICES:
+            raise ValueError(f"Unknown voice '{voice_id}' in voice mix")
         weight = _finite_number(item.get("weight", 1), f"Weight for voice '{voice_id}'")
         if not 0 < weight <= MIX_WEIGHT_MAX:
             raise ValueError(f"Weight for voice '{voice_id}' must be above 0 and at most {MIX_WEIGHT_MAX:g}")
