@@ -10,10 +10,12 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user, try_get_media_db_for_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 pytestmark = pytest.mark.integration
@@ -35,12 +37,29 @@ def _load_modules():
 
 
 @pytest.fixture
-def db(tmp_path):
-    chacha = CharactersRAGDB(str(tmp_path / "study-suggestions-endpoints.db"), client_id="study-suggestions-endpoints-tests")
+def db(tmp_path, request):
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if getattr(request, "param", None) == "postgres"
+        else None
+    )
+    chacha = CharactersRAGDB(str(tmp_path / "study-suggestions-endpoints.db"), client_id="1", backend=backend)
     try:
         yield chacha
     finally:
         chacha.close_connection()
+        if backend is not None:
+            backend.get_pool().close_all()
+
+
+@pytest.fixture
+def live_media_db(db, tmp_path):
+    backend = db.backend if db.backend_type.name == "POSTGRESQL" else None
+    media = MediaDatabase(db_path=tmp_path / "study-suggestions-media.db", client_id="1", backend=backend)
+    try:
+        yield media
+    finally:
+        media.close_connection()
 
 
 @pytest.fixture
@@ -65,6 +84,7 @@ def client(db: CharactersRAGDB, jobs_db_path: Path):
 
     app.dependency_overrides[get_chacha_db_for_user] = override_chacha_db
     app.dependency_overrides[get_media_db_for_user] = override_media_db
+    app.dependency_overrides[try_get_media_db_for_user] = lambda: None
 
     async def _override_user() -> User:
         return User(id=1, username="tester", email="t@example.com", is_active=True, roles=["admin"], is_admin=True)
@@ -250,35 +270,63 @@ def test_anchor_status_returns_none_pending_ready_and_failed_states(
     assert int(failed_response.json()["job_id"]) == int(failed_job["id"])  # nosec B101
 
 
+@pytest.mark.parametrize("db", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
 def test_snapshot_read_returns_frozen_payload_plus_live_evidence(
     client: TestClient,
     db: CharactersRAGDB,
-    monkeypatch: pytest.MonkeyPatch,
+    live_media_db: MediaDatabase,
 ):
-    _endpoints_mod, _quizzes_mod, _flashcards_mod, snapshot_service_mod, _jobs_mod, _actions_mod = _load_modules()
-    snapshot_id = _create_snapshot(db)
+    client.app.dependency_overrides[try_get_media_db_for_user] = lambda: live_media_db
+    note_id = db.add_note("Storage notes", "Live note excerpt")
+    media_id, _, _ = live_media_db.add_media_with_keywords(
+        title="Storage lecture", media_type="text", content="Live media excerpt", keywords=None
+    )
+    conversation_id = db.add_conversation({"title": "Storage discussion"})
+    message_id = db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "Live message excerpt"})
+    db.workspace_store.upsert_workspace("study-workspace", "Study workspace")
+    workspace_conversation = db.add_conversation(
+        {"title": "Workspace discussion", "scope_type": "workspace", "workspace_id": "study-workspace"}
+    )
+    workspace_message = db.add_message(
+        {"conversation_id": workspace_conversation, "sender": "user", "content": "Scoped discussion excerpt"}
+    )
+    topics = [
+        {"id": "note", "source_type": "note", "source_id": note_id},
+        {"id": "media", "source_type": "media", "source_id": str(media_id)},
+        {"id": "message", "source_type": "message", "source_id": message_id},
+        {"id": "workspace", "source_type": "message", "source_id": workspace_message},
+        {"id": "external", "source_type": "external", "source_id": "reference"},
+    ]
+    snapshot_id = db.flashcard_store.create_suggestion_snapshot(
+        service="quiz",
+        activity_type="quiz_attempt",
+        anchor_type="quiz_attempt",
+        anchor_id=101,
+        suggestion_type="study_suggestions",
+        payload_json={"summary": {"score": 7}, "topics": topics},
+    )
+    url = f"/api/v1/study-suggestions/snapshots/{snapshot_id}"
 
-    def fake_live_evidence(snapshot_row, *, note_db, principal):
-        assert int(snapshot_row["id"]) == snapshot_id  # nosec B101
-        return {
-            "topic-1": {
-                "source_available": True,
-                "source_type": "note",
-                "source_id": "note-7",
-                "excerpt_text": "Live note excerpt",
-            }
-        }
-
-    monkeypatch.setattr(snapshot_service_mod, "load_live_evidence_for_snapshot", fake_live_evidence)
-
-    response = client.get(f"/api/v1/study-suggestions/snapshots/{snapshot_id}")
+    response = client.get(url)
 
     assert response.status_code == 200  # nosec B101
     body = response.json()
-    assert body["snapshot"]["id"] == snapshot_id  # nosec B101
-    assert body["snapshot"]["payload"]["topics"][0]["display_label"] == "Renal basics"  # nosec B101
-    assert body["live_evidence"]["topic-1"]["source_available"] is True  # nosec B101
-    assert body["live_evidence"]["topic-1"]["excerpt_text"] == "Live note excerpt"  # nosec B101
+    assert body["snapshot"]["payload"]["topics"] == topics  # nosec B101
+    for kind in ("note", "media", "message"):
+        assert body["live_evidence"][kind]["source_available"] is True, kind  # nosec B101
+        assert body["live_evidence"][kind]["excerpt_text"] == f"Live {kind} excerpt"  # nosec B101
+    unavailable = {"source_available": False, "reason": "unavailable"}
+    assert body["live_evidence"]["workspace"] == unavailable  # nosec B101
+    assert body["live_evidence"]["external"] == unavailable  # nosec B101
+
+    db.soft_delete_note(note_id, expected_version=1)
+    live_media_db.soft_delete_media(media_id)
+
+    reopened = client.get(url)
+    assert reopened.status_code == 200  # nosec B101
+    assert reopened.json()["snapshot"] == body["snapshot"]  # nosec B101
+    assert reopened.json()["live_evidence"]["note"] == unavailable  # nosec B101
+    assert reopened.json()["live_evidence"]["media"] == unavailable  # nosec B101
 
 
 def test_refresh_enqueues_job_for_existing_snapshot(
@@ -319,26 +367,26 @@ def test_refresh_maps_job_manager_validation_errors_to_http_400(
     assert refresh.json()["detail"] == "invalid refresh request"  # nosec B101
 
 
-def test_live_evidence_permission_failures_degrade_to_source_unavailable(
+@pytest.mark.parametrize("lookup_error", [PermissionError, OverflowError])
+def test_live_evidence_lookup_failures_degrade_to_source_unavailable(
     client: TestClient,
     db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
+    lookup_error: type[Exception],
 ):
-    _endpoints_mod, _quizzes_mod, _flashcards_mod, snapshot_service_mod, _jobs_mod, _actions_mod = _load_modules()
     snapshot_id = _create_snapshot(db)
 
-    def fail_live_evidence(snapshot_row, *, note_db, principal):
-        raise PermissionError("forbidden")
+    def fail_note_lookup(note_id):
+        raise lookup_error("evidence lookup failed")
 
-    monkeypatch.setattr(snapshot_service_mod, "load_live_evidence_for_snapshot", fail_live_evidence)
+    monkeypatch.setattr(db, "get_note_by_id", fail_note_lookup)
 
     response = client.get(f"/api/v1/study-suggestions/snapshots/{snapshot_id}")
 
     assert response.status_code == 200  # nosec B101
     body = response.json()
     assert body["snapshot"]["id"] == snapshot_id  # nosec B101
-    assert body["live_evidence"]["source_available"] is False  # nosec B101
-    assert body["live_evidence"]["reason"] == "unavailable"  # nosec B101
+    assert body["live_evidence"]["topic-1"] == {"source_available": False, "reason": "unavailable"}  # nosec B101
 
 
 def test_snapshot_live_evidence_marks_deleted_deck_source_unavailable(
@@ -369,11 +417,9 @@ def test_snapshot_live_evidence_marks_deleted_deck_source_unavailable(
     response = client.get(f"/api/v1/study-suggestions/snapshots/{snapshot_id}")
 
     assert response.status_code == 200  # nosec B101
-    evidence = response.json()["live_evidence"]["topic-1"]
-    assert evidence["source_type"] == "flashcard_deck"  # nosec B101
-    assert evidence["source_id"] == str(deck_id)  # nosec B101
-    assert evidence["source_available"] is False  # nosec B101
-    assert evidence["reason"] == "unavailable"  # nosec B101
+    body = response.json()
+    assert body["snapshot"]["payload"]["topics"][0]["source_id"] == str(deck_id)  # nosec B101
+    assert body["live_evidence"]["topic-1"] == {"source_available": False, "reason": "unavailable"}  # nosec B101
 
 
 def test_snapshot_live_evidence_db_failure_marks_source_unavailable(
@@ -409,11 +455,9 @@ def test_snapshot_live_evidence_db_failure_marks_source_unavailable(
     response = client.get(f"/api/v1/study-suggestions/snapshots/{snapshot_id}")
 
     assert response.status_code == 200  # nosec B101
-    evidence = response.json()["live_evidence"]["topic-1"]
-    assert evidence["source_type"] == "flashcard_deck"  # nosec B101
-    assert evidence["source_id"] == str(deck_id)  # nosec B101
-    assert evidence["source_available"] is False  # nosec B101
-    assert evidence["reason"] == "unavailable"  # nosec B101
+    body = response.json()
+    assert body["snapshot"]["payload"]["topics"][0]["source_id"] == str(deck_id)  # nosec B101
+    assert body["live_evidence"]["topic-1"] == {"source_available": False, "reason": "unavailable"}  # nosec B101
 
 
 def test_submit_attempt_enqueues_study_suggestions_refresh_job(
