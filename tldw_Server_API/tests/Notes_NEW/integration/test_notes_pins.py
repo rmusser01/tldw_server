@@ -30,8 +30,17 @@ class _AllowRateLimiter:
         return True, {}
 
 
+class _DenyRateLimiter:
+    def __init__(self) -> None:
+        self.actions: list[str] = []
+
+    async def check_user_rate_limit(self, _user_id: int, action: str):  # noqa: ANN201
+        self.actions.append(action)
+        return False, {"retry_after": 7}
+
+
 @contextmanager
-def _notes_client(db: CharactersRAGDB) -> Iterator[TestClient]:
+def _notes_client(db: CharactersRAGDB, rate_limiter: object | None = None) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(notes_endpoints.router, prefix="/api/v1/notes")
 
@@ -39,7 +48,7 @@ def _notes_client(db: CharactersRAGDB) -> Iterator[TestClient]:
         return User(id=1, username="tester", email="tester@example.com", is_active=True, is_admin=True)
 
     async def override_rate_limiter_dep():
-        return _AllowRateLimiter()
+        return rate_limiter or _AllowRateLimiter()
 
     app.dependency_overrides[get_request_user] = override_user
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
@@ -309,3 +318,22 @@ def test_import_pins_refuses_unknown_fields_and_over_long_ids(
     longest = notes_client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id, "x" * 200]})
     assert longest.status_code == 200, longest.text
     assert longest.json() == {"pinned": [note_id], "already_pinned": [], "skipped": ["x" * 200]}
+
+
+def test_pin_endpoints_answer_429_when_notes_update_is_rate_limited(notes_db: CharactersRAGDB) -> None:
+    note_id = notes_db.add_note(title="Rate limited", content="")
+    limiter = _DenyRateLimiter()
+
+    with _notes_client(notes_db, limiter) as client:
+        responses = [
+            client.put(f"/api/v1/notes/{note_id}/pin"),
+            client.delete(f"/api/v1/notes/{note_id}/pin"),
+            client.post("/api/v1/notes/pins/import", json={"note_ids": [note_id]}),
+        ]
+
+    for response in responses:
+        assert response.status_code == 429, response.text
+        assert response.json()["detail"] == "Rate limit exceeded for notes.update"
+        assert response.headers["Retry-After"] == "7"
+    assert limiter.actions == ["notes.update"] * 3
+    assert notes_db.get_note_by_id(note_id)["pinned_at"] is None

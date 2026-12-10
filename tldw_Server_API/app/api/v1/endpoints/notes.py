@@ -7878,13 +7878,7 @@ async def _set_note_pin(
 ) -> dict[str, Any]:
     """Pin or unpin one note for the pin endpoints (NL-10)."""
     try:
-        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.update")
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
         return await _run_db_call(db.note_store.set_note_pinned, note_id, pinned)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
@@ -7954,13 +7948,7 @@ async def import_note_pins(
     Missing and trashed notes are skipped. No note's `version` changes.
     """
     try:
-        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.update")
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
         return await _run_db_call(db.note_store.import_note_pins, payload.note_ids)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note pins")
