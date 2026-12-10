@@ -19,6 +19,7 @@ import type {
 type MetricsChartProps = {
   metricsHistory: MetricsHistoryPoint[];
   rangeLabel: string;
+  historyLoading?: boolean;
   seriesVisibility: MonitoringMetricsSeriesVisibility;
   onToggleSeries: (series: MonitoringMetricSeriesKey) => void;
 };
@@ -49,6 +50,7 @@ const formatCount = (value: unknown): string => {
 export default function MetricsChart({
   metricsHistory,
   rangeLabel,
+  historyLoading = false,
   seriesVisibility,
   onToggleSeries,
 }: MetricsChartProps) {
@@ -93,7 +95,7 @@ export default function MetricsChart({
 
         {metricsHistory.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
-            Collecting metrics data...
+            {historyLoading ? 'Loading metrics history…' : 'No metrics history available for this range.'}
           </div>
         ) : visibleSeries.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">

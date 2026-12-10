@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { useSearchParams, usePathname, useRouter } from 'next/navigation';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { api } from '@/lib/api-client';
 import { isAlertSnoozed } from '@/lib/monitoring-alerts';
@@ -55,13 +54,9 @@ type MonitoringPageController = {
   managementPanelsProps: ComponentProps<typeof MonitoringManagementPanels>;
 };
 
-const VALID_TIME_RANGES: MonitoringTimeRangeOption[] = ['1h', '6h', '24h', '7d', '30d', 'custom'];
 
 export const useMonitoringPageController = (): MonitoringPageController => {
   const confirm = useConfirm();
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
   const {
     metrics,
     setMetrics,
@@ -111,51 +106,14 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     activeRangeLabel,
     setCustomRangeStart,
     setCustomRangeEnd,
-    loadMetricsHistoryForRange,
+    refreshMetricsHistory,
+    historyLoading,
     handleSelectTimeRange,
     handleApplyCustomTimeRange,
   } = useMonitoringMetricsHistory({
     apiClient: api,
     onManualRangeLoadSuccess: markMonitoringDataUpdated,
   });
-
-  // --- URL state sync for time range (5.16) ---
-  const initialTimeRangeFromUrl = useMemo(() => {
-    const urlRange = searchParams.get('range');
-    if (urlRange && VALID_TIME_RANGES.includes(urlRange as MonitoringTimeRangeOption)) {
-      return urlRange as MonitoringTimeRangeOption;
-    }
-    return null;
-    // Only read on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const timeRangeUrlSynced = useRef(false);
-
-  // Seed the metrics history hook with the URL time range on first load
-  useEffect(() => {
-    if (initialTimeRangeFromUrl && !timeRangeUrlSynced.current) {
-      timeRangeUrlSynced.current = true;
-      void handleSelectTimeRange(initialTimeRangeFromUrl);
-    }
-  }, [initialTimeRangeFromUrl, handleSelectTimeRange]);
-
-  // Write time range changes back to URL
-  useEffect(() => {
-    const current = new URLSearchParams(Array.from(searchParams.entries()));
-    if (timeRange === '24h') {
-      current.delete('range');
-    } else {
-      current.set('range', timeRange);
-    }
-    const search = current.toString();
-    const query = search ? `?${search}` : '';
-    const nextUrl = `${pathname}${query}`;
-    const currentUrl = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
-    if (nextUrl !== currentUrl) {
-      router.replace(nextUrl, { scroll: false });
-    }
-  }, [timeRange, pathname, router, searchParams]);
 
   const handleToggleSeries = useCallback((seriesKey: MonitoringMetricSeriesKey) => {
     setSeriesVisibility((prev) => toggleMonitoringSeriesVisibility(prev, seriesKey));
@@ -172,10 +130,6 @@ export const useMonitoringPageController = (): MonitoringPageController => {
   const { loadData } = useMonitoringDataLoader({
     alertsRef,
     alertHistoryRef,
-    customRangeStart,
-    customRangeEnd,
-    timeRange,
-    loadMetricsHistoryForRange,
     markMonitoringDataUpdated,
     setLoading,
     setError,
@@ -205,9 +159,12 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     return pendingLoad;
   }, [loadData]);
 
+  const refreshAll = useCallback(async () => {
+    await Promise.all([guardedLoadData(), refreshMetricsHistory()]);
+  }, [guardedLoadData, refreshMetricsHistory]);
+
   // --- Auto-refresh (60 s) --------------------------------------------------
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
-  const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
   const loadingRef = useRef(false);
 
   // Keep loadingRef in sync with the loading state so the interval guard works
@@ -215,24 +172,17 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     loadingRef.current = loading;
   }, [loading]);
 
-  // Mark lastRefreshed whenever the dashboard state is updated
-  useEffect(() => {
-    if (lastUpdated) {
-      setLastRefreshed(lastUpdated);
-    }
-  }, [lastUpdated]);
-
   useEffect(() => {
     if (!autoRefreshEnabled) return;
 
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible' && !loadingRef.current) {
-        void guardedLoadData();
+        void refreshAll();
       }
     }, 60_000);
 
     return () => clearInterval(intervalId);
-  }, [autoRefreshEnabled, guardedLoadData]);
+  }, [autoRefreshEnabled, refreshAll]);
 
   const onAutoRefreshToggle = useCallback(() => {
     setAutoRefreshEnabled((prev) => !prev);
@@ -252,7 +202,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     confirm,
     setError,
     setSuccess,
-    onReloadRequested: guardedLoadData,
+    onReloadRequested: refreshAll,
   });
 
   const {
@@ -267,7 +217,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     setAlerts,
     setError,
     setSuccess,
-    onReloadRequested: guardedLoadData,
+    onReloadRequested: refreshAll,
   });
 
   const {
@@ -311,12 +261,12 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     () => ({
       lastUpdated,
       loading,
-      onRefresh: guardedLoadData,
-      lastRefreshed,
+      onRefresh: refreshAll,
+      lastRefreshed: lastUpdated,
       autoRefreshEnabled,
       onAutoRefreshToggle,
     }),
-    [lastUpdated, loading, guardedLoadData, lastRefreshed, autoRefreshEnabled, onAutoRefreshToggle]
+    [lastUpdated, loading, refreshAll, autoRefreshEnabled, onAutoRefreshToggle]
   );
 
   const feedbackBannersProps = useMemo<ComponentProps<typeof MonitoringFeedbackBanners>>(
@@ -340,6 +290,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     onApplyCustomRange: handleApplyCustomTimeRange,
     metricsHistory,
     rangeLabel: activeRangeLabel,
+    historyLoading,
     seriesVisibility,
     onToggleSeries: handleToggleSeries,
     metrics,

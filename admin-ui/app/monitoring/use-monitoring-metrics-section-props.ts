@@ -24,6 +24,7 @@ type UseMonitoringMetricsSectionPropsArgs = {
   onApplyCustomRange: () => Promise<boolean> | boolean | void;
   metricsHistory: MetricsHistoryPoint[];
   rangeLabel: string;
+  historyLoading?: boolean;
   seriesVisibility: MonitoringMetricsSeriesVisibility;
   onToggleSeries: (seriesKey: MonitoringMetricSeriesKey) => void;
   metrics: Metric[];
@@ -42,6 +43,7 @@ export const useMonitoringMetricsSectionProps = ({
   onApplyCustomRange,
   metricsHistory,
   rangeLabel,
+  historyLoading,
   seriesVisibility,
   onToggleSeries,
   metrics,
@@ -63,6 +65,7 @@ export const useMonitoringMetricsSectionProps = ({
       metricsChartProps: {
         metricsHistory,
         rangeLabel,
+        historyLoading,
         seriesVisibility,
         onToggleSeries,
       },
@@ -84,6 +87,7 @@ export const useMonitoringMetricsSectionProps = ({
       onToggleSeries,
       options,
       rangeLabel,
+      historyLoading,
       rangeValidationError,
       seriesVisibility,
       timeRange,

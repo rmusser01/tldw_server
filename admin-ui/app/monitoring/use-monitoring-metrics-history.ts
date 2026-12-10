@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUrlState } from '@/lib/use-url-state';
 import {
   normalizeMonitoringMetricsPayload,
@@ -18,12 +18,10 @@ export type MonitoringMetricsApiClient = {
 
 type UseMonitoringMetricsHistoryArgs = {
   apiClient: MonitoringMetricsApiClient;
-  pollIntervalMs?: number;
   onManualRangeLoadSuccess?: () => void;
 };
 
-const DEFAULT_METRICS_HISTORY_POLL_MS = 5 * 60 * 1000;
-const VALID_TIME_RANGES: MonitoringTimeRangeOption[] = ['1h', '24h', '7d', '30d', 'custom'];
+const VALID_TIME_RANGES: MonitoringTimeRangeOption[] = ['1h', '6h', '24h', '7d', '30d', 'custom'];
 
 const toDatetimeLocalInputValue = (value: Date): string => {
   const year = value.getFullYear();
@@ -34,9 +32,10 @@ const toDatetimeLocalInputValue = (value: Date): string => {
   return `${year}-${month}-${day}T${hours}:${minutes}`;
 };
 
+type HistorySelection = { range: MonitoringTimeRangeOption; start?: string; end?: string };
+
 export const useMonitoringMetricsHistory = ({
   apiClient,
-  pollIntervalMs = DEFAULT_METRICS_HISTORY_POLL_MS,
   onManualRangeLoadSuccess,
 }: UseMonitoringMetricsHistoryArgs) => {
   const defaultCustomRange = useMemo(() => {
@@ -48,84 +47,105 @@ export const useMonitoringMetricsHistory = ({
   }, []);
 
   const [metricsHistory, setMetricsHistory] = useState<MetricsHistoryPoint[]>([]);
-  const [timeRangeRaw, setTimeRange] = useUrlState<MonitoringTimeRangeOption>('range', { defaultValue: '24h' });
-  const timeRange = useMemo<MonitoringTimeRangeOption>(() => {
-    const candidate = timeRangeRaw ?? '24h';
-    return VALID_TIME_RANGES.includes(candidate) ? candidate : '24h';
-  }, [timeRangeRaw]);
-  const [customRangeStart, setCustomRangeStart] = useState<string>(defaultCustomRange.start);
-  const [customRangeEnd, setCustomRangeEnd] = useState<string>(defaultCustomRange.end);
+  const [urlRange, setUrlRange] = useUrlState<MonitoringTimeRangeOption>('range', { defaultValue: '24h' });
+  const incomingRange = urlRange && VALID_TIME_RANGES.includes(urlRange) ? urlRange : '24h';
+  const [timeRange, setTimeRange] = useState(incomingRange);
+  const [customRangeStart, setCustomRangeStart] = useState(defaultCustomRange.start);
+  const [customRangeEnd, setCustomRangeEnd] = useState(defaultCustomRange.end);
   const [rangeValidationError, setRangeValidationError] = useState('');
-  const [activeRangeLabel, setActiveRangeLabel] = useState('24h');
+  const [activeRangeLabel, setActiveRangeLabel] = useState<string>(incomingRange);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const selected = useRef(incomingRange);
+  const applied = useRef<HistorySelection | null>(null);
+  const previousUrl = useRef<MonitoringTimeRangeOption | null>(null);
+  const owner = useRef(0);
+  const mounted = useRef(false);
+  const pending = useRef<{ key: string; promise: Promise<boolean> } | null>(null);
 
-  useEffect(() => {
-    if ((timeRangeRaw ?? '24h') !== timeRange) {
-      setTimeRange(timeRange);
+  const loadSelection = useCallback((selection: HistorySelection): Promise<boolean> => {
+    const resolved = resolveMonitoringRangeParams(selection.range, selection.start, selection.end);
+    if (!resolved.ok) {
+      setRangeValidationError(resolved.error);
+      return Promise.resolve(false);
     }
-  }, [setTimeRange, timeRange, timeRangeRaw]);
-
-  const loadMetricsHistoryForRange = useCallback(async (
-    selectedRange: MonitoringTimeRangeOption,
-    customStart = customRangeStart,
-    customEnd = customRangeEnd
-  ): Promise<boolean> => {
-    const resolvedRange = resolveMonitoringRangeParams(selectedRange, customStart, customEnd);
-    if (!resolvedRange.ok) {
-      setRangeValidationError(resolvedRange.error);
-      return false;
-    }
-
+    const key = JSON.stringify(selection);
+    if (pending.current?.key === key) return pending.current.promise;
+    const version = ++owner.current;
+    const current = () => mounted.current && owner.current === version;
+    if (JSON.stringify(applied.current) !== key) setMetricsHistory([]);
+    applied.current = selection;
     setRangeValidationError('');
-    const rangeParams = resolvedRange.params;
-    setActiveRangeLabel(rangeParams.rangeLabel);
-
-    try {
-      const historyPayload = await apiClient.getMonitoringMetrics({
-        start: rangeParams.start,
-        end: rangeParams.end,
-        granularity: rangeParams.granularity,
-      });
-      const normalized = normalizeMonitoringMetricsPayload(historyPayload, rangeParams.end);
-      if (normalized.length > 0) {
-        setMetricsHistory(normalized);
-        return true;
+    setActiveRangeLabel(resolved.params.rangeLabel);
+    setHistoryLoading(true);
+    const { start, end, granularity } = resolved.params;
+    const promise = (async () => {
+      try {
+        const payload = await apiClient.getMonitoringMetrics({ start, end, granularity });
+        if (!current()) return false;
+        const points = normalizeMonitoringMetricsPayload(payload, end);
+        setMetricsHistory(points);
+        return points.length > 0;
+      } catch (err) {
+        if (current()) {
+          logger.warn('Failed to load monitoring metrics history endpoint', { component: 'useMonitoringMetricsHistory', error: err instanceof Error ? err.message : String(err) });
+          setMetricsHistory([]);
+        }
+        return false;
+      } finally {
+        if (current()) {
+          pending.current = null;
+          setHistoryLoading(false);
+        }
       }
-      throw new Error('No monitoring metrics history returned');
-    } catch (historyErr: unknown) {
-      logger.warn('Failed to load monitoring metrics history endpoint', { component: 'useMonitoringMetricsHistory', error: historyErr instanceof Error ? historyErr.message : String(historyErr) });
-      setMetricsHistory([]);
-      return false;
-    }
-  }, [apiClient, customRangeEnd, customRangeStart]);
+    })();
+    pending.current = { key, promise };
+    return promise;
+  }, [apiClient]);
 
   useEffect(() => {
-    void loadMetricsHistoryForRange(timeRange, customRangeStart, customRangeEnd);
-    const intervalId = window.setInterval(() => {
-      void loadMetricsHistoryForRange(timeRange, customRangeStart, customRangeEnd);
-    }, pollIntervalMs);
-    return () => window.clearInterval(intervalId);
-  }, [customRangeEnd, customRangeStart, loadMetricsHistoryForRange, pollIntervalMs, timeRange]);
+    mounted.current = true;
+    if (previousUrl.current !== incomingRange) {
+      const initial = previousUrl.current === null;
+      previousUrl.current = incomingRange;
+      if (initial || selected.current !== incomingRange) {
+        selected.current = incomingRange;
+        setTimeRange(incomingRange);
+        void loadSelection(incomingRange === 'custom' ? { range: 'custom', ...defaultCustomRange } : { range: incomingRange });
+      }
+    }
+    return () => { mounted.current = false; };
+  }, [defaultCustomRange, incomingRange, loadSelection]);
 
-  const handleSelectTimeRange = useCallback(async (nextRange: MonitoringTimeRangeOption): Promise<boolean> => {
-    setTimeRange(nextRange);
-    if (nextRange === 'custom') {
+  const refreshMetricsHistory = useCallback(() =>
+    applied.current ? loadSelection(applied.current) : Promise.resolve(false), [loadSelection]);
+
+  const handleSelectTimeRange = async (next: MonitoringTimeRangeOption) => {
+    selected.current = next;
+    setTimeRange(next);
+    setUrlRange(next);
+    if (next === 'custom') {
+      ++owner.current;
+      applied.current = null;
+      pending.current = null;
+      setHistoryLoading(false);
+      setMetricsHistory([]);
+      setActiveRangeLabel('Custom range');
+      setRangeValidationError('');
       return false;
     }
-    const loaded = await loadMetricsHistoryForRange(nextRange, customRangeStart, customRangeEnd);
-    if (loaded) {
-      onManualRangeLoadSuccess?.();
-    }
+    const loaded = await loadSelection({ range: next });
+    if (loaded) onManualRangeLoadSuccess?.();
     return loaded;
-  }, [customRangeEnd, customRangeStart, loadMetricsHistoryForRange, onManualRangeLoadSuccess]);
+  };
 
-  const handleApplyCustomTimeRange = useCallback(async (): Promise<boolean> => {
+  const handleApplyCustomTimeRange = async () => {
+    selected.current = 'custom';
     setTimeRange('custom');
-    const loaded = await loadMetricsHistoryForRange('custom', customRangeStart, customRangeEnd);
-    if (loaded) {
-      onManualRangeLoadSuccess?.();
-    }
+    setUrlRange('custom');
+    const loaded = await loadSelection({ range: 'custom', start: customRangeStart, end: customRangeEnd });
+    if (loaded) onManualRangeLoadSuccess?.();
     return loaded;
-  }, [customRangeEnd, customRangeStart, loadMetricsHistoryForRange, onManualRangeLoadSuccess]);
+  };
 
   return {
     metricsHistory,
@@ -136,7 +156,8 @@ export const useMonitoringMetricsHistory = ({
     activeRangeLabel,
     setCustomRangeStart,
     setCustomRangeEnd,
-    loadMetricsHistoryForRange,
+    historyLoading,
+    refreshMetricsHistory,
     handleSelectTimeRange,
     handleApplyCustomTimeRange,
   };
