@@ -66,28 +66,6 @@
     "migrationQueue": "shared-product-state"
   },
   {
-    "id": "antd-product-state-import:src/components/Option/Settings/splash.tsx:Alert",
-    "path": "src/components/Option/Settings/splash.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/Settings/splash.tsx before the guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Option/Settings/SSTSettings.tsx:Alert",
-    "path": "src/components/Option/Settings/SSTSettings.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Alert",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Alert product-state UI in src/components/Option/Settings/SSTSettings.tsx before the guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
     "id": "antd-product-state-import:src/components/Option/Settings/tldw.tsx:Alert#antd-alert-tldwsettings-type-error-line-763-1getiai",
     "path": "src/components/Option/Settings/tldw.tsx",
     "rule": "antd-product-state-import",

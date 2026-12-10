@@ -1,6 +1,5 @@
 import { useStorage } from "@plasmohq/storage/hook";
 import {
-  Alert,
   Collapse,
   Input,
   InputNumber,
@@ -13,6 +12,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import type { AudioFeatureGroup } from "@/audio";
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker";
+import { Alert } from "@/components/ui/primitives/Alert";
 import type { AudioInputDeviceOption } from "@/hooks/useAudioSourceCatalog";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { useAudioSourcePreferences } from "@/hooks/useAudioSourcePreferences";
@@ -213,9 +213,11 @@ export const SSTSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
 
           {!serverModelsLoading && !serverModelsFetchFailed && serverModels.length === 0 && (
             <Alert
-              type="info"
-              showIcon
-              message={t("generalSettings.stt.noModelsAlert", "No STT models available on your server. Configure a transcription engine to enable speech-to-text.")}
+              variant="info"
+              title={t(
+                "generalSettings.stt.noModelsAlert",
+                "No STT models available on your server. Configure a transcription engine to enable speech-to-text.",
+              )}
               className="mb-3"
             />
           )}
