@@ -205,3 +205,13 @@ MCP Hub mutation flows emit audit events, including:
 - `mcp_hub.acp_profile.create|update|delete`
 - `mcp_hub.external_server.create|update|delete`
 - `mcp_hub.external_secret.update`
+
+### Following governance events
+
+Connect to `GET /api/v1/mcp/hub/events/stream` for server-sent events. A fresh subscription checks the latest 1,000 durable MCP audit rows in the caller's audit scope, emits matching rows oldest first, then replays matching events retained by the local process. Use `replay=false` to follow new events only.
+
+To reconnect, pass the last received SSE `id` as `after_event_id`. A retained, visible durable cursor resumes from the next event in timestamp and event-ID order, even after a server restart. The optional `event_type` and owner-scope filters determine which events are delivered. The optional `limit` counts matching events across replay and live delivery.
+
+Durable reads use the caller's audit store and tenant permissions. Live events use the caller's visible owner scopes, which can include an organization or team shared with another actor. A process-only cursor can resume while it remains visible in the local ring. If neither store has a visible cursor, the connection follows new events.
+
+If a subscriber falls behind, the server recovers queued events from its local ring when possible. If the ring has also evicted the missing events, the stream closes. Reconnect with the last received ID to resume retained durable history.
