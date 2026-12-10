@@ -1,0 +1,51 @@
+---
+id: TASK-16154
+title: Capture a reviewed Studio output as a prompt-family regression case
+status: To Do
+labels:
+- prompt-studio
+- chatbook
+- regression
+dependencies:
+- TASK-16152
+references:
+- https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/API/app/api/v1/endpoints/sessions.py
+- tldw_Server_API/app/api/v1/schemas/prompt_studio_test.py
+- tldw_Server_API/app/core/DB_Management/prompt_studio_db/repositories/prompt_versions.py
+- Docs/ADR/055-prompt-studio-db-single-implementation.md
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Turn a specific bad Studio answer into a reusable case for later saved revisions of the same Chatbook prompt. Capture the failed version and input, then let the reviewer define the expected behavior.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 From a comparison result the reviewer can edit the input, describe the failure and supply a checkable expectation before confirming save. Cancellation leaves the project untouched.
+- [ ] #2 The saved Studio case retains its source prompt version and a stable relationship to the prompt family. Later revisions can find and run it even when instructions change.
+- [ ] #3 The rejected answer is distinguishable from the expected answer. A note without a machine-checkable expectation is visibly marked for human review and is excluded from automatic pass rates.
+- [ ] #4 The case stays scoped to its owning project. Retrying the same save does not duplicate it. Tests cover capture, a later revision, project isolation and retry.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Extend the comparison's editable case draft. Store the source prompt version in the owning project and resolve its ancestry using parent_version_id. The current test-case create contract accepts project_id and optional signature_id. Prompt names can change or match other prompts. Retain the reviewer note separately from the checkable expectation. For meeting notes with no assigned owner, a reviewer could supply the expected response “Unassigned”. ADR required: yes for durable case provenance. ADR-055 governs the Studio repository.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

@@ -1,0 +1,47 @@
+---
+id: TASK-16152
+title: Compare outputs from two saved Prompt Studio versions in Chatbook
+status: To Do
+labels:
+- prompt-studio
+- chatbook
+references:
+- https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/API/app/services/try_service.py
+- https://github.com/rmusser01/tldw_chatbook/blob/dd2ef076d9492add70a9334fe8eefc19985dda39/tldw_chatbook/Prompt_Studio_Interop/server_prompt_studio_service.py
+- https://github.com/rmusser01/tldw_chatbook/blob/dd2ef076d9492add70a9334fe8eefc19985dda39/Docs/superpowers/specs/2026-08-01-console-prompt-improvement-design.md
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Let a Chatbook user decide whether to adopt a saved Studio prompt revision by trying the revision and its parent on one real input. The first release targets the server-backed Prompt Studio workflow in tldw_chatbook.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The user can select two saved versions from the same prompt lineage in the active project, with the parent preselected when available.
+- [ ] #2 One action executes both versions on the same captured variables, provider and model using the existing Studio execution path. The view identifies each version and displays its output or its own failure.
+- [ ] #3 Retrying a failed side reuses the captured input and target. A stale completion cannot replace the results of a newer comparison.
+- [ ] #4 A user can open an editable test-case draft from the input and explicitly save it to the project. Simply running or cancelling a comparison leaves both saved versions intact.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Start in Chatbook's server-backed Studio workflow. Use get_prompt_history, get_prompt and execute_prompt on saved IDs. Resolve the default parent by parent_version_id because a renamed prompt may have a different history listing. Capture the input, provider and model once for both calls. Check partial failure and edits during a run with a fake provider. ADR required: no. The proposal composes existing project-scoped execution and case APIs.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
