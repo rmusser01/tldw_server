@@ -246,9 +246,24 @@ describe("collection-wide highlight pages", () => {
     api.getHighlights.mockRejectedValueOnce(httpError(403))
     open()
     const warning = await screen.findByRole("alert")
+    expect(warning).toHaveAttribute("data-ds-component", "Alert")
+    expect(warning).toHaveTextContent("Some articles could not load their highlights.")
     expect(screen.queryByText("No highlights yet")).toBeNull()
-    await userEvent.click(within(warning).getByRole("button", { name: "Retry" }))
+
+    let finishRetry!: (highlights: Highlight[]) => void
+    api.getHighlights.mockImplementationOnce(
+      () => new Promise<Highlight[]>((resolve) => { finishRetry = resolve })
+    )
+    const retry = within(warning).getByRole("button", { name: "Retry" })
+    await userEvent.click(retry)
+    await waitFor(() => {
+      expect(api.getHighlights).toHaveBeenCalledTimes(2)
+      expect(retry).toBeDisabled()
+      expect(retry).toHaveAttribute("aria-busy", "true")
+    })
+    await act(async () => finishRetry(rows))
     await quote(1)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it.each([404, 405])(
