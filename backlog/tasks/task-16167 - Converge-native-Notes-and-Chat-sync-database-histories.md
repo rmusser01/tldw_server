@@ -1,14 +1,14 @@
 ---
-id: TASK-16153
+id: TASK-16167
 title: Converge native Notes and Chat sync database histories
 status: Done
 assignee:
-  - '@codex'
+- '@codex'
 created_date: '2026-12-10T17:17:00Z'
 updated_date: '2026-12-10T18:36:02Z'
 labels:
-  - sync
-  - migrations
+- sync
+- migrations
 dependencies: []
 ---
 
@@ -46,7 +46,7 @@ Reconcile native migrations and runtime routes, verify against populated version
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Native ChaChaNotes histories now converge at SQLite 92 and PostgreSQL 98 on server dev 5dc32728de. The migration distinguishes the checkpoint Notes/Chat schemas from Study, Persona, conversation scope epochs and workspace tool-binding revisions on dev. It preserves Notes, ordered files, review undo state, native revisions and restricted-role reads. Unknown catalogs and failed upgrades leave durable source data and the version intact.
 
 A closed rejected SQLite database acquires no new sidecars. A live reader can update SQLite's transient SHM reader marks. The normal open path uses a read-only transaction for live WAL and preserves durable DB/WAL bytes. An orphan WAL or hot rollback journal is verified using a stable private copy before recovery.
@@ -56,7 +56,7 @@ Fresh personal enrollment reserves an empty canonical home. Notes, Chat and Chat
 Verification included 69 SQLite/structure/receipt checks, 107 integration checks including all 27 PostgreSQL historical and serving-role cases, 179 file/Notes/retention/API cases, 78 profile/Reading/Chat file cases, 34 current-dev workspace-revision cases and 437 web UI tests. Chatbook verified the companion through mounted Settings, normal product reads, restarts and backup recovery. Bandit reported zero medium-or-higher issues at medium confidence across changed server modules and no parse errors. The complete review used targeted checks. This work is local to codex/sync-history-integration-20261210.
 
 [ADR-152](../../Docs/ADR/152-converge-native-notes-chat-sync-histories.md) · [Populated fixtures](../../tldw_Server_API/tests/DB_Management/fixtures/README.md) · [Product architecture](../../Docs/Architecture/notes-sync.md)
-<!-- SECTION:NOTES:END -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
