@@ -38,12 +38,10 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 
 try:  # Optional embeddings dependencies
     from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embeddings_batch,
-    )
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_blocking
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
-    create_embeddings_batch = None  # type: ignore
+    create_embeddings_batch_blocking = None  # type: ignore
 #
 #######################################################################################################################
 #
@@ -658,7 +656,7 @@ def _store_mediawiki_chunks_in_vector_db(
     if not indexed_chunks:
         return True, "No chunk text available for embeddings; skipped vector storage."
 
-    if ChromaDBManager is None or create_embeddings_batch is None:
+    if ChromaDBManager is None or create_embeddings_batch_blocking is None:
         return False, "Embeddings dependencies unavailable."
 
     embedding_config = _build_mediawiki_embedding_config(
@@ -691,11 +689,18 @@ def _store_mediawiki_chunks_in_vector_db(
     try:
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
+        model_cfg = embedding_config["models"][model_id]
+        provider = model_id.split(":", 1)[0]
         try:
-            embeddings = create_embeddings_batch(
-                texts=texts,
-                user_app_config=user_embedding_config,
-                model_id_override=model_id,
+            # The import's own key (the request's, else the yaml's) and a URL only for local_api: the config-shaped
+            # runtime adapter would drop the request key and spend the server's instead (R2).
+            embeddings = create_embeddings_batch_blocking(
+                texts,
+                provider,
+                model_id,
+                api_key=model_cfg.get("api_key"),
+                api_url=model_cfg.get("api_url") if provider == "local_api" else None,
+                cache_scope_sensitive=bool(api_key_vector_db),
             )
         except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
             return False, f"Embedding generation failed: {exc}"
@@ -1117,7 +1122,7 @@ def import_mediawiki_dump(
                 store_to_db
                 and store_to_vector_db
                 and ChromaDBManager is not None
-                and create_embeddings_batch is not None
+                and create_embeddings_batch_blocking is not None
             ):
                 embedding_config = _build_mediawiki_embedding_config(
                     api_name_vector_db=api_name_vector_db,

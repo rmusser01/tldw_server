@@ -495,6 +495,30 @@ def local_embeddings_config():
     }
 
 
+@pytest.fixture
+def runtime_embeddings(monkeypatch):
+    """The evaluator's default model configured in ``[Embeddings]``, and the runtime's batch function mocked.
+
+    The RAG evaluator embeds only a configured model (TASK-13950.222, I5). Answer similarity awaits the batch
+    function; the readiness probe reaches the same mock through the shared loop thread, so read it off the loop.
+    """
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.Evaluations import rag_evaluator
+
+    model = "text-embedding-3-small"
+    spec = {"provider": "openai", "model_name_or_path": model}
+    monkeypatch.setattr(
+        rag_evaluator,
+        "get_embedding_config",
+        lambda: {"embedding_config": {"default_model_id": f"openai:{model}", "models": {f"openai:{model}": dict(spec)}}},
+    )
+    mock = AsyncMock(return_value=[[1.0, 0.0], [1.0, 0.0]])
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", mock)
+    return mock
+
+
 @pytest.fixture(scope="function")
 def mock_embeddings(monkeypatch):
     """Mock embedding creation for unit tests that don't need real embeddings.
@@ -515,15 +539,13 @@ def mock_embeddings(monkeypatch):
         # Return 384 dimensions for all-MiniLM-L6-v2 compatibility
         return np.random.randn(384).tolist()
 
-    # Patch the create_embedding function
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding",
-        mock_create_embedding
-    )
+    async def mock_create_embeddings_batch(texts, *_args, **_kwargs):
+        return [mock_create_embedding(text) for text in texts]
 
+    # The evaluator embeds through the runtime's batch function (its probe reaches it through the bridge).
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch",
-        lambda texts, config, model_id_override=None: [mock_create_embedding(text) for text in texts],
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
+        mock_create_embeddings_batch,
     )
 
     return mock_create_embedding

@@ -23,14 +23,19 @@ def _is_fatal_base_exception(exc: BaseException) -> bool:
 
 @lru_cache(maxsize=1)
 def _load_embedding_helpers() -> tuple[CreateEmbeddingsFn | None, GetEmbeddingConfigFn | None]:
-    """Lazy-load embedding helpers and guard against missing optional deps."""
+    """Lazy-load embedding helpers and guard against missing optional deps.
+
+    Embeddings run through the runtime's shared loop thread (TASK-13950.222), so callers must be off the event loop.
+    """
     try:
         from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (  # noqa: PLC0415
-            create_embeddings_batch,
             get_embedding_config,
         )
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (  # noqa: PLC0415
+            create_embeddings_batch_for_config_blocking,
+        )
 
-        return create_embeddings_batch, get_embedding_config
+        return create_embeddings_batch_for_config_blocking, get_embedding_config
     except Exception as exc:  # noqa: BLE001
         logger.debug("Persona exemplar embeddings unavailable: {}", exc)
         return None, None

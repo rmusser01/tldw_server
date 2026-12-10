@@ -59,7 +59,10 @@ from loguru import logger
 
 try:
     # The shared runtime entry (admin denials, cache and breaker apply)
-    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embeddings_batch_async,
+        create_embeddings_batch_blocking,
+    )
     from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
     _EMBED_SERVICE_AVAILABLE = True
 except Exception:
@@ -260,7 +263,8 @@ class TreeSegmenter:
 
         self.blocks = blocks
 
-    async def _default_embedder(self, chunks: list[str]) -> list[list[float]]:
+    def _default_target(self) -> tuple[str, str]:
+        """The ``(provider, model)`` the built-in embedder uses."""
         if not _EMBED_SERVICE_AVAILABLE:
             raise RuntimeError(
                 "Async embeddings service not available. Provide an embedder callable."
@@ -269,6 +273,10 @@ class TreeSegmenter:
         model, provider = _resolve_model_and_provider(
             self.configs.get("EMBEDDINGS_MODEL"), self.configs.get("EMBEDDINGS_PROVIDER")
         )
+        return provider, model
+
+    async def _default_embedder(self, chunks: list[str]) -> list[list[float]]:
+        provider, model = self._default_target()
         return await create_embeddings_batch_async(chunks, provider, model)
 
     async def embed_blocks_async(self, retries: int = 2) -> None:
@@ -308,20 +316,19 @@ class TreeSegmenter:
 
     def _embed_blocks_with_retry(self) -> None:
         logger.info("Embedding transcript blocks for TreeSeg")
-        # Python 3.11+ may not have a default loop in the main thread; create one if needed.
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
             in_running_loop = True
         except RuntimeError:
             in_running_loop = False
-            loop = asyncio.new_event_loop()
+        # Only a custom embedder gets a throwaway loop; the built-in one runs on the shared embeddings loop thread, so
+        # no per-loop provider pools are left behind (TASK-13950.222).
+        loop = asyncio.new_event_loop() if self.embedder is not None and not in_running_loop else None
 
         chunks = [block["convo"] for block in self.blocks]
 
         async def run_embed() -> list[list[float]]:
-            if self.embedder is not None:
-                return await self.embedder(chunks)
-            return await self._default_embedder(chunks)
+            return await self.embedder(chunks)
 
         # Simple retry loop to be resilient to transient embedding failures
         retries = 2
@@ -330,10 +337,14 @@ class TreeSegmenter:
                 if in_running_loop:
                     # Cannot block a running loop; advise callers to use create_async() in async contexts.
                     raise RuntimeError("TreeSegmenter: use create_async() in async contexts")
-                # Run the coroutine to completion on our temporary loop
-                with contextlib.suppress(Exception):
-                    asyncio.set_event_loop(loop)
-                embs: list[list[float]] = loop.run_until_complete(run_embed())
+                if loop is None:
+                    provider, model = self._default_target()
+                    embs: list[list[float]] = create_embeddings_batch_blocking(chunks, provider, model)
+                else:
+                    # Run the coroutine to completion on our temporary loop
+                    with contextlib.suppress(Exception):
+                        asyncio.set_event_loop(loop)
+                    embs = loop.run_until_complete(run_embed())
                 if len(embs) != len(chunks):
                     raise ValueError(
                         f"Embedding count mismatch: got {len(embs)} for {len(chunks)} chunks"
@@ -349,7 +360,7 @@ class TreeSegmenter:
                 logger.error(f"Embedding failed after {retries} attempts: {e}")
                 raise
             finally:
-                if not in_running_loop:
+                if loop is not None:
                     try:
                         asyncio.set_event_loop(None)
                         loop.close()

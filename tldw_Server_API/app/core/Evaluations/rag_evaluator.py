@@ -17,6 +17,7 @@ from functools import partial
 from typing import Any, Optional
 
 import numpy as np
+from fastapi import HTTPException
 from loguru import logger
 
 import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
@@ -58,17 +59,11 @@ RAG_EVALUATION_CALL_TIMEOUT_SECONDS = 60.0
 try:
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
         OpenAIModelCfg,
-        create_embedding,
-        create_embeddings_batch,
         get_embedding_config,
     )
     _RAG_EMBEDDINGS_AVAILABLE = True
 except ImportError:
     _RAG_EMBEDDINGS_AVAILABLE = False
-    def create_embedding(*args, **kwargs):  # type: ignore[misc]
-        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
-    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
-        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
     class _FallbackOpenAIModelCfg(dict):
@@ -82,6 +77,7 @@ except ImportError:
     OpenAIModelCfg = _FallbackOpenAIModelCfg  # type: ignore[assignment]
 
 from tldw_Server_API.app.core.Claims_Extraction.claims_engine import ClaimsEngine
+from tldw_Server_API.app.core.Embeddings.provider_resolution import _embedding_model_spec_from_config
 from tldw_Server_API.app.core.Evaluations.circuit_breaker import CircuitOpenError, llm_circuit_breaker
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
@@ -280,12 +276,54 @@ class RAGEvaluator:
         self._embeddings_enabled = bool(value and self.embedding_provider and self.embedding_model and _RAG_EMBEDDINGS_AVAILABLE)
         self._embedding_available = self._embeddings_enabled
 
-    def _test_embeddings(self) -> bool:
-        """Test if embeddings are available."""
+    def _require_configured_embedding_model(self) -> None:
+        """Embed only a model ``[Embeddings]`` configures for this provider, so an unconfigured default never runs on
+        the server's key (I5, as K's ``embedding_call_target``). The lookup can match another provider's key by
+        suffix, so the spec's provider must be the evaluator's too (N8).
+        """
+        spec = _embedding_model_spec_from_config(self.embedding_config, self.embedding_model)
+        provider = spec.get("provider") if isinstance(spec, dict) else getattr(spec, "provider", None)
+        if spec is None or str(provider or "").strip().lower() != str(self.embedding_provider or "").strip().lower():
+            raise ValueError("The selected embedding model is not configured")
+
+    def _embedding_key(self) -> Optional[str]:
+        """Only an openai evaluator's own key goes to the runtime, and a call with it bypasses the shared cache."""
+        return self.api_key if self.embedding_provider == "openai" and self.api_key else None
+
+    async def _embed_pair(self, response: str, ground_truth: str) -> list[list[float]]:
+        """Embed both texts through the runtime in this async frame; any non-refusal runtime error is a RuntimeError."""
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+        self._require_configured_embedding_model()
+        key = self._embedding_key()
         try:
-            # Try to get a test embedding
-            result = create_embedding("test", self.embedding_config, model_id_override=self.embedding_model)
-            return result is not None and len(result) > 0
+            return await provider_runtime.create_embeddings_batch_async(
+                [response, ground_truth],
+                self.embedding_provider,
+                f"{self.embedding_provider}:{self.embedding_model}",
+                api_key=key,
+                cache_scope_sensitive=key is not None,
+            )
+        except HTTPException as exc:
+            if provider_runtime.is_embeddings_refusal(exc):
+                raise
+            raise RuntimeError("Embedding provider call failed") from None
+
+    def _test_embeddings(self) -> bool:
+        """Test if embeddings are available (on the runtime's shared loop thread: call it off the event loop)."""
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+        try:
+            self._require_configured_embedding_model()
+            key = self._embedding_key()
+            result = provider_runtime.create_embeddings_batch_blocking(
+                ["test"],
+                self.embedding_provider,
+                f"{self.embedding_provider}:{self.embedding_model}",
+                api_key=key,
+                cache_scope_sensitive=key is not None,
+            )
+            return bool(result) and len(result[0]) > 0
         except _RAG_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Embeddings test failed error_type={}", type(e).__name__)
             return False
@@ -692,13 +730,11 @@ class RAGEvaluator:
     async def _evaluate_answer_similarity(self, response: str, ground_truth: str, api_name: str = "openai", model: Optional[str] = None) -> tuple:
         """Evaluate similarity between response and ground truth"""
         if self._embeddings_enabled:
-            def embed_and_compare() -> float:
-                # Import numerical dependencies and run synchronous provider I/O in the worker.
+            def compare(vectors: list[list[float]]) -> float:
+                # Import numerical dependencies and compute the similarity in the worker.
                 from sklearn.metrics.pairwise import cosine_similarity
 
-                response_embedding, ground_truth_embedding = create_embeddings_batch(
-                    [response, ground_truth], self.embedding_config, model_id_override=self.embedding_model,
-                )
+                response_embedding, ground_truth_embedding = vectors
 
                 # Convert to numpy arrays and calculate cosine similarity
                 response_embedding = np.array(response_embedding)
@@ -715,8 +751,9 @@ class RAGEvaluator:
                 return similarity
 
             try:
+                vectors = await self._embed_pair(response, ground_truth)
                 similarity = await await_bounded_sync_call(
-                    embed_and_compare,
+                    partial(compare, vectors),
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="RAG similarity embedding capacity is exhausted",
                 )

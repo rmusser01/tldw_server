@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
     _embedding_provider_from_config,
     _runtime_local_embedding_call_kwargs,
+    embedding_call_target,
 )
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
@@ -677,12 +678,27 @@ class AgenticToolbox:
                 self._para_vecs[doc.id] = self._hash_paragraphs(doc)
 
     def _embed(self, texts: list[str]) -> list[np.ndarray]:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
 
         if self.stopped.is_set():
             raise TimeoutError("Agentic indexing stopped")
-        rows = create_embeddings_batch(
-            texts, self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id, **self.embedding_call_kwargs
+        provider, model, api_key, api_url = embedding_call_target(
+            self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id
+        )
+        kwargs = self.embedding_call_kwargs
+        # A scoped snapshot is scrubbed of secrets: the key and endpoint resolved in the async frame replace its own.
+        if "api_key_override" in kwargs:
+            api_key = kwargs["api_key_override"]
+        if "base_url_override" in kwargs:
+            api_url = kwargs["base_url_override"]
+        rows = provider_runtime.create_embeddings_batch_blocking(
+            texts,
+            provider,
+            model,
+            api_key=api_key,
+            api_url=api_url,
+            cache_scope_sensitive=kwargs.get("credentials_resolved") is True,
+            credentials=kwargs.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY),
         )
         vectors = np.asarray(rows, dtype=np.float32)
         if vectors.ndim != 2 or len(vectors) != len(texts) or not vectors.shape[1] or not np.isfinite(vectors).all():

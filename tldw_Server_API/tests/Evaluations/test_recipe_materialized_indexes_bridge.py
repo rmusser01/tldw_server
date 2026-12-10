@@ -18,6 +18,7 @@ from tldw_Server_API.tests.Evaluations.test_recipe_materialized_indexes import _
 from tldw_Server_API.tests.helpers.embedding_policy import (
     DENIED_MODEL,
     engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
+    record_runtime_calls,
 )
 
 THREAD = "embeddings-sync-loop"
@@ -76,3 +77,18 @@ def test_aretrieve_checks_the_owner_before_embedding():
     assert asyncio.run(index.aretrieve(owner="430", query="amber", mode="hybrid", limit=1, alpha=0.5)) == []
 
     assert embedded == []
+
+
+# ---- build and query reach the batch function --------------------------------------------
+
+
+def test_candidate_index_build_and_query_reach_the_batch_function(owner_dir, monkeypatch):
+    runtime_calls = record_runtime_calls(monkeypatch)
+    media_id = _insert("431", "ochre painting")
+
+    _run(owner_dir, "431", _config("vector", [media_id], ["compact"]), "amber", {"relevant_media_ids": [media_id]})
+
+    assert [(c["texts"], c["provider"], c["model_id"], c["thread"]) for c in runtime_calls] == [
+        (["ochre painting"], "huggingface", MODEL_ID, THREAD),
+        (["amber"], "huggingface", MODEL_ID, THREAD),
+    ]

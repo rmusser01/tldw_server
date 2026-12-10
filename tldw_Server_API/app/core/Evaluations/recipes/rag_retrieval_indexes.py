@@ -70,9 +70,9 @@ class CandidateIndex:
             self._add_vectors(pending)
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-        embeddings = create_embeddings_batch(texts, self.embedding_config)
+        embeddings = provider_runtime.create_embeddings_batch_for_config_blocking(texts, self.embedding_config)
         if len(embeddings) != len(texts):
             raise ValueError("Candidate index embedding count did not match its input")
         return embeddings
