@@ -688,11 +688,16 @@ def test_runtime_env_switch_bypasses_previous_cache_without_manual_clear(
 
 
 @pytest.mark.unit
-def test_tag_search_casefolds_both_sides() -> None:
+@pytest.mark.parametrize(
+    ("pack_tags", "feed_tags"),
+    [(["Straße"], ["news"]), (["news"], ["Straße"])],
+    ids=["pack-tag", "feed-tag"],
+)
+def test_tag_search_casefolds_both_sides(pack_tags: list[str], feed_tags: list[str]) -> None:
     catalog = StarterListsCatalog.model_validate(
         {
             "schema_version": 1,
-            "packs": [_sample_pack("tagged", tags=["Straße"], feeds=[_sample_feed(1, tags=["Straße"])])],
+            "packs": [_sample_pack("tagged", tags=pack_tags, feeds=[_sample_feed(1, tags=feed_tags)])],
         }
     )
     assert [p["id"] for p in filter_and_annotate_starter_packs(catalog, q="STRASSE")] == ["tagged"]
