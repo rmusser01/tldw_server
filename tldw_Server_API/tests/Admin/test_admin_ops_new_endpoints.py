@@ -1097,6 +1097,33 @@ class TestAdminOpsErrorSanitization:
     """Direct endpoint tests for narrow admin_ops fallback sanitization."""
 
     @pytest.mark.asyncio
+    async def test_disabled_billing_analytics_is_unavailable(self, monkeypatch):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: False)
+        with pytest.raises(HTTPException) as error:
+            await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert error.value.status_code == 503
+        assert "unavailable" in error.value.detail.lower()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("rows, expected", [
+        ([], (0, 0)),
+        ([{"status": "active", "price_usd_monthly": 12.34, "plan_name": "pro"}], (1234, 1)),
+    ])
+    async def test_hosted_analytics_measures_the_ledger(self, monkeypatch, rows, expected):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: True)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", mock.AsyncMock())
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.repos.billing_repo.AuthnzBillingRepo.list_all_subscriptions",
+                            mock.AsyncMock(return_value=rows))
+        result = await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert (result["mrr_cents"], result["subscriber_count"]) == expected
+
+    @pytest.mark.asyncio
     async def test_billing_analytics_sanitizes_backend_warning_log(self, monkeypatch):
         from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
 
@@ -1123,11 +1150,11 @@ class TestAdminOpsErrorSanitization:
         )
         monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", mock.AsyncMock(return_value=object()))
 
-        result = await admin_ops.get_billing_analytics(principal=mock.MagicMock())
-
-        assert result["mrr_cents"] == 0
-        assert result["subscriber_count"] == 0
-        assert result["plan_distribution"] == []
+        with pytest.raises(HTTPException) as error:
+            await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert error.value.status_code == 503
+        assert "unavailable" in error.value.detail.lower()
+        assert "/private/" not in error.value.detail
         assert logger_stub.warning_records == [("billing/analytics: failed to compute metrics", (), {})]
 
     @pytest.mark.asyncio

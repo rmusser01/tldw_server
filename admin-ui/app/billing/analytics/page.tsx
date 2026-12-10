@@ -5,6 +5,7 @@ import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { CardSkeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api-client';
@@ -31,6 +32,7 @@ function AnalyticsContent() {
       setAnalytics(data);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to load billing analytics';
+      setAnalytics(null);
       setLoadError(message);
       showError(message);
     } finally {
@@ -67,6 +69,7 @@ function AnalyticsContent() {
     return (
       <Alert variant="destructive">
         <AlertDescription>{loadError}</AlertDescription>
+        <Button variant="outline" size="sm" onClick={fetchAnalytics}>Retry</Button>
       </Alert>
     );
   }

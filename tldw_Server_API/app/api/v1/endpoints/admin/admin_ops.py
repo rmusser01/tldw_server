@@ -882,14 +882,17 @@ async def get_billing_analytics(
     """Revenue and subscription analytics.
 
     Computes MRR, subscriber counts by status, plan distribution,
-    and trial conversion rate from the billing database.  Returns
-    zeroed metrics when billing is disabled or no subscriptions exist.
+    and trial conversion rate from the billing database. A successful read of
+    an empty ledger returns zero metrics. Unavailable data returns HTTP 503.
     """
     _require_platform_admin(principal)
 
     from tldw_Server_API.app.core.Billing.runtime_flags import is_billing_enabled
 
-    # Default empty response for when billing is disabled or no data exists.
+    if not is_billing_enabled():
+        raise HTTPException(status_code=503, detail="Billing analytics unavailable on this server.")
+
+    # The ledger can be measured as empty only after a successful read.
     empty_response: dict = {
         "mrr_cents": 0,
         "subscriber_count": 0,
@@ -900,9 +903,6 @@ async def get_billing_analytics(
         "plan_distribution": [],
         "trial_conversion_rate_pct": 0.0,
     }
-
-    if not is_billing_enabled():
-        return empty_response
 
     try:
         from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
@@ -988,7 +988,7 @@ async def get_billing_analytics(
 
     except Exception:
         logger.warning("billing/analytics: failed to compute metrics")
-        return empty_response
+        raise HTTPException(status_code=503, detail="Billing analytics unavailable.") from None
 
 
 # ---------------------------------------------------------------------------------------------------------------------
