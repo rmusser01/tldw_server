@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import concurrent.futures
 import functools
 import hashlib
 import os
 import threading
 import time
+import weakref
 from asyncio import Lock
 from contextlib import suppress
+from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
 from functools import lru_cache
@@ -431,73 +434,100 @@ class TTLCache:
             }
 
 
+@dataclass
+class _LoopPools:
+    """One event loop's clients: an httpx client belongs to the loop it was made on (TASK-13950.222)."""
+
+    pools: dict[str, Any] = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+    closed: bool = False
+
+
+async def _close_client(session: Any) -> None:
+    try:
+        close = getattr(session, "aclose", None)
+        if callable(close):
+            await close()
+        else:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
 class ConnectionPoolManager:
-    """Manages connection pools with proper cleanup"""
+    """Pooled provider clients, kept per event loop so no client is ever used on, or closed from, another loop."""
 
     def __init__(self):
-        self.pools: dict[str, Any] = {}
-        self.lock = Lock()
-        self._closed = False
+        self._loops: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPools] = weakref.WeakKeyDictionary()
+        self._loops_lock = threading.Lock()
+
+    def _for_running_loop(self) -> _LoopPools:
+        loop = asyncio.get_running_loop()
+        with self._loops_lock:
+            entry = self._loops.get(loop)
+            if entry is None:
+                entry = self._loops[loop] = _LoopPools()
+            return entry
+
+    @property
+    def pools(self) -> dict[str, Any]:
+        """The running loop's clients."""
+        return self._for_running_loop().pools
+
+    @property
+    def lock(self) -> Lock:
+        """The running loop's lock."""
+        return self._for_running_loop().lock
 
     async def get_session(self, provider: str) -> Any:
-        """Get or create session for provider"""
-        async with self.lock:
-            if self._closed:
+        """Get or create the running loop's session for provider"""
+        entry = self._for_running_loop()
+        async with entry.lock:
+            if entry.closed:
                 # Service is spinning back up; allow sessions to be recreated.
-                self._closed = False
+                entry.closed = False
 
-            existing = self.pools.get(provider)
+            existing = entry.pools.get(provider)
             if existing is not None and getattr(existing, "is_closed", False):
                 # Drop stale client so a fresh one can be created.
-                try:
-                    close = getattr(existing, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(existing, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                existing = None
-                self.pools.pop(provider, None)
+                await _close_client(existing)
+                entry.pools.pop(provider, None)
 
-            if provider not in self.pools:
-                self.pools[provider] = _create_async_client(timeout=REQUEST_TIMEOUT)
-            return self.pools[provider]
+            if provider not in entry.pools:
+                entry.pools[provider] = _create_async_client(timeout=REQUEST_TIMEOUT)
+            return entry.pools[provider]
+
+    @staticmethod
+    async def _close_entry(entry: _LoopPools) -> None:
+        async with entry.lock:
+            entry.closed = True
+            for session in entry.pools.values():
+                await _close_client(session)
+            entry.pools.clear()
 
     async def close_all(self):
-        """Close all connection pools"""
-        async with self.lock:
-            self._closed = True
-            for session in self.pools.values():
-                try:
-                    close = getattr(session, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(session, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            self.pools.clear()
+        """Close the running loop's connection pools"""
+        await self._close_entry(self._for_running_loop())
 
     async def remove_provider(self, provider: str):
-        """Remove and close specific provider's session"""
-        async with self.lock:
-            if provider in self.pools:
-                try:
-                    close = getattr(self.pools[provider], "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(self.pools[provider], "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                del self.pools[provider]
+        """Remove and close the running loop's session for provider"""
+        entry = self._for_running_loop()
+        async with entry.lock:
+            if provider in entry.pools:
+                await _close_client(entry.pools.pop(provider))
+
+    def close_loop_pools_threadsafe(self, loop: asyncio.AbstractEventLoop, timeout: float) -> None:
+        """Close ``loop``'s clients on ``loop`` if it is still running; any other loop's are dropped unclosed."""
+        with self._loops_lock:
+            entry = self._loops.pop(loop, None)
+        if entry is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._close_entry(entry), loop).result(timeout=timeout)
+
+    def registered_loops(self) -> list[asyncio.AbstractEventLoop]:
+        with self._loops_lock:
+            return list(self._loops)
 
 
 def get_or_create_circuit_breaker(provider: str) -> CircuitBreaker:
@@ -533,8 +563,10 @@ def cleanup_on_exit():
         except RuntimeError:
             # If a running loop prevents asyncio.run, fall back to best-effort
             pass
-        with suppress(RuntimeError):
-            asyncio.run(connection_manager.close_all())
+        # A client is closed only on its own, still-running loop; a stopped loop's clients are dropped.
+        for loop in connection_manager.registered_loops():
+            with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS, concurrent.futures.CancelledError):
+                connection_manager.close_loop_pools_threadsafe(loop, timeout=5)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         # Swallow any errors during interpreter teardown
         pass
