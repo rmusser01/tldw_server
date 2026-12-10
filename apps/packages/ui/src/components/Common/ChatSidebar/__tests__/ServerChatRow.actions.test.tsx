@@ -4,32 +4,12 @@
  * folder, and calls its settings item "Chat settings".
  */
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type { TFunction } from "i18next"
 
 import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
-
-type Item = { key: string; label?: React.ReactNode; onClick?: () => void; children?: Item[] }
-// Render every menu item, nested ones included, as a plain button.
-vi.mock("antd", () => ({
-  Dropdown: ({ children, menu }: { children?: React.ReactNode; menu: { items: Item[] } }) => {
-    const flatten = (items: Item[]): Item[] =>
-      items.flatMap((item) => (item && "key" in item ? [item, ...flatten(item.children ?? [])] : []))
-    return (
-      <>
-        {children}
-        {flatten(menu.items).map((item) => (
-          <button key={item.key} type="button" data-key={item.key} onClick={item.onClick}>
-            {item.label}
-          </button>
-        ))}
-      </>
-    )
-  },
-  Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>
-}))
-
 import { ServerChatRow } from "../ServerChatRow"
 
 const t = ((_key: string, defaultValueOrOptions?: string | { defaultValue?: string }) =>
@@ -47,62 +27,99 @@ const chat: ServerChatHistoryItem = {
   state: "in-progress"
 }
 
+const menuName = "More actions: Trip plan"
+
 const renderRow = (overrides: Record<string, unknown> = {}) => {
   const handlers = {
     onExportChat: vi.fn(),
     onEditFolders: vi.fn(),
-    onOpenSettings: vi.fn()
+    onOpenSettings: vi.fn(),
+    onSelectChat: vi.fn()
   }
-  render(
-    <ServerChatRow
-      chat={chat}
-      selectionMode={false}
-      isTrashView={false}
-      isPinned={false}
-      isActive={false}
-      openMenuFor={null}
-      setOpenMenuFor={vi.fn()}
-      onSelectChat={vi.fn()}
-      onTogglePinned={vi.fn()}
-      onRenameChat={vi.fn()}
-      onCreateTable={vi.fn()}
-      onEditTopic={vi.fn()}
-      onDeleteChat={vi.fn()}
-      onRestoreChat={vi.fn()}
-      t={t}
-      {...handlers}
-      {...overrides}
-    />
-  )
+  function Row() {
+    const [openMenuFor, setOpenMenuFor] = React.useState<string | null>(null)
+    return (
+      <ServerChatRow
+        chat={chat}
+        selectionMode={false}
+        isTrashView={false}
+        isPinned={false}
+        isActive={false}
+        openMenuFor={openMenuFor}
+        setOpenMenuFor={setOpenMenuFor}
+        onTogglePinned={vi.fn()}
+        onRenameChat={vi.fn()}
+        onCreateTable={vi.fn()}
+        onEditTopic={vi.fn()}
+        onDeleteChat={vi.fn()}
+        onRestoreChat={vi.fn()}
+        t={t}
+        {...handlers}
+        {...overrides}
+      />
+    )
+  }
+  render(<Row />)
   return handlers
 }
 
+const openMenu = async () => {
+  fireEvent.click(screen.getByRole("button", { name: menuName }))
+  return screen.findByRole("menu", { name: menuName })
+}
+
 describe("ServerChatRow per-chat actions (CS-09)", () => {
-  it("exports the chat as Markdown or JSON", () => {
+  it("moves focus into the row menu on Enter and back to the trigger on Escape", async () => {
+    const user = userEvent.setup()
+    const { onSelectChat } = renderRow()
+    const trigger = screen.getByRole("button", { name: menuName })
+    trigger.focus()
+    await user.keyboard("{Enter}")
+
+    const menu = await screen.findByRole("menu", { name: menuName })
+    expect(trigger).toHaveAttribute("aria-controls", menu.id)
+    const pin = within(menu).getByRole("menuitem", { name: "Pin" })
+    await waitFor(() => expect(pin).toHaveFocus())
+
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(trigger).toHaveFocus()
+    expect(onSelectChat).not.toHaveBeenCalled()
+  })
+
+  it("exports the chat as Markdown or JSON", async () => {
+    const user = userEvent.setup()
     const { onExportChat } = renderRow()
-    expect(screen.getByRole("button", { name: "Export" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Markdown" }))
-    fireEvent.click(screen.getByRole("button", { name: "JSON" }))
+    for (const format of ["Markdown", "JSON"]) {
+      const menu = await openMenu()
+      await user.hover(within(menu).getByRole("menuitem", { name: "Export" }))
+      await user.click(await screen.findByRole("menuitem", { name: format }))
+    }
     expect(onExportChat.mock.calls).toEqual([[chat, "markdown"], [chat, "json"]])
   })
 
-  it("edits the chat's folders", () => {
+  it("edits the chat's folders", async () => {
     const { onEditFolders } = renderRow()
-    expect(screen.queryByRole("button", { name: /Move/ })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Add to folder…" }))
+    const menu = within(await openMenu())
+    expect(menu.queryByRole("menuitem", { name: /Move/ })).toBeNull()
+    fireEvent.click(menu.getByRole("menuitem", { name: "Add to folder…" }))
     expect(onEditFolders).toHaveBeenCalledWith(chat)
   })
 
-  it("calls its settings item Chat settings", () => {
+  it("calls its settings item Chat settings", async () => {
     const { onOpenSettings } = renderRow()
-    expect(screen.queryByRole("button", { name: "Open current chat settings" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Chat settings" }))
+    const menu = within(await openMenu())
+    expect(menu.queryByRole("menuitem", { name: "Open current chat settings" })).toBeNull()
+    fireEvent.click(menu.getByRole("menuitem", { name: "Chat settings" }))
     expect(onOpenSettings).toHaveBeenCalledWith(chat)
   })
 
-  it("offers no export or folder change in Trash", () => {
+  it("offers restore and permanent deletion in Trash", async () => {
     renderRow({ isTrashView: true })
-    expect(screen.queryByRole("button", { name: "Export" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Add to folder…" })).toBeNull()
+    const menu = within(await openMenu())
+    expect(menu.getByRole("menuitem", { name: "Restore" })).toBeInTheDocument()
+    expect(menu.getByRole("menuitem", { name: "Delete permanently" })).toBeInTheDocument()
+    expect(menu.queryByRole("menuitem", { name: "Export" })).toBeNull()
+    expect(menu.queryByRole("menuitem", { name: "Add to folder…" })).toBeNull()
   })
 })
