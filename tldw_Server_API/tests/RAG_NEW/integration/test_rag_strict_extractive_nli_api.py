@@ -27,11 +27,10 @@ def test_unified_endpoint_strict_extractive_with_nli_gate(monkeypatch):
                 Document(id="m1", content="RAG answers are grounded. It aims to be factual.", metadata={"source": "media_db"}, source=DataSource.MEDIA_DB, score=0.9)
             ]
 
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", FakeRetriever)
+    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", FakeRetriever)
 
     # Patch hard citations to claim incomplete coverage (to ensure that path still records metadata)
-    import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
     monkeypatch.setattr(up, "build_hard_citations", lambda *a, **k: {"coverage": 0.6, "sentences": []})
 
     # Patch PostGenerationVerifier to return low confidence per NLI

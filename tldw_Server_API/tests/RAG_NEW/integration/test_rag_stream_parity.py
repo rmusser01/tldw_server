@@ -92,6 +92,7 @@ def test_rag_streaming_parity_generation_and_hybrid_sources(
 
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     captured = {"retrieve_kwargs": None, "generation_config": None}
@@ -122,7 +123,7 @@ def test_rag_streaming_parity_generation_and_hybrid_sources(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -167,6 +168,7 @@ def test_rag_streaming_generation_provider_override(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.tests.helpers.offline_network import block_live_network
 
     captured = {"generation_config": None}
@@ -198,7 +200,7 @@ def test_rag_streaming_generation_provider_override(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -360,8 +362,8 @@ def _stream_on_recorded_providers(
     monkeypatch: pytest.MonkeyPatch, client: TestClient, payload: dict[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Stream one retrieved document through the real pipeline and generator; record each provider call."""
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     calls: list[dict[str, Any]] = []
@@ -391,7 +393,7 @@ def _stream_on_recorded_providers(
 
         return chunks()
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", OneDocumentRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", OneDocumentRetriever)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", provider_call)
     request = {"sources": ["media_db"], "enable_generation": True, "enable_cache": False, "enable_query_classification": False, **payload}
     with client.stream("POST", "/api/v1/rag/search/stream", json=request) as resp:
@@ -756,6 +758,7 @@ def test_rag_streaming_profile_defaults_affect_generation_config(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
     captured = {"generation_config": None}
 
@@ -786,7 +789,7 @@ def test_rag_streaming_profile_defaults_affect_generation_config(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -813,6 +816,7 @@ def test_rag_streaming_profile_fast_applies_instruction_prompt(
     client_with_stream_overrides: TestClient,
 ) -> None:
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
 
     captured = {"generation_config": None}
 
@@ -843,7 +847,7 @@ def test_rag_streaming_profile_fast_applies_instruction_prompt(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
     payload = {
@@ -871,6 +875,7 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
     from types import SimpleNamespace
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     captured: dict[str, Any] = {"agentic_kwargs": None}
@@ -913,7 +918,7 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", StubRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", fake_agentic_rag_pipeline)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 

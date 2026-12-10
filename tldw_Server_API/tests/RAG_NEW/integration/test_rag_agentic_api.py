@@ -117,13 +117,15 @@ def test_rag_agentic_streaming_plan_spans_then_delta(client_with_agentic_overrid
         return context
 
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
-    # Patch the endpoint's own MultiDatabaseRetriever to avoid DB access
+    # Patch the pipeline's MultiDatabaseRetriever to avoid DB access
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+
     class FakeEndpointRetriever:
         def __init__(self, *args, **kwargs):
             self.retrievers = {}
         async def retrieve(self, *args, **kwargs):
             return [Document(id="e1", content="Doc body", metadata={"title": "T"}, source=DataSource.MEDIA_DB, score=0.5)]
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", FakeEndpointRetriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", FakeEndpointRetriever)
 
     client = client_with_agentic_overrides
     payload = {
@@ -204,7 +206,6 @@ def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overri
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from tldw_Server_API.app.api.v1.endpoints import rag_unified
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
@@ -213,7 +214,6 @@ def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overri
     def scripted_retriever(*args, **kwargs):
         return SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
 
-    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", scripted_retriever)
     monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", scripted_retriever)
     response = client_with_agentic_overrides.post("/api/v1/rag/search", json={
         "query": "mint tea", "search_mode": "fts", "enable_generation": False, "enable_cache": False,
