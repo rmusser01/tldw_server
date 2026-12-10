@@ -110,7 +110,6 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # n
     ExternalConnection,
     chacha_operation,
     current_connection_state,
-    current_operation_holds_connection,
 )
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_errors import (
@@ -1854,16 +1853,6 @@ class CharactersRAGDB:
     @property
     def backend_type(self) -> BackendType:
         return self.backend.backend_type
-
-    def backend_for_revision_read(self, *, for_worker: bool = False) -> DatabaseBackend | None:
-        """Use an initialized backend without refreshing or bootstrapping a target."""
-        if for_worker and self._uses_shared_content_backend and not current_operation_holds_connection(self):
-            # A legacy thread-local pin is not observable in the revision worker.
-            return None
-        pinned = self._get_pinned_backend()
-        if pinned is not None or self._uses_shared_content_backend:
-            return pinned
-        return self._backend
 
     @overload
     def _prepare_backend_statement(
