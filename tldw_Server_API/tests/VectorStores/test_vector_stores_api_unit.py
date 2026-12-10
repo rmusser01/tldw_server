@@ -169,7 +169,10 @@ def test_duplicate_store(client):
 _DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
-def _upsert_content(client):
+def _upsert_content(client, monkeypatch):
+    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
+
+    monkeypatch.setattr(vs, '_count_tokens', lambda _text, _model: 1)  # no tiktoken download
     store = client.post('/api/v1/vector_stores', json={'name': 'Embed', 'dimensions': 4}).json()
     return client.post(
         f"/api/v1/vector_stores/{store['id']}/vectors",
@@ -181,7 +184,7 @@ def test_upsert_with_an_unimplemented_default_provider_is_a_400(client, monkeypa
     from tldw_Server_API.app.core import config as cfg
 
     monkeypatch.setitem(cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'voyage', 'embedding_model': 'voyage-3'})
-    r = _upsert_content(client)
+    r = _upsert_content(client, monkeypatch)
     assert r.status_code == 400, r.text
     assert r.json()['detail'] == "Provider 'voyage' not implemented"
 
@@ -204,7 +207,7 @@ def test_upsert_with_an_admin_denied_default_model_is_a_403(client, monkeypatch)
     set_llm_provider_overrides_cache_for_tests(
         {'huggingface': LLMProviderOverride(provider='huggingface', denied_models=[_DENIED_MODEL])}, healthy=True
     )
-    r = _upsert_content(client)
+    r = _upsert_content(client, monkeypatch)
     assert r.status_code == 403, r.text
     assert r.json()['detail']['error_code'] == 'model_denied'
 
@@ -223,6 +226,6 @@ def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch)
     monkeypatch.setitem(
         cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'huggingface', 'embedding_model': _DENIED_MODEL}
     )
-    r = _upsert_content(client)
+    r = _upsert_content(client, monkeypatch)
     assert r.status_code == 200, r.text
     assert seen == [(['hello'], 'huggingface', _DENIED_MODEL, {'user_id': '1'})]
