@@ -249,10 +249,8 @@ def unchanged_content_scope() -> Iterator[None]:
         assert get_scope() is original
 
 
-@pytest.mark.parametrize("target", ["sqlite", "postgres-runtime"], indirect=True)
-def test_application_trash_restore_and_purge_preserve_owned_preference_lifecycle(
-    unchanged_content_scope: None, target: _Target,
-):
+def _prepare_lifecycle_target(target: _Target) -> None:
+    """Require FK enforcement or the existing non-owner PostgreSQL writer."""
     db = target.db
     if target.admin is None:
         target.install()
@@ -269,17 +267,29 @@ def test_application_trash_restore_and_purge_preserve_owned_preference_lifecycle
         assert flags["current_user"] == db.backend.config.pg_user
         assert flags["owner_id"] == _OWNER and flags["can_read"] and not flags["can_write"]
 
+
+def _seed_workspace_preference(target: _Target, chat_id: str, workspace_id: str) -> _Target:
+    target.db.add_conversation({"id": chat_id, "scope_type": "workspace", "workspace_id": workspace_id})
+    target.db.close_connection()
+    scope = target.db.conversation_store.get_scope_revision(chat_id, owner_id=_OWNER)
+    assert scope is not None
+    preference = replace(target, scope=scope)
+    preference.seed(_DENIES)
+    return preference
+
+
+@pytest.mark.parametrize("target", ["sqlite", "postgres-runtime"], indirect=True)
+def test_application_trash_restore_and_purge_preserve_owned_preference_lifecycle(
+    unchanged_content_scope: None, target: _Target,
+):
+    db = target.db
+    _prepare_lifecycle_target(target)
     target.seed(_DENIES)
     before = target.read()
     assert before is not None
 
     neighbor_id = "neighbor-owned"
-    db.add_conversation({"id": neighbor_id, "scope_type": "workspace", "workspace_id": _WORKSPACE})
-    db.close_connection()
-    neighbor_scope = db.conversation_store.get_scope_revision(neighbor_id, owner_id=_OWNER)
-    assert neighbor_scope is not None
-    neighbor = replace(target, scope=neighbor_scope)
-    neighbor.seed(_DENIES)
+    neighbor = _seed_workspace_preference(target, neighbor_id, _WORKSPACE)
     neighbor_before = neighbor.read()
     assert neighbor_before is not None
 
@@ -321,6 +331,37 @@ def test_application_trash_restore_and_purge_preserve_owned_preference_lifecycle
     current = fresh.read()
     assert current is not None and current.revision != before.revision
     assert target.read() is None
+
+
+@pytest.mark.parametrize("target", ["sqlite", "postgres-runtime"], indirect=True)
+def test_workspace_hard_delete_purges_live_and_trashed_chat_preferences_only_in_scope(
+    unchanged_content_scope: None, target: _Target,
+):
+    db = target.db
+    _prepare_lifecycle_target(target)
+    target.seed(_DENIES)
+    trashed_id = "already-trashed"
+    neighbor_id = "in-other-workspace"
+    _seed_workspace_preference(target, trashed_id, _WORKSPACE)
+    neighbor = _seed_workspace_preference(target, neighbor_id, "other")
+    assert db.soft_delete_conversation(trashed_id, 1)
+    with db.transaction():
+        trashed = db.get_conversation_by_id(trashed_id, include_deleted=True)
+        assert trashed is not None and trashed["deleted"]
+    neighbor_before = neighbor.read()
+    assert neighbor_before is not None and target.read() is not None
+    assert _physical_preference_ids(target) == {_CHAT, trashed_id, neighbor_id}
+
+    db.workspace_store.hard_delete_workspace(_WORKSPACE)
+    db.close_connection()
+
+    assert _physical_preference_ids(target) == {neighbor_id}
+    assert neighbor.read() == neighbor_before
+    with db.transaction():
+        assert db.workspace_store.get_workspace(_WORKSPACE, include_deleted=True) is None
+        assert db.workspace_store.get_workspace("other") is not None
+        assert db.get_conversation_by_id(_CHAT, include_deleted=True) is None
+        assert db.get_conversation_by_id(trashed_id, include_deleted=True) is None
 
 
 def test_different_owner_or_scope_epoch_cannot_read_old_slot(installed: _Target):

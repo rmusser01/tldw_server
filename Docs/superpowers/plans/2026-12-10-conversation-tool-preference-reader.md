@@ -46,3 +46,18 @@ Final selected run: 149 passed, including all 41 preference-reader cases. Regist
 Final selected run: 49 passed with no skips (43 reader cases and six Docs/Backlog checks). Both lifecycle cases passed, including purge as the PostgreSQL non-owner without direct sidecar write privileges. Superpowers re-reviewed the corrected scope teardown, tombstone epoch, committed cascade and column privilege checks. [TASK-13246](../../../backlog/tasks/task-13246%20-%20Define-and-implement-Workspace-Persona-tool-profile-parity.md) tracks the remaining prerequisites: first-slot provisioning, other purge writers and whole-database restore.
 
 No new ADR is needed for this fixture-only verification. It does not approve storage activation or revise proposed ADRs 071, 079 or 121.
+
+### Task 3: Verify remaining conversation purge writers
+
+**Files:** `tldw_Server_API/tests/DB_Management/test_conversation_tool_preferences.py`, `tldw_Server_API/tests/DB_Management/test_workspace_chat_startup_privacy.py` and the reader design. Keep the schema fixture-only and leave production writers and serving configuration unchanged.
+
+- [x] Trace Workspace hard deletion through the existing per-conversation cascade on SQLite and PostgreSQL; it includes already-trashed chats.
+- [x] Run the actual Workspace store against owned, live and trashed chats under the same two database roles as Task 2. Observe committed physical deletion and preservation of an unrelated Workspace's preference.
+- [x] Verify the receipt-aware and legacy-fallback chat erasers on disposable SQLite using their actual writer settings. Document supported paths separately from full deletion orchestration, PostgreSQL support and whole-database restore.
+- [x] Rerun the complete reader suite and touched-scope checks, obtain Superpowers review, and record the bounded evidence in TASK-13246.
+
+All 45 reader tests passed, including the two Workspace hard-delete cases. The final privacy and Docs/Backlog run had 19 passes and three existing PostgreSQL skips for the SQLite-only eraser. Removing the cascade from fixture-only DDL was caught by all three new privacy cases. With the exact schema restored, both actual SQLite erasers cleared the intended slots and retained the unrelated ones. Superpowers reviewed the current Trash flag, independent ownership predicates, committed row checks and unchanged receipt tombstone.
+
+The complete run exposed a stale six-field Chatbook export assertion on both engines. The corrected test pins the existing 14-field graph format under [ADR-138](../../ADR/138-chat-horizon-4-native-fork-sync-v2-citations-roleplay-media-and-spec-voice.md) and checks that neither receipt-specific keys nor digest values appear inside the exported graph. No exporter behavior changed.
+
+ADR required: no for test-only verification. First-slot provisioning and whole-store restore fencing remain open. The SQLite chat erasure tests do not qualify a PostgreSQL shared-content erasure path or the full administrative workflow.
