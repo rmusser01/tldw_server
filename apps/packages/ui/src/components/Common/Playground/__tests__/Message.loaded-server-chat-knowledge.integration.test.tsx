@@ -1077,13 +1077,13 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         const { user, trigger, menu, actions } = await openKeyboardMenu(renderChat, role)
         // Qualify Tab independently of the first-focus assertion above.
         actions[0].focus()
+        if (role === "user") await user.tab()
         if (role === "assistant") {
           // Check the trigger before the browser performs Tab navigation.
           expect(fireEvent.keyDown(actions[0], { key: "Tab" })).toBe(true)
           await expectClosedMenu(menu)
           expect(trigger).toHaveFocus()
         } else {
-          await user.tab()
           expect(actions[1]).toHaveFocus()
         }
         expect(screen.getByRole("textbox", { name: "Later composer input" })).not.toHaveFocus()
