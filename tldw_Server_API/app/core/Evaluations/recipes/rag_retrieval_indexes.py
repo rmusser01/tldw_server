@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
@@ -69,9 +70,9 @@ class CandidateIndex:
             self._add_vectors(pending)
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-        embeddings = create_embeddings_batch(texts, self.embedding_config)
+        embeddings = provider_runtime.create_embeddings_batch_for_config_blocking(texts, self.embedding_config)
         if len(embeddings) != len(texts):
             raise ValueError("Candidate index embedding count did not match its input")
         return embeddings
@@ -80,21 +81,29 @@ class CandidateIndex:
         ids, texts = zip(*pending, strict=True)
         self.collection.add(ids=list(ids), embeddings=self._embed(list(texts)))
 
-    def retrieve(self, *, owner: str, query: str, mode: str, limit: int, alpha: float) -> list[Document]:
-        """Read exclusively from this evaluation's lexical and vector indexes."""
+    async def aretrieve(self, *, owner: str, query: str, mode: str, limit: int, alpha: float) -> list[Document]:
+        """Read exclusively from this evaluation's lexical and vector indexes.
+
+        Only the query embedding runs on a worker thread (the embeddings bridge refuses a blocking call on a loop);
+        the FTS index, a thread-bound connection, and the ranking stay on the calling thread.
+        """
         if owner != self.owner:
             raise ValueError("Retrieval tuning index owner mismatch")
         if not self.chunk_count:
             return []
+        wants_vectors = mode == "vector" or (mode == "hybrid" and alpha > 0)
+        vector = None
+        if wants_vectors and self.collection is not None:
+            vector = (await asyncio.to_thread(self._embed, [query]))[0]
         scores: dict[int, float] = {}
         if mode == "fts" or (mode == "hybrid" and alpha < 1):
             for rank, number in enumerate(self.fts.lexical(query, limit), 1):
                 scores[number] = (1 - alpha if mode == "hybrid" else 1) / (60 + rank)
-        if mode == "vector" or (mode == "hybrid" and alpha > 0):
+        if wants_vectors:
             if self.collection is None:
                 raise ValueError("Candidate vector index was not built")
             response = self.collection.query(
-                query_embeddings=self._embed([query]), n_results=min(limit, self.chunk_count), include=[]
+                query_embeddings=[vector], n_results=min(limit, self.chunk_count), include=[]
             )
             for rank, row_id in enumerate(response["ids"][0], 1):
                 number = int(row_id)
@@ -150,7 +159,7 @@ class CandidateIndexes:
             if effective_search_mode(c["retrieval_config"]) in ("vector", "hybrid")
         }
 
-    def resolve(self, plan: CandidateIndexPlan, candidate: dict[str, Any]) -> CandidateIndex | None:
+    def index_for(self, plan: CandidateIndexPlan, candidate: dict[str, Any]) -> CandidateIndex | None:
         if plan.index_key == plan.base_index_key and self.scope["sources"]:
             return None
         if plan.index_key not in self.indexes:

@@ -369,14 +369,14 @@ def test_blank_and_template_only_revisions_advance_checkpoint_with_vector_store(
         def close(self):
             self.closed = True
 
-    def _fake_create_embeddings_batch(*, texts, user_app_config, model_id_override=None):
+    def _fake_create_embeddings_batch_blocking(texts, provider, model_id=None, **_kwargs):
         embedded_batches.append(list(texts))
         if fail_embeddings:
             raise RuntimeError("transient embeddings backend error")
         return [[0.25, 0.75] for _ in texts]
 
     monkeypatch.setattr(Media_Wiki, "ChromaDBManager", _FakeChromaManager)
-    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch", _fake_create_embeddings_batch)
+    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch_blocking", _fake_create_embeddings_batch_blocking)
     monkeypatch.setattr(
         Media_Wiki,
         "_build_mediawiki_embedding_config",

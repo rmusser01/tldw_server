@@ -3562,8 +3562,10 @@ class KanbanDBRetriever(BaseRetriever):
         db = self._get_db()
         limit = int(getattr(self.config, "max_results", 20) or 20)
 
+        # Vector and hybrid modes embed through the runtime's blocking bridge (TASK-13950.222): off the event loop.
         if getattr(self.config, "use_vector", False) and getattr(self.config, "use_fts", True):
-            cards = self._hybrid_search(
+            cards = await asyncio.to_thread(
+                self._hybrid_search,
                 db,
                 query=query,
                 board_id=board_id,
@@ -3573,7 +3575,8 @@ class KanbanDBRetriever(BaseRetriever):
                 limit=limit,
             )
         elif getattr(self.config, "use_vector", False):
-            cards = self._vector_search(
+            cards = await asyncio.to_thread(
+                self._vector_search,
                 db,
                 query=query,
                 board_id=board_id,

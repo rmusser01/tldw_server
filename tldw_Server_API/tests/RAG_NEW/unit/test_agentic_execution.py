@@ -9,9 +9,7 @@ import tldw_Server_API.app.core.RAG.rag_service.agentic_execution as agentic_exe
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
 )
-from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
-    OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG,
-)
+from tldw_Server_API.app.core.Embeddings import provider_runtime
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     AgenticConfig,
     AgenticToolbox,
@@ -53,13 +51,14 @@ class _CredentialRuntime:
 
 
 def _runtime_api_key(kwargs: dict[str, Any]) -> str | None:
-    handle = kwargs.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY)
+    """The key of the handle the toolbox passed to ``create_embeddings_batch_blocking``."""
+    handle = kwargs.get("credentials")
     value = getattr(handle, "api_key", None)
     return value if isinstance(value, str) else None
 
 
 def _runtime_base_url(kwargs: dict[str, Any]) -> str | None:
-    handle = kwargs.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY)
+    handle = kwargs.get("credentials")
     app_config = getattr(handle, "app_config", None)
     section = app_config.get("openai_api") if isinstance(app_config, dict) else None
     value = section.get("base_url") if isinstance(section, dict) else None
@@ -67,10 +66,8 @@ def _runtime_base_url(kwargs: dict[str, Any]) -> str | None:
 
 
 def _runtime_embedding_kwargs(runtime: _CredentialRuntime) -> dict[str, Any]:
-    return {
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: runtime.handle,
-        OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG: True,
-    }
+    """What the toolbox passes the runtime with a resolved openai handle: the handle alone carries key and endpoint."""
+    return {"api_key": None, "api_url": None, "cache_scope_sensitive": False, "credentials": runtime.handle}
 
 
 def _configure_agentic_provider_embedding_test(
@@ -90,7 +87,7 @@ def _configure_agentic_provider_embedding_test(
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", create_embeddings_batch)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", create_embeddings_batch)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     return (
         Document(
@@ -117,7 +114,8 @@ def _capture_agentic_query_vectors(
     captured: dict[str, list[list[float]]] = {}
 
     def capture(toolbox: AgenticToolbox):
-        api_key = str(_runtime_api_key(toolbox.embedding_call_kwargs) or "legacy")
+        handle = toolbox.embedding_call_kwargs.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY)
+        api_key = str(getattr(handle, "api_key", None) or "legacy")
         captured.setdefault(api_key, []).append(toolbox._query_vecs[document_id].tolist())
         return original_registry_factory(toolbox)
 
@@ -250,11 +248,11 @@ async def test_tool_loop_uses_runtime_credentials_for_hosted_provider_embeddings
         },
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
         captured.update(
             texts=texts,
-            app_config=app_config,
-            model_id_override=model_id_override,
+            provider=provider,
+            model_id=model_id,
             kwargs=kwargs,
         )
         return [[1.0, 0.0] for _ in texts]
@@ -264,7 +262,7 @@ async def test_tool_loop_uses_runtime_credentials_for_hosted_provider_embeddings
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     doc = Document(
         id="agentic-provider-doc",
@@ -299,7 +297,7 @@ async def test_explicit_agentic_embeddings_isolate_identical_requests_by_credent
 ) -> None:
     dispatches: list[str] = []
 
-    def fake_create(texts, _app_config, _model_id_override=None, **kwargs):
+    def fake_create(texts, _provider, _model_id=None, **kwargs):
         assert texts == ["same query", "alpha paragraph", "beta paragraph"]
         api_key = _runtime_api_key(kwargs)
         dispatches.append(api_key)
@@ -329,7 +327,7 @@ async def test_repeated_explicit_agentic_embedding_calls_always_dispatch(
 ) -> None:
     dispatches: list[str] = []
 
-    def fake_create(_texts, _app_config, _model_id_override=None, **kwargs):
+    def fake_create(_texts, _provider, _model_id=None, **kwargs):
         api_key = _runtime_api_key(kwargs)
         dispatches.append(api_key)
         return _credential_specific_vectors(api_key)
@@ -351,9 +349,9 @@ async def test_legacy_agentic_embedding_calls_still_use_vector_cache(
 ) -> None:
     dispatches = 0
 
-    def fake_create(_texts, _app_config, _model_id_override=None, **kwargs):
+    def fake_create(_texts, _provider, _model_id=None, **kwargs):
         nonlocal dispatches
-        assert kwargs == {}
+        assert (kwargs["credentials"], kwargs["api_key"], kwargs["api_url"]) == (None, None, None)
         dispatches += 1
         return _credential_specific_vectors(None)
 
@@ -382,7 +380,7 @@ async def test_concurrent_explicit_agentic_embedding_calls_do_not_share_vectors(
             if not release_first_mark.wait(timeout=5):
                 raise AssertionError("timed out waiting to release the first runtime")
 
-    def fake_create(_texts, _app_config, _model_id_override=None, **kwargs):
+    def fake_create(_texts, _provider, _model_id=None, **kwargs):
         api_key = _runtime_api_key(kwargs)
         dispatches.append(api_key)
         return _credential_specific_vectors(api_key)
@@ -424,7 +422,7 @@ async def test_failed_explicit_agentic_runtime_cannot_poison_another_runtime(
             await super().mark_used(handle)
             raise RuntimeError("usage mark failed")
 
-    def fake_create(_texts, _app_config, _model_id_override=None, **kwargs):
+    def fake_create(_texts, _provider, _model_id=None, **kwargs):
         api_key = _runtime_api_key(kwargs)
         dispatches.append(api_key)
         return _credential_specific_vectors(api_key)
@@ -459,7 +457,7 @@ async def test_tool_loop_provider_embedding_latency_consumes_time_budget(
         },
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+    def fake_create(texts, _provider, _model_id=None, **kwargs):
         nonlocal now
         now = 2.0
         return [[1.0, 0.0] for _ in texts]
@@ -480,7 +478,7 @@ async def test_tool_loop_provider_embedding_latency_consumes_time_budget(
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -510,7 +508,6 @@ async def test_provider_embeddings_reach_the_provider_with_the_real_embedding_se
 ) -> None:
     """No config-loader stub: the app's own [Embeddings] settings select the provider model (TASK-16026)."""
     from tldw_Server_API.app.core.config import settings
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     monkeypatch.setitem(
         settings,
@@ -519,11 +516,11 @@ async def test_provider_embeddings_reach_the_provider_with_the_real_embedding_se
     )
     calls: list[dict[str, Any]] = []
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        calls.append({"texts": texts, "app_config": app_config})
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        calls.append({"texts": texts, "provider": provider, "model_id": model_id})
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     stage_metadata: dict[str, Any] = {}
 
@@ -540,7 +537,7 @@ async def test_provider_embeddings_reach_the_provider_with_the_real_embedding_se
     )
 
     assert [call["texts"] for call in calls] == [["alpha", "alpha", "beta"]]
-    assert calls[0]["app_config"]["embedding_config"]["default_model_id"] == "huggingface:BAAI/bge-small-en-v1.5"
+    assert (calls[0]["provider"], calls[0]["model_id"]) == ("huggingface", "huggingface:BAAI/bge-small-en-v1.5")
     assert stage_metadata == {}
 
 
@@ -550,7 +547,6 @@ async def test_runtime_openai_embeddings_from_real_settings_use_the_runtime_key_
 ) -> None:
     """Real pydantic specs survive the secret scrub on the credential-runtime path (TASK-16026)."""
     from tldw_Server_API.app.core.config import settings
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     monkeypatch.setitem(
         settings,
@@ -563,11 +559,11 @@ async def test_runtime_openai_embeddings_from_real_settings_use_the_runtime_key_
     )
     captured: dict[str, Any] = {}
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        captured.update(app_config=app_config, kwargs=kwargs)
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        captured.update(model_id=model_id, kwargs=kwargs)
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     runtime = _CredentialRuntime("openai")
     stage_metadata: dict[str, Any] = {}
@@ -588,8 +584,8 @@ async def test_runtime_openai_embeddings_from_real_settings_use_the_runtime_key_
     assert runtime.resolved == ["openai"]
     assert runtime.marked == [runtime.handle]
     assert _runtime_api_key(captured["kwargs"]) == "runtime-agentic-key"
-    assert captured["app_config"]["embedding_config"]["default_model_id"] == "openai:text-embedding-3-small"
-    assert "configured-openai-secret" not in repr(captured["app_config"])
+    assert captured["model_id"] == "openai:text-embedding-3-small"
+    assert "configured-openai-secret" not in repr(captured)
     assert stage_metadata == {}
 
 
@@ -608,8 +604,8 @@ async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials
         },
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        captured.update(app_config=app_config, kwargs=kwargs)
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        captured.update(kwargs=kwargs)
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
@@ -617,7 +613,7 @@ async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -636,7 +632,7 @@ async def test_tool_loop_local_huggingface_embeddings_do_not_resolve_credentials
 
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured["kwargs"] == {}
+    assert captured["kwargs"] == {"api_key": None, "api_url": None, "cache_scope_sensitive": False, "credentials": None}
 
 
 @pytest.mark.asyncio
@@ -660,8 +656,8 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
         },
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        captured.update(app_config=app_config, kwargs=kwargs)
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        captured.update(provider=provider, kwargs=kwargs)
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
@@ -669,7 +665,7 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -688,12 +684,13 @@ async def test_tool_loop_runtime_remote_local_uses_exact_selected_deployment(
 
     assert runtime.resolved == []
     assert runtime.marked == []
+    assert captured["provider"] == "local_api"
     assert captured["kwargs"] == {
-        "api_key_override": "configured-agentic-key",
-        "base_url_override": "https://agentic-local.example/embeddings",
-        "credentials_resolved": True,
+        "api_key": "configured-agentic-key",
+        "api_url": "https://agentic-local.example/embeddings",
+        "cache_scope_sensitive": True,
+        "credentials": None,
     }
-    assert "configured-agentic-key" not in repr(captured["app_config"])
     assert "configured-agentic-key" not in repr(agentic_execution._INTRA_DOC_VEC_CACHE)
 
 
@@ -711,7 +708,7 @@ async def test_agentic_provider_vector_cache_identity_includes_authorized_endpoi
         },
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+    def fake_create(texts, _provider, _model_id=None, **kwargs):
         calls.append(_runtime_base_url(kwargs))
         return [[1.0, 0.0] for _ in texts]
 
@@ -720,7 +717,7 @@ async def test_agentic_provider_vector_cache_identity_includes_authorized_endpoi
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -799,14 +796,15 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
         load_calls += 1
         return next(snapshots)
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        captured.update(app_config=app_config, model_id=model_id_override, kwargs=kwargs)
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        captured.update(provider=provider, model_id=model_id, kwargs=kwargs)
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
 
+    runtime = _CredentialRuntime("openai")
     await agentic_execution.tool_loop(
         [Document(id="snapshot", content="alpha", source=DataSource.MEDIA_DB, metadata={})],
         "alpha",
@@ -816,17 +814,16 @@ async def test_tool_loop_uses_one_scrubbed_embedding_config_snapshot(
             enable_metrics=False,
             agentic_use_provider_embeddings_within=True,
         ),
-        credential_runtime=_CredentialRuntime("openai"),
+        credential_runtime=runtime,
     )
 
     assert load_calls == 1
-    assert captured["app_config"]["embedding_config"]["default_model_id"] == "openai:model-a"
-    assert "changed-local.example" not in repr(captured["app_config"])
-    assert "openai_api" not in captured["app_config"]
-    assert not any(secret in repr(captured["app_config"]) for secret in secret_values)
+    assert (captured["provider"], captured["model_id"]) == ("openai", "openai:model-a")
+    assert "changed-local.example" not in repr(captured)
+    assert not any(secret in repr(captured) for secret in secret_values)
     runtime_kwargs = captured["kwargs"]
     assert _runtime_api_key(runtime_kwargs) == "runtime-agentic-key"
-    assert runtime_kwargs[OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG] is True
+    assert runtime_kwargs["credentials"] is runtime.handle
 
 
 @pytest.mark.asyncio
@@ -847,12 +844,12 @@ async def test_agentic_provider_vector_cache_identity_includes_config_selected_m
             }
         }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        dispatched_models.append(app_config["embedding_config"]["default_model_id"])
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        dispatched_models.append(model_id)
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -894,13 +891,12 @@ async def test_legacy_local_api_vector_cache_identity_includes_configured_endpoi
             }
         }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
-        model = app_config["embedding_config"]["models"]["local_api:model-a"]
-        dispatched_endpoints.append(model["api_url"])
+    def fake_create(texts, provider, model_id=None, dimensions=None, **kwargs):
+        dispatched_endpoints.append(kwargs["api_url"])
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", load_config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = AgenticConfig(
         top_k_docs=1,
@@ -943,7 +939,7 @@ async def test_toolbox_disables_provider_embeddings_after_first_document_failure
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fail_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fail_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
     metadata: dict[str, Any] = {}
     docs = [
@@ -986,7 +982,7 @@ async def test_tool_loop_does_not_start_planner_after_embedding_setup_exhausts_b
         "models": {"openai:model-a": {"provider": "openai", "model_name_or_path": "model-a"}},
     }
 
-    def fake_create(texts, app_config, model_id_override=None, **kwargs):
+    def fake_create(texts, _provider, _model_id=None, **kwargs):
         nonlocal now
         now = 2.0
         return [[1.0, 0.0] for _ in texts]
@@ -1006,7 +1002,7 @@ async def test_tool_loop_does_not_start_planner_after_embedding_setup_exhausts_b
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_create)
     agentic_execution._INTRA_DOC_VEC_CACHE.clear()
 
     content, citations, _ = await agentic_execution.tool_loop(
