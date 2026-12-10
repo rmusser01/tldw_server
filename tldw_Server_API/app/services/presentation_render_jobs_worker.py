@@ -15,6 +15,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
@@ -184,7 +185,7 @@ def _resolve_render_output(
     # encoding before another worker committed and the owner deleted that row.
     guard = FileLock(output_dir / ".presentation-render" / "registration.lock") if register else nullcontext()
     try:
-        with CollectionsDatabase.for_user(str(user_id)) as db, guard:
+        with scoped_context(user_id=int(user_id), is_admin=False), CollectionsDatabase.for_user(str(user_id)) as db, guard:
             artifact = _find_render(db, job_id, key, presentation_id, version, output_format, check_legacy=check_legacy)
             if artifact is None:
                 legacy_key = f"legacy-presentation-render:{job_id}:{presentation_id}:{version}:{output_format}"

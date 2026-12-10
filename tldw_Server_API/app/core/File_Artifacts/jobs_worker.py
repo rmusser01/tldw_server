@@ -101,7 +101,7 @@ async def _handle_export_job(job: dict[str, Any]) -> dict[str, Any]:
     if not export_format:
         raise FileArtifactsJobError("missing export_format", retryable=False)
 
-    with scoped_context(user_id=int(user_id)), CollectionsDatabase.for_user(user_id=user_id) as cdb:
+    with scoped_context(user_id=int(user_id), is_admin=False), CollectionsDatabase.for_user(user_id=user_id) as cdb:
         service = FileArtifactsService(cdb, user_id=user_id)
         try:
             row = cdb.get_file_artifact(file_id)
