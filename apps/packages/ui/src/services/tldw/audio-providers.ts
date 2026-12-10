@@ -16,6 +16,10 @@ export type TldwTtsVoiceInfo = {
   gender?: string
   description?: string | null
   preview_url?: string | null
+  kind?: string
+  starter?: boolean
+  recipe?: string
+  speed?: number
 }
 
 export type TldwTtsModelCapabilities = {
