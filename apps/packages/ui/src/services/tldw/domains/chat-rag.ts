@@ -1,3 +1,4 @@
+import { readSavedChatFiles, verifySavedChatImages } from "@/services/saved-chat-files"
 import {
   parseRoleplayResumeAppendRequest,
   parseRoleplayResumeAppendReceipt,
@@ -1417,6 +1418,7 @@ export const chatRagMethods = {
               : undefined,
           content: String(m.content ?? ""),
           parent_message_id: m.parent_message_id == null ? m.parent_message_id : String(m.parent_message_id),
+          ...(m.attachments != null ? { attachments: readSavedChatFiles(m.attachments) } : {}),
           ...(Object.prototype.hasOwnProperty.call(m, "images") ? { images: readCompleteMessageImages(m.images) } : {}),
           created_at,
           version:
@@ -1431,6 +1433,9 @@ export const chatRagMethods = {
           ...(m.has_image === true ? { has_image: true } : {})
         } as ServerChatMessage
       })
+      if ([true, "true"].includes(params?.include_images)) {
+        for (const message of normalized) await verifySavedChatImages(message)
+      }
       if (useSharedCache) {
         await this.getDomainCacheRevision()
         this.assertDomainCacheRevision(cacheRevision)

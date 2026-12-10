@@ -544,6 +544,32 @@ describe("usePlaygroundSessionPersistence", () => {
     })
   })
 
+  it("keeps an explicitly opened chat when startup restore begins after its loader completes", async () => {
+    const session = usePlaygroundSessionStore.getState()
+    session.saveSession({ serverChatId: "previous-chat", scopeKey: "global" })
+    const { result } = renderHook(
+      () => ({ persistence: usePlaygroundSessionPersistence(), select: useSelectServerChat() }),
+      { wrapper: MemoryRouter }
+    )
+    await waitFor(() => expect(result.current.persistence.sessionScopeReady).toBe(true))
+
+    await act(async () => {
+      result.current.select({ id: "selected-chat", title: "Selected from Chats" } as ServerChatSummary)
+      const intent = usePlaygroundSessionStore.getState().serverChatSelectionIntent
+      expect(intent?.onLoaded?.({
+        owner: { kind: "native", conversation_id: "selected-chat", validate_lease: () => true,
+          request_scope: { config: { serverUrl: "http://chat.test", authMode: "multi-user" }, userId: "bob" } },
+        view: { owner_key: "native-bob", conversation_id: "selected-chat", view_session_id: "view",
+          interpretation: { kind: "parent_graph_v1" }, cursor: { kind: "empty" }, selection_revision: 1 }
+      })).toBe(true)
+      session.completeServerChatSelection(intent)
+      expect(usePlaygroundSessionStore.getState().serverChatSelectionIntent).toBeNull()
+      await expect(result.current.persistence.restoreSession()).resolves.toBe("cancelled")
+    })
+    expect(useStoreMessageOption.getState().serverChatId).toBe("selected-chat")
+    expect(useStoreMessageOption.getState().serverChatTitle).toBe("Selected from Chats")
+  })
+
   it("does not overwrite a server chat selected while session restore is in flight", async () => {
     let resolveChatData: (value: {
       historyInfo: Record<string, never>

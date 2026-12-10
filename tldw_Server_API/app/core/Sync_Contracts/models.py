@@ -72,6 +72,16 @@ SyncBlobAvailabilityStatus = Literal[
 SyncAttachmentBindingAvailability = Literal["available", "metadata_only"]
 
 
+def is_server_chat_snapshot(domain: str, operation: str, device_id: str | None, metadata: Mapping[str, Any]) -> bool:
+    """Identify the server's personal first-link snapshot shape. Callers independently prove writer authority."""
+    return (
+        (domain, operation) in {("chat.conversation", "upsert"), ("chat.message", "append")}
+        and device_id == "server-origin" and metadata.get("source") == "chat-first-link"
+        and metadata.get("origin") == "server" and metadata.get("server_device_id") == device_id
+        and isinstance(metadata.get("server_owner_user_id"), str) and bool(metadata["server_owner_user_id"].strip())
+    )
+
+
 def normalize_sync_timestamp(value: object | None) -> str | None:
     """Normalize backend-native and ISO timestamps to the canonical UTC string."""
 

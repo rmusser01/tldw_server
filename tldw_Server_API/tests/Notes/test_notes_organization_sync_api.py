@@ -1599,6 +1599,25 @@ def test_local_patch_with_unchanged_keywords_keeps_version(
     assert same.json()["version"] == read_version
 
 
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_first_compound_edit_preserves_existing_product_revision(method, chacha_db, client, sync_service):
+    """A legacy Note edited with a keyword keeps its real optimistic base."""
+    note_id = chacha_db.add_note("Existing", "Initial body")
+    chacha_db.update_note(note_id, {"content": "Second body"}, expected_version=1)
+    key = f"first-compound-{method}"
+    response = client.request(
+        method, f"/api/v1/notes/{note_id}",
+        headers={"expected-version": "2", "Idempotency-Key": key},
+        json={"content": "Third body", "keywords": ["Retained"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["version"] == 3
+    stored = chacha_db.get_note_by_id(note_id)
+    assert (stored["content"], stored["version"]) == ("Third body", 3)
+    [note_event] = [item for item in _notes_api_group(sync_service, key) if item.domain == "notes.note"]
+    assert (note_event.base_object_revision, note_event.object_revision) == (2, 3)
+
+
 @pytest.mark.parametrize(("method", "path"), [("put", ""), ("patch", "")])
 def test_inline_note_update_and_patch_capture_note_and_relationship_deltas(
     method: str,

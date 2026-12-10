@@ -338,6 +338,10 @@ def load_server_origin_mutation_batch_manifest(
         source=source,
         idempotency_key=normalized_key,
     )
+    if service.notes_deletion_home is not None:
+        dataset = service.store.get_dataset(dataset_id)
+        if dataset is not None and dataset.scope_type == "personal":
+            service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     existing = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not existing:
         return None
@@ -379,6 +383,8 @@ def resume_server_origin_mutation_group(
     dataset = service.store.get_dataset(dataset_id)
     if dataset is None or dataset.archived_at is not None:
         raise SyncStoreError("Sync dataset was not found or is not accessible")
+    if service.notes_deletion_home is not None and dataset.scope_type == "personal":
+        service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     envelopes = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not envelopes:
         raise SyncStoreError("Sync server-origin mutation group was not found")

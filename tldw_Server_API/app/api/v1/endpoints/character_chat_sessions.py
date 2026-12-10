@@ -303,6 +303,7 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import conversation_payload as _conversation_sync_payload
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
@@ -312,9 +313,11 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     capture_applied_server_origin_write,
     capture_server_origin_mutation,
     delete_unenrolled_server_origin_objects,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.testing import is_test_context, is_truthy
@@ -980,26 +983,6 @@ def _chat_hard_delete_sync_unsupported_error() -> HTTPException:
             "message": "Sync v2 M1 does not support permanently deleting chat conversations through this endpoint.",
         },
     )
-
-
-def _conversation_sync_payload(row: Mapping[str, Any]) -> dict[str, object]:
-    return {
-        "title": row.get("title"),
-        "root_id": row.get("root_id") or row.get("id"),
-        "assistant_kind": row.get("assistant_kind"),
-        "assistant_id": row.get("assistant_id"),
-        "character_id": row.get("character_id"),
-        "persona_memory_mode": row.get("persona_memory_mode"),
-        "state": row.get("state"),
-        "topic_label": row.get("topic_label"),
-        "cluster_id": row.get("cluster_id"),
-        "source": row.get("source"),
-        "external_ref": row.get("external_ref"),
-        "rating": row.get("rating"),
-        "client_id": row.get("client_id"),
-        "scope_type": row.get("scope_type") or "global",
-        "workspace_id": row.get("workspace_id"),
-    }
 
 
 def _extract_character_latest_user_turn_text(

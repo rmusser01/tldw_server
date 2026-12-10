@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import ValidationError
 
+import tldw_Server_API.app.core.Sync.v2.factory as _factory
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     check_rate_limit,
@@ -29,7 +30,19 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 
 #
+#
+#######################################################################################################################
+#
+# Functions:
+# All functions below are endpoints callable via HTTP requests and the corresponding code executed as a result of it.
+#
+# The router is a FastAPI object that allows us to define multiple endpoints under a single prefix.
+# Create a new router instance
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+#
 # Local Imports
+from tldw_Server_API.app.api.v1.endpoints.notes_purge_routes import install_notes_purge_routes
 from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     ConflictStatus,
     SyncAttachmentUploadRequest,
@@ -45,6 +58,9 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncBlobUploadCreateRequest,
     SyncBlobUploadSessionResponse,
     SyncCapabilitiesResponse,
+    SyncChatFirstLinkCapturePage,
+    SyncChatFirstLinkCaptureRequest,
+    SyncChatFrontier,
     SyncConflictListResponse,
     SyncConflictRecord,
     SyncConflictResolveRejectedItem,
@@ -72,6 +88,9 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncKeyRotationPreviewRequest,
     SyncKeyRotationResponse,
     SyncNotesAttachmentBootstrapDiagnosticsResponse,
+    SyncNotesFirstLinkCapturePage,
+    SyncNotesFirstLinkCaptureRequest,
+    SyncNotesFirstLinkPage,
     SyncPersonalContextActivationAcknowledgeRequest,
     SyncPersonalContextActivationAcknowledgeResponse,
     SyncPersonalContextBootstrapErrorDetail,
@@ -102,7 +121,14 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncV2Envelope,
     SyncV2EnvelopeResponse,
 )
-from tldw_Server_API.app.core.Sync.server_sync_processor import ServerSyncProcessor  # noqa: F401 - re-exported for callers of the old path
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import (
+    NotesDeletionCleanupPending,
+    require_unconfigured_default,
+)
+from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+from tldw_Server_API.app.core.Sync.server_sync_processor import (
+    ServerSyncProcessor,  # noqa: F401 - re-exported for callers of the old path
+)
 from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncIdempotencyConflictError,
     SyncInvalidDomainError,
@@ -118,6 +144,7 @@ from tldw_Server_API.app.core.Sync.v2.models import (
     SyncDeviceDomainAckCreate,
     SyncEnvelopeCreate,
 )
+from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import PurgeError
 from tldw_Server_API.app.core.Sync.v2.personal_context_ongoing_contract import (
     PersonalContextExchangeProof,
 )
@@ -127,20 +154,9 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Sync.v2.factory as _factory
 from .reading_bookmark_sync import install as install_reading_bookmarks
 
-#
-#
-#######################################################################################################################
-#
-# Functions:
-
-# All functions below are endpoints callable via HTTP requests and the corresponding code executed as a result of it.
-#
-# The router is a FastAPI object that allows us to define multiple endpoints under a single prefix.
-# Create a new router instance
-router = APIRouter()
+router = APIRouter(route_class=NotesPublicationRoute)
 
 
 def _sync_user_id(user: User) -> str:
@@ -166,6 +182,10 @@ def get_sync_v2_profile_service(
 
     user_id = _sync_user_id(user)
     if not sync_v2_storage_exists_for_user(user_id):
+        try:
+            require_unconfigured_default(user_id)
+        except LedgerUnavailable as exc:
+            raise _safe_sync_v2_http_error(exc, user_id=user_id) from exc
         return None
     return _factory.sync_v2_service_for_user(user_id)
 
@@ -182,6 +202,15 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
     logger.bind(error_type=type(exc).__name__, **safe_context).warning(
         "Sync v2 request failed"
     )
+    if isinstance(exc, LedgerUnavailable):
+        pending = isinstance(exc, NotesDeletionCleanupPending)
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "notes_purge_cleanup_pending" if pending else "notes_purge_recovery_unavailable",
+                "message": "Notes Sync is paused pending cleanup." if pending else "Notes Sync is paused for recovery.",
+            },
+        )
     if isinstance(exc, SyncIdempotencyConflictError):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -288,8 +317,14 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                 if validated_attention is not None:
                     detail["attention"] = validated_attention.model_dump(mode="json")
         return HTTPException(status_code=status_code, detail=detail)
+    if isinstance(exc, PurgeError):
+        return HTTPException(status_code=exc.http, detail={"error_code": exc.code})
     if isinstance(exc, SyncStoreError):
         lowered = str(exc).lower()
+        if lowered == "notes_first_link_source_changed":
+            return HTTPException(status_code=409, detail={"error_code": "notes_first_link_source_changed"})
+        if lowered in {"notes_inventory_unavailable", "notes_first_link_unavailable"}:
+            return HTTPException(status_code=503, detail={"error_code": lowered})
         if lowered == "personal_context_ongoing_sync_unavailable":
             return HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -332,6 +367,7 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                     detail={"error_code": error_code, "message": message},
                 )
         pull_errors = {
+            "chat_attachment_upgrade_required": (409, "Update this client to sync saved Chat attachments."),
             "sync_pull_token_invalid": (
                 status.HTTP_400_BAD_REQUEST,
                 "The Sync pull token is invalid.",
@@ -355,6 +391,22 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
                     status_code=status_code,
                     detail={"error_code": error_code, "message": message},
                 )
+        if lowered == "sync domain acknowledgment exceeds the delivered watermark":
+            return HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "error_code": "sync_ack_exceeds_delivered_watermark",
+                    "message": "Pull the requested changes on this device before acknowledging them.",
+                },
+            )
+        if lowered == "sync blob upload session has expired":
+            return HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail={
+                    "error_code": "sync_blob_upload_expired",
+                    "message": "The upload session expired. Start a new upload.",
+                },
+            )
         blob_id_ack_errors = {
             "sync_blob_id_ack_adapter_v2_required": (
                 status.HTTP_400_BAD_REQUEST,
@@ -1541,6 +1593,89 @@ def enroll_sync_v2_dataset(
     )
 
 
+from .media_original_sync import install as install_media_originals
+
+install_media_originals(router, get_sync_v2_service, _sync_user_id, _safe_sync_v2_http_error)
+install_notes_purge_routes(router, get_sync_v2_service, _sync_user_id, _safe_sync_v2_http_error)
+
+
+@router.get("/chat/frontier", response_model=SyncChatFrontier, response_model_exclude_unset=True)
+def get_chat_frontier(
+    dataset_id: str, device_id: str,
+    witness_cursor: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    user: User = Depends(get_request_user),
+    service: SyncV2Service = Depends(get_sync_v2_service),
+) -> dict[str, object]:
+    """Return the accepted non-echo cursor for both explicitly selected Chat domains."""
+    from tldw_Server_API.app.core.Sync.v2.chat_first_link import chat_frontier
+
+    user_id = _sync_user_id(user)
+    try:
+        return chat_frontier(service, user_id=user_id, dataset_id=dataset_id, device_id=device_id, witness_cursor=witness_cursor)
+    except Exception as exc:
+        raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=dataset_id) from exc
+
+
+@router.post("/chat/first-link-capture", response_model=SyncChatFirstLinkCapturePage, response_model_exclude_unset=True)
+def capture_chat_first_link_page(
+    request: SyncChatFirstLinkCaptureRequest,
+    user: User = Depends(get_request_user),
+    service: SyncV2Service = Depends(get_sync_v2_service),
+) -> dict[str, object]:
+    """Publish an explicitly enrolled page of the authenticated owner's personal Chat history."""
+    from tldw_Server_API.app.core.Sync.v2.chat_first_link import capture_page
+
+    user_id = _sync_user_id(user)
+    try:
+        return capture_page(service, user_id=user_id, **request.model_dump())
+    except Exception as exc:
+        raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=request.dataset_id) from exc
+
+
+@router.get("/notes/first-link-inventory", response_model=SyncNotesFirstLinkPage, response_model_exclude_unset=True)
+def get_notes_first_link_inventory(
+    dataset_id: str = Query(..., min_length=1),
+    device_id: str = Query(..., min_length=1),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
+    limit: int = Query(50, ge=1, le=100),
+    include_retired_cursor: bool = Query(False),
+    user: User = Depends(get_request_user),
+    service: SyncV2Service = Depends(get_sync_v2_service),
+) -> dict[str, object]:
+    """Compare one page of existing personal Notes with their Sync projections."""
+    try:
+        return service.notes_first_link_inventory(
+            user_id=_sync_user_id(user), dataset_id=dataset_id, device_id=device_id, offset=offset, limit=limit,
+            include_retired_cursor=include_retired_cursor,
+        )
+    except Exception as exc:
+        raise _safe_sync_v2_http_error(exc, user_id=_sync_user_id(user), dataset_id=dataset_id) from exc
+
+
+@router.post("/notes/first-link-capture", response_model=SyncNotesFirstLinkCapturePage, response_model_exclude_unset=True)
+def capture_notes_first_link_page(
+    request: SyncNotesFirstLinkCaptureRequest,
+    include_retired_cursor: bool = Query(False),
+    user: User = Depends(get_request_user),
+    service: SyncV2Service = Depends(get_sync_v2_service),
+) -> dict[str, object]:
+    """Publish current owned Notes into their existing default personal journal."""
+    user_id = _sync_user_id(user)
+    try:
+        result = service.capture_notes_first_link_page(
+            user_id=user_id,
+            dataset_id=request.dataset_id,
+            device_id=request.device_id,
+            after_note_id=request.after_note_id,
+            limit=request.limit,
+            include_retired_cursor=include_retired_cursor,
+        )
+        service.verify_notes_sync_output(user_id, [request.dataset_id])
+        return result
+    except Exception as exc:
+        raise _safe_sync_v2_http_error(exc, user_id=user_id, dataset_id=request.dataset_id) from exc
+
+
 @router.get(
     "/restore-manifest",
     response_model=SyncRestoreManifestResponse,
@@ -1560,6 +1695,7 @@ def get_sync_v2_restore_manifest(
             dataset_ids=dataset_ids,
             domains=domains,
         )
+        service.verify_notes_sync_output(_sync_user_id(user), [item.dataset_id for item in manifest.datasets])
     except Exception as exc:
         raise _safe_sync_v2_http_error(
             exc,
@@ -1598,6 +1734,7 @@ def preview_sync_v2_restore(
             local_inventory=[model_dump_compat(item) for item in request.local_inventory],
             attachment_availability=request.attachment_availability,
         )
+        service.verify_notes_sync_output(_sync_user_id(user), [item.dataset_id for item in preview.datasets])
     except Exception as exc:
         raise _safe_sync_v2_http_error(
             exc,
@@ -1660,6 +1797,7 @@ def push_sync_v2_envelopes(
             stop_on_conflict=request.options.stop_on_conflict,
             personal_context_exchange=request.personal_context_exchange,
         )
+        service.verify_notes_sync_output(_sync_user_id(user), [request.dataset_id])
     except Exception as exc:
         raise _safe_sync_v2_http_error(
             exc,
@@ -1759,6 +1897,9 @@ def pull_sync_v2_envelopes(
             include_own_changes=effective_include_own_changes,
             personal_context_exchange=personal_context_exchange,
         )
+        # The exemption applies only when the actual response also stays within the explicit filter.
+        scoped = domains if domains and all(item.domain in domains for item in result.envelopes) else None
+        service.verify_notes_sync_output(_sync_user_id(user), [dataset_id], explicit_pull_domains=scoped)
     except Exception as exc:
         raise _safe_sync_v2_http_error(
             exc,

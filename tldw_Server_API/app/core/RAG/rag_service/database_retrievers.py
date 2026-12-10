@@ -2993,6 +2993,9 @@ class NotesDBRetriever(BaseRetriever):
         top_k: int,
     ) -> list[Document]:
         """Search owner-local note FTS while returning metadata only."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         if self.chacha_db is None:
             raise RAGDatabaseError(
                 "The owner-local notes database is unavailable.",
@@ -3236,6 +3239,9 @@ class NotesDBRetriever(BaseRetriever):
 
     async def retrieve(self, query: str, notebook_id: Optional[int] = None, **kwargs) -> list[Document]:
         """Retrieve from notes database."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         allowed_note_ids = self._normalize_allowed_note_ids(kwargs.get("allowed_note_ids"))
         if allowed_note_ids:
             if self.chacha_db is not None:
@@ -5022,6 +5028,13 @@ class MultiDatabaseRetriever:
             )
 
         if "notes_db" in db_paths or chacha_db is not None:
+            if chacha_db is None:
+                from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+                from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import _product_for
+
+                if require_owner_notes_reads(str(user_id)):
+                    # Use the recovered owner's open descriptor for every query.
+                    chacha_db = _product_for(str(user_id))
             self.retrievers[DataSource.NOTES] = NotesDBRetriever(
                 db_paths.get("notes_db"),
                 chacha_db=chacha_db,

@@ -2442,7 +2442,7 @@ def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+def install_persona_video_tables(conn: sqlite3.Connection) -> None:
     """Replace the two constrained visual tables without firing inbound cascades."""
     if not conn.in_transaction or conn.execute("PRAGMA foreign_keys").fetchone()[0]:
         raise SchemaError("Persona visual catalog rebuild requires an isolated migration transaction.")
@@ -2473,6 +2473,11 @@ def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
         conn.execute(statement)
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise SchemaError("Persona visual catalog rebuild failed foreign-key verification.")
+
+
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Extend Persona video checks while retaining inbound relationships."""
+    install_persona_video_tables(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
         (ctx.schema_name,),
@@ -2491,21 +2496,39 @@ def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Track only committed conversation scope and liveness changes."""
-    conn.execute(
-        "ALTER TABLE conversations ADD COLUMN scope_epoch INTEGER NOT NULL DEFAULT 0 "
-        "CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
-    )
-    conn.execute(
-        """CREATE TRIGGER conversation_scope_epoch_advance
+SQLITE_SCOPE_EPOCH_COLUMN = "scope_epoch INTEGER NOT NULL DEFAULT 0 CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
+SQLITE_SCOPE_EPOCH_GUARD = """CREATE TRIGGER conversation_scope_epoch_advance
            AFTER UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
            WHEN OLD.scope_type IS NOT NEW.scope_type OR OLD.workspace_id IS NOT NEW.workspace_id
              OR OLD.client_id IS NOT NEW.client_id OR OLD.deleted IS NOT NEW.deleted
            BEGIN
                UPDATE conversations SET scope_epoch = OLD.scope_epoch + 1 WHERE id = NEW.id;
            END"""
-    )
+SQLITE_BINDING_COLUMNS = (
+    "tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
+    "tool_policy_profile_eligibility_epoch TEXT CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
+    "tool_policy_binding_revision TEXT",
+)
+
+
+def install_conversation_scope_epoch(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE conversations ADD COLUMN " + SQLITE_SCOPE_EPOCH_COLUMN)
+    conn.execute(SQLITE_SCOPE_EPOCH_GUARD)
+
+
+def install_workspace_tool_binding_revision(conn: sqlite3.Connection) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import SQLITE_V91_TOOL_BINDING_GUARDS
+
+    for definition in SQLITE_BINDING_COLUMNS:
+        conn.execute("ALTER TABLE workspaces ADD COLUMN " + definition)
+    conn.execute("UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))")
+    for statement in SQLITE_V91_TOOL_BINDING_GUARDS.values():
+        conn.execute(statement)
+
+
+def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Track only committed conversation scope and liveness changes."""
+    install_conversation_scope_epoch(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
         (ctx.schema_name,),
@@ -2514,19 +2537,7 @@ def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
 
 def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Issue private Workspace binding revisions without enabling storage of a binding."""
-    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
-        SQLITE_V91_TOOL_BINDING_GUARDS,
-    )
-
-    for ddl in (
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_eligibility_epoch TEXT "
-        "CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
-        "ALTER TABLE workspaces ADD COLUMN tool_policy_binding_revision TEXT",
-        "UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))",
-        *SQLITE_V91_TOOL_BINDING_GUARDS.values(),
-    ):
-        conn.execute(ddl)
+    install_workspace_tool_binding_revision(conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 91 WHERE schema_name = ? AND version = 90",
         (ctx.schema_name,),

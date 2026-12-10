@@ -97,10 +97,15 @@ def ensure_postgres(backend: DatabaseBackend) -> None:
             return
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
-        status = _pending_postgres_repair(backend, conn)
-        if status is not None:
-            _install(
-                lambda stmt: backend.execute(stmt, connection=conn),
-                postgres=True,
-                add_issues=status["has_feedback"] and not status["has_issues"],
-            )
+        ensure_postgres_in_transaction(backend, conn)
+
+
+def ensure_postgres_in_transaction(backend: DatabaseBackend, conn: Any) -> None:
+    """Use the migration owner's locked connection so a later failure rolls back this schema."""
+    status = _pending_postgres_repair(backend, conn)
+    if status is not None:
+        _install(
+            lambda stmt: backend.execute(stmt, connection=conn),
+            postgres=True,
+            add_issues=status["has_feedback"] and not status["has_issues"],
+        )

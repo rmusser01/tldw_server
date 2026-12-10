@@ -106,6 +106,7 @@ const respond = async (init: RequestInit) => {
     }
     const next = {
       ...stored,
+      metadata: Array.isArray(init.body?.keywords) ? { ...stored.metadata, keywords: init.body.keywords } : stored.metadata,
       title: init.body?.title ?? stored.title,
       content: String(init.body?.content ?? stored.content),
       version: stored.version + 1,
@@ -162,7 +163,7 @@ const renderEditor = ({ unstableT = false }: { unstableT?: boolean } = {}) => {
       const [keywords, setKeywords] = React.useState<string[]>([])
       // Some page suites mock `t` as a new function on every render.
       const t: UseNotesEditorStateDeps['t'] = unstableT ? (key, options) => translate(key, options) : deps.t
-      return useNotesEditorState({
+      const editor = useNotesEditorState({
         ...deps, t, editorKeywords: keywords, setEditorKeywords: setKeywords,
         authorityScope: createNotesGraphAuthorityScope(mocks.serverUrl, mocks.userId),
         connectionConfig: {
@@ -171,6 +172,7 @@ const renderEditor = ({ unstableT = false }: { unstableT?: boolean } = {}) => {
           accessToken: `test.${btoa(JSON.stringify({ sub: String(mocks.userId) }))}.signature`
         } as UseNotesEditorStateDeps['connectionConfig']
       })
+      return { ...editor, setKeywords }
     },
     { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> }
   )
@@ -230,6 +232,58 @@ describe('Notes editor save state machine', () => {
     document.body.innerHTML = ''
   })
 
+  it('saves content without requesting an unchanged keyword collection', async () => {
+    const note = server.notes.get('one')!
+    server.notes.set('one', { ...note, metadata: { keywords: ['already linked'] } })
+    const view = renderEditor()
+    await openNote(view)
+    edit(view, 'Updated body')
+    await act(async () => { await view.result.current.saveNote({ showSuccessMessage: false }) })
+    const write = writes('PUT').at(-1)
+    expect(write?.body).toMatchObject({ content: 'Updated body' })
+    expect(write?.body).not.toHaveProperty('keywords')
+    act(() => { view.result.current.setKeywords([]) })
+    edit(view, 'Cleared keywords')
+    await act(async () => { await view.result.current.saveNote({ showSuccessMessage: false }) })
+    expect(writes('PUT').at(-1)?.body?.keywords).toEqual([])
+    act(() => { view.result.current.setKeywords(['new tag']) })
+    edit(view, 'Selected keyword')
+    await act(async () => { await view.result.current.saveNote({ showSuccessMessage: false }) })
+    expect(writes('PUT').at(-1)?.body?.keywords).toEqual(['new tag'])
+  })
+
+  it.each([
+    { label: 'retains existing keywords', tags: ['initial tag'], changesKeywords: false },
+    { label: 'accepts changed keywords', tags: ['new tag'], changesKeywords: true },
+  ])('drains a tagged offline edit once and $label on the next content save', async ({ tags, changesKeywords }) => {
+    const note = server.notes.get('one')!
+    server.notes.set('one', { ...note, metadata: { keywords: ['initial tag'] } })
+    const view = renderEditor()
+    await openNote(view)
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    try {
+      if (changesKeywords) act(() => { view.result.current.setKeywords(tags) })
+      edit(view, 'Offline content')
+      await act(async () => { await view.result.current.saveNote() })
+      expect(readQueue()['note:one']).toMatchObject({ content: 'Offline content', keywords: tags })
+      expect(writes('PUT')).toHaveLength(0)
+      Reflect.deleteProperty(navigator, 'onLine')
+      act(() => { window.dispatchEvent(new Event('online')) })
+      await waitFor(() => expect(writes('PUT')).toHaveLength(1))
+      await waitFor(() => expect(readQueue()).not.toHaveProperty('note:one'))
+      expect(writes('PUT')[0].body?.keywords).toEqual(changesKeywords ? tags : undefined)
+      expect(server.notes.get('one')).toMatchObject({ content: 'Offline content', metadata: { keywords: tags } })
+
+      edit(view, 'Next content edit')
+      await act(async () => { await view.result.current.saveNote() })
+      expect(writes('PUT')).toHaveLength(2)
+      expect(writes('PUT')[1].body).not.toHaveProperty('keywords')
+      expect(server.notes.get('one')).toMatchObject({ content: 'Next content edit', metadata: { keywords: tags } })
+    } finally {
+      Reflect.deleteProperty(navigator, 'onLine')
+    }
+  })
+
   it('characterizes first-save identity assignment resetting Split to Edit', async () => {
     const view = renderEditor()
     act(() => {
@@ -241,6 +295,7 @@ describe('Notes editor save state machine', () => {
     expect(view.result.current.editorMode).toBe('split')
     await act(async () => { await view.result.current.saveNote({ showSuccessMessage: false }) })
     expect(view.result.current.selectedId).not.toBeNull()
+    expect(writes('POST').at(-1)?.body).not.toHaveProperty('keywords')
     expect(view.result.current.editorMode).toBe('edit')
   })
 

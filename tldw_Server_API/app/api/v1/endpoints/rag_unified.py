@@ -812,7 +812,10 @@ import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
 import tldw_Server_API.app.core.config as _config
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
+
+router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
 # Use central limiter instance for consistency across the app
 
@@ -1782,6 +1785,10 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
+            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                if deletion_epoch is not None:
+                    checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
@@ -2042,6 +2049,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
+        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
+                raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(

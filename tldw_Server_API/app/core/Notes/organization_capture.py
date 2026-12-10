@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
+from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
@@ -123,10 +124,20 @@ def plan_compound_note(
 ) -> PlannedNotesMutation:
     """Build one request-bound note-and-organization mutation plan."""
 
-    if keywords is not None or folder_paths is not None:
-        coordinator.require_ready()
+    dataset = coordinator.require_ready() if keywords is not None or folder_paths is not None else None
     parent_base = {}
     child_step = None
+    if expected_note_version:
+        dataset = dataset or coordinator.active_dataset()
+        note = coordinator.note_db.get_note_by_id(note_id, include_deleted=True)
+        if note is None or note["version"] != expected_note_version:
+            raise ConflictError("Note version mismatch")
+        outcome = capture_existing_note_head(
+            service=coordinator.service, note_db=coordinator.note_db, dataset=dataset,
+            user_id=coordinator.user_id, note=note,
+        )
+        if outcome not in {"captured", "projected"}:
+            raise ConflictError("The Note changed or requires first-link review")
     if provenance is not None:
         dataset = ensure_notes_provenance_ready(
             service=coordinator.service,
@@ -134,6 +145,7 @@ def plan_compound_note(
             user_id=coordinator.user_id,
             required_note_id=note_id,
         )
+    if expected_note_version or provenance is not None:
         parent = coordinator.service.store.get_current_head(dataset.dataset_id, "notes.note", note_id)
         if (parent.object_revision if parent else 0) != expected_note_version:
             raise ConflictError("Note version mismatch")
@@ -142,6 +154,7 @@ def plan_compound_note(
             "base_object_revision": expected_note_version or None,
             "base_object_hash": parent.payload_hash if parent else None,
         }
+    if provenance is not None:
         child_head = coordinator.service.store.get_current_head(dataset.dataset_id, "notes.provenance", note_id)
         if child_head is not None and child_head.operation == "tombstone" and not restore:
             raise ConflictError("Explicit Knowledge provenance restore required")

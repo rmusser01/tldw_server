@@ -95,13 +95,28 @@ def is_notes_provenance_bootstrap(envelope: SyncEnvelope | SyncEnvelopeCreate, o
     )
 
 
+def source_note_payload(note: Mapping[str, object]) -> dict[str, object]:
+    """Extract the portable core fields of an existing product Note."""
+    return dict(validate_notes_note_upsert_payload(
+        {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
+    ))
+
+
 def notes_provenance_bootstrap_matches_source(
-    note_db: CharactersRAGDB, envelope: SyncEnvelope | SyncEnvelopeCreate
+    note_db: CharactersRAGDB, envelope: SyncEnvelope | SyncEnvelopeCreate, *, claim_first_link: bool = False,
 ) -> bool:
     """Verify retained product versions instead of replaying old bootstrap bytes."""
     owner = str(note_db.owner_user_id)
     if not is_notes_provenance_bootstrap(envelope, owner) or envelope.object_id is None:
         return False
+    if envelope.domain == "notes.note" and envelope.routing_metadata.get("bootstrap_id") == f"notes-first-link:{envelope.dataset_id}":
+        if type(envelope.object_revision) is not int or envelope.object_revision != envelope.routing_metadata.get("notes_provenance_parent_version"):
+            return False
+        return note_db.note_store.verify_first_link_source(
+            dataset_id=envelope.dataset_id, note_id=envelope.object_id, version=envelope.object_revision,
+            deleted=envelope.operation == "tombstone", payload=envelope.payload,
+            claim=claim_first_link and envelope.server_cursor is None,
+        )
     note = note_db.get_note_by_id(envelope.object_id, include_deleted=True)
     if (
         note is None
@@ -110,12 +125,9 @@ def notes_provenance_bootstrap_matches_source(
     ):
         return False
     if envelope.domain == "notes.note":
-        payload = validate_notes_note_upsert_payload(
-            {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
-        )
         return (
             envelope.object_revision == note["version"]
-            and envelope.payload == payload
+            and envelope.payload == source_note_payload(note)
             and (envelope.operation == "tombstone") == bool(note["deleted"])
         )
     record = note_db.note_provenance_store.get(envelope.object_id, include_deleted=True)
@@ -181,7 +193,7 @@ def project_notes_provenance(
                         raise SyncStoreError("notes_provenance_bootstrap_source_changed")
                     continue
                 if member.domain == "notes.note":
-                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn)
+                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn, store=store)
                 else:
                     # Applied parent state is authoritative at this projection position;
                     # a later accepted delete may already be the durable current head.
@@ -396,13 +408,6 @@ def ensure_notes_provenance_ready(
             raise SyncStoreError("notes_provenance_bootstrap_source_invalid")
         return note
 
-    def core_payload(note: Mapping[str, object]) -> dict:
-        return dict(
-            validate_notes_note_upsert_payload(
-                {key: note.get(key) for key in ("title", "content", "conversation_id", "message_id")}
-            )
-        )
-
     def verified(envelope: SyncEnvelope | SyncEnvelopeCreate) -> bool:
         return notes_provenance_bootstrap_matches_source(note_db, envelope)
 
@@ -470,7 +475,7 @@ def ensure_notes_provenance_ready(
                         domain="notes.note",
                         operation="tombstone" if note["deleted"] else "upsert",
                         object_id=note_id,
-                        payload=core_payload(note),
+                        payload=source_note_payload(note),
                         object_revision=note["version"],
                         routing_metadata=routing,
                     )
@@ -480,7 +485,7 @@ def ensure_notes_provenance_ready(
                 or parent.operation != ("tombstone" if note["deleted"] else "upsert")
                 or (
                     parent.operation == "upsert"
-                    and parent.payload_hash != canonical_payload_hash(core_payload(note))[0]
+                    and parent.payload_hash != canonical_payload_hash(source_note_payload(note))[0]
                 )
             ):
                 raise SyncStoreError("notes_provenance_bootstrap_parent_changed")

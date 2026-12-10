@@ -2312,6 +2312,9 @@ class ChatbookService:
         """
         if async_mode:
             return False, "Async continuation exports are not yet supported", None
+        from ..DB_Management import notes_purge_exports
+
+        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
 
         work_dir: Path | None = None
         output_path: Path | None = None
@@ -2416,6 +2419,7 @@ class ChatbookService:
                 await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
             await self._create_zip_archive_async(work_dir, output_path)
 
+            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
         except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
@@ -2706,6 +2710,9 @@ class ChatbookService:
         Returns:
             Tuple of (success, message, file_path)
         """
+        from ..DB_Management import notes_purge_exports
+
+        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
@@ -2895,6 +2902,7 @@ class ChatbookService:
             # Store file path in job record (will be retrieved by job_id)
             # No direct filename access for security
 
+            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
@@ -7350,6 +7358,9 @@ class ChatbookService:
         message_id_map: dict[tuple[str, str], str] | None = None,
     ):
         """Import notes from chatbook."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+
+        protected_notes = require_owner_notes_reads(self.user_id)
         template_settings = self._resolve_template_settings(manifest)
         if manifest_path_index is None:
             manifest_path_index = self._build_manifest_import_path_index(manifest)
@@ -7382,6 +7393,16 @@ class ChatbookService:
             status.processed_items += 1
 
             try:
+                if protected_notes:
+                    require_owner_notes_reads(self.user_id)
+                    reserved = self.db.get_connection().execute(
+                        "SELECT 1 FROM notes_purged_identities WHERE owner_user_id=? AND note_id=?",
+                        (self.user_id, str(note_id)),
+                    ).fetchone()
+                    if reserved or self.db.get_note_by_id(str(note_id), include_deleted=True) is not None:
+                        status.skipped_items += 1
+                        status.warnings.append("A reserved or existing Notes identity was skipped.")
+                        continue
                 # Find note file
                 note_file, note_path = self._resolve_manifest_import_file(
                     extract_dir,
@@ -7465,7 +7486,7 @@ class ChatbookService:
                             "message_id": message_id,
                         },
                     )
-                    new_note_id = stable_note_id("chatbook-import", key)
+                    new_note_id = str(note_id) if protected_notes else stable_note_id("chatbook-import", key)
                     capture_note_upsert(
                         coordinator,
                         note_id=new_note_id,
@@ -7479,6 +7500,7 @@ class ChatbookService:
                 else:
                     new_note_id = self.db.add_note(
                         title=note_title, content=note_content, conversation_id=conversation_id, message_id=message_id,
+                        **({"note_id": str(note_id)} if protected_notes else {}),
                     )
 
                 if new_note_id:

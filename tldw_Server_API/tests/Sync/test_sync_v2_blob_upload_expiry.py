@@ -297,7 +297,6 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
     expiry predicate. Recovery needed the client to have remembered all 8 upload_ids, or a
     manual DB edit.
     """
-    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 
     for index in range(8):
         enrolled.create_blob_upload_session(
@@ -310,9 +309,6 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
         )
 
     # Before the ninth attempt, the limit check must see no live uploads.
-    service = SyncV2Service.__new__(SyncV2Service)
-    service.store = enrolled
-    service.settings = SyncV2Settings()
 
     quota = enrolled.summarize_blob_quota("user-1", dataset_id="dataset-1")
     assert quota.active_upload_count == 0, (
@@ -321,13 +317,7 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
     )
 
     # The ninth upload's limit check passes.
-    service._validate_blob_limits(
-        user_id="user-1",
-        dataset_id="dataset-1",
-        size_bytes=2048,
-        chunk_size=1024,
-        chunk_count=2,
-    )
+    enrolled.create_blob_upload_session(_session(upload_id="ninth", attachment_id="ninth"), max_active=8)
 
 
 def test_eight_live_uploads_still_hit_the_limit(enrolled: SyncV2Store) -> None:
@@ -337,7 +327,6 @@ def test_eight_live_uploads_still_hit_the_limit(enrolled: SyncV2Store) -> None:
     accounting.
     """
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncStoreError
-    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 
     for index in range(8):
         enrolled.create_blob_upload_session(
@@ -349,18 +338,9 @@ def test_eight_live_uploads_still_hit_the_limit(enrolled: SyncV2Store) -> None:
             )
         )
 
-    service = SyncV2Service.__new__(SyncV2Service)
-    service.store = enrolled
-    service.settings = SyncV2Settings()
 
     with pytest.raises(SyncStoreError, match="active upload limit"):
-        service._validate_blob_limits(
-            user_id="user-1",
-            dataset_id="dataset-1",
-            size_bytes=2048,
-            chunk_size=1024,
-            chunk_count=2,
-        )
+        enrolled.create_blob_upload_session(_session(upload_id="ninth", attachment_id="ninth"), max_active=8)
 
 
 def test_the_service_create_path_stamps_the_deadline(enrolled: SyncV2Store) -> None:

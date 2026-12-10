@@ -101,7 +101,6 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noq
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
-from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # noqa: E402
     ChaChaOperation,
@@ -144,6 +143,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
     legacy_source_diagnostic as moodboard_studio_legacy_source_diagnostic,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
 #
 ########################################################################################################################
@@ -923,6 +923,7 @@ class CharactersRAGDB:
             object_revision: int,
             object_hash: str,
             root_id: str | None = None,
+            created_at: str | None = None,
             assistant_kind: str | None = None,
             assistant_id: str | None = None,
             character_id: int | str | None = None,
@@ -1296,6 +1297,7 @@ class CharactersRAGDB:
             sync_client_id: str,
             object_revision: int,
             object_hash: str,
+            first_create_receipt: str | None = None,
             expected_product_version: int | None = None,
             projection_timestamp: str | None = None,
             conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
@@ -3113,6 +3115,10 @@ class CharactersRAGDB:
                 self._initialize_schema_sqlite()
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
+                    if self._CURRENT_SCHEMA_VERSION >= 92 and self._owner_managed_backend and self.db_path.is_file():
+                        from .chacha.migrations.sync_history import preflight_sqlite_file
+
+                        preflight_sqlite_file(self.ctx, self.db_path, self._CURRENT_SCHEMA_VERSION)
                     self._initialize_schema_sqlite()
             feedback_schema.ensure_sqlite(self)
         elif self.backend_type == BackendType.POSTGRESQL:
@@ -3205,6 +3211,28 @@ class CharactersRAGDB:
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        if target_version >= 92 and current_db_version < 87:
+            from .chacha.migrations.sync_history import verify_sqlite_predecessor
+
+            verify_sqlite_predecessor(conn, current_db_version)
+        if target_version >= 92 and current_db_version >= 87:
+            from .chacha.migrations.sync_history import sqlite_history, upgrade_sqlite
+
+            if current_db_version > target_version:
+                raise SchemaError(f"ChaCha database version {current_db_version} is newer than supported ({target_version}).")
+            if current_db_version == target_version:
+                sqlite_history(conn, current_db_version)
+            else:
+                # Take the writer lock and re-read the version. The SQLite
+                # v88 table-copy procedure requires FK actions off before BEGIN.
+                conn.execute("PRAGMA foreign_keys = OFF")
+                try:
+                    with TransactionContextManager(self):
+                        current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                        upgrade_sqlite(self.ctx, conn, current_db_version)
+                        current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON")
         if target_version > 67 and current_db_version == target_version:
             with TransactionContextManager(self):
                 missing_core_tables = sqlite_schema._missing_current_schema_core_tables_sqlite(self.ctx, conn)

@@ -104,7 +104,8 @@ chunk count, and idempotency key.
 
 Chunk upload requires `dataset_id`, `offset_bytes`, and a per-chunk
 `sha256:<hex>` hash. Completion succeeds only after all chunks and the full
-logical blob verify.
+logical blob verify. A chunk sent after the upload deadline returns HTTP 410
+with `sync_blob_upload_expired`. Start a new upload session to send the bytes.
 
 `POST /api/v1/sync/attachments` remains a small-blob convenience wrapper around
 the same blob commit path. It is not a separate storage model.
@@ -273,3 +274,16 @@ M2 intentionally defers:
 - cloud object-store backends;
 - retention release and physical blob garbage collection; those are documented
   in the implemented M3 retention contract.
+
+
+### Saved personal Chat originals
+
+The `chat_message_attachments_v2` compatibility flag and writable `chat.message` version 2 require enabled M2 byte transfer, server-trusted personal Chat and a configured `SYNC_V2_PULL_TOKEN_SIGNING_SECRET`. Existing devices add version 2 with `PATCH /api/v1/sync/devices/{device_id}`. The Chat frontier returns a freshly signed all-zero `initial_pull_cursor` for its negotiated streams. Save each subsequent token after applying its page. A client limited to version 1 receives HTTP 409 with `chat_attachment_upgrade_required` when the selected library contains binary messages.
+
+An attachment-bearing append sets both schema and adapter version to 2. Its ordinary message payload includes an ordered `attachments` array of `attachment_id`, nullable `display_name`, `mime_type`, `size_bytes` and lowercase hexadecimal `sha256`. Each UUID is UUIDv5 in the URL namespace over compact UTF-8 JSON `[dataset_id,"chat.message",message_id,zero_based_position,sha256]`. Upload under domain `chat.message`, the exact message object ID, the attachment ID, declared MIME and `sha256:<digest>`. An empty ordinary file has one empty upload chunk and zero download chunks. The message limit is 16 files and 32 MiB combined, with a 5 MiB maximum per image. The configured M2 limits also apply.
+
+The saved Chat API accepts `attachments` on `POST /api/v1/chats/{chat_id}/messages`. Each element supplies `mime_type`, optional `display_name` and `data_base64`. The standard history response includes ordered file descriptors. Request `include_images=true` to render the stored images as data URLs. Fetch original bytes with authenticated `GET /api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}`. Plain turns retain version 1. Native fork and document-workspace ownership follow their existing capture rules.
+
+Upload and download manifests support up to 65,536 chunks. Use a larger chunk size for larger files.
+
+In the WebUI, open a saved personal Chat and choose **Attach original files**. Pick the files and choose **Save originals to Chat**. The saved turn displays each original as a download, and renders its images inline. The existing document processing and retrieval options remain available for model input.

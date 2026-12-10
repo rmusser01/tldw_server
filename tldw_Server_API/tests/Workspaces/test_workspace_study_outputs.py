@@ -16,7 +16,6 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
@@ -42,31 +41,40 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAG
     repository.close_all_connections()
 
 
-@pytest.mark.parametrize(
-    "drop_table",
-    [
-        pytest.param("DROP TABLE document_chat_links", id="study-preview"),
-        pytest.param("DROP TABLE research_study_outputs", id="document-workspace"),
-    ],
-)
-def test_upgrade_installs_both_tables_from_the_previous_version(db: CharactersRAGDB, drop_table: str) -> None:
-    version_query = "SELECT version FROM db_schema_version WHERE schema_name = ?"
-    version = db.execute_query(version_query, (db._SCHEMA_NAME,)).fetchone()["version"]
-    previous_version = 92 if db.backend_type == BackendType.POSTGRESQL else 86
-    with db.transaction() as conn:
-        conn.execute(drop_table)
-        conn.execute(
-            "UPDATE db_schema_version SET version = ? WHERE schema_name = ?",
-            (previous_version, db._SCHEMA_NAME),
-        )
-    db.close_connection()
+@pytest.mark.parametrize("engine", ["sqlite", "postgres"])
+@pytest.mark.parametrize("study_preview", [False, True], ids=["document-workspace", "study-preview"])
+def test_upgrade_installs_both_tables_from_the_previous_version(engine, study_preview, request, tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
 
-    upgraded = CharactersRAGDB(str(db.db_path), client_id="1", backend=db.backend)
+    class BeforeStudyMerge(CharactersRAGDB):
+        _CURRENT_SCHEMA_VERSION = 86
+        _POSTGRES_SCHEMA_VERSION = 92
+
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if engine == "postgres" else None
+    )
+    args = {"db_path": str(tmp_path / "previous.db"), "client_id": "1", "backend": backend}
+    prior = BeforeStudyMerge(**args)
+    try:
+        prior.workspace_store.upsert_workspace("ws-1", "Research")
+        if study_preview:
+            with prior.transaction() as conn:
+                conn.execute("DROP TABLE document_chat_links")
+                for statement in RESEARCH_STUDY_SCHEMA:
+                    conn.execute(statement)
+    finally:
+        prior.close_connection()
+
+    upgraded = CharactersRAGDB(**args)
     try:
         upgraded.execute_query("SELECT 1 FROM document_chat_links").fetchall()
         upgraded.execute_query("SELECT 1 FROM research_study_outputs").fetchall()
         assert upgraded.workspace_store.get_workspace("ws-1") is not None
-        assert upgraded.execute_query(version_query, (db._SCHEMA_NAME,)).fetchone()["version"] == version
+        version = upgraded.execute_query(
+            "SELECT version FROM db_schema_version WHERE schema_name=?", (upgraded._SCHEMA_NAME,)
+        ).fetchone()["version"]
+        assert version == (CharactersRAGDB._POSTGRES_SCHEMA_VERSION if backend else CharactersRAGDB._CURRENT_SCHEMA_VERSION)
     finally:
         upgraded.close_connection()
 

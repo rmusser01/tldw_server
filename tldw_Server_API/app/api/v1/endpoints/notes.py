@@ -39,6 +39,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     User,
@@ -232,6 +233,7 @@ from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
     resolve_service_prompt,
 )
 from tldw_Server_API.app.core.Sync.v2.errors import (
+    SyncHeadConflictError,
     SyncStoreError,
 )
 from tldw_Server_API.app.core.Sync.v2.models import SyncDomain
@@ -313,7 +315,7 @@ _NOTES_NONCRITICAL_EXCEPTIONS = (
     SyncStoreError,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=NotesRecoveryRoute)
 
 _NOTES_TITLE_SERVICE_PROMPT_ID = "notes.title.generate"
 
@@ -374,6 +376,13 @@ def _ensure_note_exists_or_404(db: CharactersRAGDB, note_id: str) -> None:
 
 
 def _note_sync_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SyncStoreError) and str(exc) == "note_purged":
+        return HTTPException(status_code=409, detail={"error_code": "note_purged", "message": "Note was permanently deleted."})
+    if isinstance(exc, SyncHeadConflictError) or (isinstance(exc, SyncStoreError) and str(exc) == "notes_first_link_source_changed"):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error_code": str(exc), "message": "The Note changed or requires first-link review."},
+        )
     if isinstance(exc, SyncStoreError) and str(exc).startswith(("notes_provenance_", "notes_note_")):
         return HTTPException(
             status_code=409,
@@ -1265,13 +1274,8 @@ def _reconcile_note_tasks_after_save(
             content=str(note_data.get("content") or ""),
             actor=TaskActor(actor_type="user", actor_id=str(current_user.id)),
         )
-    except Exception as exc:  # noqa: BLE001 - saved notes must survive task reconciliation failure.
-        logger.warning(
-            "Note task reconciliation failed after saved note {} version {}: {}",
-            note_id,
-            note_version,
-            exc,
-        )
+    except Exception:  # noqa: BLE001 - saved notes must survive task reconciliation failure.
+        logger.warning("notes_task_reconciliation_failed")
 
 
 def _safe_note_attachment_dirname(note_id: str) -> str:
@@ -2226,6 +2230,14 @@ def _sync_collection_keywords(
 
 # --- Helper for Exception Handling (largely the same) ---
 def handle_db_errors(e: Exception, entity_type: str = "resource") -> NoReturn:
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+    if isinstance(e, LedgerUnavailable):
+        from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import _detail
+
+        raise HTTPException(status_code=503, detail=_detail(e)) from None
+    if isinstance(e, ConflictError) and e.args and e.args[0] == "note_purged":
+        raise HTTPException(status_code=409, detail={"error_code": "note_purged", "message": "Note was permanently deleted."})
     if isinstance(e, SyncStoreError):
         raise _note_sync_http_error(e)
     if isinstance(e, HTTPException):  # If it's already an HTTPException, re-raise
@@ -2384,6 +2396,10 @@ async def notes_health() -> dict[str, Any]:
     health["components"]["storage"] = storage_info
     return health
 
+# The public health endpoint above carries no owner content. Subsequent routes require owner admission.
+router.dependencies.append(Depends(require_product_notes_admission))
+
+
 @router.post(
     "/",
     response_model=NoteResponse,
@@ -2414,10 +2430,7 @@ async def create_note(
 
         # The user context (user_id) is implicitly handled by `get_chacha_db_for_user`
         # The `db` instance is already specific to the authenticated user.
-        safe_title_log = (note_in.title or "").strip()
-        if len(safe_title_log) > 30:
-            safe_title_log = safe_title_log[:30] + "..."
-        logger.info(f"User (via DB instance client_id: {db.client_id}) creating note: Title='{safe_title_log}'")
+        logger.info("notes_create_requested")
         sync_service = _active_notes_sync_service(current_user)
         idempotency_key = request.headers.get("Idempotency-Key")
         keywords_supplied = _field_supplied(note_in, "keywords")
@@ -2643,16 +2656,15 @@ async def create_note(
         try:
             if sync_service is None and compound_note is None and kw_list:
                 keyword_sync_summary = _sync_note_keywords(db, note_id=note_id, keywords=kw_list)
-        except _NOTES_NONCRITICAL_EXCEPTIONS as kw_outer_err:
-            logger.warning(f"Keyword processing encountered an issue for note {note_id}: {kw_outer_err}")
+        except _NOTES_NONCRITICAL_EXCEPTIONS:
+            logger.warning("notes_create_keywords_unavailable")
 
         if sync_service is None and compound_note is None and folders_supplied:
             db.sync_note_folders(note_id, folder_paths or [])
 
         created_note_data = compound_note or db.get_note_by_id(note_id=note_id)
         if not created_note_data:
-            logger.error(
-                f"Failed to retrieve note '{note_id}' immediately after creation for user (DB client_id: {db.client_id}).")
+            logger.error("notes_create_readback_failed")
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                                 detail="Note created but could not be retrieved.")
         if not compound_replayed:
@@ -2672,7 +2684,7 @@ async def create_note(
             }
 
         record_note_created(user_id=current_user.id, note=created_note_data)
-        logger.info(f"Note '{note_id}' created successfully for user (DB client_id: {db.client_id}).")
+        logger.info("notes_create_completed")
         return _attach_note_provenance(
             db, created_note_data
         )  # Pydantic will convert dict to NoteResponse (including keywords)
@@ -5859,7 +5871,7 @@ async def get_note(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.get")),
 ):
-    logger.debug(f"User (DB client_id: {db.client_id}) fetching note: ID='{note_id}'")
+    logger.debug("notes_read_requested")
     try:  # Added try block here to catch DB errors during fetch
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.get")
@@ -5874,7 +5886,7 @@ async def get_note(
         handle_db_errors(e, "note")  # This will reraise appropriately
 
     if not note_data:
-        logger.warning(f"Note ID '{note_id}' not found for user (DB client_id: {db.client_id}).")
+        logger.warning("notes_read_missing")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
 
     # If note_data is found, it's a dict from the DB. Pydantic will validate it on return.
@@ -7280,13 +7292,7 @@ async def update_note(
                 update_data["conversation_id"] = validated_conversation_id
             if message_supplied:
                 update_data["message_id"] = validated_message_id
-        data_keys = list(update_data.keys())
-        if keywords_supplied:
-            data_keys.append("keywords")
-        if folders_supplied:
-            data_keys.append("folder_paths")
-        logger.info(
-            f"User (DB client_id: {db.client_id}) updating note: ID='{note_id}', Version={expected_version}, DataKeys={data_keys}")
+        logger.info("notes_update_requested")
         # Topic monitoring (non-blocking) for updated fields
         try:
             mon = get_topic_monitoring_service()
@@ -7365,6 +7371,7 @@ async def update_note(
                         object_id=note_id,
                         payload=_note_payload_from_row(projected_note),
                         source="server_api",
+                        existing_note=current_note,
                     )
                 except Exception as sync_exc:
                     raise _note_sync_http_error(sync_exc) from sync_exc
@@ -7402,7 +7409,7 @@ async def update_note(
 
         updated_note_data = compound_note or db.get_note_by_id(note_id=note_id)
         if not updated_note_data:
-            logger.error(f"Note '{note_id}' not found after successful update for user (DB client_id: {db.client_id}).")
+            logger.error("notes_update_readback_failed")
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found after update.")
         if not compound_replayed:
             _reconcile_note_tasks_after_save(
@@ -7426,8 +7433,7 @@ async def update_note(
             action="update",
             patch=raw_data,
         )
-        logger.info(
-            f"Note '{note_id}' updated successfully for user (DB client_id: {db.client_id}) to version {updated_note_data['version']}.")
+        logger.info("notes_update_completed")
         return _attach_note_provenance(db, updated_note_data)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
@@ -7599,13 +7605,7 @@ async def patch_note(
                 update_data["conversation_id"] = validated_conversation_id
             if message_supplied:
                 update_data["message_id"] = validated_message_id
-        data_keys = list(update_data.keys())
-        if keywords_supplied:
-            data_keys.append("keywords")
-        if folders_supplied:
-            data_keys.append("folder_paths")
-        logger.info(
-            f"User (DB client_id: {db.client_id}) partially updating note: ID='{note_id}', Version={expected_version}, DataKeys={data_keys}")
+        logger.info("notes_patch_requested")
         if compound_note is None:
             if expected_version is None:
                 raise ConflictError("Note version mismatch")
@@ -7662,6 +7662,7 @@ async def patch_note(
                             object_id=note_id,
                             payload=payload,
                             source="server_api",
+                            existing_note=current,
                         )
                     except Exception as sync_exc:
                         raise _note_sync_http_error(sync_exc) from sync_exc
@@ -7767,8 +7768,7 @@ async def delete_note(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                                 detail="Rate limit exceeded for notes.delete",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
-        logger.info(
-            f"User (DB client_id: {db.client_id}) soft-deleting note: ID='{note_id}', Version={expected_version}")
+        logger.info("notes_trash_requested")
         sync_service = _active_notes_sync_service(current_user)
         if sync_service is not None:
             if not existing_note:
@@ -7793,6 +7793,7 @@ async def delete_note(
                         "reason": "user_deleted",
                     },
                     source="server_api",
+                    existing_note=existing_note,
                 )
             except Exception as sync_exc:
                 raise _note_sync_http_error(sync_exc) from sync_exc
@@ -7809,8 +7810,7 @@ async def delete_note(
                 note=note_for_activity,
                 deleted_version=expected_version + 1,
             )
-        logger.info(
-            f"Note '{note_id}' soft-deleted successfully (or was already deleted) for user (DB client_id: {db.client_id}).")
+        logger.info("notes_trash_completed")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
@@ -8003,8 +8003,7 @@ async def restore_note(
                                 detail="Rate limit exceeded for notes.restore",
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
 
-        logger.info(
-            f"User (DB client_id: {db.client_id}) restoring note: ID='{note_id}', Version={expected_version}")
+        logger.info("notes_restore_requested")
 
         sync_service = _active_notes_sync_service(current_user)
         if sync_service is not None:
@@ -8030,8 +8029,7 @@ async def restore_note(
             if not success:
                 raise CharactersRAGDBError("Note restore reported non-success without specific exception.")
 
-        logger.info(
-            f"Note '{note_id}' restored successfully for user (DB client_id: {db.client_id}).")
+        logger.info("notes_restore_completed")
 
         # Fetch the restored note to return it
         restored_note = await _run_db_call(db.get_note_by_id, note_id)
@@ -8512,7 +8510,7 @@ async def bulk_create_notes(
             )
             created += 1
         except _NOTES_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Bulk note create failed for title='{getattr(item, 'title', '')}': {e}")
+            logger.warning("notes_bulk_create_item_failed")
             results.append(NoteBulkCreateItemResult(success=False, error=str(e)))
             failed += 1
 

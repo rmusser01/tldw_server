@@ -41,6 +41,14 @@ Domains cover notes (note/provenance/keyword/folder/link/task/moodboard/studio_d
 
 `SYNC_V2_ENABLE_BLOB_TRANSFER` (default false), `SYNC_V2_MAX_BLOB_BYTES`, `SYNC_V2_MAX_CHUNK_BYTES` (4 MiB), `SYNC_V2_MAX_ACTIVE_BLOB_UPLOADS` (8), `SYNC_V2_BLOB_UPLOAD_SESSION_TTL_SECONDS` (86,400; 0 = no expiry, deliberate compatibility), `SYNC_V2_USER_BLOB_QUOTA_BYTES`, `SYNC_V2_AT_REST_ENCRYPTION_MODE`, `SYNC_V2_SERVER_TRUSTED_ENABLED`, `TLDW_PERSONAL_CONTEXT_MASTER_KEY` (base64, must decode to 32 bytes or PC is blocked). Per-user DB: `Databases/user_databases/<user_id>/Sync_v2.db`.
 
+## Chatbook Database Notes
+
+General enrollment can reserve the account's canonical personal home before any product is selected. A fresh reservation has no content domains. The operator can bind the external Notes deletion ledger at that point. Selecting a product records its authority for the device on that home. Adding Notes, Chat or Media keeps existing selections, including an independently enabled Reading List. Paused installations still count toward an outstanding Notes purge until they acknowledge it or are revoked. [Profile contract](../API/Sync_V2_M1.md#post-apiv1syncprofilebootstrap) · [Migration and restore decision](../ADR/152-converge-native-notes-chat-sync-histories.md)
+
+Chatbook Settings can enroll two installations on the account's default personal dataset and enable Database Notes on each. A manual run uses the Notes first-link inventory and native projection. The home must advertise the Notes adapter and have its independent deletion ledger available. The native create, edit, Trash, restore and replay handlers log operation status codes without including authored titles, bodies or Note IDs. [Notes deletion and recovery](../ADR/153-permanent-notes-purge-barriers.md) · [Native Notes qualification](../../tldw_Server_API/tests/e2e/test_notes_first_link_capture.py)
+
+The web Notes editor can change a title or Markdown body on a Notes-only home. It sends a keyword replacement only when membership changes, including an explicit clear. Offline save retries reuse the original request, and a successful acknowledgement clears the corresponding draft from the queue. [Editor save tests](../../apps/packages/ui/src/components/Notes/__tests__/useNotesEditorState.save-machine.test.tsx)
+
 ## Failure behaviors (verified)
 
 | Case | Behavior |

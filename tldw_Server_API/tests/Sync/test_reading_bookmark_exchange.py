@@ -295,6 +295,123 @@ def test_recycled_native_ids_and_unrepresentable_rows_never_replace_a_link(nativ
     )
 
 
+@pytest.mark.parametrize("pause_unrelated", [False, True])
+def test_default_home_capture_requires_a_matching_device_product_selection(tmp_path, monkeypatch, pause_unrelated):
+    from tldw_Server_API.app.core.Sync.v2 import factory, server_origin
+
+    service = _build_service(tmp_path)
+    owner = "101"
+    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
+    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
+    notes_capture = server_origin.get_active_server_origin_sync_service_for_user
+    chat_capture = server_origin.get_active_chat_server_origin_sync_service_for_user
+    path = "/api/v1/sync/profile/bootstrap"
+    with _client_for_factory_service(service) as client:
+        def register(device, domains):
+            result = client.post("/api/v1/sync/devices/register", json={
+                "device_id": device, "display_name": device, "supported_domains": domains,
+            })
+            assert result.is_success, result.text
+
+        def bootstrap(device, domains, **features):
+            result = client.post(path, json={
+                "device_id": device, "mode": "offline_sync", "requested_domains": domains, "client_instance": features,
+            })
+            assert result.is_success, result.text
+            return result.json()["active_dataset_id"]
+
+        chat = ["chat.conversation", "chat.message"]
+        register("unrelated", ["notes.note", *chat])
+        service.enroll_dataset(user_id=owner, dataset_id="secondary", domains=["notes.note", *chat])
+        if pause_unrelated:
+            service.pause_device(user_id=owner, device_id="unrelated")
+        register("chat-only", [])
+        register("notes-only", [])
+        canonical = bootstrap("chat-only", [], manual_profile_reservation_v1=True)
+        assert bootstrap("chat-only", chat) == canonical
+        assert chat_capture(owner) is service
+        assert notes_capture(owner) is None
+
+        from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+
+        before = service.store.get_dataset(canonical)
+        with pytest.raises(SyncStoreError, match="sync_reserved_dataset_enrollment"):
+            service.enroll_dataset(user_id=owner, dataset_id=canonical, domains=["notes.note"])
+        assert service.store.get_dataset(canonical) == before
+        if not pause_unrelated:
+            with pytest.raises(SyncStoreError, match="sync_device_domain_not_supported"):
+                service.pull(user_id=owner, dataset_id=canonical, device_id="unrelated", domains=chat)
+
+        assert bootstrap("notes-only", ["notes.note"]) == canonical
+        assert notes_capture(owner) is service
+        service.pause_device(user_id=owner, device_id="chat-only")
+        assert chat_capture(owner) is service
+        service.revoke_device(user_id=owner, device_id="chat-only")
+        assert chat_capture(owner) is None
+        assert notes_capture(owner) is service
+
+
+def test_manual_reservation_and_reading_share_a_home_without_enabling_chat_or_notes(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2 import factory, server_origin
+
+    service = _build_service(tmp_path)
+    owner, device = "101", "manual-reader"
+    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
+    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
+    service.register_device(user_id=owner, device_id=device, display_name="Manual", client_type="chatbook",
+                            capabilities={"requested_domains": [], "supported_adapter_versions": {}})
+    path = "/api/v1/sync/profile/bootstrap"
+    with _client_for_factory_service(service) as client:
+        for feature in ("manual_profile_reservation_v1", "reading_bookmarks_v1"):
+            settled = client.post(path, json={
+                "device_id": device, "mode": "offline_sync", "requested_domains": [], "client_instance": {feature: True},
+            })
+            assert settled.is_success, settled.text
+            assert settled.json()["dataset"]["domains"] == []
+            assert server_origin.get_active_server_origin_sync_service_for_user(owner) is None
+            assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is None
+        identity = settled.json()["active_dataset_id"]
+        chat = client.post(path, json={"device_id": device, "mode": "offline_sync", "requested_domains": ["chat.conversation", "chat.message"]})
+        assert chat.is_success and chat.json()["active_dataset_id"] == identity
+        assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is service
+        assert server_origin.get_active_server_origin_sync_service_for_user(owner) is None
+        notes = client.post(path, json={"device_id": device, "mode": "offline_sync", "requested_domains": ["notes.note"]})
+        assert notes.is_success and notes.json()["active_dataset_id"] == identity
+        assert server_origin.get_active_server_origin_sync_service_for_user(owner) is service
+        assert server_origin.get_active_chat_server_origin_sync_service_for_user(owner) is service
+
+
+
+@pytest.mark.parametrize("same_device", [False, True])
+def test_concurrent_canonical_product_approvals_keep_each_selection(tmp_path, same_device):
+    from threading import Barrier
+
+    from tldw_Server_API.app.core.Sync_Contracts.manual_products import selected_for_device
+
+    service = _build_service(tmp_path)
+    chat = ["chat.conversation", "chat.message"]
+    notes = ["notes.note"]
+    chat_device, notes_device = "chatbook-a", "chatbook-a" if same_device else "chatbook-b"
+    for device in {chat_device, notes_device}:
+        service.register_device(user_id="101", display_name=device, device_id=device, client_type="chatbook",
+                                capabilities={"requested_domains": [], "supported_adapter_versions": {}})
+    home = service.bootstrap_profile(user_id="101", device_id=chat_device, mode="offline_sync",
+                                     requested_domains=[], client_instance={"manual_profile_reservation_v1": True})
+    barrier = Barrier(2)
+
+    def select(device, domains):
+        barrier.wait(10)
+        return service.bootstrap_profile(user_id="101", mode="offline_sync", device_id=device, requested_domains=domains)
+
+    with ThreadPoolExecutor(2) as pool:
+        chat_selection, notes_selection = pool.map(select, [chat_device, notes_device], [chat, notes])
+    assert home.active_dataset_id == chat_selection.active_dataset_id == notes_selection.active_dataset_id
+    metadata = service.store.get_dataset(home.active_dataset_id).metadata
+    assert selected_for_device(metadata, chat_device, chat)
+    assert selected_for_device(metadata, notes_device, notes)
+    assert selected_for_device(metadata, chat_device, notes) == same_device
+    assert selected_for_device(metadata, notes_device, chat) == same_device
+
 def test_bookmark_only_bootstrap_preserves_an_existing_device_notes_and_attachment(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.Notes.legacy_attachment_source import legacy_attachment_note_directory

@@ -2327,6 +2327,22 @@ const installRouteReceiptListener = (externalRestore: boolean) => {
 }
 
 describe("PlaygroundForm role-play starter", () => {
+  it("preserves the incoming saved-chat load when the composer first mounts", () => {
+    const source = playgroundFormMessageOptionState.value
+    source.chatDraftAddress = null
+    source.serverChatId = "selected-chat"
+    const session = usePlaygroundSessionStore.getState()
+    session.requestServerChatSelection(source.serverChatId)
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      expect(source.startNewChatDraft).not.toHaveBeenCalled()
+      expect(source.chatDraftAddress).toBeNull()
+    } finally {
+      view.unmount()
+      session.clearSession()
+    }
+  })
+
   it("disables ordinary Send while the required catalog is loading and enables it after settlement", async () => {
     prepareNativeSource()
     modelCatalogQueryOptions.loading = true

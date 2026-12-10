@@ -109,7 +109,7 @@ def sync_service(tmp_path: Path, projection_db: CharactersRAGDB) -> SyncV2Servic
     return _active_profile(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), projection_db)
 
 
-def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB) -> SyncV2Service:
+def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB, *, requested_domains=None) -> SyncV2Service:
     """Bootstrap the profile on the given Sync store, projecting into ``projection_db``."""
     registry = SyncAdapterRegistry(
         [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
@@ -134,6 +134,7 @@ def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB)
         mode="server_frontend",
         device_id="frontend-device",
         device_name="Server frontend",
+        requested_domains=requested_domains,
     )
     service.register_device(
         user_id=USER,
@@ -1433,3 +1434,184 @@ def test_without_sync_v2_the_same_turn_writes_no_envelopes(
     assert reference["input_message_id"] == INPUT_ID
     assert chacha_db.get_message_by_id(REPLY_ID)["parent_message_id"] == INPUT_ID
     assert _log(sync_service) == []
+
+
+def test_capture_capability_requires_both_writable_chat_domains(sync_service, chacha_db, monkeypatch):
+    from dataclasses import replace
+
+    _enable_personal_chat(sync_service)
+    sync_service.settings = replace(sync_service.settings, supported_domains=["notes.note"])
+    assert not sync_service.capabilities().compatibility_flags["chat_first_link_capture_v1"]
+    client = _chat_scan_client(chacha_db, sync_service, monkeypatch)
+    assert _chat_page(client, sync_service, phase="conversations").status_code == 404
+
+
+def test_notes_only_profile_does_not_activate_native_chat_history_capture(tmp_path, chacha_db, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2 import factory
+    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_chat_server_origin_sync_service_for_user
+
+    service = _active_profile(SyncDatabase(sqlite_path=tmp_path / "notes-only.db"), chacha_db,
+                              requested_domains=["notes.note"])
+    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda user_id: True)
+    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda user_id: service)
+    assert get_active_chat_server_origin_sync_service_for_user(USER) is None
+    _enable_personal_chat(service)
+    assert get_active_chat_server_origin_sync_service_for_user(USER) is service
+
+
+def _enable_personal_chat(service: SyncV2Service) -> None:
+    service.register_device(
+        user_id=USER, device_id="offline-device", display_name="Chatbook", client_type="chatbook",
+        capabilities={
+            "requested_domains": ["chat.conversation", "chat.message"],
+            "supported_adapter_versions": {"chat.conversation": [1], "chat.message": [1]},
+        },
+    )
+
+
+def _chat_scan_client(chacha_db, sync_service, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import sync as sync_endpoint
+
+    client = _client(monkeypatch, chacha_db, sync_service)
+    client.app.include_router(sync_endpoint.router, prefix="/api/v1/sync")
+    client.app.dependency_overrides[sync_endpoint.get_sync_v2_service] = lambda: sync_service
+    return client
+
+
+def _chat_page(client: TestClient, service: SyncV2Service, **page):
+    return client.post("/api/v1/sync/chat/first-link-capture", json={
+        "dataset_id": _dataset_id(service), "device_id": "offline-device", **page,
+    })
+
+
+def test_explicit_chat_first_link_preserves_native_web_turn_and_keyset_replay(
+    chacha_db, sync_service, monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
+
+    sync_service.adapters = default_sync_v2_registry()
+    inactive = _client(monkeypatch, chacha_db, None)
+    _send_turn(inactive)
+    original = chacha_db.get_conversation_by_id(CHAT_ID)
+    assert chacha_db.update_conversation(CHAT_ID, {"title": "Retained edit"}, original["version"])
+    assert not _envelopes(sync_service)
+    client = _chat_scan_client(chacha_db, sync_service, monkeypatch)
+    assert _chat_page(client, sync_service, phase="conversations").status_code == 404
+    _enable_personal_chat(sync_service)
+    caps = client.get("/api/v1/sync/capabilities", params={"dataset_id": _dataset_id(sync_service)})
+    assert caps.json()["compatibility_flags"]["chat_first_link_capture_v1"] is True
+    page = _chat_page(client, sync_service, phase="conversations", limit=1)
+    assert page.status_code == 200, page.text
+    assert page.json()["next_phase"] == "messages"
+    assert page.json()["counts"]["captured"] == 1
+    # Parent IDs can sort after the child. Repeating the message phase releases it.
+    for _ in range(2):
+        after_id = None
+        while True:
+            response = _chat_page(client, sync_service, phase="messages", after_id=after_id, limit=1)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            if result["scan_complete"]:
+                break
+            after_id = result["next_after_id"]
+            assert after_id
+    records = _envelopes(sync_service)
+    assert [(row.domain, row.object_id) for row in records] == [
+        ("chat.conversation", CHAT_ID), ("chat.message", INPUT_ID), ("chat.message", REPLY_ID),
+    ]
+    assert records[0].object_revision == original["version"] + 1
+    assert records[0].base_server_cursor is None
+    pulled = client.get("/api/v1/sync/pull", params=[
+        ("dataset_id", _dataset_id(sync_service)), ("device_id", "offline-device"),
+        ("domain", "chat.conversation"), ("domain", "chat.message"),
+    ])
+    assert pulled.status_code == 200, pulled.text
+    retained = pulled.json()["envelopes"][0]
+    assert retained["payload"]["title"] == "Retained edit"
+    from pydantic import ValidationError
+
+    from tldw_Server_API.app.api.v1.schemas.sync_v2_models import SyncV2Envelope
+
+    with pytest.raises(ValidationError, match="update envelopes require base metadata"):
+        SyncV2Envelope.model_validate(retained)
+    assert records[-1].payload["parent_message_id"] == INPUT_ID
+    assert result["through_server_cursor"] == records[-1].server_cursor
+    scope = {"dataset_id": _dataset_id(sync_service), "device_id": "offline-device"}
+    frontier = client.get("/api/v1/sync/chat/frontier", params=scope)
+    assert frontier.status_code == 200, frontier.text
+    assert frontier.json() == {**scope, "through_server_cursor": records[-1].server_cursor}
+    replay = _chat_page(client, sync_service, phase="messages")
+    assert replay.json()["counts"] == {"captured": 0, "projected": 2, "held": 0, "waiting": 0}
+    assert _chat_page(client, sync_service, phase="messages", device_id="foreign").status_code == 404
+
+
+def test_chat_scan_holds_authored_metadata_and_refuses_unadopted_id_before_device_write(
+    chacha_db, sync_service, monkeypatch,
+) -> None:
+    inactive = _client(monkeypatch, chacha_db, None)
+    assert _create_chat(inactive).status_code == 201
+    chacha_db.add_message({"id": "with-tool", "conversation_id": CHAT_ID, "sender": "assistant", "content": "private"})
+    assert chacha_db.set_message_metadata_extra("with-tool", {"tool_result": "secret result"})
+    _enable_personal_chat(sync_service)
+    result = sync_service.push(user_id=USER, dataset_id=_dataset_id(sync_service), device_id="offline-device", envelopes=[
+        SyncEnvelopeCreate(dataset_id=_dataset_id(sync_service), client_envelope_id="collision", domain="chat.conversation",
+                           operation="upsert", object_id=CHAT_ID, device_id="offline-device", client_sequence=1,
+                           object_revision=1, payload={"title": "would overwrite"}, payload_hash="sha256:collision",
+                           encryption_metadata={"policy": "server_trusted_v1"}),
+    ])
+    assert [item.error_code for item in result.rejected] == ["chat_adoption_required"]
+    assert chacha_db.get_conversation_by_id(CHAT_ID)["title"] == CHAT_BODY["title"]
+    rich = SyncEnvelopeCreate(dataset_id=_dataset_id(sync_service), client_envelope_id="authored-sidecar",
+                              domain="chat.message", operation="append", object_id="incoming-rich",
+                              parent_id=CHAT_ID, device_id="offline-device", client_sequence=2, object_revision=1,
+                              payload={"conversation_id": CHAT_ID, "content": "body", "sender": "assistant",
+                                       "tool_calls": [{"name": "authored-only"}]},
+                              payload_hash="sha256:rich", encryption_metadata={"policy": "server_trusted_v1"})
+    declined = sync_service.push(user_id=USER, dataset_id=_dataset_id(sync_service), device_id="offline-device",
+                                 envelopes=[rich])
+    assert [item.error_code for item in declined.rejected] == ["chat_content_unsupported"]
+    assert chacha_db.get_message_by_id("incoming-rich") is None
+    client = _chat_scan_client(chacha_db, sync_service, monkeypatch)
+    assert _chat_page(client, sync_service, phase="conversations").status_code == 200
+    response = _chat_page(client, sync_service, phase="messages")
+    assert response.status_code == 200, response.text
+    assert response.json()["counts"]["held"] == 1
+    assert "secret" not in response.text
+    assert all(row.object_id != "with-tool" for row in _envelopes(sync_service))
+
+
+def test_second_device_recognizes_equivalent_timestamp_after_chatbook_create(chacha_db, sync_service, monkeypatch):
+    _enable_personal_chat(sync_service)
+    body = {"title": "Chatbook", "created_at": "2026-12-02T20:15:24.456Z"}
+    pushed = sync_service.push(user_id=USER, dataset_id=_dataset_id(sync_service), device_id="offline-device", envelopes=[
+        SyncEnvelopeCreate(dataset_id=_dataset_id(sync_service), client_envelope_id="iso-date", domain="chat.conversation",
+                           operation="upsert", object_id=CHAT_ID, device_id="offline-device", client_sequence=1,
+                           object_revision=1, payload=body, payload_hash="sha256:date",
+                           encryption_metadata={"policy": "server_trusted_v1"}),
+    ])
+    assert [item.apply_status for item in pushed.accepted] == ["applied"]
+    client = _chat_scan_client(chacha_db, sync_service, monkeypatch)
+    page = _chat_page(client, sync_service, phase="conversations").json()
+    assert page["counts"] == {"projected": 1, "captured": 0, "held": 0, "waiting": 0}
+    assert page["through_server_cursor"] == 0  # The only change came from this device.
+    params = {"dataset_id": _dataset_id(sync_service), "device_id": "offline-device"}
+    cursor = _envelopes(sync_service)[0].server_cursor
+    assert client.get("/api/v1/sync/chat/frontier", params={**params, "witness_cursor": cursor}).json()[
+        "witness_envelope_id"] == "iso-date"
+    assert client.get("/api/v1/sync/chat/frontier", params={**params, "witness_cursor": cursor + 1}).json()[
+        "witness_envelope_id"] is None
+
+
+@pytest.mark.postgres
+def test_first_link_chat_snapshot_and_native_replies_on_postgres(pg_database_config, monkeypatch) -> None:
+    """Use a fixture-owned live PostgreSQL database for the product and the Sync journal."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    db = CharactersRAGDB(":memory:", client_id=USER, backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    sync_db = SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    try:
+        service = _active_profile(sync_db, db)
+        test_explicit_chat_first_link_preserves_native_web_turn_and_keyset_replay(db, service, monkeypatch)
+    finally:
+        db.close_all_connections()
+        sync_db.backend.get_pool().close_all()
