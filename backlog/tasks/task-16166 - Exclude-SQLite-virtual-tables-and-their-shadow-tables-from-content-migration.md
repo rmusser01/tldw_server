@@ -29,6 +29,7 @@ TDD evidence: the pre-fix native content transfer and both new copy/rollback con
 Verification: all 38 migration CLI integration cases plus all 13 migration-tools cases passed on Python 3.12 and Python 3.14 with the repository's temporary native PostgreSQL fixture (51 per interpreter, no skips). Changed-scope Ruff and Bandit reported no new production findings; raw Bandit found zero issues in the importer. git diff --check passed. ADR assessment: no new ADR is needed for catalog discovery within the existing SQLite-to-PostgreSQL migration boundary. Pre-3.37 catalog behavior was tested using a real SQLite connection that rejects the unavailable catalog API; third-party virtual modules with custom shadow names on those old runtimes remain outside the built-in fallback.
 Parent independent verification also passed all 51 migration cases per Python runtime. The grouped PR covers 162 distinct migration, workflow, route and isolation tests on each runtime.
 Implementation and native controls verified on both runtimes. Keep In Progress until the grouped migration PR lands on dev.
+Verified implementation and regression coverage are published in https://github.com/rmusser01/tldw_server/pull/4481. In Progress pending merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
