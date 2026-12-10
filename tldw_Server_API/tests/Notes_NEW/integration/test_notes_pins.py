@@ -273,6 +273,26 @@ def test_trash_ignores_pins(notes_client: TestClient, notes_db: CharactersRAGDB)
     assert _ids(trash.json()) == [newer, older]
 
 
+def test_a_trashed_note_keeps_its_pin_until_restored(notes_client: TestClient, notes_db: CharactersRAGDB) -> None:
+    """A pin rides through Trash: Trash reports it, unpin is 404 there, and restore brings it back."""
+    note_id = notes_db.add_note(title="Pinned, then trashed", content="")
+    pinned_at = _pin(notes_client, note_id)["pinned_at"]
+    assert notes_client.delete(f"/api/v1/notes/{note_id}", headers={"expected-version": "1"}).status_code == 204
+
+    trash = notes_client.get("/api/v1/notes/trash")
+    assert trash.status_code == 200, trash.text
+    assert [(note["id"], note["pinned_at"]) for note in trash.json()["items"]] == [(note_id, pinned_at)]
+    assert notes_client.delete(f"/api/v1/notes/{note_id}/pin").status_code == 404
+    assert notes_client.put(f"/api/v1/notes/{note_id}/pin").status_code == 404
+
+    restored = notes_client.post(f"/api/v1/notes/{note_id}/restore", params={"expected_version": 2})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["pinned_at"] == pinned_at
+    unpinned = notes_client.delete(f"/api/v1/notes/{note_id}/pin")
+    assert unpinned.status_code == 200, unpinned.text
+    assert unpinned.json()["pinned_at"] is None
+
+
 @pytest.mark.usefixtures("ticking_clock")
 def test_import_pins_stamps_the_given_order_and_reports_each_id(
     notes_client: TestClient, notes_db: CharactersRAGDB

@@ -7900,7 +7900,7 @@ async def pin_note(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.update")),
 ) -> dict[str, Any]:
-    """Pin an active note. Pinning a pinned note keeps its `pinned_at`.
+    """Pin an active note. Pinning a pinned note keeps its `pinned_at`. A note in Trash is 404.
 
     No expected-version is needed: a pin changes neither `version` nor
     `last_modified`, so an editor holding the note keeps saving at its version.
@@ -7924,7 +7924,11 @@ async def unpin_note(
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.update")),
 ) -> dict[str, Any]:
-    """Unpin an active note; unpinning an unpinned note is a no-op. `version` is unchanged."""
+    """Unpin an active note; unpinning an unpinned note is a no-op. `version` is unchanged.
+
+    A note in Trash keeps its pin but cannot be unpinned there (404): restore
+    it first, and it comes back pinned.
+    """
     return await _set_note_pin(db, rate_limiter, current_user, note_id, False)
 
 
@@ -8065,6 +8069,7 @@ async def restore_note(
                 version=restored_note.get("version", 1),
                 client_id=restored_note.get("client_id", ""),
                 deleted=bool(restored_note.get("deleted", False)),
+                pinned_at=restored_note.get("pinned_at"),
                 keywords=keyword_responses,
                 folders=list(folders or []),
                 conversation_id=restored_note.get("conversation_id"),

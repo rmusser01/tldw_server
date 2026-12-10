@@ -297,7 +297,8 @@ class NoteResponse(NoteBase):
         default=None,
         description=(
             "When the note was pinned, or null when it is not pinned. Pinning changes neither "
-            "`version` nor `last_modified`."
+            "`version` nor `last_modified`. A pin stays through Trash, where the note shows it but "
+            "cannot be pinned or unpinned (404), and comes back with the note on restore."
         ),
     )
     studio: NoteStudioDocumentSummaryResponse | None = Field(
