@@ -1393,6 +1393,18 @@ class MaintenanceState(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class HostedBillingCapabilities(BaseModel):
+    """Hosted operations served in addition to standalone billing reports."""
+
+    plans_read: bool = False
+    plans_create: bool = False
+    plans_update: bool = False
+    plans_delete: bool = False
+    features_read: bool = False
+    features_update: bool = False
+    checkout: bool = False
+
+
 class MaintenanceUpdateRequest(BaseModel):
     """Request to update maintenance mode."""
 

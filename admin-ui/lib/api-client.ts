@@ -54,6 +54,7 @@ import type {
   SecurityAlertStatus,
   SecurityHealthData,
   Subscription,
+  HostedBillingCapabilities,
   DependencyUptimeStats,
   SystemDependenciesResponse,
   Team,
@@ -2624,6 +2625,8 @@ export const api = {
   // ============================================
   // Plans & Billing
   // ============================================
+  getHostedBillingCapabilities: () =>
+    requestJson<HostedBillingCapabilities>('/admin/billing/capabilities'),
   getBillingAnalytics: () =>
     requestJson<BillingAnalytics>('/admin/billing/analytics'),
 

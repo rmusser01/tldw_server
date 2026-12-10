@@ -43,6 +43,7 @@ export type NavigationItem = {
   role?: string[];
   keywords?: string[];
   billingOnly?: boolean;
+  hostedCapability?: 'plans_read' | 'features_read';
 };
 
 export type NavigationSection = {
@@ -88,10 +89,10 @@ const navigationItems = {
   voiceCommands: { name: 'Voice Commands', href: '/voice-commands', icon: Mic, role: ['admin', 'super_admin', 'owner'], keywords: ['speech', 'commands'] },
   debug: { name: 'Debug', href: '/debug', icon: Bug, role: ['super_admin', 'owner'], keywords: ['diagnostics'] },
   configuration: { name: 'Configuration', href: '/config', icon: Settings, role: ['admin', 'super_admin', 'owner'], keywords: ['settings', 'system config'] },
-  plans: { name: 'Plans', href: '/plans', icon: CreditCard, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'pricing', 'subscription', 'tiers'], billingOnly: true },
+  plans: { name: 'Plans', href: '/plans', icon: CreditCard, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'pricing', 'subscription', 'tiers'], billingOnly: true, hostedCapability: 'plans_read' },
   subscriptions: { name: 'Subscriptions', href: '/subscriptions', icon: Receipt, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'payments', 'invoices'], billingOnly: true },
   revenueAnalytics: { name: 'Revenue Analytics', href: '/billing/analytics', icon: BarChart3, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'mrr', 'revenue', 'metrics', 'analytics'], billingOnly: true },
-  featureRegistry: { name: 'Feature Registry', href: '/feature-registry', icon: Grid3X3, role: ['admin', 'super_admin', 'owner'], keywords: ['gating', 'entitlements', 'open core'], billingOnly: true },
+  featureRegistry: { name: 'Feature Registry', href: '/feature-registry', icon: Grid3X3, role: ['admin', 'super_admin', 'owner'], keywords: ['gating', 'entitlements', 'open core'], billingOnly: true, hostedCapability: 'features_read' },
   webhooks: { name: 'Webhooks', href: '/webhooks', icon: Webhook, role: ['admin', 'super_admin', 'owner'], keywords: ['hooks', 'notifications', 'events', 'integrations'] },
 } satisfies Record<string, NavigationItem>;
 

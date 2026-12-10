@@ -592,6 +592,16 @@ export type { EmailDeliveryStatus, EmailDeliveryItem, EmailDeliveryListResponse 
 // Billing & Subscription Types
 // ============================================
 
+export interface HostedBillingCapabilities {
+  plans_read: boolean;
+  plans_create: boolean;
+  plans_update: boolean;
+  plans_delete: boolean;
+  features_read: boolean;
+  features_update: boolean;
+  checkout: boolean;
+}
+
 export type PlanTier = 'free' | 'pro' | 'enterprise';
 export type SubscriptionStatus = 'active' | 'past_due' | 'canceled' | 'trialing' | 'incomplete';
 

@@ -25,6 +25,7 @@ import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { OrgContextSwitcher, OrgContextBanner } from '@/components/OrgContextSwitcher';
 import { usePermissions } from '@/components/PermissionGuard';
 import { useToast } from '@/components/ui/toast';
+import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
 import {
   buildBreadcrumbs,
@@ -85,6 +86,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { error: showError } = useToast();
   const [navQuery, setNavQuery] = useState('');
   const searchInputId = useId();
+  const hostedBilling = useHostedBillingCapabilities(isBillingEnabled() && !!user && !permLoading && hasRole(['admin', 'super_admin', 'owner']));
 
   const handleLogout = async () => {
     try {
@@ -105,11 +107,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const isItemVisible = useCallback((item: NavigationItem) => {
     // Filter out billing-only items when billing is disabled
     if (item.billingOnly && !isBillingEnabled()) return false;
+    if (item.hostedCapability && !hostedBilling?.[item.hostedCapability]) return false;
     if (!item.role) return true;
     if (permLoading) return false;
     if (item.href === '/debug' && isSingleUserMode() && hasRole('admin')) return true;
     return hasRole(item.role);
-  }, [hasRole, permLoading]);
+  }, [hasRole, permLoading, hostedBilling]);
 
   // Get visible sections with visible items
   const visibleSections = useMemo(

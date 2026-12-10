@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import Awaitable
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     FeatureFlagItem,
     FeatureFlagsResponse,
     FeatureFlagUpsertRequest,
+    HostedBillingCapabilities,
     IncidentCreateRequest,
     IncidentEventCreateRequest,
     IncidentItem,
@@ -839,6 +841,35 @@ async def notify_incident_stakeholders(
 # ---------------------------------------------------------------------------------------------------------------------
 # Billing Analytics
 # ---------------------------------------------------------------------------------------------------------------------
+
+
+@router.get("/billing/capabilities")
+async def get_hosted_billing_capabilities(
+    request: Request,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> HostedBillingCapabilities:
+    """Describe enabled, mounted hosted billing methods for this deployment."""
+    _require_platform_admin(principal)
+    from tldw_Server_API.app.core.Billing.runtime_flags import is_billing_enabled
+    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+    if not is_billing_enabled():
+        return HostedBillingCapabilities()
+    prefix = "/api/v1/billing/"
+    methods = {
+        (re.sub(r"\{[^}]+\}", "{}", route.path.removeprefix(prefix)), method)
+        for route in iter_served_routes(request.app.routes) if route.path.startswith(prefix)
+        for method in route.methods
+    }
+    return HostedBillingCapabilities(
+        plans_read=("plans", "GET") in methods,
+        plans_create=("plans", "POST") in methods,
+        plans_update=("plans/{}", "PUT") in methods,
+        plans_delete=("plans/{}", "DELETE") in methods,
+        features_read=("feature-registry", "GET") in methods,
+        features_update=("feature-registry", "PUT") in methods,
+        checkout=("onboarding", "POST") in methods,
+    )
 
 
 @router.get("/billing/analytics")

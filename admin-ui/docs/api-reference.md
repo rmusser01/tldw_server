@@ -1012,6 +1012,9 @@ Send the displayed `version` as a query parameter to delete that revision. Revie
 
 ## 28. Billing & Plans
 
+### GET /admin/billing/capabilities
+Reports the hosted plan, feature registry, and onboarding HTTP methods active on this deployment. Standalone subscription reporting has its own schema check. The browser billing setting enables the screens, and these method capabilities govern hosted controls.
+
 ### GET /admin/billing/analytics
 Billing analytics dashboard data.
 

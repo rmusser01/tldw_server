@@ -16,6 +16,7 @@ import { CardSkeleton } from '@/components/ui/skeleton';
 import { Form, FormInput, FormSelect } from '@/components/ui/form';
 import { CreditCard, Plus, Pencil, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
 import { Plan } from '@/types';
 import { logger } from '@/lib/logger';
@@ -70,13 +71,18 @@ export default function PlansPage() {
   });
 
   const billingEnabled = isBillingEnabled();
+  const capabilities = useHostedBillingCapabilities(billingEnabled);
+  const [inventoryError, setInventoryError] = useState(false);
 
   const loadPlans = useCallback(async () => {
     try {
       setLoading(true);
+      setInventoryError(false);
       const data = await api.getPlans();
       setPlans(Array.isArray(data) ? data : []);
     } catch (err: unknown) {
+      setPlans([]);
+      setInventoryError(true);
       logger.error('Failed to load plans', { component: 'PlansPage', error: err instanceof Error ? err.message : String(err) });
       showError('Failed to load plans', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -85,12 +91,10 @@ export default function PlansPage() {
   }, [showError]);
 
   useEffect(() => {
-    if (billingEnabled) {
+    if (capabilities?.plans_read) {
       loadPlans();
-    } else {
-      setLoading(false);
     }
-  }, [billingEnabled, loadPlans]);
+  }, [capabilities?.plans_read, loadPlans]);
 
   useEffect(() => {
     if (!showDialog) {
@@ -206,12 +210,12 @@ export default function PlansPage() {
               </p>
             </div>
             <div className="flex gap-2">
-              {billingEnabled && plans.length > 1 && (
+              {capabilities?.plans_read && !loading && !inventoryError && plans.length > 1 && (
                 <Button variant={compareMode ? 'default' : 'outline'} onClick={() => setCompareMode(!compareMode)}>
                   {compareMode ? 'Card View' : 'Compare'}
                 </Button>
               )}
-              {billingEnabled && (
+              {capabilities?.plans_create && capabilities.plans_read && !loading && !inventoryError && (
                 <Button onClick={openCreate}>
                   <Plus className="mr-2 h-4 w-4" />
                   Create Plan
@@ -228,6 +232,12 @@ export default function PlansPage() {
                 </p>
               </CardContent>
             </Card>
+          ) : capabilities === undefined ? (
+            <CardSkeleton />
+          ) : !capabilities?.plans_read || inventoryError ? (
+            <Card><CardContent className="pt-6">
+              {inventoryError ? 'Plan inventory unavailable.' : 'Hosted plan management unavailable.'}
+            </CardContent></Card>
           ) : loading ? (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               <CardSkeleton />
@@ -237,7 +247,7 @@ export default function PlansPage() {
           ) : plans.length === 0 ? (
             <Card>
               <CardContent className="py-12 text-center">
-                <p className="text-muted-foreground">No plans found. Create your first plan to get started.</p>
+                <p className="text-muted-foreground">{capabilities.plans_create ? 'No plans found. Create your first plan to get started.' : 'No plans found.'}</p>
               </CardContent>
             </Card>
           ) : compareMode ? (
@@ -309,14 +319,14 @@ export default function PlansPage() {
                       </div>
                     </dl>
                     <div className="mt-4 flex gap-2">
-                      <Button variant="outline" size="sm" onClick={() => openEdit(plan)}>
+                      {capabilities.plans_update && <Button variant="outline" size="sm" onClick={() => openEdit(plan)}>
                         <Pencil className="mr-1 h-3 w-3" />
                         Edit
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => handleDelete(plan)}>
+                      </Button>}
+                      {capabilities.plans_delete && <Button variant="outline" size="sm" onClick={() => handleDelete(plan)}>
                         <Trash2 className="mr-1 h-3 w-3" />
                         Delete
-                      </Button>
+                      </Button>}
                     </div>
                   </CardContent>
                 </Card>

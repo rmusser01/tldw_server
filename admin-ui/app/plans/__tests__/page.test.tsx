@@ -35,6 +35,7 @@ vi.mock('@/components/ui/toast', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getPlans: vi.fn(),
+    getHostedBillingCapabilities: vi.fn(),
     createPlan: vi.fn(),
     updatePlan: vi.fn(),
     deletePlan: vi.fn(),
@@ -108,6 +109,7 @@ beforeEach(() => {
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
   apiMock.getPlans.mockResolvedValue(samplePlans);
+  vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, plans_create: true, plans_update: true, plans_delete: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
   apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
   apiMock.createPlan.mockResolvedValue(samplePlans[0]);
   apiMock.updatePlan.mockResolvedValue(samplePlans[0]);
@@ -120,6 +122,29 @@ afterEach(() => {
 });
 
 describe('PlansPage', () => {
+  it('keeps controls unavailable after a missing hosted capability or failed inventory', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockRejectedValueOnce(new Error('Capability unavailable'));
+    const view = render(<PlansPage />);
+    expect(await screen.findByText(/plan management unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+    expect(apiMock.getPlans).not.toHaveBeenCalled();
+    view.unmount();
+    apiMock.getPlans.mockRejectedValue(new Error('Inventory offline'));
+    render(<PlansPage />);
+    expect(await screen.findByText(/plan inventory unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No plans found/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+  });
+
+  it('preserves a read-only hosted plan catalog', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
+    render(<PlansPage />);
+    expect(await screen.findByText('$0.00/mo')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+  });
+
   it('renders plan cards with names and prices', async () => {
     render(<PlansPage />);
 
