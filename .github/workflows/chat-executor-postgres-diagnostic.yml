@@ -1,0 +1,94 @@
+name: Chat executor PostgreSQL diagnostic
+
+# TASK-15643 verification branch only. This does not report a protected check.
+on:
+  push:
+    branches: [codex/chat-executor-postgres-diagnostic]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-chat-postgres:
+    name: Chat PostgreSQL verification (diagnostic only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18-bookworm
+        env:
+          POSTGRES_USER: tldw_user
+          POSTGRES_PASSWORD: diagnostic_test_only
+          POSTGRES_DB: tldw_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tldw_user -d tldw_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 8
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      TLDW_TEST_POSTGRES_REQUIRED: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      POSTGRES_TEST_HOST: 127.0.0.1
+      POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
+      POSTGRES_TEST_USER: tldw_user
+      POSTGRES_TEST_PASSWORD: diagnostic_test_only
+      POSTGRES_TEST_DB: tldw_test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Install PortAudio
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Set up Python and development dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          use-uv: 'true'
+          enable-pip-cache: 'true'
+          cache-dependency-path: pyproject.toml
+          extras: dev
+
+      - name: Verify the two excluded PostgreSQL history cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/chat-owner-postgres.xml"
+          python -m pytest -q --disable-warnings -p pytest_asyncio.plugin -p pytest_timeout --timeout=180 \
+            --junitxml="$report" \
+            'tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]' \
+            'tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]'
+          python - "$report" <<'PY'
+          import sys
+          from pathlib import Path
+          from defusedxml.ElementTree import fromstring
+
+          cases = list(fromstring(Path(sys.argv[1]).read_bytes()).iter("testcase"))
+          if len(cases) != 2 or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Both PostgreSQL cases must run and pass.")
+          PY
+
+      - name: Run the chat executor selection on the checkpoint
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+          import yaml
+
+          workflow = yaml.safe_load(Path(".github/workflows/backend-required.yml").read_text())
+          steps = workflow["jobs"]["chat-executors"]["steps"]
+          run = next(step["run"] for step in steps if step.get("name") == "Chat executors golden and chat service tests")
+          subprocess.run(["bash", "-e", "-o", "pipefail", "-c", run], check=True)
+          PY
