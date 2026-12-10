@@ -1,0 +1,47 @@
+---
+id: TASK-16158
+title: Design the AudioMass fork for Audio Studio section editing
+status: In Progress
+labels:
+- audio-studio
+- webui
+- design
+references:
+- Docs/Design/2026-12-10-audio-studio-audiomass-fork.md
+- Docs/ADR/157-audio-studio-section-editing-and-ready-mixes.md
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Specify how Audio Studio adopts a vendored AudioMass editor for chapter and segment editing. Define save, render, explicit Ready selection, and project export before implementation planning.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Provide a reviewable design for chapter and segment editing, artifact persistence, and explicit export selection.
+- [x] #2 Record the architecture decision and link the design for maintainer review.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: yes. ADR-157 proposes browser ownership of individual section editing and server ownership of revisions, immutable audio, Ready selection, and project export. ADR-003 governs background export and ADR-020 governs content storage. Maintainer review of the written design is pending. The Ready selection and five-minute pilot are design defaults for review.
+Verified documentation links and headings, ADR index membership, Backlog canonical format and unique task IDs. Bandit is not applicable to this Markdown-only change under ADR-006. Browser qualification and implementation planning are pending.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Drafted the AudioMass section editing specification and proposed ADR-157. The design covers repeatable saves, browser mixdown, explicit Ready selection and export from pinned inputs. The written design awaits maintainer review.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->
