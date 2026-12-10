@@ -92,6 +92,7 @@ def test_fixed_compact_and_reused_signature_retrieve_different_native_fts_bounda
 
 
 def _embedding_fixture(monkeypatch):
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     batches = []
@@ -100,8 +101,13 @@ def _embedding_fixture(monkeypatch):
         batches.append(tuple(texts))
         return [[1.0, 0.0] if ("amber" in t or "ochre" in t) else [0.0, 1.0] for t in texts]
 
+    async def runtime_embed(texts, *_args, **_kwargs):
+        # The Media DB vector search embeds the query through the embeddings runtime.
+        return embed(texts, None)
+
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
     monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", embed)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", runtime_embed)
     return batches
 
 

@@ -8,15 +8,9 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 import tldw_Server_API.app.core.LLM_Calls as llm_calls
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-)
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     BoundedDaemonPool,
     DaemonCapacityError,
-)
-from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
-    OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG,
 )
 from tldw_Server_API.app.core.RAG.rag_service import hyde
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
@@ -24,17 +18,37 @@ from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
     unified_batch_pipeline,
     unified_rag_pipeline,
 )
+from tldw_Server_API.tests.provider_credential_test_helpers import issue_provider_call_credentials
+
+
+def _record_runtime_embeddings(monkeypatch, vectors: list[list[float]]) -> list[dict[str, Any]]:
+    """Replace the embeddings runtime's batch function; each call's arguments are recorded."""
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake(texts, provider, model_id=None, dimensions=None, api_key=None, api_url=None, metadata=None,
+                   cache_scope_sensitive=False, *, credentials=None):
+        calls.append({
+            "texts": list(texts), "provider": provider, "model_id": model_id, "api_key": api_key,
+            "api_url": api_url, "cache_scope_sensitive": cache_scope_sensitive, "credentials": credentials,
+        })
+        return vectors
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fake)
+    return calls
+
+
+def _issued_handle(provider: str, app_config: dict[str, Any], *, api_key: str = "runtime-embedding-key") -> Any:
+    """A runtime-issued handle (the embeddings runtime refuses any other), issued off the running event loop."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(issue_provider_call_credentials, provider, api_key=api_key, app_config=app_config).result()
 
 
 class _CredentialRuntime:
     def __init__(self, provider: str, *, base_url: str | None = None):
         section = "openai_api" if provider == "openai" else "huggingface_api"
-        self.handle = SimpleNamespace(
-            provider=provider,
-            api_key="runtime-embedding-key",
-            app_config={section: {"api_base_url": base_url}} if base_url else {},
-            credentials_resolved=True,
-        )
+        self.handle = _issued_handle(provider, {section: {"api_base_url": base_url}} if base_url else {})
         self.resolved: list[str] = []
         self.resolved_models: list[str | None] = []
         self.marked: list[Any] = []
@@ -147,11 +161,7 @@ async def test_runtime_hyde_generation_uses_scoped_credentials_then_marks_used(m
     import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
 
     app_config = {"openai_api": {"api_key": "configured-server-key"}}
-    handle = SimpleNamespace(
-        provider="openai",
-        api_key="runtime-hyde-key",
-        app_config=app_config,
-    )
+    handle = _issued_handle("openai", app_config, api_key="runtime-hyde-key")
     runtime = _CredentialRuntime("openai")
     runtime.handle = handle
     captured: dict[str, Any] = {}
@@ -197,7 +207,8 @@ async def test_runtime_hyde_generation_uses_scoped_credentials_then_marks_used(m
     assert runtime.marked == [handle]
     assert captured["api_name"] == "openai"
     assert captured["api_key"] == "runtime-hyde-key"
-    assert captured["app_config"] is app_config
+    assert captured["app_config"] is handle.app_config
+    assert handle.app_config == app_config
     assert captured["credentials_resolved"] is True
     assert captured["provider_credentials"] is handle
     assert captured["raise_on_error"] is True
@@ -212,11 +223,7 @@ async def test_runtime_hyde_without_model_uses_scoped_provider_default(monkeypat
     import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
 
     app_config = {"anthropic_api": {"model": "claude-configured"}}
-    handle = SimpleNamespace(
-        provider="anthropic",
-        api_key="runtime-anthropic-key",
-        app_config=app_config,
-    )
+    handle = _issued_handle("anthropic", app_config, api_key="runtime-anthropic-key")
     runtime = _CredentialRuntime("anthropic")
     runtime.handle = handle
     captured: dict[str, Any] = {}
@@ -243,7 +250,8 @@ async def test_runtime_hyde_without_model_uses_scoped_provider_default(monkeypat
     assert result == "A provider-compatible hypothetical answer with facts."
     assert captured["input_data"] == "anthropic runtime question"
     assert captured["model_override"] is None
-    assert captured["app_config"] is app_config
+    assert captured["app_config"] is handle.app_config
+    assert handle.app_config == app_config
     assert captured["provider_credentials"] is handle
     assert runtime.marked == [handle]
 
@@ -449,7 +457,6 @@ async def test_embed_text_sanitizes_embedding_failure(monkeypatch):
 async def test_embed_text_uses_runtime_credentials_for_hosted_openai(monkeypatch):
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
-    captured: dict[str, Any] = {}
     runtime = _CredentialRuntime("openai", base_url="https://user-embeddings.example/v1")
     config = {
         "embedding_config": {
@@ -460,26 +467,17 @@ async def test_embed_text_uses_runtime_credentials_for_hosted_openai(monkeypatch
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured.update(
-            texts=texts,
-            user_app_config=user_app_config,
-            model_id_override=model_id_override,
-            kwargs=kwargs,
-        )
-        return [[0.1, 0.2]]
-
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[0.1, 0.2]])
 
     assert await hyde.embed_text("hosted", credential_runtime=runtime) == [0.1, 0.2]
     assert runtime.resolved == ["openai"]
     assert runtime.resolved_models == ["text-embedding-3-small"]
     assert runtime.marked == [runtime.handle]
-    assert captured["kwargs"] == {
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: runtime.handle,
-        OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG: True,
-    }
+    assert calls == [{
+        "texts": ["hosted"], "provider": "openai", "model_id": "openai:text-embedding-3-small", "api_key": None,
+        "api_url": None, "cache_scope_sensitive": True, "credentials": runtime.handle,
+    }]
 
 
 @pytest.mark.unit
@@ -487,7 +485,6 @@ async def test_embed_text_uses_runtime_credentials_for_hosted_openai(monkeypatch
 async def test_embed_text_does_not_resolve_local_huggingface(monkeypatch):
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
-    captured: dict[str, Any] = {}
     runtime = _CredentialRuntime("huggingface")
     config = {
         "embedding_config": {
@@ -498,17 +495,15 @@ async def test_embed_text_does_not_resolve_local_huggingface(monkeypatch):
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["kwargs"] = kwargs
-        return [[0.3, 0.4]]
-
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[0.3, 0.4]])
 
     assert await hyde.embed_text("local", credential_runtime=runtime) == [0.3, 0.4]
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured["kwargs"] == {}
+    assert [(c["provider"], c["api_key"], c["api_url"], c["credentials"]) for c in calls] == [
+        ("huggingface", None, None, None)
+    ]
 
 
 @pytest.mark.unit
@@ -520,7 +515,6 @@ async def test_embed_text_runtime_remote_local_uses_exact_selected_deployment(
 ):
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
-    captured: dict[str, Any] = {}
     runtime = _CredentialRuntime("openai")
     config = {
         "embedding_config": {
@@ -535,21 +529,15 @@ async def test_embed_text_runtime_remote_local_uses_exact_selected_deployment(
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["kwargs"] = kwargs
-        return [[0.1, 0.2]]
-
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[0.1, 0.2]])
 
     assert await hyde.embed_text("local api", credential_runtime=runtime) == [0.1, 0.2]
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured["kwargs"] == {
-        "api_key_override": "configured-runtime-key",
-        "base_url_override": "https://runtime-local.example/embeddings",
-        "credentials_resolved": True,
-    }
+    assert [(c["provider"], c["api_key"], c["api_url"], c["cache_scope_sensitive"]) for c in calls] == [
+        ("local_api", "configured-runtime-key", "https://runtime-local.example/embeddings", True)
+    ]
 
 
 @pytest.mark.unit
@@ -574,7 +562,6 @@ def test_runtime_local_embedding_call_kwargs_preserves_in_process_local() -> Non
 async def test_embed_text_runtime_local_api_preserves_keyless_gateway(monkeypatch):
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
-    captured: dict[str, Any] = {}
     config = {
         "embedding_config": {
             "default_model_id": "local_api:keyless-model",
@@ -587,19 +574,13 @@ async def test_embed_text_runtime_local_api_preserves_keyless_gateway(monkeypatc
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["kwargs"] = kwargs
-        return [[0.2, 0.3]]
-
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[0.2, 0.3]])
 
     assert await hyde.embed_text("keyless", credential_runtime=_CredentialRuntime("openai")) == [0.2, 0.3]
-    assert captured["kwargs"] == {
-        "api_key_override": None,
-        "base_url_override": "https://keyless-local.example/embeddings",
-        "credentials_resolved": True,
-    }
+    assert [(c["provider"], c["api_key"], c["api_url"], c["cache_scope_sensitive"]) for c in calls] == [
+        ("local_api", None, "https://keyless-local.example/embeddings", True)
+    ]
 
 
 @pytest.mark.unit
@@ -1426,7 +1407,6 @@ async def test_batch_clustering_uses_runtime_credentials_for_hosted_embeddings(m
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
 
     runtime = _CredentialRuntime("openai", base_url="https://batch-embeddings.example/v1")
-    captured: dict[str, Any] = {}
     config = {
         "embedding_config": {
             "default_model_id": "openai:text-embedding-3-small",
@@ -1436,17 +1416,13 @@ async def test_batch_clustering_uses_runtime_credentials_for_hosted_embeddings(m
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["kwargs"] = kwargs
-        return [[1.0, 0.0], [0.0, 1.0]]
-
     async def fake_pipeline(**kwargs):
         return UnifiedSearchResult(documents=[], query=kwargs["query"])
 
     monkeypatch.setattr(unified_pipeline, "_shared_is_test_mode", lambda: False)
     monkeypatch.delenv("RAG_BATCH_DISABLE_CLUSTERING", raising=False)
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0]])
     monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", fake_pipeline)
 
     results = await unified_batch_pipeline(
@@ -1457,10 +1433,9 @@ async def test_batch_clustering_uses_runtime_credentials_for_hosted_embeddings(m
     assert [result.query for result in results] == ["first question", "second question"]
     assert runtime.resolved == ["openai"]
     assert runtime.marked == [runtime.handle]
-    assert captured["kwargs"] == {
-        PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: runtime.handle,
-        OPENAI_EMBEDDING_RUNTIME_BOUNDARY_FLAG: True,
-    }
+    assert [(c["provider"], c["model_id"], c["api_key"], c["api_url"], c["credentials"]) for c in calls] == [
+        ("openai", "openai:text-embedding-3-small", None, None, runtime.handle)
+    ]
 
 
 @pytest.mark.unit
@@ -1475,7 +1450,6 @@ async def test_batch_clustering_runtime_remote_local_uses_selected_deployment(
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
 
     runtime = _CredentialRuntime("openai")
-    captured: dict[str, Any] = {}
     config = {
         "embedding_config": {
             "default_model_id": f"{provider_name}:batch-model",
@@ -1489,17 +1463,13 @@ async def test_batch_clustering_runtime_remote_local_uses_selected_deployment(
         }
     }
 
-    def fake_create(texts, user_app_config, model_id_override=None, **kwargs):
-        captured["kwargs"] = kwargs
-        return [[1.0, 0.0], [0.0, 1.0]]
-
     async def fake_pipeline(**kwargs):
         return UnifiedSearchResult(documents=[], query=kwargs["query"])
 
     monkeypatch.setattr(unified_pipeline, "_shared_is_test_mode", lambda: False)
     monkeypatch.delenv("RAG_BATCH_DISABLE_CLUSTERING", raising=False)
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: config)
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fake_create)
+    calls = _record_runtime_embeddings(monkeypatch, [[1.0, 0.0], [0.0, 1.0]])
     monkeypatch.setattr(unified_pipeline, "unified_rag_pipeline", fake_pipeline)
 
     await unified_batch_pipeline(
@@ -1509,11 +1479,9 @@ async def test_batch_clustering_runtime_remote_local_uses_selected_deployment(
 
     assert runtime.resolved == []
     assert runtime.marked == []
-    assert captured["kwargs"] == {
-        "api_key_override": "configured-batch-key",
-        "base_url_override": "https://batch-local.example/embeddings",
-        "credentials_resolved": True,
-    }
+    assert [(c["provider"], c["api_key"], c["api_url"], c["cache_scope_sensitive"]) for c in calls] == [
+        ("local_api", "configured-batch-key", "https://batch-local.example/embeddings", True)
+    ]
 
 
 @pytest.mark.unit

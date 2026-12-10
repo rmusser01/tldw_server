@@ -74,6 +74,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     is_runtime_issued_provider_call_credentials,
 )
 from tldw_Server_API.app.core.RAG.rag_custom_metrics import get_custom_metrics
+from tldw_Server_API.app.core.RAG.rag_service.hyde import _embed_texts_via_runtime
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import (
     create_from_settings_for_user,
@@ -96,22 +97,6 @@ _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     ChatConfigurationError,
 ) + _OPTIONAL_HTTP_EXCEPTIONS
-
-_EVAL_EMBEDDINGS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
-
-# Safe import of embeddings backend to avoid heavy deps at app import time
-try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embeddings_batch,
-        get_embedding_config,
-    )
-    _EVAL_EMBEDDINGS_AVAILABLE = True
-except _EVAL_EMBEDDINGS_IMPORT_EXCEPTIONS:
-    _EVAL_EMBEDDINGS_AVAILABLE = False
-    def get_embedding_config():  # type: ignore[misc]
-        return {"embedding_config": {"default_model_id": ""}}
-    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
-        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
 
 
 def _call_adapter_text(
@@ -1282,15 +1267,10 @@ class EvaluationRunner:
                 m = c.get("metadata", {}).copy()
                 m.update({"media_id": doc["id"], "chunk_index": i})
                 metas.append(m)
-            # Embeddings
-            user_app_config = get_embedding_config()
-            vectors = await asyncio.get_event_loop().run_in_executor(
-                None,
-                create_embeddings_batch,
-                docs_text,
-                user_app_config,
-                None,
-            )
+            # Embeddings, through the runtime: admin policy applies to the index build (TASK-13950.222)
+            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+            vectors = await _embed_texts_via_runtime(docs_text, get_embedding_config())
             # Convert numpy arrays to lists if needed
             vecs = []
             for v in vectors:
