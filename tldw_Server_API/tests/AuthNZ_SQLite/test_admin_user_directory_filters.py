@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.endpoints.admin import admin_user
+from tldw_Server_API.app.api.v1.endpoints.admin import admin_rate_limits, admin_rbac, admin_user
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -118,3 +118,47 @@ async def test_user_detail_exposes_the_same_target_scope_as_writes(tmp_path, mon
             assert write.status_code == (200 if expected_edit else 403), write.text
         denied = await client.get(f"/admin/users/{unassigned}")
         assert denied.status_code == 403
+
+@pytest.mark.asyncio
+async def test_per_subject_rates_and_overrides_round_trip(tmp_path, monkeypatch, fresh_services):
+    """Authorized edits persist exact units and effects, scoped reads exclude unrelated subjects."""
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'rbac.db'}")
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(Path(pool.db_path))
+    with sqlite3.connect(pool.db_path) as conn:
+        for uid in (101, 102, 103):
+            conn.execute("INSERT INTO users(id,username,email,password_hash) VALUES (?,?,?,'fixture')",
+                         (uid, f"test-{uid}", f"{uid}@example.com"))
+        permissions = {}
+        for name in ("fixture.read", "fixture.edit"):
+            permissions[name] = conn.execute("INSERT INTO permissions(name) VALUES (?)", (name,)).lastrowid
+
+    app = FastAPI()
+    app.include_router(admin_rate_limits.router, prefix="/admin")
+    app.include_router(admin_rbac.router, prefix="/admin")
+    principal = AuthPrincipal(kind="user", user_id=103, roles=["admin"])
+    app.dependency_overrides[get_auth_principal] = lambda: principal
+    url = "/admin/users/101"
+    limits = f"{url}/rate-limits"
+    rate = {"resource": "api.default", "limit_per_min": 40, "burst": 6}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get(limits)).json() == []
+        assert (await client.post(limits, json=rate)).status_code == 200
+        assert (await client.post("/admin/users/102/rate-limits", json={**rate, "burst": 99})).status_code == 200
+        result = await client.get(limits)
+        assert result.json() == [{"scope": "user", "id": 101, **rate}]
+        for name, effect in [("fixture.read", "allow"), ("fixture.edit", "deny")]:
+            response = await client.post(f"{url}/overrides", json={"permission_id": permissions[name], "effect": effect})
+            assert response.status_code == 200, response.text
+        grants = (await client.get(f"{url}/overrides")).json()["overrides"]
+        assert {(x["permission_id"], x["permission_name"], x["granted"]) for x in grants} == {
+            (permissions["fixture.read"], "fixture.read", True), (permissions["fixture.edit"], "fixture.edit", False),
+        }
+        principal = AuthPrincipal(kind="user", user_id=103, roles=["user"])
+        assert (await client.get(limits)).status_code == 403
+        assert (await client.post(limits, json=rate)).status_code == 403
+        assert (await client.post(f"{url}/overrides", json={"permission_id": permissions["fixture.edit"], "effect": "allow"})).status_code == 403
+        assert (await client.get(f"{url}/overrides")).status_code == 403
+        assert (await client.delete(f"{url}/overrides/{permissions['fixture.read']}")).status_code == 403

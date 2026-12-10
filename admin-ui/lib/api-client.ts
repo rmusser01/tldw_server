@@ -2065,7 +2065,7 @@ export const api = {
       method: 'DELETE',
     }),
   getUserRateLimits: (userId: string) =>
-    requestJson(`/admin/users/${encodeURIComponent(userId)}/rate-limits`),
+    requestJson<Array<{ resource: string; limit_per_min: number | null; burst: number | null }>>(`/admin/users/${encodeURIComponent(userId)}/rate-limits`),
   setUserRateLimits: (userId: string, data: { resource: string; limit_per_min?: number | null; burst?: number | null }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/rate-limits`, {
       method: 'POST',
@@ -2093,7 +2093,7 @@ export const api = {
   // ============================================
   getUserPermissionOverrides: (userId: string) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/overrides`),
-  addUserPermissionOverride: (userId: string, data: { permission_id: number; grant: boolean }) =>
+  addUserPermissionOverride: (userId: string, data: { permission_id: number; effect: 'allow' | 'deny' }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/overrides`, {
       method: 'POST',
       body: JSON.stringify(data),

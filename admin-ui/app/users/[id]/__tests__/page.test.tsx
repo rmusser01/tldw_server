@@ -78,6 +78,8 @@ vi.mock('@/lib/api-client', () => {
       getUserPermissionOverrides: vi.fn(),
       getPermissions: vi.fn(),
       getUserRateLimits: vi.fn(),
+      setUserRateLimits: vi.fn(),
+      addUserPermissionOverride: vi.fn(),
       updateUser: vi.fn(),
       resetUserPassword: vi.fn(),
       securityUnlockUser: vi.fn(),
@@ -98,6 +100,8 @@ type ApiMock = {
   getUserPermissionOverrides: ReturnType<typeof vi.fn>;
   getPermissions: ReturnType<typeof vi.fn>;
   getUserRateLimits: ReturnType<typeof vi.fn>;
+  setUserRateLimits: ReturnType<typeof vi.fn>;
+  addUserPermissionOverride: ReturnType<typeof vi.fn>;
   updateUser: ReturnType<typeof vi.fn>;
   resetUserPassword: ReturnType<typeof vi.fn>;
   securityUnlockUser: ReturnType<typeof vi.fn>;
@@ -203,15 +207,14 @@ beforeEach(() => {
   apiMock.getUserPermissionOverrides.mockResolvedValue({
     overrides: [
       {
-        id: 1,
         permission_id: 2,
         permission_name: 'admin.impersonate',
-        grant: true,
+        granted: true,
       },
     ],
   });
   apiMock.getPermissions.mockResolvedValue([]);
-  apiMock.getUserRateLimits.mockResolvedValue({});
+  apiMock.getUserRateLimits.mockResolvedValue([]);
   apiMock.updateUser.mockResolvedValue({});
   apiMock.resetUserPassword.mockResolvedValue({
     force_password_change: false,
@@ -482,5 +485,100 @@ describe('target edit capability', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(await screen.findByText('Membership changed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  });
+});
+
+describe('user grants and rate limits', () => {
+  it.each(['allow', 'deny'] as const)('saves the documented %s effect and displays the reloaded grant', async (effect) => {
+    const user = userEvent.setup();
+    const rows = [
+      { permission_id: 11, permission_name: 'reports.read', granted: true },
+      { permission_id: 22, permission_name: 'reports.write', granted: false },
+    ];
+    apiMock.getPermissions.mockResolvedValue([{ id: 33, name: 'reports.export' }]);
+    apiMock.getUserPermissionOverrides.mockImplementation(async () => ({ overrides: [...rows] }));
+    apiMock.addUserPermissionOverride.mockImplementation(async (_target, body) => {
+      if (body.effect !== effect) throw new Error('Unsupported effect');
+      rows.push({ permission_id: body.permission_id, permission_name: 'reports.export', granted: body.effect === 'allow' });
+    });
+    render(<UserDetailPage />);
+    const denied = await screen.findByRole('button', { name: 'Remove override for reports.write' });
+    expect(denied.parentElement?.textContent).toContain('Deny');
+    await user.click(screen.getByRole('button', { name: 'Add Override' }));
+    await user.selectOptions(screen.getByLabelText('Permission', { exact: true }), '33');
+    await user.selectOptions(screen.getByLabelText('Action'), effect);
+    await user.click(screen.getByRole('button', { name: 'Add Override' }));
+    const added = await screen.findByRole('button', { name: 'Remove override for reports.export' });
+    expect(added.parentElement?.textContent).toContain(effect === 'allow' ? 'Grant' : 'Deny');
+    expect(apiMock.addUserPermissionOverride).toHaveBeenCalledWith('42', { permission_id: 33, effect });
+  });
+
+  it('allows a read-only operator to inspect overrides without editing them', async () => {
+    apiMock.getUser.mockResolvedValue({ ...userDetail, can_manage: false });
+    render(<UserDetailPage />);
+    expect(await screen.findByRole('button', { name: 'Remove override for admin.impersonate' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add Override' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save Limits' })).toBeDisabled();
+    expect(apiMock.addUserPermissionOverride).not.toHaveBeenCalled();
+  });
+
+  it('marks a failed post-save reread unavailable without displaying a locally assumed rate', async () => {
+    apiMock.getUserRateLimits.mockResolvedValueOnce([]).mockRejectedValue(new Error('Read unavailable'));
+    render(<UserDetailPage />);
+    await screen.findByText(/Inherits the role or default limits/);
+    await userEvent.type(screen.getByLabelText('Requests per minute'), '43');
+    await userEvent.click(screen.getByRole('button', { name: 'Save Limits' }));
+    expect(await screen.findByText(/Rate limits unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText('Rate limits saved.')).toBeNull();
+    expect((screen.getByLabelText('Requests per minute') as HTMLInputElement).value).toBe('');
+  });
+
+  it('retains a rejected grant draft and its server error', async () => {
+    const user = userEvent.setup();
+    apiMock.getPermissions.mockResolvedValue([{ id: 9, name: 'notes.read' }]);
+    apiMock.addUserPermissionOverride.mockRejectedValue(new Error('Write permission changed'));
+    render(<UserDetailPage />);
+    await user.click(await screen.findByRole('button', { name: 'Add Override' }));
+    await user.selectOptions(screen.getByLabelText('Permission', { exact: true }), '9');
+    await user.click(screen.getByRole('button', { name: 'Add Override' }));
+    expect(await screen.findByText('Write permission changed')).toBeInTheDocument();
+    expect((screen.getByLabelText('Permission', { exact: true }) as HTMLSelectElement).value).toBe('9');
+  });
+
+  it('keeps working permission sections and marks a rate read unavailable', async () => {
+    apiMock.getPermissions.mockResolvedValue([{ id: 9, name: 'notes.read' }]);
+    apiMock.getUserRateLimits.mockRejectedValue(new Error('Rate service unavailable'));
+    render(<UserDetailPage />);
+    expect(await screen.findByText(/Rate limits unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/View effective permissions/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove override for admin.impersonate' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Limits' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Add Override' }));
+    expect(screen.getByRole('option', { name: 'notes.read' })).toBeInTheDocument();
+  });
+
+  it('retains effective permissions and a different resource when an override read fails', async () => {
+    apiMock.getUserPermissionOverrides.mockRejectedValue(new Error('Unavailable'));
+    apiMock.getUserRateLimits.mockResolvedValue([{ scope: 'user', id: 42, resource: 'search', limit_per_min: 7, burst: 1 }]);
+    render(<UserDetailPage />);
+    expect(await screen.findByText(/Permission overrides unavailable/)).toBeInTheDocument();
+    expect(screen.getByText(/View effective permissions/)).toBeInTheDocument();
+    expect(screen.getByText(/Inherits the role or default limits/)).toBeInTheDocument();
+    expect((screen.getByLabelText('Requests per minute') as HTMLInputElement).value).toBe('');
+  });
+
+  it('saves minute and burst as entered and renders the server reread', async () => {
+    const user = userEvent.setup();
+    apiMock.getUserRateLimits.mockResolvedValueOnce([]).mockResolvedValue([
+      { scope: 'user', id: 42, resource: 'api.default', limit_per_min: 32, burst: 8 },
+    ]);
+    render(<UserDetailPage />);
+    await screen.findByText(/Inherits the role or default limits/);
+    await user.type(screen.getByLabelText('Requests per minute'), '30');
+    await user.type(screen.getByLabelText('Burst'), '6');
+    await user.click(screen.getByRole('button', { name: 'Save Limits' }));
+    await waitFor(() => expect((screen.getByLabelText('Burst') as HTMLInputElement).value).toBe('8'));
+    expect((screen.getByLabelText('Requests per minute') as HTMLInputElement).value).toBe('32');
+    expect(apiMock.setUserRateLimits).toHaveBeenCalledWith('42', { resource: 'api.default', limit_per_min: 30, burst: 6 });
   });
 });

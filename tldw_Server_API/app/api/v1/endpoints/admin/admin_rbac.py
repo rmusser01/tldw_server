@@ -618,8 +618,8 @@ async def list_user_overrides(
     user_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> UserOverridesResponse:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
         repo = _get_rbac_repo()
         rows = repo.get_user_overrides(user_id=int(user_id))
         entries = [
@@ -644,8 +644,8 @@ async def upsert_user_override(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
 
         _settings = _get_settings()
@@ -716,8 +716,8 @@ async def delete_user_override(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await rbac_admin_repo.delete_user_override(
             db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id, permission_id=permission_id
         )
@@ -738,8 +738,8 @@ async def get_effective_permissions_admin(
     repository layer (`AuthnzRbacRepo` / `UserDatabase_v2`) so that both
     SQLite and Postgres backends share the same logic.
     """
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
         loop = asyncio.get_event_loop()
         perms = await loop.run_in_executor(None, get_effective_permissions, user_id)
         return EffectivePermissionsResponse(user_id=user_id, permissions=sorted(perms))
