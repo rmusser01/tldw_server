@@ -5,7 +5,6 @@ Provides domain-specific metrics beyond standard RAG evaluations,
 tailored for production use cases and business requirements.
 """
 
-import asyncio
 import os
 import re
 import statistics
@@ -19,14 +18,16 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 # Safe import of embeddings helpers to avoid heavy deps during app import
 try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embeddings_batch,
-        get_embedding_config,
-    )
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = True
 except Exception:
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = False
-    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
+    async def _embeddings_unavailable(*args, **kwargs):
+        raise RuntimeError("Embeddings backend unavailable; install required dependencies")
+    create_embeddings_batch_async = _embeddings_unavailable  # type: ignore[assignment]
+    def _resolve_model_and_provider(*args, **kwargs):  # type: ignore[misc]
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
@@ -148,7 +149,10 @@ class RAGCustomMetrics:
             )
 
         sample = retrieved_contexts[:10]
-        embeddings = await asyncio.to_thread(create_embeddings_batch, sample, self.embedding_config)
+        model, provider = _resolve_model_and_provider(
+            (self.embedding_config.get("embedding_config") or {}).get("default_model_id") or None, None
+        )
+        embeddings = await create_embeddings_batch_async(sample, provider, model)
         if len(embeddings) != len(sample):
             raise ValueError("Embedding batch size does not match the number of sampled contexts.")
         # sklearn handles zero-norm vectors consistently with pairwise cosine calls.

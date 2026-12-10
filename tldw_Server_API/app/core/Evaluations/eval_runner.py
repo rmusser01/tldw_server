@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
+from fastapi import HTTPException
 from loguru import logger
 
 try:
@@ -930,6 +931,10 @@ class EvaluationRunner:
                             custom_metrics.evaluate_retrieval_diversity(ctx_texts),
                             timeout=metrics_timeout,
                         )
+                    except HTTPException as e:
+                        # A refusal or provider failure from the embeddings runtime: unscored, not a failed run.
+                        div = None
+                        logger.warning(f"Diversity metric skipped: embeddings answered {e.status_code}")
                     except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
                         div = None
                         logger.debug(f"Diversity metric skipped: {e}")

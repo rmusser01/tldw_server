@@ -66,7 +66,6 @@
   "core/Embeddings/error_recovery.py": {"globals": 1, "reason": null},
   "core/Embeddings/health_checks.py": {"globals": 1, "reason": null},
   "core/Embeddings/metrics_integration.py": {"globals": 1, "reason": null},
-  "core/Embeddings/model_warmup.py": {"globals": 1, "reason": null},
   "core/Embeddings/multi_tier_cache.py": {"globals": 1, "reason": null},
   "core/Embeddings/rate_limiter.py": {"globals": 7, "reason": null},
   "core/Embeddings/request_batching.py": {"globals": 1, "reason": null},

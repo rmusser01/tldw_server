@@ -1273,6 +1273,8 @@ async def create_transcription(
                         "transition_indices": segmenter.get_transition_indices(),
                         "segments": segs,
                     }
+            except HTTPException as exc:
+                logger.warning(f"Auto-segmentation skipped: embeddings answered {exc.status_code}")
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                 logger.warning("Auto-segmentation failed; continuing without it")
 

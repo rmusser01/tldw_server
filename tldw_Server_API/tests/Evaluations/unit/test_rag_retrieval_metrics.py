@@ -5,12 +5,12 @@ import json
 import os
 import subprocess  # nosec B404 -- Hash randomization is selected at interpreter startup.
 import sys
-import threading
 from contextvars import ContextVar
 from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 from sklearn.metrics.pairwise import cosine_similarity
 
 from tldw_Server_API.app.core.Evaluations import eval_runner
@@ -36,14 +36,14 @@ async def test_first_ten_contexts_use_one_configured_batch(monkeypatch, count):
 
     monkeypatch.setattr(metrics, "cosine_similarity", cosine)
 
-    def embed(texts, user_app_config, model_id_override=None, **kwargs):
-        calls.append((texts, user_app_config, model_id_override, evaluation_scope.get()))
+    async def embed(texts, provider, model_id=None, **kwargs):
+        calls.append((texts, provider, model_id, evaluation_scope.get()))
         return [vectors[contexts.index(text)] for text in texts]
 
-    monkeypatch.setattr(metrics, "create_embeddings_batch", embed)
+    monkeypatch.setattr(metrics, "create_embeddings_batch_async", embed)
     evaluator = metrics.RAGCustomMetrics(CONFIG)
     result = await evaluator.evaluate_retrieval_diversity(contexts, ["a", "a", "b"])
-    assert calls == ([(contexts[:10], CONFIG, None, "example-run")] if count else [])
+    assert calls == ([(contexts[:10], "local_api", "test", "example-run")] if count else [])
     assert matrices == ([min(10, count)] if count else [])
     if not count:
         assert result.score == 0
@@ -114,16 +114,24 @@ print(json.dumps([r.details, r.score, r.suggestions]))
 
 @pytest.mark.asyncio
 async def test_incomplete_batch_fails_and_lightweight_metric_stays_offline(monkeypatch):
-    def incomplete(texts, user_app_config, model_id_override=None, **kwargs):
+    async def incomplete(texts, provider, model_id=None, **kwargs):
         return [[1, 1]]
 
-    monkeypatch.setattr(metrics, "create_embeddings_batch", incomplete)
+    monkeypatch.setattr(metrics, "create_embeddings_batch_async", incomplete)
     evaluator = metrics.RAGCustomMetrics(CONFIG)
     with pytest.raises(ValueError):
         await evaluator.evaluate_retrieval_diversity(["one", "two"])
     result = await metrics._LightRAGCustomMetrics(CONFIG).evaluate_retrieval_diversity(["one", "two"])
     assert result.details["method"] == "lexical"
     assert result.score == 1
+
+
+def _running_run(runner) -> str:
+    """The row the runner's progress checkpoints update (a missing or retired run stops the worker)."""
+    evaluation = runner.db.create_evaluation("grid", "rag_pipeline", {}, created_by="owner")
+    run_id = runner.db.create_run(evaluation)
+    assert runner.db.update_run_status(run_id, "running")
+    return run_id
 
 
 @pytest.mark.asyncio
@@ -147,14 +155,14 @@ async def test_evaluation_grid_scores_each_sample_with_one_embedding_batch(monke
     )
     batches = []
 
-    def embed(texts, user_app_config, model_id_override=None, **kwargs):
+    async def embed(texts, provider, model_id=None, **kwargs):
         batches.append(list(texts))
         return [[1, 0] for _ in texts]
 
-    monkeypatch.setattr(metrics, "create_embeddings_batch", embed)
+    monkeypatch.setattr(metrics, "create_embeddings_batch_async", embed)
     samples = [{"input": {"question": "heat steam"}, "expected": {"answer": "example"}}] * 2
     spec = {"rag_pipeline": {"retrievers": [{"top_k": [10, 11, 12]}]}}
-    result, _ = await runner._execute_rag_pipeline_run("grid", samples, spec, {})
+    result, _ = await runner._execute_rag_pipeline_run(_running_run(runner), samples, spec, {})
     assert batches == [contexts] * 6
     scores = [s["scores"] for cfg in result["by_config"] for s in cfg["per_sample"]]
     assert [s["retrieval_coverage"] for s in scores] == [0.5] * 6
@@ -162,7 +170,7 @@ async def test_evaluation_grid_scores_each_sample_with_one_embedding_batch(monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["timeout", "provider_error"])
+@pytest.mark.parametrize("failure", ["timeout", "unavailable", "denied"])
 async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp_path, failure):
     runner = eval_runner.EvaluationRunner(db_path=str(tmp_path / "evals.db"))
     runner._rag_evaluator = AsyncMock()
@@ -175,26 +183,28 @@ async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp
             return_value={"documents": [{"id": "doc", "content": "steam"}], "generated_answer": "text", "timings": {}}
         ),
     )
-    loop = asyncio.get_running_loop()
     started = asyncio.Event()
-    release = threading.Event()
+    release = asyncio.Event()
     finished = asyncio.Event()
 
-    def embed(texts, user_app_config, model_id_override=None, **kwargs):
-        loop.call_soon_threadsafe(started.set)
+    async def embed(texts, provider, model_id=None, **kwargs):
+        started.set()
         try:
-            if failure == "provider_error":
-                raise ValueError("Embedding unavailable")
-            if not release.wait(5):
-                raise AssertionError("The evaluation blocked the event loop")
+            if failure in ("unavailable", "denied"):
+                # The batch function reports every provider failure and refusal as an HTTPException.
+                raise HTTPException(
+                    status_code=503 if failure == "unavailable" else 403,
+                    detail={"error_code": "model_denied" if failure == "denied" else "embedding_unavailable"},
+                )
+            await release.wait()
             return [[1.0] for _ in texts]
         finally:
-            loop.call_soon_threadsafe(finished.set)
+            finished.set()
 
-    monkeypatch.setattr(metrics, "create_embeddings_batch", embed)
+    monkeypatch.setattr(metrics, "create_embeddings_batch_async", embed)
     task = asyncio.create_task(
         runner._execute_rag_pipeline_run(
-            "grid", [{"input": {"question": "steam"}}], {"rag_pipeline": {"custom_metrics_timeout_seconds": 0.3}}, {}
+            _running_run(runner), [{"input": {"question": "steam"}}], {"rag_pipeline": {"custom_metrics_timeout_seconds": 0.3}}, {}
         )
     )
     try:
@@ -204,7 +214,7 @@ async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp
         assert scores["retrieval_coverage"] == 1
         assert "retrieval_diversity" not in scores
         if failure == "timeout":
-            assert not finished.is_set()
+            assert finished.is_set()  # the timed-out call was cancelled, not left running
     finally:
         release.set()
         await asyncio.wait_for(finished.wait(), timeout=3)
