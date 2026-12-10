@@ -2040,24 +2040,32 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/admin/rate-limit-events${queryParams ? `?${queryParams}` : ''}`);
   },
-  getResourceGovernorPolicy: (params?: { include_ids?: boolean }, signal?: AbortSignal) => {
-    const queryParams = params ? new URLSearchParams(
-      Object.entries(params).map(([k, v]) => [k, String(v)])
-    ).toString() : '';
-    return requestJson(`/resource-governor/policy${queryParams ? `?${queryParams}` : ''}`, { signal });
+  getResourceGovernorPolicy: async (signal?: AbortSignal) => {
+    type RecordRow = { id: string; payload: Record<string, unknown>; version: number | null; updated_at?: string };
+    const snapshot = await requestJson<{ store: string; version: number; policies: Record<string, Record<string, unknown>> }>(
+      '/resource-governor/policy?include=full', { signal },
+    );
+    if (snapshot.store === 'db') {
+      const list = await requestJson<{ items: RecordRow[] }>('/resource-governor/policies?include_payload=true', { signal });
+      if (!Array.isArray(list.items) || list.items.some(row => !row.id || !isRecord(row.payload) || !Number.isInteger(row.version))) {
+        throw new Error('The policy store returned an incomplete record.');
+      }
+      return { store: 'db' as const, version: snapshot.version, items: list.items };
+    }
+    if (snapshot.store !== 'file' || !isRecord(snapshot.policies)) throw new Error('Active policy store unavailable.');
+    return {
+      store: 'file' as const,
+      version: snapshot.version,
+      items: Object.entries(snapshot.policies).map(([id, payload]): RecordRow => ({ id, payload, version: null })),
+    };
   },
-  simulateResourceGovernorPolicy: (data: Record<string, unknown>) =>
-    requestJson('/resource-governor/policy/simulate', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  updateResourceGovernorPolicy: (data: Record<string, unknown>) =>
-    requestJson('/resource-governor/policy', {
+  updateResourceGovernorPolicy: (id: string, data: { payload: Record<string, unknown>; mode: 'create' | 'update'; version?: number }) =>
+    requestJson<{ status: string; policy_id: string }>(`/resource-governor/policy/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteResourceGovernorPolicy: (policyId: string) =>
-    requestJson(`/resource-governor/policy/${encodeURIComponent(policyId)}`, {
+  deleteResourceGovernorPolicy: (id: string, version: number) =>
+    requestJson<{ status: string; deleted: number }>(`/resource-governor/policy/${encodeURIComponent(id)}?version=${version}`, {
       method: 'DELETE',
     }),
 

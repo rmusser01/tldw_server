@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 import os
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import JSONResponse
@@ -205,6 +205,7 @@ import tldw_Server_API.app.core.Resource_Governance.policy_admin as _policy_admi
 
 class PolicyUpsertRequest(BaseModel):
     payload: dict[str, Any] = Field(..., description="Policy payload JSON object")
+    mode: Literal["create", "update"] | None = None
     version: int | None = Field(None, description="Optional explicit version (auto-increments if omitted)")
 
 
@@ -218,7 +219,15 @@ async def upsert_policy(
 ):
     try:
         admin = _policy_admin.AuthNZPolicyAdmin()
-        await admin.upsert_policy(policy_id, body.payload, version=body.version)
+        if body.mode is None:
+            await admin.upsert_policy(policy_id, body.payload, version=body.version)
+        else:
+            store = os.getenv("RG_POLICY_STORE") or getattr(_get_app().state, "rg_policy_store", "file")
+            if str(store).strip().lower() != "db":
+                return JSONResponse({"detail": "The active policy file is read-only."}, status_code=409)
+            if body.mode == "update" and (body.version is None or body.version < 1):
+                return JSONResponse({"detail": "Updating a policy requires its current version."}, status_code=422)
+            await admin.write_policy_if_current(policy_id, body.payload, 0 if body.mode == "create" else int(body.version))
         # Best-effort loader refresh when using DB store
         try:
             app = _get_app()
@@ -338,10 +347,10 @@ async def delete_policy(
     "/resource-governor/policies",
     dependencies=[Depends(RequireRole("admin"))],
 )
-async def list_policies():
+async def list_policies(include_payload: bool = False):
     try:
         admin = _policy_admin.AuthNZPolicyAdmin()
-        rows = await admin.list_policies()
+        rows = await admin.list_policies(include_payload=True) if include_payload else await admin.list_policies()
         return JSONResponse({"status": "ok", "items": rows, "count": len(rows)})
     except Exception:  # noqa: BLE001 - generic 500 handler
         logger.exception("list_policies failed")

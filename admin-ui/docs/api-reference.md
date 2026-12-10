@@ -997,18 +997,16 @@ Router analytics. Subpaths: `status`, `status/breakdowns`, `quota`, `providers`,
 ## 27. Resource Governor
 
 ### GET /resource-governor/policy
-Get resource governor policy.
+Read the active store and snapshot version. Use `include=ids` for identifiers or `include=full` for effective policy documents. File-backed policies are read-only in the admin UI.
 
-**Query:** `include_ids` (boolean)
+### GET /resource-governor/policies
+List database-backed identifiers, versions, and update times. Add `include_payload=true` to return the complete configured documents alongside their versions.
 
-### POST /resource-governor/policy/simulate
-Simulate a policy change.
-
-### PUT /resource-governor/policy
-Update the resource governor policy.
+### PUT /resource-governor/policy/{policyId}
+Send `payload` as the complete policy document. Use `mode=create` to insert an unused identifier or `mode=update` with the displayed `version` to replace that revision. A competing write returns HTTP 409. The active database store accepts these editor operations.
 
 ### DELETE /resource-governor/policy/{policyId}
-Delete a resource governor policy.
+Send the displayed `version` as a query parameter to delete that revision. Review the returned `deleted` count.
 
 ---
 

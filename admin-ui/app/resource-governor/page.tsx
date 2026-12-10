@@ -1,9 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useForm, FormProvider } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,38 +12,42 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { useToast } from '@/components/ui/toast';
-import { Form, FormCheckbox, FormInput, FormSelect } from '@/components/ui/form';
 import { api } from '@/lib/api-client';
 import { ApiError } from '@/lib/http';
 import { formatDateTime } from '@/lib/format';
-import { parseOptionalInt } from '@/lib/number';
 import { RateLimitEvent, normalizeRateLimitEventsPayload, parseRateLimitEventsFromMetricsText } from '@/lib/rate-limit-events';
 import Link from 'next/link';
-import { RefreshCw, Trash2, Edit2, Plus, Gauge, X } from 'lucide-react';
+import { RefreshCw, Trash2, Edit2, Plus, Gauge } from 'lucide-react';
 
-type ResourcePolicy = {
-  id?: string | number;
+type StoredPolicy = Awaited<ReturnType<typeof api.getResourceGovernorPolicy>>['items'][number];
+
+type ResourcePolicy = StoredPolicy & {
   name: string;
-  scope: 'global' | 'org' | 'user' | 'role';
-  scope_id?: string | number | null;
+  scope: string;
+  scope_id?: string | number;
   resource_type: string;
-  max_requests_per_minute?: number | null;
-  max_requests_per_hour?: number | null;
-  max_requests_per_day?: number | null;
-  max_tokens_per_request?: number | null;
-  max_concurrent_requests?: number | null;
-  priority?: number;
+  priority: number;
   enabled: boolean;
-  description?: string | null;
-  created_at?: string | null;
-  updated_at?: string | null;
 };
 
-type PoliciesResponse = {
-  policies?: ResourcePolicy[];
-  items?: ResourcePolicy[];
+const describePolicy = (row: StoredPolicy): ResourcePolicy => ({
+  ...row,
+  name: typeof row.payload.name === 'string' ? row.payload.name : row.id,
+  scope: typeof row.payload.scope === 'string' ? row.payload.scope : '',
+  scope_id: typeof row.payload.scope_id === 'string' || typeof row.payload.scope_id === 'number' ? row.payload.scope_id : undefined,
+  resource_type: typeof row.payload.resource_type === 'string' ? row.payload.resource_type : '',
+  priority: typeof row.payload.priority === 'number' ? row.payload.priority : 0,
+  enabled: row.payload.enabled !== false,
+});
+
+const configuredLimits = (payload: Record<string, unknown>) => {
+  const requests = payload.requests as { rpm?: number } | undefined;
+  const tokens = payload.tokens as { per_min?: number } | undefined;
+  const parts = [];
+  if (typeof requests?.rpm === 'number') parts.push(`${requests.rpm} requests/min`);
+  if (typeof tokens?.per_min === 'number') parts.push(`${tokens.per_min} tokens/min`);
+  return parts.join(', ');
 };
 
 type UsersPageResponse = {
@@ -80,12 +81,6 @@ type LlmUsageLogResponse = {
   page?: number;
 };
 
-type PolicySimulationResult = {
-  affectedUsers: number;
-  affectedRequests24h: number;
-  source: 'endpoint' | 'client_estimate';
-};
-
 type PolicyResolutionStep = {
   policy: ResourcePolicy;
   priority: number;
@@ -114,64 +109,6 @@ const RESOURCE_TYPES = [
 const POLICY_SCOPES = ['global', 'org', 'user', 'role'] as const;
 const USERS_PAGE_LIMIT = 100;
 const USAGE_LOOKBACK_HOURS = 24;
-
-const optionalNonNegativeIntegerString = z
-  .string()
-  .trim()
-  .refine((value) => value === '' || /^\d+$/.test(value), {
-    message: 'Enter a non-negative whole number',
-  });
-
-const policyFormSchema = z
-  .object({
-    name: z.string().trim().min(1, 'Policy name is required'),
-    scope: z.enum(POLICY_SCOPES),
-    scope_id: z.string().default(''),
-    resource_type: z.enum(RESOURCE_TYPES),
-    max_requests_per_minute: optionalNonNegativeIntegerString,
-    max_requests_per_hour: optionalNonNegativeIntegerString,
-    max_requests_per_day: optionalNonNegativeIntegerString,
-    max_tokens_per_request: optionalNonNegativeIntegerString,
-    max_concurrent_requests: optionalNonNegativeIntegerString,
-    priority: optionalNonNegativeIntegerString,
-    enabled: z.boolean(),
-    description: z.string().default(''),
-  })
-  .superRefine((data, ctx) => {
-    if (data.scope === 'global' || data.scope_id.trim()) {
-      return;
-    }
-
-    const scopeLabel = data.scope === 'org'
-      ? 'Organization'
-      : data.scope === 'user'
-        ? 'User'
-        : 'Role';
-
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['scope_id'],
-      message: `${scopeLabel} ID is required for ${data.scope} scope`,
-    });
-  });
-
-type PolicyFormInput = z.input<typeof policyFormSchema>;
-type PolicyFormData = z.output<typeof policyFormSchema>;
-
-const defaultPolicyFormValues: PolicyFormInput = {
-  name: '',
-  scope: 'global',
-  scope_id: '',
-  resource_type: 'llm',
-  max_requests_per_minute: '',
-  max_requests_per_hour: '',
-  max_requests_per_day: '',
-  max_tokens_per_request: '',
-  max_concurrent_requests: '',
-  priority: '0',
-  enabled: true,
-  description: '',
-};
 
 const formatPolicyDate = (value?: string | null) =>
   formatDateTime(value, { fallback: '—' });
@@ -211,17 +148,13 @@ const getPolicyPriority = (policy: ResourcePolicy) =>
 const policyResourceMatches = (policy: ResourcePolicy, resourceType: string) =>
   (policy.resource_type || 'all') === 'all' || policy.resource_type === resourceType;
 
-const getPolicyRowKey = (policy: ResourcePolicy, fallbackIndex: number) => {
-  if (policy.id != null) return `policy-${policy.id}`;
-  return `policy-${policy.name}-${policy.scope}-${String(policy.scope_id ?? 'global')}-${policy.resource_type}-${fallbackIndex}`;
-};
-
 export default function ResourceGovernorPage() {
   const confirm = useConfirm();
-  const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success, error: showError } = useToast();
 
   // Policies state
+  const [snapshotVersion, setSnapshotVersion] = useState<number | null>(null);
+  const [policyStore, setPolicyStore] = useState<'db' | 'file' | null>(null);
   const [allPolicies, setAllPolicies] = useState<ResourcePolicy[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -231,6 +164,9 @@ export default function ResourceGovernorPage() {
   const [resourceTypeFilter, setResourceTypeFilter] = useState('');
 
   // Form state for create/edit
+  const [policyId, setPolicyId] = useState('');
+  const [policyJson, setPolicyJson] = useState('');
+  const [formError, setFormError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<ResourcePolicy | null>(null);
   const [formSaving, setFormSaving] = useState(false);
@@ -240,11 +176,9 @@ export default function ResourceGovernorPage() {
   const [requests24hByUserId, setRequests24hByUserId] = useState<Record<string, number>>({});
   const [scopeContextLoading, setScopeContextLoading] = useState(false);
   const [scopeContextError, setScopeContextError] = useState('');
-  const [simulationResult, setSimulationResult] = useState<PolicySimulationResult | null>(null);
-  const [simulationLoading, setSimulationLoading] = useState(false);
   const [resolutionUserId, setResolutionUserId] = useState('');
-  const [userSuggestions, setUserSuggestions] = useState<Array<{ id: number; username: string }>>([]);
-  const [resolutionResourceType, setResolutionResourceType] = useState<PolicyFormData['resource_type']>('llm');
+  const [userSuggestions] = useState<Array<{ id: number; username: string }>>([]);
+  const [resolutionResourceType, setResolutionResourceType] = useState<string>('llm');
   const [resolutionResult, setResolutionResult] = useState<PolicyResolutionResult | null>(null);
   const [resolutionError, setResolutionError] = useState('');
   const [resolutionLoading, setResolutionLoading] = useState(false);
@@ -260,13 +194,6 @@ export default function ResourceGovernorPage() {
     policy_headroom: Array<{ policy_id: string; resource_type: string | null; utilization_pct: number; total_denials: number; total_decisions: number }>;
   } | null>(null);
   const [rateLimitSummaryLoading, setRateLimitSummaryLoading] = useState(false);
-
-  const policyForm = useForm<PolicyFormInput, unknown, PolicyFormData>({
-    resolver: zodResolver(policyFormSchema),
-    defaultValues: defaultPolicyFormValues,
-  });
-
-  const watchedScope = policyForm.watch('scope');
 
   const fetchAllUsers = useCallback(async (): Promise<ScopeUser[]> => {
     const users: ScopeUser[] = [];
@@ -434,9 +361,11 @@ export default function ResourceGovernorPage() {
     try {
       setLoading(true);
       setError('');
-      const data = (await api.getResourceGovernorPolicy({ include_ids: true }, signal)) as PoliciesResponse;
-      const items = data.policies || data.items || [];
-      setAllPolicies(Array.isArray(items) ? items : []);
+      const data = await api.getResourceGovernorPolicy(signal);
+      if (signal?.aborted) return;
+      setPolicyStore(data.store);
+      setSnapshotVersion(data.version);
+      setAllPolicies(data.items.map(describePolicy));
       await Promise.all([
         refreshScopeContext(),
         loadRateLimitEvents(),
@@ -506,26 +435,18 @@ export default function ResourceGovernorPage() {
     return scopeUsers.filter((user) => doesPolicyMatchUserScope(policy, user));
   }, [doesPolicyMatchUserScope, scopeUsers]);
 
-  const estimatePolicyImpact = useCallback((policy: ResourcePolicy): PolicySimulationResult => {
-    const matchedUsers = getMatchingUsersForPolicy(policy);
-    const affectedRequests24h = matchedUsers.reduce((total, user) => {
-      return total + (requests24hByUserId[String(user.id)] || 0);
-    }, 0);
-    return {
-      affectedUsers: matchedUsers.length,
-      affectedRequests24h,
-      source: 'client_estimate',
-    };
-  }, [getMatchingUsersForPolicy, requests24hByUserId]);
-
-  const affectedUsersByPolicyKey = useMemo(() => {
-    const counts: Record<string, number> = {};
-    allPolicies.forEach((policy, index) => {
-      const key = getPolicyRowKey(policy, index);
-      counts[key] = getMatchingUsersForPolicy(policy).length;
-    });
-    return counts;
-  }, [allPolicies, getMatchingUsersForPolicy]);
+  const audienceEstimates = useMemo(() => {
+    const estimates: Record<string, { users: number; requests: number }> = {};
+    for (const policy of allPolicies) {
+      if (!POLICY_SCOPES.some(scope => scope === policy.scope)) continue;
+      const users = getMatchingUsersForPolicy(policy);
+      estimates[policy.id] = {
+        users: users.length,
+        requests: users.reduce((n, user) => n + (requests24hByUserId[user.id] || 0), 0),
+      };
+    }
+    return estimates;
+  }, [allPolicies, getMatchingUsersForPolicy, requests24hByUserId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -537,106 +458,13 @@ export default function ResourceGovernorPage() {
     void loadPolicies();
   }, [loadPolicies]);
 
-  const resetForm = () => {
-    policyForm.reset(defaultPolicyFormValues);
-    setEditingPolicy(null);
-    setSimulationResult(null);
-  };
-
-  const handleNewPolicy = () => {
-    resetForm();
-    setShowForm(true);
-  };
-
-  const handleEditPolicy = (policy: ResourcePolicy) => {
+  const openEditor = (policy: ResourcePolicy | null) => {
+    if (policyStore !== 'db') return;
     setEditingPolicy(policy);
-    setSimulationResult(null);
-    policyForm.reset({
-      name: policy.name || '',
-      scope: policy.scope || 'global',
-      scope_id: policy.scope_id?.toString() || '',
-      resource_type: (policy.resource_type || 'llm') as PolicyFormData['resource_type'],
-      max_requests_per_minute: policy.max_requests_per_minute?.toString() || '',
-      max_requests_per_hour: policy.max_requests_per_hour?.toString() || '',
-      max_requests_per_day: policy.max_requests_per_day?.toString() || '',
-      max_tokens_per_request: policy.max_tokens_per_request?.toString() || '',
-      max_concurrent_requests: policy.max_concurrent_requests?.toString() || '',
-      priority: policy.priority?.toString() || '0',
-      enabled: policy.enabled ?? true,
-      description: policy.description || '',
-    });
+    setPolicyId(policy?.id ?? '');
+    setPolicyJson(JSON.stringify(policy?.payload ?? { requests: { rpm: 60 }, scopes: ['user'] }, null, 2));
+    setFormError('');
     setShowForm(true);
-  };
-
-  const handleCancelForm = () => {
-    setShowForm(false);
-    resetForm();
-  };
-
-  const handleSimulatePolicy = async () => {
-    const isValid = await policyForm.trigger();
-    if (!isValid) return;
-
-    const formData = policyForm.getValues();
-    const scopeId = formData.scope_id?.trim() ?? '';
-    const description = formData.description?.trim() ?? '';
-    const simulatedPolicy: ResourcePolicy = {
-      id: editingPolicy?.id,
-      name: formData.name.trim(),
-      scope: formData.scope,
-      scope_id: formData.scope === 'global' ? null : scopeId,
-      resource_type: formData.resource_type,
-      enabled: formData.enabled,
-      priority: parseOptionalInt(formData.priority) ?? 0,
-      max_requests_per_minute: parseOptionalInt(formData.max_requests_per_minute),
-      max_requests_per_hour: parseOptionalInt(formData.max_requests_per_hour),
-      max_requests_per_day: parseOptionalInt(formData.max_requests_per_day),
-      max_tokens_per_request: parseOptionalInt(formData.max_tokens_per_request),
-      max_concurrent_requests: parseOptionalInt(formData.max_concurrent_requests),
-      description: description || null,
-    };
-
-    try {
-      setSimulationLoading(true);
-      let nextResult: PolicySimulationResult | null = null;
-
-      try {
-        const response = await api.simulateResourceGovernorPolicy({
-          policy: simulatedPolicy,
-          lookback_hours: USAGE_LOOKBACK_HOURS,
-        });
-        if (response && typeof response === 'object') {
-          const record = response as Record<string, unknown>;
-          const affectedUsers = Number(
-            record.affected_users ?? record.users ?? record.users_affected
-          );
-          const affectedRequests24h = Number(
-            record.affected_requests_24h ?? record.requests_24h ?? record.requests_affected
-          );
-          if (Number.isFinite(affectedUsers) && Number.isFinite(affectedRequests24h)) {
-            nextResult = {
-              affectedUsers: Math.max(0, affectedUsers),
-              affectedRequests24h: Math.max(0, affectedRequests24h),
-              source: 'endpoint',
-            };
-          }
-        }
-      } catch {
-        // Best-effort endpoint attempt; fallback to client estimation below.
-      }
-
-      if (!nextResult) {
-        nextResult = estimatePolicyImpact(simulatedPolicy);
-      }
-
-      setSimulationResult(nextResult);
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to simulate policy';
-      showError(message);
-      setSimulationResult(null);
-    } finally {
-      setSimulationLoading(false);
-    }
   };
 
   const handleResolvePolicy = async () => {
@@ -697,90 +525,57 @@ export default function ResourceGovernorPage() {
     }
   };
 
-  const handleSavePolicy = policyForm.handleSubmit(async (data) => {
+  const handleSavePolicy = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (formSaving || policyStore !== 'db') return;
+    const id = policyId.trim();
+    if (!id || id.includes('/')) {
+      setFormError('Enter a policy ID without a slash.');
+      return;
+    }
+    let payload: Record<string, unknown>;
     try {
-      setFormSaving(true);
-      const payload: Record<string, unknown> = {
-        name: data.name.trim(),
-        scope: data.scope,
-        resource_type: data.resource_type,
-        enabled: data.enabled,
-      };
-
-      if (data.scope !== 'global') {
-        payload.scope_id = data.scope_id.trim();
-      }
-
-      const maxRpm = parseOptionalInt(data.max_requests_per_minute);
-      const maxRph = parseOptionalInt(data.max_requests_per_hour);
-      const maxRpd = parseOptionalInt(data.max_requests_per_day);
-      const maxTokens = parseOptionalInt(data.max_tokens_per_request);
-      const maxConcurrent = parseOptionalInt(data.max_concurrent_requests);
-      const priority = parseOptionalInt(data.priority);
-      const isEditMode = editingPolicy?.id != null;
-
-      if (maxRpm !== null) payload.max_requests_per_minute = maxRpm;
-      else if (isEditMode) payload.max_requests_per_minute = null;
-
-      if (maxRph !== null) payload.max_requests_per_hour = maxRph;
-      else if (isEditMode) payload.max_requests_per_hour = null;
-
-      if (maxRpd !== null) payload.max_requests_per_day = maxRpd;
-      else if (isEditMode) payload.max_requests_per_day = null;
-
-      if (maxTokens !== null) payload.max_tokens_per_request = maxTokens;
-      else if (isEditMode) payload.max_tokens_per_request = null;
-
-      if (maxConcurrent !== null) payload.max_concurrent_requests = maxConcurrent;
-      else if (isEditMode) payload.max_concurrent_requests = null;
-
-      if (priority !== null) payload.priority = priority;
-      else if (isEditMode) payload.priority = null;
-
-      const trimmedDescription = data.description.trim();
-      if (isEditMode) {
-        payload.description = trimmedDescription || null;
-      } else if (trimmedDescription) {
-        payload.description = trimmedDescription;
-      }
-
-      if (editingPolicy?.id != null) {
-        payload.id = editingPolicy.id;
-      }
-
-      await api.updateResourceGovernorPolicy(payload);
-      success(isEditMode ? 'Policy updated' : 'Policy created');
+      payload = JSON.parse(policyJson);
+      if (!payload || Array.isArray(payload) || typeof payload !== 'object') throw new Error();
+    } catch {
+      setFormError('Enter a JSON object for the policy document.');
+      return;
+    }
+    setFormSaving(true);
+    setFormError('');
+    try {
+      const result = await api.updateResourceGovernorPolicy(id, editingPolicy?.version != null
+        ? { mode: 'update', version: editingPolicy.version, payload }
+        : { mode: 'create', payload });
+      if (result.status !== 'ok' || result.policy_id !== id) throw new Error('The server did not confirm this policy.');
       setShowForm(false);
-      resetForm();
       await loadPolicies();
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to save policy';
-      showError(message);
+      success(editingPolicy ? 'Policy updated' : 'Policy created');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save policy.');
     } finally {
       setFormSaving(false);
     }
-  });
+  };
 
   const handleDeletePolicy = async (policy: ResourcePolicy) => {
-    if (policy.id == null) {
-      showError('Cannot delete policy without ID');
-      return;
-    }
+    if (policyStore !== 'db' || policy.version == null) return;
     const policyId = String(policy.id);
     if (deletingPolicyId === policyId) return;
 
-    const approval = await promptPrivilegedAction({
+    const approval = await confirm({
       title: `Delete policy "${policy.name}"?`,
       message: 'This will remove the resource governance policy. This action cannot be undone.',
       confirmText: 'Delete',
-      requirePassword: true,
+      variant: 'danger',
     });
 
     if (!approval) return;
 
     try {
       setDeletingPolicyId(policyId);
-      await api.deleteResourceGovernorPolicy(policyId);
+      const result = await api.deleteResourceGovernorPolicy(policyId, policy.version);
+      if (result.deleted !== 1) throw new Error('The policy was no longer present. Refresh the list.');
       success('Policy deleted');
       await loadPolicies();
     } catch (err: unknown) {
@@ -799,22 +594,6 @@ export default function ResourceGovernorPage() {
     return policy.scope;
   };
 
-  const getLimitsDisplay = (policy: ResourcePolicy) => {
-    const parts: string[] = [];
-    if (policy.max_requests_per_minute != null) parts.push(`${policy.max_requests_per_minute}/min`);
-    if (policy.max_requests_per_hour != null) parts.push(`${policy.max_requests_per_hour}/hr`);
-    if (policy.max_requests_per_day != null) parts.push(`${policy.max_requests_per_day}/day`);
-    if (policy.max_concurrent_requests != null) parts.push(`${policy.max_concurrent_requests} concurrent`);
-    if (policy.max_tokens_per_request != null) parts.push(`${policy.max_tokens_per_request} tokens/req`);
-    return parts.length > 0 ? parts.join(', ') : 'No limits set';
-  };
-
-  const scopeLabelPrefix = watchedScope === 'org'
-    ? 'Organization'
-    : watchedScope === 'user'
-      ? 'User'
-      : 'Role';
-
   const resolutionChainSummary = useMemo(() => {
     if (!resolutionResult || resolutionResult.steps.length === 0 || !resolutionResult.winner) return '';
     const chain = resolutionResult.steps
@@ -823,7 +602,7 @@ export default function ResourceGovernorPage() {
         return `${scopeLabel} policy "${step.policy.name}" (priority ${step.priority})`;
       })
       .join(' → ');
-    return `${chain} → Winner: ${resolutionResult.winner.policy.name}`;
+    return `${chain} → Highest declared priority: ${resolutionResult.winner.policy.name}`;
   }, [resolutionResult]);
 
   const rateLimitEventsSourceLabel = rateLimitEventsSource === 'endpoint'
@@ -851,10 +630,10 @@ export default function ResourceGovernorPage() {
                 <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
                 Refresh
               </Button>
-              <Button onClick={handleNewPolicy}>
+              {policyStore === 'db' && <Button onClick={() => openEditor(null)}>
                 <Plus className="mr-2 h-4 w-4" />
                 New Policy
-              </Button>
+              </Button>}
             </div>
           </div>
 
@@ -872,161 +651,33 @@ export default function ResourceGovernorPage() {
             </Alert>
           )}
 
-          {/* Create/Edit Form */}
-          {showForm && (
+          {policyStore === 'file' && <Alert><AlertDescription>The active policy file is read-only.</AlertDescription></Alert>}
+          {showForm && policyStore === 'db' && (
             <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>{editingPolicy ? 'Edit Policy' : 'New Policy'}</CardTitle>
-                    <CardDescription>
-                      {editingPolicy ? 'Update the resource governance policy.' : 'Create a new resource governance policy.'}
-                    </CardDescription>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={handleCancelForm}
-                    aria-label="Close policy form"
-                    title="Close policy form"
-                    disabled={formSaving}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-              </CardHeader>
+              <CardHeader><CardTitle>{editingPolicy ? 'Edit Policy' : 'New Policy'}</CardTitle></CardHeader>
               <CardContent>
-                <FormProvider {...policyForm}>
-                  <Form onSubmit={handleSavePolicy} className="grid gap-4">
-                    <div className="grid gap-4 md:grid-cols-2">
-                      <FormInput<PolicyFormData>
-                        name="name"
-                        label="Policy Name"
-                        placeholder="e.g., Default LLM Rate Limit"
-                        required
-                      />
-                      <FormSelect<PolicyFormData>
-                        name="scope"
-                        label="Scope"
-                        required
-                        options={POLICY_SCOPES.map((scope) => ({
-                          value: scope,
-                          label: scope.charAt(0).toUpperCase() + scope.slice(1),
-                        }))}
-                      />
-                      {watchedScope !== 'global' && (
-                        <FormInput<PolicyFormData>
-                          name="scope_id"
-                          label={`${scopeLabelPrefix} ID`}
-                          placeholder={`Enter ${watchedScope} ID`}
-                          required
-                        />
-                      )}
-                      <FormSelect<PolicyFormData>
-                        name="resource_type"
-                        label="Resource Type"
-                        required
-                        options={RESOURCE_TYPES.map((type) => ({
-                          value: type,
-                          label: type.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
-                        }))}
-                      />
-                    </div>
-
-                    <div className="grid gap-4 md:grid-cols-5">
-                      <FormInput<PolicyFormData>
-                        name="max_requests_per_minute"
-                        label="Max Requests/Min"
-                        type="number"
-                        placeholder="e.g., 60"
-                      />
-                      <FormInput<PolicyFormData>
-                        name="max_requests_per_hour"
-                        label="Max Requests/Hour"
-                        type="number"
-                        placeholder="e.g., 1000"
-                      />
-                      <FormInput<PolicyFormData>
-                        name="max_requests_per_day"
-                        label="Max Requests/Day"
-                        type="number"
-                        placeholder="e.g., 10000"
-                      />
-                      <FormInput<PolicyFormData>
-                        name="max_tokens_per_request"
-                        label="Max Tokens/Request"
-                        type="number"
-                        placeholder="e.g., 4096"
-                      />
-                      <FormInput<PolicyFormData>
-                        name="max_concurrent_requests"
-                        label="Max Concurrent"
-                        type="number"
-                        placeholder="e.g., 10"
-                      />
-                    </div>
-
-                    <div className="grid gap-4 md:grid-cols-3">
-                      <FormInput<PolicyFormData>
-                        name="priority"
-                        label="Priority (higher = more important)"
-                        type="number"
-                        placeholder="0"
-                      />
-                      <div className="pt-6">
-                        <FormCheckbox<PolicyFormData>
-                          name="enabled"
-                          label="Enabled"
-                        />
-                      </div>
-                    </div>
-
-                    <FormInput<PolicyFormData>
-                      name="description"
-                      label="Description"
-                      placeholder="Optional description for this policy"
-                    />
-
-                    <div className="flex flex-wrap gap-2">
-                      <Button type="submit" loading={formSaving} loadingText="Saving...">
-                        {editingPolicy ? 'Update Policy' : 'Create Policy'}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={handleSimulatePolicy}
-                        disabled={formSaving}
-                        loading={simulationLoading}
-                        loadingText="Simulating..."
-                      >
-                        Simulate Impact
-                      </Button>
-                      <Button type="button" variant="outline" onClick={handleCancelForm} disabled={formSaving}>
-                        Cancel
-                      </Button>
-                    </div>
-                    {simulationResult ? (
-                      <Alert>
-                        <AlertDescription>
-                          Would affect {simulationResult.affectedUsers} users / {simulationResult.affectedRequests24h} requests in last 24h.
-                          {' '}
-                          {simulationResult.source === 'client_estimate'
-                            ? '(Client estimate)'
-                            : '(Backend simulation)'}
-                        </AlertDescription>
-                      </Alert>
-                    ) : null}
-                  </Form>
-                </FormProvider>
+                <form onSubmit={handleSavePolicy} className="grid gap-4">
+                  <div><Label htmlFor="policy-id">Policy ID</Label>
+                    <Input id="policy-id" value={policyId} disabled={!!editingPolicy || formSaving}
+                      onChange={event => setPolicyId(event.target.value)} required /></div>
+                  <div><Label htmlFor="policy-document">Policy document (JSON)</Label>
+                    <textarea id="policy-document" className="w-full rounded-md border p-2 font-mono text-sm"
+                      rows={12} value={policyJson} disabled={formSaving} onChange={event => setPolicyJson(event.target.value)} /></div>
+                  {formError && <p role="alert" className="text-destructive">{formError}</p>}
+                  <div className="flex gap-2">
+                    <Button type="submit" disabled={formSaving}>{editingPolicy ? 'Save Policy' : 'Create Policy'}</Button>
+                    <Button type="button" variant="outline" disabled={formSaving} onClick={() => setShowForm(false)}>Cancel</Button>
+                  </div>
+                </form>
               </CardContent>
             </Card>
           )}
 
           <Card>
             <CardHeader>
-              <CardTitle>Policy Resolution</CardTitle>
+              <CardTitle>Policy Audience Lookup</CardTitle>
               <CardDescription>
-                Enter a user and resource type to see which policy applies and why.
+                Look up optional audience metadata by user and resource. Enforcement follows the configured route and tenant mappings.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
@@ -1060,7 +711,7 @@ export default function ResourceGovernorPage() {
                   <Select
                     id="resolution-resource-type"
                     value={resolutionResourceType}
-                    onChange={(event) => setResolutionResourceType(event.target.value as PolicyFormData['resource_type'])}
+                    onChange={(event) => setResolutionResourceType(event.target.value)}
                   >
                     {RESOURCE_TYPES.map((type) => (
                       <option key={type} value={type}>
@@ -1114,7 +765,7 @@ export default function ResourceGovernorPage() {
                             <TableCell className="font-medium">
                               {step.policy.name}
                               {isWinner ? (
-                                <Badge variant="default" className="ml-2">Winner</Badge>
+                                <Badge variant="default" className="ml-2">Highest declared priority</Badge>
                               ) : null}
                             </TableCell>
                             <TableCell>{getScopeDisplay(step.policy)}</TableCell>
@@ -1131,7 +782,7 @@ export default function ResourceGovernorPage() {
               {resolutionResult && resolutionResult.steps.length === 0 ? (
                 <Alert>
                   <AlertDescription>
-                    No enabled policy matched user {resolutionResult.user.id} for resource type {resolutionResult.resourceType}.
+                    No declared policy audience matched user {resolutionResult.user.id} for resource type {resolutionResult.resourceType}.
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -1323,7 +974,7 @@ export default function ResourceGovernorPage() {
           <Card>
             <CardHeader>
               <CardTitle>Policies</CardTitle>
-              <CardDescription>Resource governance policies in order of priority.</CardDescription>
+              <CardDescription>Active policy identifiers, configured limits and versions.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
               <div className="grid gap-4 md:grid-cols-2">
@@ -1363,61 +1014,46 @@ export default function ResourceGovernorPage() {
                 <div className="py-8 text-center text-muted-foreground">Loading policies...</div>
               ) : policies.length === 0 ? (
                 <div className="py-8 text-center text-muted-foreground">
-                  No policies found. Click &quot;New Policy&quot; to create one.
+                  No policies found.
                 </div>
               ) : (
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Name</TableHead>
-                      <TableHead>Scope</TableHead>
-                      <TableHead>Resource</TableHead>
-                      <TableHead>Affected Users</TableHead>
-                      <TableHead>Limits</TableHead>
-                      <TableHead>Priority</TableHead>
-                      <TableHead>Status</TableHead>
+                      <TableHead>Policy ID</TableHead>
+                      <TableHead>Limiter scopes</TableHead>
+                      <TableHead>Estimated audience</TableHead>
+                      <TableHead>Configuration</TableHead>
+                      <TableHead>Version</TableHead>
                       <TableHead>Updated</TableHead>
                       <TableHead></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {policies.map((policy, index) => {
-                      const rowKey = getPolicyRowKey(policy, index);
+                    {policies.map((policy) => {
+                      const rowKey = policy.id;
                       const policyId = policy.id != null ? String(policy.id) : '';
                       const isDeleting = policyId !== '' && deletingPolicyId === policyId;
                       return (
                         <TableRow key={rowKey}>
-                          <TableCell className="font-medium">
-                            <div>{policy.name}</div>
-                            {policy.description && (
-                              <div className="text-xs text-muted-foreground">{policy.description}</div>
-                            )}
+                          <TableCell><code>{policy.id}</code>{policy.name !== policy.id && <div>{policy.name}</div>}</TableCell>
+                          <TableCell>{Array.isArray(policy.payload.scopes) ? policy.payload.scopes.join(', ') : 'Default'}</TableCell>
+                          <TableCell>{scopeContextLoading ? '…' : audienceEstimates[policy.id] ? (
+                            <><span>{audienceEstimates[policy.id].users}</span> users, {audienceEstimates[policy.id].requests} requests in 24h</>
+                          ) : 'Unmeasured'}</TableCell>
+                          <TableCell>{configuredLimits(policy.payload)}
+                            <details><summary>Policy document</summary><pre className="whitespace-pre-wrap">{JSON.stringify(policy.payload, null, 2)}</pre></details>
                           </TableCell>
-                          <TableCell>{getScopeDisplay(policy)}</TableCell>
-                          <TableCell>
-                            <Badge variant="outline">
-                              {policy.resource_type?.replaceAll('_', ' ') || 'all'}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            {scopeContextLoading ? '…' : (affectedUsersByPolicyKey[rowKey] ?? '—')}
-                          </TableCell>
-                          <TableCell className="text-sm">{getLimitsDisplay(policy)}</TableCell>
-                          <TableCell>{policy.priority ?? 0}</TableCell>
-                          <TableCell>
-                            <Badge variant={policy.enabled ? 'default' : 'secondary'}>
-                              {policy.enabled ? 'Enabled' : 'Disabled'}
-                            </Badge>
-                          </TableCell>
+                          <TableCell>{policy.version ?? `File snapshot ${snapshotVersion ?? 'unavailable'}`}</TableCell>
                           <TableCell className="text-sm text-muted-foreground">
                             {formatPolicyDate(policy.updated_at)}
                           </TableCell>
                           <TableCell>
-                            <div className="flex gap-1">
+                            {policyStore === 'db' && <div className="flex gap-1">
                               <Button
                                 variant="ghost"
                                 size="icon"
-                                onClick={() => handleEditPolicy(policy)}
+                                onClick={() => openEditor(policy)}
                                 title="Edit policy"
                                 aria-label={`Edit policy ${policy.name}`}
                               >
@@ -1434,7 +1070,7 @@ export default function ResourceGovernorPage() {
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
-                            </div>
+                            </div>}
                           </TableCell>
                         </TableRow>
                       );
