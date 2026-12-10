@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import OrganizationDetailPage from '../page';
 import { api } from '@/lib/api-client';
@@ -335,4 +335,39 @@ it('creates an organization code with the selected restrictions and displays the
   expect(await screen.findByDisplayValue('disposable-invite-code')).toBeInTheDocument();
   expect(apiMock.createOrgInvite).toHaveBeenCalledWith('1', expect.objectContaining({ role_to_grant: 'lead', allowed_email_domain: 'example.test' }));
   expect(screen.queryByText(/check email|sent to/i)).toBeNull();
+});
+
+describe('organization read ownership', () => {
+  it('clears the prior member rows and offers a retry on the new target', async () => {
+    const user = userEvent.setup();
+    apiMock.getOrgMembers.mockResolvedValueOnce([{ user_id: 10, role: 'member', user: { username: 'old-member' } }])
+      .mockRejectedValueOnce(new Error('Membership access denied')).mockResolvedValue([{ user_id: 20, role: 'member', user: { username: 'new-member' } }]);
+    const view = render(<OrganizationDetailPage />);
+    expect(await screen.findByText('old-member')).toBeInTheDocument();
+    currentOrgId = '2';
+    view.rerender(<OrganizationDetailPage />);
+    expect(screen.queryByText('old-member')).toBeNull();
+    expect(await screen.findByText(/Membership access denied/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Retry members' }));
+    expect(await screen.findByText('new-member')).toBeInTheDocument();
+    expect(apiMock.getOrgMembers).toHaveBeenLastCalledWith('2');
+  });
+
+  it('blocks writes for a rejected target and ignores a late old profile', async () => {
+    let resolve!: (org: unknown) => void;
+    apiMock.getOrganization.mockReturnValueOnce(new Promise((done) => { resolve = done; }))
+      .mockRejectedValueOnce(new Error('Organization access denied'));
+    const view = render(<OrganizationDetailPage />);
+    await waitFor(() => expect(apiMock.getOrganization).toHaveBeenCalledWith('1'));
+    currentOrgId = '2';
+    view.rerender(<OrganizationDetailPage />);
+    expect(await screen.findByText(/Organization access denied/)).toBeInTheDocument();
+    await act(async () => { resolve({ id: 1, name: 'Previous Org', slug: 'previous' }); });
+    expect(screen.queryByRole('heading', { name: 'Previous Org' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit Organization' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Invite', exact: true })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry organization' }));
+    expect(await screen.findByRole('heading', { name: 'Org 2' })).toBeInTheDocument();
+  });
 });
