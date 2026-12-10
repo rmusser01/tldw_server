@@ -1360,7 +1360,7 @@ class WorkspaceStore:
     def _finish_native_workspace_delete(
         self, conn: Any, workspace_id: str, *, expected_version: int | None, hard: bool, now: str | None = None
     ) -> None:
-        """Stop a final transition if a protected scoped chat escaped the cascade."""
+        """Stop finalization if the cascade left a chat that must be removed."""
         workspace = self._lock_native_workspace_delete(conn, workspace_id)
         if workspace is None or not workspace["native_chat_admission_closed"]:
             raise self._workspace_delete_incomplete(workspace_id)
@@ -1372,11 +1372,16 @@ class WorkspaceStore:
         params: tuple[Any, ...] = (workspace_id,)
         if not hard:
             params += (False,)
+        owner_predicate = "client_id = ?"
+        if not hard:
+            owner_predicate += (
+                " AND (required_projection_version IS NOT NULL OR native_bundle_json IS NOT NULL "
+                "OR native_creation_operation_kind IS NOT NULL OR native_creation_operation_id IS NOT NULL)"
+            )
         residual = conn.execute(
-            "SELECT id FROM conversations WHERE workspace_id = ? "  # nosec B608 - only a fixed deleted predicate is appended.
+            "SELECT id FROM conversations WHERE workspace_id = ? "  # nosec B608 - fixed lifecycle predicates.
             "AND scope_type = 'workspace'" + deleted_clause + " "
-            "AND ((client_id = ? AND (required_projection_version IS NOT NULL OR native_bundle_json IS NOT NULL "
-            "OR native_creation_operation_kind IS NOT NULL OR native_creation_operation_id IS NOT NULL)) "
+            "AND ((" + owner_predicate + ") "
             "OR EXISTS (SELECT 1 FROM workspace_chat_startup_receipts r "
             "WHERE r.conversation_id = conversations.id AND r.owner_user_id = ?)) "
             "LIMIT 1",

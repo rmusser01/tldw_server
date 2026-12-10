@@ -63,6 +63,12 @@ class ConversationListItem(BaseModel):
     source: str | None = Field(None, description="Source of the conversation")
     external_ref: str | None = Field(None, description="External reference ID")
     version: int = Field(1, description="Version number for optimistic locking")
+    source_incarnation_id: str | None = Field(
+        None,
+        description="Opaque identity of the trashed chat for permanent-delete preconditions.",
+        exclude_if=lambda value: value is None,
+        json_schema_extra={"readOnly": True},
+    )
     matched_in: list[Literal["title", "content"]] | None = Field(
         None,
         description="Where the search query matched. Set only by a search that includes message content.",

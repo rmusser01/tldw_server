@@ -339,7 +339,7 @@ def test_workspace_residual_guard_includes_receipt_chat_with_changed_writer(
         persona_memory_mode="read_only", scope_type="workspace", workspace_id="ws",
     )
     if hard:
-        monkeypatch.setattr(creation_db, "hard_delete_conversation", lambda *args: True)
+        monkeypatch.setattr(creation_db, "hard_delete_conversation", lambda *args, **kwargs: True)
     else:
         monkeypatch.setattr(creation_db, "soft_delete_conversation", lambda *args: True)
     with pytest.raises(ConflictError, match="workspace_delete_incomplete"):

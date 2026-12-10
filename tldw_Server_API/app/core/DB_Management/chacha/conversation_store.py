@@ -762,6 +762,8 @@ class ConversationStore:
         try:
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
+                if workspace_id is not None and not self._lock_open_workspace_for_chat(workspace_id, conn=transaction_conn):
+                    raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=workspace_id)
                 transaction_conn.execute(query, params)
             logger.info(f"Added conversation ID: {conv_id}.")
             return conv_id
@@ -979,19 +981,25 @@ class ConversationStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def _lock_open_workspace_for_chat(self, workspace_id: str, *, conn: Any) -> bool:
+        """Lock the owned workspace before admitting a chat or acquiring its row lock."""
+        workspace = self._ctx.db.workspace_chat_startups.lock_receipt_workspace(workspace_id, conn=conn)
+        return workspace is not None and not (
+            workspace["deleted"] or workspace["native_chat_admission_closed"]
+            or workspace["system_operation_state"] is not None
+        )
+
     def _lock_receipt_admission(
         self, conversation_id: str, destination: tuple[str, str | None], *, conn: Any,
     ) -> bool:
         """Fence receipt-bound admission before any explicit or implicit chat lock."""
         store = self._ctx.db.workspace_chat_startups
         associated = store.has_receipt(conversation_id, conn=conn)
-        if associated and destination[0] == "workspace":
-            workspace = store.lock_receipt_workspace(destination[1], conn=conn)
-            if (
-                workspace is None or workspace["deleted"]
-                or workspace["native_chat_admission_closed"] or workspace["system_operation_state"] is not None
-            ):
-                raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=destination[1])
+        workspace_id = destination[1]
+        if associated and destination[0] == "workspace" and (
+            workspace_id is None or not self._lock_open_workspace_for_chat(workspace_id, conn=conn)
+        ):
+            raise ConflictError("workspace_chat_admission_unavailable", entity="workspaces", entity_id=workspace_id)
         return associated
 
     def _run_receipt_admission(self, mutation: Callable[[Any], Any]) -> Any:
@@ -1117,12 +1125,24 @@ class ConversationStore:
                 associated = self._lock_receipt_admission(
                     normalized_id, (normalized_scope_type, normalized_workspace_id), conn=conn,
                 )
-                inserted = conn.execute(query, params)
-                if inserted.rowcount == 0:
+                # A closing Workspace permits the legacy path for an existing
+                # binding only. Never attempt an insert when that gate is closed.
+                existing_only = (
+                    not associated and normalized_workspace_id is not None
+                    and not self._lock_open_workspace_for_chat(normalized_workspace_id, conn=conn)
+                )
+                if existing_only or conn.execute(query, params).rowcount == 0:
                     current_query = "SELECT * FROM conversations WHERE id = ?"
                     if self._ctx.backend_type == BackendType.POSTGRESQL:
                         current_query += " FOR UPDATE"
                     current = conn.execute(current_query, (normalized_id,)).fetchone()
+                    if existing_only and (
+                        current is None
+                        or (current["scope_type"], current["workspace_id"]) != (normalized_scope_type, normalized_workspace_id)
+                    ):
+                        raise ConflictError(
+                            "workspace_chat_admission_unavailable", entity="workspaces", entity_id=normalized_workspace_id,
+                        )
                     if current is None:
                         raise ConflictError(
                             "Conversation disappeared during Sync replacement; retry the operation.",

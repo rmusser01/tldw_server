@@ -85,12 +85,59 @@ async def test_hard_delete_http_checks_the_verified_chat_under_lock(native_fork_
         assert (retained["state"], len(references), pending) == ("live", 2, ())
 
 
+async def test_hard_delete_refuses_an_old_trash_selection_before_request(native_fork_db, monkeypatch):
+    db = native_fork_db
+    chat_id = db.add_conversation({"title": "Original"})
+    assert db.soft_delete_conversation(chat_id, 1)
+
+    app = FastAPI()
+    app.include_router(character_chat_sessions.router, prefix="/api/v1/chats")
+    app.dependency_overrides[character_chat_sessions.get_request_user] = lambda: SimpleNamespace(id=1)
+    app.dependency_overrides[character_chat_sessions.get_chacha_db_for_user] = lambda: db
+    monkeypatch.setattr(character_chat_sessions, "_active_chat_sync_service", lambda *_args: None)
+    list_params = {"deleted_only": True, "include_message_counts": False}
+    delete_path = f"/api/v1/chats/{chat_id}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/v1/chats/", params=list_params)
+        assert response.status_code == 200, response.text
+        original, = response.json()["chats"]
+        original_incarnation = db.get_conversation_by_id(chat_id, include_deleted=True)["source_incarnation_id"]
+        params = {"hard_delete": True, "expected_version": original["version"]}
+        legacy_delete = await client.delete(delete_path, params=params)
+        assert legacy_delete.status_code == 204, legacy_delete.text
+
+        assert db.add_conversation({"id": chat_id, "title": "Replacement"}) == chat_id
+        assert db.soft_delete_conversation(chat_id, 1)
+        response = await client.get("/api/v1/chats/", params=list_params)
+        assert response.status_code == 200, response.text
+        replacement, = response.json()["chats"]
+        assert replacement["id"] == original["id"] and replacement["version"] == original["version"]
+
+        stale_delete = await client.delete(
+            delete_path, params={**params, "expected_incarnation_id": original_incarnation},
+        )
+        assert stale_delete.status_code == 409, stale_delete.text
+        assert original["source_incarnation_id"] == original_incarnation
+        assert replacement["source_incarnation_id"] != original_incarnation
+        assert db.get_conversation_by_id(chat_id, include_deleted=True)["title"] == "Replacement"
+        fresh_delete = await client.delete(
+            delete_path, params={**params, "expected_incarnation_id": replacement["source_incarnation_id"]},
+        )
+        assert fresh_delete.status_code == 204, fresh_delete.text
+
+
 @pytest.mark.parametrize("route", ["store", "api"])
 async def test_hard_purge_persists_one_discoverable_work_item(native_fork_db, tmp_path, monkeypatch, route):
     db = native_fork_db
-    _, chat_id, claim, _ = await reference_case(db, tmp_path, monkeypatch)
+    _, chat_id, claim, payload = await reference_case(db, tmp_path, monkeypatch)
+    with db.transaction():
+        message_id = db.add_message({"conversation_id": chat_id, "sender": "user", "content": "archived observatory"})
+        assert chat_id in {row["id"] for row in db.search_conversations_by_title("Private preparing child")}
+        assert message_id in {row["id"] for row in db.search_messages_by_content("observatory")}
     if route == "api":
         assert db.soft_delete_conversation(chat_id, 1)
+        trashed, live_claim, references, work = graph(db, chat_id, claim["claim_id"])
+        assert trashed["deleted"] and live_claim["state"] == "live" and len(references) == 2 and work == ()
         monkeypatch.setattr(character_chat_sessions, "_active_chat_sync_service", lambda *_args: None)
         response = await delete_chat_over_http(db, chat_id)
         assert response.status_code == 204
@@ -106,8 +153,12 @@ async def test_hard_purge_persists_one_discoverable_work_item(native_fork_db, tm
     )
     with db.transaction() as conn:
         candidate = conn.execute(
-            "SELECT attempt_generation FROM native_chat_asset_candidates WHERE candidate_id = ?", (claim["candidate_id"],),
+            "SELECT attempt_generation, storage_key FROM native_chat_asset_candidates WHERE candidate_id = ?",
+            (claim["candidate_id"],),
         ).fetchone()
+        assert db.search_conversations_by_title("Private preparing child") == []
+        assert db.search_messages_by_content("observatory") == []
+        assert conn.execute("SELECT 1 FROM messages WHERE id = ?", (message_id,)).fetchone() is None
         due, = db.native_erasure.list_due_work(after_work_id="", limit=10, now=datetime.now(timezone.utc), conn=conn)
         assert due.attempt_generation == candidate["attempt_generation"]
         assert db.native_erasure.get_work(due.work_id, conn=conn) == due
@@ -115,6 +166,7 @@ async def test_hard_purge_persists_one_discoverable_work_item(native_fork_db, tm
         assert db.native_erasure.list_due_work(
             after_work_id=due.work_id, limit=10, now=datetime.now(timezone.utc), conn=conn,
         ) == ()
+    assert (tmp_path / "user" / "chat_assets" / candidate["storage_key"]).read_bytes() == payload
     assert not db.hard_delete_conversation(chat_id)
     assert graph(db, chat_id, claim["claim_id"])[3] == pending
 

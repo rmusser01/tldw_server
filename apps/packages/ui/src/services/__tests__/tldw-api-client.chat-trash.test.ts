@@ -112,6 +112,32 @@ describe("TldwApiClient chat trash operations", () => {
     expect(call.method).toBe("DELETE")
   })
 
+  it("passes the incarnation from a Trash list row to permanent delete", async () => {
+    const incarnation = "e2e329b43701442b9c0ff5bc393e4631"
+    mocks.bgRequest.mockResolvedValueOnce({
+      chats: [{
+        id: "abc",
+        title: "Trashed chat",
+        version: 4,
+        source_incarnation_id: incarnation,
+      }],
+      total: 1,
+    }).mockResolvedValueOnce(undefined)
+
+    const client = new TldwApiClient()
+    const { chats: [chat] } = await client.listChatsWithMeta({ deleted_only: true })
+    await client.deleteChat(chat.id, {
+      expectedVersion: chat.version ?? undefined,
+      expectedIncarnationId: chat.source_incarnation_id,
+      hardDelete: true,
+    })
+
+    const call = mocks.bgRequest.mock.lastCall?.[0]
+    expect(call?.method).toBe("DELETE")
+    const params = new URL(call?.path || "", "https://example.test").searchParams
+    expect(params.get("expected_incarnation_id")).toBe(incarnation)
+  })
+
   it("surfaces a permanent delete conflict without refreshing or retrying", async () => {
     const conflict = Object.assign(new Error("Chat changed"), { status: 409 })
     mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {

@@ -755,6 +755,7 @@ it("retires a held bulk restore after New and makes a fresh operation usable", a
 
 
 describe("acknowledged Server history device cache cleanup", () => {
+  const incarnation = "e2e329b43701442b9c0ff5bc393e4631"
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.deleteChat.mockReset().mockResolvedValue(undefined)
@@ -762,7 +763,7 @@ describe("acknowledged Server history device cache cleanup", () => {
     mocks.confirmDanger.mockResolvedValue(true)
     storeState.value.serverChatId = null
     historyState.value = {
-      data: [createChat()],
+      data: [{ ...createChat(), source_incarnation_id: incarnation }],
       total: 1,
       status: "success",
       isLoading: false,
@@ -815,9 +816,10 @@ describe("acknowledged Server history device cache cleanup", () => {
         expect.objectContaining({
           requestScope: expect.objectContaining({ userId: "A" }),
           expectedVersion: 4,
-          ...(permanent ? { hardDelete: true } : {})
+          ...(permanent ? { hardDelete: true, expectedIncarnationId: incarnation } : {})
         })
       )
+      if (!permanent) expect(mocks.deleteChat.mock.lastCall?.[1]).not.toHaveProperty("expectedIncarnationId")
     }
   )
   it.each(["owner", "view", "unmount"])(

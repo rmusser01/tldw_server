@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from types import SimpleNamespace
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import (
     APIRouter,
@@ -1971,6 +1971,7 @@ def _conversation_list_item_fields(
         "created_at": conv_data.get('created_at', datetime.now(timezone.utc)),
         "last_modified": conv_data.get('last_modified', datetime.now(timezone.utc)),
         "version": conv_data.get('version', 1),
+        "source_incarnation_id": conv_data.get("source_incarnation_id") if conv_data.get("deleted") else None,
         "parent_conversation_id": conv_data.get('parent_conversation_id'),
         "root_id": conv_data.get('root_id'),
         "forked_from_message_id": conv_data.get('forked_from_message_id'),
@@ -5037,6 +5038,8 @@ async def create_chat_session(
     except HTTPException:
         raise
     except ConflictError as e:
+        if e.entity == "workspaces" and e.args == ("workspace_chat_admission_unavailable",):
+            raise map_db_error_to_http(e, conflict_detail="Workspace is unavailable for new chats.", log_error=False) from e
         if (
             create_fingerprint is None
             or getattr(e, "entity", None) != "conversations"
@@ -8679,6 +8682,9 @@ async def delete_chat_session(
     chat_id: str = Path(..., description="Chat session ID"),
     expected_version: Optional[int] = Query(None, description="Expected version for optimistic locking"),
     hard_delete: bool = Query(False, description="Permanently delete a chat already in trash"),
+    expected_incarnation_id: Annotated[str | None, Query(
+        min_length=1, max_length=64, description="Expected opaque chat identity for permanent deletion.",
+    )] = None,
     scope_type: Literal["global", "workspace"] | None = Query(None, description="Conversation scope type"),
     workspace_id: str | None = Query(None, description="Workspace ID when scope_type='workspace'"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
@@ -8725,7 +8731,11 @@ async def delete_chat_session(
                 raise _chat_hard_delete_sync_unsupported_error()
 
             incarnation_id = conversation.get("source_incarnation_id")
-            if not isinstance(incarnation_id, str) or not incarnation_id:
+            if (
+                not isinstance(incarnation_id, str)
+                or not incarnation_id
+                or (expected_incarnation_id is not None and expected_incarnation_id != incarnation_id)
+            ):
                 raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=chat_id)
             deleted_ok = db.hard_delete_conversation(
                 chat_id,

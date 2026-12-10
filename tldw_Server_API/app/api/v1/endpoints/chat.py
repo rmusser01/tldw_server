@@ -4102,6 +4102,7 @@ async def list_chat_conversations(
                     source=row.get("source"),
                     external_ref=row.get("external_ref"),
                     version=row.get("version") or 1,
+                    source_incarnation_id=row.get("source_incarnation_id") if row.get("deleted") else None,
                     matched_in=row.get("matched_in"),
                     match_snippet=row.get("match_snippet"),
                     match_message_id=row.get("match_message_id"),

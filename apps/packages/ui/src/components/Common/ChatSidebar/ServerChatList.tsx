@@ -657,7 +657,9 @@ export function ServerChatList({
         requestScope: action.requestScope,
         scope: { type: "global" },
         expectedVersion: chat.version ?? undefined,
-        ...(hardDelete ? { hardDelete: true } : {})
+        ...(hardDelete
+          ? { hardDelete: true, expectedIncarnationId: chat.source_incarnation_id }
+          : {})
       })
       if (!action.isCurrent()) return
       const removed = await removeLocalCopyOfServerChat(

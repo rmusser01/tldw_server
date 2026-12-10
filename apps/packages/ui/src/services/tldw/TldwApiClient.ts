@@ -1150,6 +1150,7 @@ export type ChatCompletionStreamOptions = ChatCompletionRequestOptions & {
 export interface ServerChatSummary extends RoleplayResumeMetadata {
   id: string
   document_chat_record?: string
+  source_incarnation_id?: string
   title: string
   created_at: string
   updated_at?: string | null
@@ -4507,6 +4508,7 @@ export class TldwApiClientBase {
       signal?: AbortSignal
       requestScope?: ServicePromptRequestScope
       expectedVersion?: number
+      expectedIncarnationId?: string
       hardDelete?: boolean
       scope?: ChatScope
     }
@@ -4518,7 +4520,9 @@ export class TldwApiClientBase {
       ...(typeof options?.expectedVersion === "number"
         ? { expected_version: options.expectedVersion }
         : {}),
-      ...(options?.hardDelete ? { hard_delete: true } : {})
+      ...(options?.hardDelete
+        ? { hard_delete: true, expected_incarnation_id: options.expectedIncarnationId }
+        : {})
     })
     await bgRequest<void>({
       ...scopeFields,

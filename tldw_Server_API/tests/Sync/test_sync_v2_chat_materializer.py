@@ -210,6 +210,37 @@ def test_upsert_without_an_assistant_creates_a_plain_conversation(
     assert require_current_persona(chacha_db, owner_id=chacha_db.owner_user_id, conversation=row) is None
 
 
+@pytest.mark.parametrize("already_exists", [False, True])
+@pytest.mark.parametrize("closing", [False, True])
+def test_sync_conversation_admission_checks_destination_workspace(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB, already_exists: bool, closing: bool,
+) -> None:
+    """Legacy Sync cannot create or rebind an unreceipted chat into a closing workspace."""
+    workspace_id = "workspace-one"
+    chacha_db.workspace_store.upsert_workspace(workspace_id, "Workspace")
+    if already_exists:
+        chacha_db.add_conversation({"id": "conv-1", "title": "From the server"})
+    if closing:
+        assert chacha_db.workspace_store._begin_native_workspace_delete(workspace_id, expected_version=None, hard=True)
+
+    result = _push_one(
+        sync_service,
+        _conversation_envelope(payload={
+            "title": "From the laptop", "scope_type": "workspace", "workspace_id": workspace_id,
+        }),
+    )
+    row = chacha_db.get_conversation_by_id("conv-1")
+    if closing:
+        assert [item.apply_status for item in result.accepted] == ["failed"]
+        if already_exists:
+            assert (row["scope_type"], row["workspace_id"]) == ("global", None)
+        else:
+            assert row is None
+    else:
+        assert [item.apply_status for item in result.accepted] == ["applied"]
+        assert (row["scope_type"], row["workspace_id"]) == ("workspace", workspace_id)
+
+
 def test_upsert_without_an_assistant_clears_a_placeholder_an_older_server_stored(
     sync_service: SyncV2Service, chacha_db: CharactersRAGDB,
 ) -> None:
