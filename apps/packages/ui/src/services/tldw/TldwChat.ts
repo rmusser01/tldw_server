@@ -7,6 +7,8 @@ import {
   type ChatResearchContext
 } from "./TldwApiClient"
 import { extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
+import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
+import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import {
   captureChatRequestDebugSnapshot,
   getLastChatCompletionDebugSnapshot,
@@ -14,7 +16,6 @@ import {
   type ChatRequestDebugMetadata
 } from "./chat-request-debug"
 import { normalizeChatToolsForRequest } from "@/utils/chat-tools"
-import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import type { ServicePromptRequestScope } from "./domains/service-prompts"
 import type { ChatScope } from "@/types/chat-scope"
 import { isRequestConfigScopeChangedError } from "./service-prompt-scope-error"
@@ -64,18 +65,39 @@ const coercePositiveTimeout = (
   return fallback
 }
 
+const hasNonEmptyStringField = (
+  record: Record<string, unknown> | null | undefined,
+  keys: readonly string[]
+): boolean => {
+  if (!record) return false
+  return keys.some((key) => {
+    const val = record[key]
+    return typeof val === "string" && val.length > 0
+  })
+}
+
 const hasReasoningProgress = (chunk: unknown): boolean => {
   if (!chunk || typeof chunk !== "object") return false
   const record = chunk as Record<string, unknown>
-  const reasoningDelta =
-    (record.choices as Array<Record<string, unknown>> | undefined)?.[0]?.delta &&
-    typeof (record.choices as Array<Record<string, unknown>>)[0]?.delta === "object"
-      ? (
-          (record.choices as Array<Record<string, unknown>>)[0]
-            ?.delta as Record<string, unknown>
-        )?.reasoning_content
-      : undefined
-  if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
+  const firstChoice = Array.isArray(record.choices)
+    ? (record.choices[0] as Record<string, unknown> | undefined)
+    : undefined
+  const delta =
+    firstChoice?.delta && typeof firstChoice.delta === "object"
+      ? (firstChoice.delta as Record<string, unknown>)
+      : null
+  if (
+    hasNonEmptyStringField(delta, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (Array.isArray(delta?.reasoning_details) && delta.reasoning_details.length > 0) {
     return true
   }
   const additionalKwargs =
@@ -83,15 +105,93 @@ const hasReasoningProgress = (chunk: unknown): boolean => {
     record.additional_kwargs !== null
       ? (record.additional_kwargs as Record<string, unknown>)
       : null
-  return Boolean(
-    typeof additionalKwargs?.reasoning_content === "string" &&
-      additionalKwargs.reasoning_content.length > 0
-  )
+  if (
+    hasNonEmptyStringField(additionalKwargs, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (
+    Array.isArray(additionalKwargs?.reasoning_details) &&
+    additionalKwargs.reasoning_details.length > 0
+  ) {
+    return true
+  }
+  if (
+    record.provider_continuation_v1 &&
+    typeof record.provider_continuation_v1 === "object" &&
+    !Array.isArray(record.provider_continuation_v1)
+  ) {
+    return true
+  }
+  if (
+    hasNonEmptyStringField(record, [
+      "response_id",
+      "previous_response_id",
+      "thread_id",
+      "state_token"
+    ])
+  ) {
+    return true
+  }
+  if (typeof record.id === "string" && record.id.startsWith("resp_")) {
+    return true
+  }
+  return false
 }
 
 // The native Chat display withholds typed reasoning; only answer text is visible.
 const hasVisibleAssistantProgress = (chunk: unknown): boolean =>
   extractTokenFromChunk(chunk).length > 0
+
+export const hasToolCallProgress = (chunk: unknown): boolean => {
+  if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) return false
+  const record = chunk as Record<string, unknown>
+  if (Array.isArray(record.tool_results) && record.tool_results.length > 0) {
+    return true
+  }
+  const firstChoice = Array.isArray(record.choices)
+    ? record.choices[0]
+    : undefined
+  if (!firstChoice || typeof firstChoice !== "object") return false
+  const choice = firstChoice as Record<string, unknown>
+  const delta =
+    choice.delta && typeof choice.delta === "object"
+      ? (choice.delta as Record<string, unknown>)
+      : null
+  if (delta && Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+    return true
+  }
+  const message =
+    choice.message && typeof choice.message === "object"
+      ? (choice.message as Record<string, unknown>)
+      : null
+  if (
+    message &&
+    Array.isArray(message.tool_calls) &&
+    message.tool_calls.length > 0
+  ) {
+    return true
+  }
+  const functionCall =
+    delta?.function_call && typeof delta.function_call === "object"
+      ? (delta.function_call as Record<string, unknown>)
+      : null
+  if (functionCall) {
+    const hasName =
+      typeof functionCall.name === "string" && functionCall.name.length > 0
+    const hasArgs =
+      typeof functionCall.arguments === "string" &&
+      functionCall.arguments.length > 0
+    if (hasName || hasArgs) return true
+  }
+  return false
+}
 
 const readErrorMessage = (error: unknown, fallback = "Aborted"): string => {
   const seen = new Set<unknown>()
@@ -206,10 +306,15 @@ const sanitizeMessages = (messages: ChatMessage[], preserveTextWhitespace = fals
         const hasFunctionCall =
           typeof message.function_call?.name === "string" &&
           message.function_call.name.trim().length > 0
+        const hasReasoning =
+          (typeof message.reasoning_content === "string" &&
+            message.reasoning_content.length > 0) ||
+          (Array.isArray(message.reasoning_details) &&
+            message.reasoning_details.length > 0)
         if (typeof content === "string" && content.length > 0) {
           return { ...message, content }
         }
-        if (hasToolCalls || hasFunctionCall) {
+        if (hasToolCalls || hasFunctionCall || hasReasoning) {
           return { ...message, content: null }
         }
         return null
@@ -320,6 +425,11 @@ export const prepareChatCompletionRequest = (
               tools: normalizedTools
             }
           : {}),
+        ...(typeof options.maxToolCalls === "number" &&
+        Number.isFinite(options.maxToolCalls) &&
+        options.maxToolCalls >= 1
+          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
+          : {}),
         save_to_db: options.saveToDb,
         ...(retryFailedTurn || options.clientMessageId || regenerateFromMessageId ||
           continueFromMessageId ? { metadata: {
@@ -367,6 +477,7 @@ export interface TldwChatOptions {
   reasoningEffort?: "low" | "medium" | "high"
   toolChoice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   saveToDb?: boolean
   retryFailedTurn?: boolean
   clientMessageId?: string
@@ -623,7 +734,7 @@ export class TldwChatService {
         armStartupTimer()
         try {
           for await (const chunk of stream) {
-            if (hasVisibleAssistantProgress(chunk)) {
+            if (hasVisibleAssistantProgress(chunk) || hasToolCallProgress(chunk)) {
               sawVisibleProgress = true
               clearStartupTimer()
               resetIdleTimer()
@@ -639,8 +750,18 @@ export class TldwChatService {
               await onChunk(chunk)
             }
 
-            if ((selectedDurable && extractStreamingChunkError(chunk)) ||
-                (includeReasoning && hasReasoningProgress(chunk))) {
+            const errorFrame = selectedDurable || chunk?.error
+              ? extractStreamingChunkError(chunk)
+              : null
+            // Durable consumers handle refusal frames together with their observed receipts.
+            if (selectedDurable && errorFrame) {
+              yield chunk
+              continue
+            }
+            if (errorFrame?.code && chatProviderFailureKind({ code: errorFrame.code })) {
+              throw Object.assign(new Error("Chat provider request failed."), { code: errorFrame.code })
+            }
+            if (includeReasoning && hasReasoningProgress(chunk)) {
               yield chunk
               continue
             }
@@ -684,7 +805,7 @@ export class TldwChatService {
         clearStartupTimer()
       }
     } catch (error) {
-      console.warn('Stream completion failed:', readErrorMessage(error))
+      console.warn('Stream completion failed:', chatProviderFailureKind(error, options.apiProvider) || readErrorMessage(error))
       if (isRequestConfigScopeChangedError(error)) throw error
       if (error instanceof ChatStreamTimeoutError) throw error
       if (isAbortLikeError(error)) {

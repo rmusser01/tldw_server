@@ -17,7 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import History
 from tldw_Server_API.app.core.Chat import chat_service, completion_admission, completion_execution
 from tldw_Server_API.app.core.Chat import moderation_pipeline, streaming_pipeline
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection, snapshot_to_wire
-from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
+from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError, create_streaming_response_with_timeout
 from tldw_Server_API.app.core.exceptions import SanitizedProviderStreamError
 
 pytestmark = pytest.mark.unit
@@ -386,6 +386,133 @@ async def test_admission_only_disconnect_closes_the_already_primed_source(monkey
     finally:
         await body.aclose()
         await source.aclose()
+
+
+@pytest.mark.asyncio
+async def test_selected_error_closes_upstream_before_runtime_with_usage_pending(monkeypatch):
+    lifecycle = []
+    finalizations = []
+    recorded = []
+    release_usage = asyncio.Event()
+    usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+
+    async def upstream():
+        try:
+            yield "data: " + json.dumps({
+                "choices": [{"delta": {"content": "prefix"}}],
+                "usage": usage,
+            }) + "\n\n"
+            yield 'data: {"error":{"code":"provider_unavailable"}}\n\n'
+        finally:
+            lifecycle.append("upstream_closed")
+
+    async def close_runtime():
+        lifecycle.append("runtime_closed")
+
+    async def record_usage(*, stream_usage, **_):
+        await release_usage.wait()
+        recorded.append(stream_usage.usage)
+
+    invoke_close = endpoint.invoke_stream_close_bounded
+
+    async def observe_close(close, timeout):
+        try:
+            return await invoke_close(close, timeout)
+        except asyncio.TimeoutError:
+            lifecycle.append("close_timed_out")
+            raise
+
+    monkeypatch.setattr(chat_service, "_record_stream_usage", record_usage)
+    monkeypatch.setattr(endpoint, "invoke_stream_close_bounded", observe_close)
+    call = SimpleNamespace(
+        native_persistence="selected_durable_text",
+        stream_usage_recorded=False,
+        stream_usage_done=None,
+        request=None,
+        selected_provider="openai",
+        model="test-model",
+        templated_llm_payload=[],
+        final_conversation_id="chat",
+        llm_start_time=0,
+        usage_credential_source=None,
+        rg_commit_cb=None,
+        on_usage_claimed=lambda: lifecycle.append("usage_claimed"),
+    )
+
+    async def finalize(*, success, cancelled, error, stream_usage):
+        finalizations.append((success, cancelled, error))
+        await streaming_pipeline._publish_stream_usage(call, stream_usage, wait=not cancelled)
+
+    source = upstream()
+    stream = create_streaming_response_with_timeout(
+        source, "chat", "test-model", finalize_callback=finalize, heartbeat_interval=0,
+        selected_text_event_is_supported=chat_service._selected_durable_stream_event_is_text,
+    )
+    response = endpoint._attach_credential_runtime_cleanup(
+        StreamingResponse(stream), SimpleNamespace(close=close_runtime),
+    )
+    body = response.body_iterator
+    try:
+        async for frame in body:
+            if '"provider_unavailable"' in frame:
+                assert lifecycle == ["upstream_closed"]
+                break
+        else:
+            pytest.fail("missing terminal provider error")
+        await body.aclose()
+        assert finalizations == [(False, False, True)]
+        assert lifecycle == ["upstream_closed", "usage_claimed", "runtime_closed"]
+        assert call.stream_usage_done is not None and not call.stream_usage_done.done()
+        assert not recorded
+    finally:
+        release_usage.set()
+        await body.aclose()
+        await source.aclose()
+        if call.stream_usage_done is not None:
+            await asyncio.wait_for(asyncio.shield(call.stream_usage_done), timeout=5)
+    assert recorded == [usage]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", [False, True], ids=["ordinary", "selected"])
+async def test_close_on_flushed_provider_prefix_keeps_error_status(selected):
+    held = ""
+    finalizations = []
+
+    def holdback(text):
+        nonlocal held
+        held += text
+        return ""
+
+    async def flush():
+        nonlocal held
+        prefix, held = held, ""
+        return prefix
+
+    holdback.flush = flush
+
+    async def upstream():
+        yield 'data: {"choices":[{"delta":{"content":"buffered prefix"}}]}\n\n'
+        raise RuntimeError("provider read failed")
+
+    async def finalize(*, success, cancelled, error):
+        finalizations.append((success, cancelled, error))
+
+    stream = create_streaming_response_with_timeout(
+        upstream(), "chat", "test-model", text_transform=holdback,
+        finalize_callback=finalize, heartbeat_interval=0,
+        selected_text_event_is_supported=chat_service._selected_durable_stream_event_is_text if selected else None,
+    )
+    try:
+        async for frame in stream:
+            assert '"provider_unavailable"' not in frame
+            if '"buffered prefix"' in frame:
+                break
+        else:
+            pytest.fail("buffered provider prefix was not delivered")
+    finally:
+        await stream.aclose()
+    assert finalizations == [(False, False, True)]
 
 
 @pytest.mark.asyncio

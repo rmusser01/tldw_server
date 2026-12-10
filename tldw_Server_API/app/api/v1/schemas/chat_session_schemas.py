@@ -428,19 +428,28 @@ class MessageCreate(BaseModel):
 
     parent_message_id: Optional[str] = Field(None, description="Parent message ID for branching")
     image_base64: Optional[str] = Field(None, description="Optional base64 encoded image")
+    images_base64: Optional[list[str]] = Field(
+        None,
+        max_length=8,
+        description="Optional list of up to 8 base64 encoded images (ordered)",
+    )
 
     model_config = {"json_schema_extra": {"example": {"role": "user", "content": "Hello, how are you today?"}}}
 
     @model_validator(mode="after")
     def _validate_content_or_image(self) -> "MessageCreate":
-        """Ensure at least one of content or image_base64 is provided.
+        """Ensure at least one of content, image_base64, or images_base64 is provided.
 
         Allows image-only messages and enforces content non-empty when provided.
         """
         content_ok = bool(self.content and str(self.content).strip())
         image_ok = bool(self.image_base64 and str(self.image_base64).strip())
-        if not content_ok and not image_ok:
-            raise ValueError("Provide either non-empty content or image_base64.")
+        images_ok = bool(
+            self.images_base64
+            and any(isinstance(item, str) and item.strip() for item in self.images_base64)
+        )
+        if not content_ok and not image_ok and not images_ok:
+            raise ValueError("Provide either non-empty content, image_base64, or images_base64.")
         return self
 
 

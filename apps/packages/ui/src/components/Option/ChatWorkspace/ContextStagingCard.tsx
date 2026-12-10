@@ -3,7 +3,7 @@ import { useSetting } from "@/hooks/useSetting"
 import { useDarkModeStore } from "@/hooks/useDarkmode"
 import { CUSTOM_THEMES_SETTING, THEME_PRESET_SETTING } from "@/services/settings/ui-settings"
 import { getDefaultTheme, getThemeById } from "@/themes/presets"
-import { meetsTextContrast } from "@/themes/contrast"
+import { readableForeground } from "@/themes/contrast"
 
 export type ContextStagingCardProps = {
   sources: StagedWorkspaceSource[]
@@ -19,7 +19,7 @@ const actionButtonClass =
   "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 const primaryButtonClass =
-  "inline-flex min-h-11 items-center justify-center rounded-md bg-primaryStrong px-2.5 py-1 text-xs font-medium transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
+  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primaryStrong px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 export const ContextStagingCard = ({
   sources,
@@ -35,9 +35,7 @@ export const ContextStagingCard = ({
   const mode = useDarkModeStore(state => state.mode)
   const theme = getThemeById(themeId, customThemes) ?? getDefaultTheme()
   const primaryStrong = theme.palette[mode === "dark" ? "dark" : "light"].primaryStrong
-  const primaryForeground = meetsTextContrast("255 255 255", primaryStrong)
-    ? "#ffffff"
-    : "#000000"
+  const primaryForeground = readableForeground(primaryStrong)
   const hasSources = sources.length > 0
   const sendDisabled = isSending || !canSend || !hasSources
 
@@ -128,7 +126,7 @@ export const ContextStagingCard = ({
           <button
             type="button"
             className={primaryButtonClass}
-            style={{ color: primaryForeground }}
+            style={{ color: `rgb(${primaryForeground.replace(/ /g, ", ")})` }}
             onClick={onSend}
             disabled={sendDisabled}
             aria-label="Send with staged context"

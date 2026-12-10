@@ -48,6 +48,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
     bounded_inventory_diagnostics,
     decode_inventory_cursor,
@@ -160,6 +161,99 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(query, params)
         return [dict(row) for row in cursor.fetchall()]
 
+    def save_note_clipper_workspace_placement(
+        self, *, clip_id: str, workspace_id: str, request_note_version: int | None, keywords: list[str]
+    ) -> dict[str, Any]:
+        """Put the current canonical revision and its workspace placement in one transaction."""
+        with self._ctx.transaction() as conn:
+            # save_clip reports partial success even inside a caller's transaction.
+            conn.execute("SAVEPOINT clip_workspace_placement")
+            try:
+                return self._project_clipper_workspace_note(
+                    conn, clip_id, workspace_id, request_note_version, keywords
+                )
+            except BaseException as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT clip_workspace_placement")
+                if isinstance(exc, sqlite3.Error):
+                    raise CharactersRAGDBError("Could not persist the workspace placement.") from exc
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT clip_workspace_placement")
+
+    def _project_clipper_workspace_note(
+        self, conn: Any, clip_id: str, workspace_id: str, request_note_version: int | None, keywords: list[str]
+    ) -> dict[str, Any]:
+        """Serialize even the first placement, when there is no placement row to lock."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        owner = (self._ctx.client_id,) if postgres else ()
+        source_query = (
+            "SELECT n.id, n.title, n.content, n.version FROM note_clipper_documents d "
+            "JOIN notes n ON n.id = d.note_id "
+            "WHERE d.clip_id = ? AND NOT d.deleted AND NOT n.deleted"
+        )
+        if postgres:
+            source_query += " AND d.client_id = ? AND n.client_id = d.client_id FOR NO KEY UPDATE OF n"
+        # SQLite's outer transaction already owns the writer lock.
+        source = conn.execute(source_query, (clip_id, *owner)).fetchone()
+        if source is None:
+            raise ConflictError(
+                "Canonical clip document not found or deleted.", entity="note_clipper_documents", entity_id=clip_id,
+            )
+        placement_query = (
+            "SELECT workspace_note_id FROM note_clipper_workspace_placements "
+            "WHERE clip_id = ? AND workspace_id = ?"
+        )
+        if postgres:
+            placement_query += " AND client_id = ?"
+        placement = conn.execute(placement_query, (clip_id, workspace_id, *owner)).fetchone()
+        note = None
+        if placement is not None and placement["workspace_note_id"] is not None:
+            workspace_note_id = int(placement["workspace_note_id"])
+            note = self.get_workspace_note(workspace_id, workspace_note_id)
+            if note is None:
+                raise ConflictError(
+                    f"Workspace note '{workspace_note_id}' not found.",
+                    entity="workspace_notes",
+                    entity_id=str(workspace_note_id),
+                )
+
+        keywords = self._clip_workspace_keywords(
+            source["id"], keywords, note, request_is_current=request_note_version == source["version"],
+        )
+        title, content = str(source["title"] or ""), str(source["content"] or "")
+        if note is None:
+            note = self.add_workspace_note(workspace_id, {"title": title, "content": content, "keywords": keywords})
+        else:
+            values = {"title": title, "content": content, "keywords_json": json.dumps(keywords)}
+            if any(note[key] != value for key, value in values.items()):
+                self.update_workspace_note(workspace_id, note["id"], values, expected_version=note["version"])
+        return self.upsert_note_clipper_workspace_placement(
+            clip_id=clip_id,
+            workspace_id=workspace_id,
+            workspace_note_id=note["id"],
+            source_note_id=source["id"],
+            source_note_version=source["version"],
+            conn=conn,
+        )
+
+    def _clip_workspace_keywords(
+        self, note_id: str, requested: list[str], workspace_note: dict[str, Any] | None, *, request_is_current: bool
+    ) -> list[str]:
+        """Keep display order when the tags still match the canonical note's current links."""
+        current = [row["keyword"] for row in self._ctx.db.get_keywords_for_note(note_id)]
+        identities = {normalize_keyword_identity(tag) for tag in current}
+        if request_is_current and {normalize_keyword_identity(tag) for tag in requested} == identities:
+            return requested
+        if workspace_note is not None:
+            try:
+                stored = json.loads(workspace_note["keywords_json"])
+            except (TypeError, ValueError):
+                return current
+            if isinstance(stored, list) and all(isinstance(tag, str) for tag in stored):
+                if {normalize_keyword_identity(tag) for tag in stored} == identities:
+                    return stored
+        return current
+
     def upsert_note_clipper_workspace_placement(
         self,
         *,
@@ -259,18 +353,9 @@ class WorkspaceStore:
                 now,
                 deleted_value,
             )
-            prepared_query, prepared_params = self._ctx.prepare_statement(query, params)
-            inner_conn.execute(prepared_query, prepared_params or ())
             result = inner_conn.execute(
-                "SELECT clip_id, workspace_id, workspace_note_id, source_note_id, source_note_version "
-                f"FROM note_clipper_workspace_placements WHERE {owner_clause}clip_id = ? "  # nosec B608
-                "AND workspace_id = ? AND deleted = ?",
-                (
-                    *owner_params,
-                    normalized_clip_id,
-                    normalized_workspace_id,
-                    False if self._ctx.backend_type == BackendType.POSTGRESQL else 0,
-                ),
+                query + " RETURNING clip_id, workspace_id, workspace_note_id, source_note_id, source_note_version",
+                params,
             ).fetchone()
             if result is None:
                 raise CharactersRAGDBError(
@@ -5955,24 +6040,28 @@ class WorkspaceStore:
             if col in updates:
                 set_clauses.append(f"{col} = ?")
                 params.append(updates[col])
-        query = f"UPDATE workspace_notes SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
+        query = (
+            f"UPDATE workspace_notes SET {', '.join(set_clauses)} "  # nosec B608 - column names are fixed above
+            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 RETURNING *"
+        )
         params.extend([workspace_id, note_id, expected_version])
         with self._ctx.transaction() as conn:
-            cursor = conn.execute(query, tuple(params))
-            if cursor.rowcount == 0:
+            updated = conn.execute(query, tuple(params)).fetchone()
+            if updated is None:
                 raise ConflictError(  # noqa: TRY003
                     f"Note '{note_id}' concurrent update detected.",
                     entity="workspace_notes",
                     entity_id=str(note_id),
                 )
-        return self._get_workspace_note(workspace_id, note_id)  # type: ignore[return-value]
+            return dict(updated)
 
     def delete_workspace_note(self, workspace_id: str, note_id: int) -> None:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
             conn.execute(
-                "UPDATE workspace_notes SET deleted = 1, last_modified = ? WHERE workspace_id = ? AND id = ?",
+                "UPDATE workspace_notes SET deleted = 1, last_modified = ?, version = version + 1 "
+                "WHERE workspace_id = ? AND id = ? AND deleted = 0",
                 (now, workspace_id, note_id),
             )
 

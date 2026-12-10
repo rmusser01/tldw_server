@@ -374,8 +374,10 @@ export function useCitation(documentId: number | null) {
       title: metadata.title || "Untitled Document",
       authors: metadata.authors,
       date: metadata.createdDate,
-      url: undefined, // Would need to be added to metadata if available
-      publisher: undefined
+      url: metadata.url,
+      doi: metadata.doi,
+      journal: metadata.venue,
+      publisher: metadata.publisher
     }
   }, [metadata])
 

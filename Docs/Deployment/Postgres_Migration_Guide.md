@@ -25,13 +25,14 @@ engine conversion.
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 Replace `<content-db>.db` with your configured per-user content DB filename in the examples below.
 
-### ChaChaNotes schema 93 with a separate runtime role
+### ChaChaNotes schema 96 with a separate runtime role
 
-PostgreSQL schema 93 and SQLite schema 87 reconcile the previously released Chat catalogs,
-including those with the insertion-order ledger and those with Document Workspace links. The
-upgrade preserves existing history, receipts, and links; it does not backfill insertion order
-for older messages. Keep a verified pre-upgrade backup. To roll back, restore it into a separate
-target rather than reopening the upgraded database with an older binary. See
+PostgreSQL schema 96 and SQLite schema 90 converge the Chat and dev workspace catalogs,
+including installations already on dev's Persona video conversion schema. The upgrade retains
+Chat history, existing order values, Document Workspace links, and Study and Persona conversion
+receipts. It does not infer insertion order for older messages. Keep a verified pre-upgrade backup.
+To roll back, restore it into a separate target rather than reopening the upgraded database
+with an older binary. See
 [Database Migrations](../Database_Migrations.md#chat-and-document-workspace-catalog-upgrade).
 
 With the API offline, run the repository's PostgreSQL policy installer
@@ -43,7 +44,7 @@ existing Media claims publication tables. Check the configured target first:
 `DATABASE_URL` takes precedence over the individual database settings for this
 command. Do not depend on per-user API warm-up to upgrade the schema. Confirm
 `SELECT version FROM db_schema_version WHERE schema_name = 'rag_char_chat_schema';`
-returns 93 in the ChaChaNotes schema before proceeding.
+returns 96 in the ChaChaNotes schema before proceeding.
 
 If the API connects as a separate role, the owner must grant that existing role
 access to the new message insertion-order ledger and its owned sequence. Use the
@@ -55,14 +56,21 @@ GRANT SELECT (id, client_id) ON messages TO content_runtime;
 GRANT SELECT ON message_insertion_order TO content_runtime;
 GRANT INSERT (message_id) ON message_insertion_order TO content_runtime;
 GRANT USAGE ON SEQUENCE message_insertion_order_sequence_seq TO content_runtime;
+GRANT SELECT ON generation_jobs, user_prompts, user_prompt_configs, generated_documents TO content_runtime;
 ```
+
+ChaChaNotes readiness takes `ACCESS SHARE` locks on all four document generator
+tables even when the role does not run generation jobs. The table-level
+`SELECT` grant permits those locks; it does not grant writes or bypass row
+policies. Grant document writes and any sequence access separately only to roles
+that perform those operations.
 
 Grant only the `SELECT` permissions for a read-only role. Writers must also retain their existing
 permission to select and lock their conversation rows. If Document Workspace is enabled, verify
 that the runtime can read and write its own rows in `document_chat_links`. Keep forced row-level
-security enabled on both tables. Do not grant access to `PUBLIC`, migration version writes to
-the runtime role, or schema ownership to the runtime role. Check a Chat write as the runtime
-role before restoring traffic.
+security enabled on the ledger, link table, and document generator tables. Do not grant access to
+`PUBLIC`, or give the runtime role migration version writes or schema ownership. Check startup
+and a Chat write as the runtime role before restoring traffic.
 
 ## Step 1 - Prepare connection details
 
@@ -139,12 +147,17 @@ python -m tldw_Server_API.app.core.DB_Management.migration_tools \
   --pg-user "$PGUSER" --pg-password "$PGPASSWORD"
 ```
 
-The workflow importer reads one SQLite snapshot and checks the required source tables before
-replacing definitions, runs, step runs, events, and artifacts in one PostgreSQL transaction.
-It locks the destination tables against concurrent writers during the replacement. A failed copy
-rolls back the replacement. A successful copy reports the definition and run counts.
-Existing destination step attempts and research waits can be removed by cascading deletes during
-a successful replacement. Keep the original databases if you need that history.
+The workflow importer validates one SQLite snapshot and locks the destination tables against
+concurrent writers while replacing all owners' workflow data. It copies
+definitions, runs, step runs, events, artifacts, step attempts, research waits, and the webhook
+dead-letter queue. A source that predates the attempt, wait, or delivery tables supplies empty
+history for those tables. The importer preserves recorded per-run event counters and raises them
+to cover retained events. It also advances PostgreSQL's workflow, event, and delivery ID sequences
+past imported IDs and preserves higher destination allocations.
+
+The replacement and sequence updates commit together. A failed import rolls back both. After a
+successful copy the CLI reports the definition and run counts. Repeating it restores the SQLite
+snapshot, including the original wait and delivery statuses.
 
 ## Step 3 - Validate the migration
 
@@ -240,9 +253,9 @@ while ordinary reads continue to hide deleted sources.
 
 - **Foreign-key errors during copy** - verify the target tables and constraints
   were created during maintenance before copying.
-- **Sequence mismatch** - the generic importer synchronizes sequences during the copy. After a
-  workflow import with explicit IDs, check the PostgreSQL sequences for `workflows.id` and
-  `workflow_events.event_id` against the imported maxima before resuming writes.
+- **Sequence mismatch** - the workflow importer synchronizes the owned sequences for `workflows.id`,
+  `workflow_events.event_id`, and `workflow_webhook_dlq.id` in the import transaction. If a custom
+  sequence limit prevents the next allocation, correct the limit and retry the import.
 - **Large datasets** - increase `--batch-size` (default 500) to improve throughput, or run per
   database to isolate issues.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check

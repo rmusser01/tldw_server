@@ -60,6 +60,7 @@ import {
   formatSelectedHistory
 } from "@/db/dexie/helpers"
 import { generateHistory } from "@/utils/generate-history"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { createImageDataUrl } from "@/utils/image-utils"
 import { humanMessageFormatter } from "@/utils/human-message"
@@ -676,10 +677,15 @@ const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> = {
       }
     }
 
+    const parsedTarget = parseProviderQualifiedModelSelection(ctx.selectedModel)
     let applicationChatHistory = generateHistory(
       ctx.historyTurn?.serverOwned ? [] : (ctx.historyForModel ?? ctx.history),
       ctx.selectedModel,
-      ctx.historyTurn ? { versioned: true } : undefined
+      {
+        ...(ctx.historyTurn ? { versioned: true } : {}),
+        targetProvider: parsedTarget.provider,
+        targetModel: parsedTarget.modelId || ctx.selectedModel
+      }
     )
     const baseSystemPrompts: string[] = []
     const overlayPrompt = ctx.overlaySystemPrompt?.trim() || ""
@@ -1576,7 +1582,7 @@ const captureHistoryTurn = async (
       endReplyWrite?.(turn.persistence === "server" ? "unknown" : data.content.trim() ? "failed" : "unknown")
       const failure = !data.outcome && !data.stoppedBeforeReply && error != null
         ? decodeChatErrorPayload(
-            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label })
+            buildFriendlyErrorMessage(error, { modelLabel: turn.replyModel?.label, provider: turn.replyModel?.provider })
           )
         : null
       // A server-settled turn stopped before any text (whitespace counts as none, as in
@@ -1600,7 +1606,9 @@ const captureHistoryTurn = async (
                 : {})
             } : {}),
             ...(failure ? { failure_reason: `${failure.summary} ${failure.hint}` } : {}),
-            ...(failure?.recoveryAction === "open-model-selector"
+            ...(failure?.provider ? { failure_provider: failure.provider } : {}),
+            ...(failure?.recoveryAction === "open-model-selector" ||
+            failure?.recoveryAction === "open-model-settings"
               ? { failure_action: failure.recoveryAction }
               : {}),
             ...(data.stoppedBeforeReply ? { stopped_before_reply: true as const } : {})

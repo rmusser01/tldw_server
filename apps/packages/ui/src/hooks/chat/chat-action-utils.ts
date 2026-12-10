@@ -348,6 +348,11 @@ export const createSelectedForkAction =
     notification?: {
       error: (options: { message: string; description: string }) => void;
     },
+    options?: {
+      nativeForkCapabilities?:
+        | import("@/services/native-fork-client").NativeForkCapabilitiesV1
+        | null;
+    },
   ) =>
   async (
     messageId: string,
@@ -398,6 +403,95 @@ export const createSelectedForkAction =
         await import("@/db/dexie/branch");
       if (origin.owner.kind === "native" && comparison)
         return report({...binding, state: "blocked", code: "native_comparison_fork_unsupported"});
+      if (origin.owner.kind === "native") {
+        const plainForkSupported =
+          origin.capture?.status === "captured" &&
+          origin.capture.snapshot.native_fork_context?.supported === true;
+        let useAtomicNativeFork =
+          options?.nativeForkCapabilities?.protocol === "native_atomic_v1";
+        if (
+          !useAtomicNativeFork &&
+          !plainForkSupported &&
+          options?.nativeForkCapabilities === undefined
+        ) {
+          const { fetchNativeForkCapabilities } = await import(
+            "@/services/native-fork-client"
+          );
+          const caps = await fetchNativeForkCapabilities();
+          useAtomicNativeFork = caps?.protocol === "native_atomic_v1";
+        }
+        if (useAtomicNativeFork) {
+          const { captureAtomicNativeFork, toNativeForkScope } = await import(
+            "@/services/native-fork-client"
+          );
+          const atomicCapture = await captureAtomicNativeFork(
+            {
+              ...view,
+              cursor: { kind: "after_message", message_id: messageId },
+            },
+            {
+              scope: toNativeForkScope(origin.owner.scope),
+            },
+          );
+          if (!current())
+            return report({
+              ...binding,
+              state: "rejected",
+              code: "stale_selection",
+            });
+          const captureSelection = atomicCapture.input.selection;
+          const rawFences = captureSelection.fences as
+            | import("@/types/history-selection").HistoryFencesV1
+            | undefined;
+          const fences: import("@/types/history-selection").HistoryFencesV1 =
+            rawFences &&
+            typeof rawFences.conversation === "string" &&
+            typeof rawFences.history === "string" &&
+            typeof rawFences.settings === "string"
+              ? rawFences
+              : origin.capture?.status === "captured"
+                ? origin.capture.snapshot.fences
+                : { conversation: "", history: "", settings: "" };
+          const ownerKey = atomicCapture.owner_key || binding.owner_key;
+          const atomicInput: import("@/types/history-selection").ForkRequestV1["input"] = {
+            kind: "normal",
+            selection: {
+              version: 1,
+              owner_key: ownerKey,
+              conversation_id: atomicCapture.source_conversation_id,
+              interpretation:
+                captureSelection.interpretation as import("@/types/history-selection").HistoryInterpretationV1,
+              cursor:
+                captureSelection.cursor as import("@/types/history-selection").HistoryCursorV1,
+              selection_revision:
+                typeof captureSelection.selection_revision === "number"
+                  ? captureSelection.selection_revision
+                  : Number(captureSelection.selection_revision) ||
+                    view.selection_revision,
+              purpose: "fork",
+              messages: captureSelection.messages,
+              fences,
+              storage_context_digest: atomicCapture.retained_context_digest,
+              request_context_digest: atomicCapture.retained_context_digest,
+              selection_digest: captureSelection.selection_digest,
+            },
+          };
+          const atomicRequest = {
+            operation_id: binding.operation_id,
+            owner_key: ownerKey,
+            destination_owner_key: ownerKey,
+            atomic_native_capture: atomicCapture,
+            input: atomicInput,
+            request_digest: "",
+          };
+          return report(
+            await handler({
+              ...atomicRequest,
+              request_digest: forkRequestDigest(atomicRequest),
+            }),
+          );
+        }
+      }
       const input = origin.owner.kind === "native"
         ? await (await import("@/services/chat-history-selection")).captureNativeForkSelection(origin.owner,
           {...view, cursor: {kind: "after_message", message_id: messageId}}, {validate_lease: current})

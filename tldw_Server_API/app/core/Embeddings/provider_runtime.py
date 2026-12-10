@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import concurrent.futures
 import functools
 import hashlib
 import os
 import threading
 import time
+import weakref
 from asyncio import Lock
 from contextlib import suppress
+from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
 from functools import lru_cache
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeGuard
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from fastapi import HTTPException, status
@@ -29,15 +32,30 @@ import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.Embeddings import embedding_policy as embedding_policy_core
+from tldw_Server_API.app.core.Embeddings import sync_loop_thread as _sync_bridge
 from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError as RuntimeEmbeddingProviderError
-from tldw_Server_API.app.core.Embeddings.provider_resolution import split_provider_model
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_spec_from_config,
+    embedding_call_target,
+    split_provider_model,
+)
 from tldw_Server_API.app.core.Embeddings.request_batching import EmbeddingsRateLimitError
 from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingPolicyError
 from tldw_Server_API.app.core.Embeddings.vector_validation import (
     validated_embedding_vectors,
     validated_indexed_embedding_data,
 )
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import (
+    ChatAPIError,
+    ChatAuthenticationError,
+    ChatBadRequestError,
+    ChatConfigurationError,
+    ChatProviderError,
+    ChatRateLimitError,
+    NetworkError,
+    RetryExhaustedError,
+    raise_detached_error,
+)
 from tldw_Server_API.app.core.http_client import create_async_client as _create_async_client
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreaker,
@@ -48,10 +66,17 @@ from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     registry as circuit_breaker_registry,
 )
+from tldw_Server_API.app.core.LLM_Calls.openai_credentials import provider_credential_base_url
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+    is_runtime_issued_provider_call_credentials,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
+from tldw_Server_API.app.core.Usage.llm_call_context import USER_KEY_SOURCE
 
 # One tuple for every embeddings module; engine_execution holds it because it imports none of them.
 _EMBEDDINGS_NONCRITICAL_EXCEPTIONS = _engine_execution._EMBEDDINGS_NONCRITICAL_EXCEPTIONS
@@ -202,6 +227,13 @@ class _EmbeddingProviderAuthenticationHTTPException(HTTPException):
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Embedding provider authentication failed",
         )
+
+
+class _EmbeddingsRequestRefused(HTTPException):
+    """A 400 raised before any provider call: the request is refused, not failed upstream."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
 def _provider_auth_status_code(exc: BaseException) -> int | None:
@@ -407,73 +439,109 @@ class TTLCache:
             }
 
 
+@dataclass
+class _LoopPools:
+    """One event loop's clients: an httpx client belongs to the loop it was made on (TASK-13950.222)."""
+
+    pools: dict[str, Any] = field(default_factory=dict)
+    lock: Lock = field(default_factory=Lock)
+    closed: bool = False
+
+
+async def _close_client(session: Any) -> None:
+    try:
+        close = getattr(session, "aclose", None)
+        if callable(close):
+            await close()
+        else:
+            close = getattr(session, "close", None)
+            if callable(close):
+                close()
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
 class ConnectionPoolManager:
-    """Manages connection pools with proper cleanup"""
+    """Pooled provider clients, kept per event loop so no client is ever used on, or closed from, another loop."""
 
     def __init__(self):
-        self.pools: dict[str, Any] = {}
-        self.lock = Lock()
-        self._closed = False
+        self._loops: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPools] = weakref.WeakKeyDictionary()
+        self._loops_lock = threading.Lock()
+
+    def _for_running_loop(self) -> _LoopPools:
+        loop = asyncio.get_running_loop()
+        with self._loops_lock:
+            # A closed loop's clients cannot be closed from here, and they pin it (a keep-alive transport holds its
+            # loop), so the weak key would never go: drop them unclosed, as close_loop_pools_threadsafe does.
+            for closed in [known for known in self._loops if known.is_closed()]:
+                del self._loops[closed]
+            entry = self._loops.get(loop)
+            if entry is None:
+                entry = self._loops[loop] = _LoopPools()
+            return entry
+
+    @property
+    def pools(self) -> dict[str, Any]:
+        """The running loop's clients."""
+        return self._for_running_loop().pools
+
+    @property
+    def lock(self) -> Lock:
+        """The running loop's lock."""
+        return self._for_running_loop().lock
 
     async def get_session(self, provider: str) -> Any:
-        """Get or create session for provider"""
-        async with self.lock:
-            if self._closed:
+        """Get or create the running loop's session for provider"""
+        entry = self._for_running_loop()
+        async with entry.lock:
+            if entry.closed:
                 # Service is spinning back up; allow sessions to be recreated.
-                self._closed = False
+                entry.closed = False
 
-            existing = self.pools.get(provider)
+            existing = entry.pools.get(provider)
             if existing is not None and getattr(existing, "is_closed", False):
                 # Drop stale client so a fresh one can be created.
-                try:
-                    close = getattr(existing, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(existing, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                existing = None
-                self.pools.pop(provider, None)
+                await _close_client(existing)
+                entry.pools.pop(provider, None)
 
-            if provider not in self.pools:
-                self.pools[provider] = _create_async_client(timeout=REQUEST_TIMEOUT)
-            return self.pools[provider]
+            if provider not in entry.pools:
+                entry.pools[provider] = _create_async_client(timeout=REQUEST_TIMEOUT)
+            return entry.pools[provider]
+
+    @staticmethod
+    async def _close_entry(entry: _LoopPools) -> None:
+        async with entry.lock:
+            entry.closed = True
+            for session in entry.pools.values():
+                await _close_client(session)
+            entry.pools.clear()
 
     async def close_all(self):
-        """Close all connection pools"""
-        async with self.lock:
-            self._closed = True
-            for session in self.pools.values():
-                try:
-                    close = getattr(session, "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(session, "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            self.pools.clear()
+        """Close the running loop's connection pools"""
+        await self._close_entry(self._for_running_loop())
 
     async def remove_provider(self, provider: str):
-        """Remove and close specific provider's session"""
-        async with self.lock:
-            if provider in self.pools:
-                try:
-                    close = getattr(self.pools[provider], "aclose", None)
-                    if callable(close):
-                        await close()
-                    else:
-                        close = getattr(self.pools[provider], "close", None)
-                        if callable(close):
-                            close()
-                except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-                    pass
-                del self.pools[provider]
+        """Remove and close the running loop's session for provider"""
+        entry = self._for_running_loop()
+        async with entry.lock:
+            if provider in entry.pools:
+                await _close_client(entry.pools.pop(provider))
+
+    def close_loop_pools_threadsafe(self, loop: asyncio.AbstractEventLoop, timeout: float) -> None:
+        """Close ``loop``'s clients on ``loop`` if it is still running; any other loop's are dropped unclosed."""
+        with self._loops_lock:
+            entry = self._loops.pop(loop, None)
+        if entry is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._close_entry(entry), loop).result(timeout=timeout)
+
+    def registered_loops(self) -> list[asyncio.AbstractEventLoop]:
+        with self._loops_lock:
+            return list(self._loops)
+
+    def reset_after_fork(self) -> None:
+        """A forked child has none of the parent's loop threads: forget their clients and take a fresh lock."""
+        self._loops_lock = threading.Lock()
+        self._loops = weakref.WeakKeyDictionary()
 
 
 def get_or_create_circuit_breaker(provider: str) -> CircuitBreaker:
@@ -509,13 +577,18 @@ def cleanup_on_exit():
         except RuntimeError:
             # If a running loop prevents asyncio.run, fall back to best-effort
             pass
-        with suppress(RuntimeError):
-            asyncio.run(connection_manager.close_all())
+        # A client is closed only on its own, still-running loop; a stopped loop's clients are dropped.
+        for loop in connection_manager.registered_loops():
+            with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS, concurrent.futures.CancelledError):
+                connection_manager.close_loop_pools_threadsafe(loop, timeout=5)
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         # Swallow any errors during interpreter teardown
         pass
 
 atexit.register(cleanup_on_exit)
+# Registered after cleanup_on_exit, so it runs first (atexit is last-in, first-out): the bridge latches and stops before
+# the cleanup closes the bridge loop's clients, so a late caller gets the retryable "shutdown".
+atexit.register(_sync_bridge.shutdown)
 
 _EMBEDDING_CACHE_KEY_PBKDF2_ITERATIONS = 10_000
 
@@ -605,7 +678,7 @@ def _validate_dimensions_request(provider: str, model: str, dimensions: int | No
     try:
         return embedding_policy_core.validate_dimensions_request(provider, model, dimensions)
     except EmbeddingPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message) from exc
+        raise _EmbeddingsRequestRefused(exc.message) from exc
 
 
 # Models that require trust_remote_code=True for HuggingFace loading
@@ -633,6 +706,11 @@ def build_provider_config(
     if not model:
         raise ValueError(f"model is required for provider {provider.value}")
 
+    # The configured provider keeps its [Embeddings] endpoint and key (the engine's default-model spec read them).
+    emb = _config.settings.get("EMBEDDING_CONFIG") or {}
+    configured = str(emb.get("embedding_provider") or "").strip().lower()
+    caller_supplied_endpoint = bool(api_key or api_url)
+
     if provider == EmbeddingProvider.OPENAI:
         if dimensions is not None:
             if dimensions <= 0:
@@ -647,6 +725,8 @@ def build_provider_config(
             "model_name_or_path": model,
             "api_key": api_key or _config.settings.get("OPENAI_API_KEY"),
         }
+        if not caller_supplied_endpoint and configured == "openai" and emb.get("embedding_api_key"):
+            config["api_key"] = emb["embedding_api_key"]
         if api_url:
             config["api_url"] = api_url
             config["api_base_url"] = api_url
@@ -701,8 +781,12 @@ def build_provider_config(
             "model_name_or_path": model,
             "api_url": api_url or _config.settings.get("LOCAL_API_URL"),
         }
+        if not api_url and not config["api_url"] and configured == "local_api":
+            config["api_url"] = emb.get("embedding_api_url")
         if api_key:
             config["api_key"] = api_key
+        elif not caller_supplied_endpoint and configured == "local_api" and emb.get("embedding_api_key"):
+            config["api_key"] = emb["embedding_api_key"]
         return config
     elif provider == EmbeddingProvider.MLX:
         return {
@@ -738,6 +822,29 @@ def _adapter_execution_request(
     }
 
 
+def _chat_api_error_to_http_failure(provider: str, exc: ChatAPIError) -> tuple[int, str]:
+    """Map an adapter's ChatAPIError to a bounded HTTP status and static detail."""
+    label = provider.upper()
+    if isinstance(exc, ChatAuthenticationError):
+        auth_status = (
+            status.HTTP_403_FORBIDDEN
+            if getattr(exc, "status_code", None) == status.HTTP_403_FORBIDDEN
+            else status.HTTP_401_UNAUTHORIZED
+        )
+        return auth_status, "Embedding provider authentication failed"
+    if isinstance(exc, ChatBadRequestError):
+        return status.HTTP_400_BAD_REQUEST, f"{label} embeddings request rejected"
+    if isinstance(exc, ChatRateLimitError):
+        return status.HTTP_429_TOO_MANY_REQUESTS, f"{label} embeddings rate limited"
+    if isinstance(exc, ChatConfigurationError):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, f"{label} embeddings provider misconfigured"
+    if isinstance(exc, ChatProviderError):
+        if getattr(exc, "status_code", None) == status.HTTP_503_SERVICE_UNAVAILABLE:
+            return status.HTTP_503_SERVICE_UNAVAILABLE, f"{label} embeddings provider unavailable"
+        return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
+    return status.HTTP_502_BAD_GATEWAY, f"{label} embeddings provider error"
+
+
 async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     """Run one batch through the registered adapter and return its unvalidated rows."""
     adapter = _embeddings_adapter_registry.get_embeddings_registry().get_adapter(provider)
@@ -752,6 +859,13 @@ async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
         rows = (await adapter.aembed(request)).get("data")
     except EmbeddingsUpstreamError as exc:
         failure = (exc.status_code, exc.message)
+    except ChatAPIError as exc:
+        logger.warning(
+            "Embedding adapter raised ChatAPIError provider={} error_type={}",
+            provider,
+            type(exc).__name__,
+        )
+        failure = _chat_api_error_to_http_failure(provider, exc)
     if failure is not None:
         raise HTTPException(status_code=failure[0], detail=failure[1])
     return rows
@@ -845,7 +959,7 @@ async def create_embeddings_with_circuit_breaker(
 def _refuse_unimplemented_provider(provider: str) -> None:
     message = embedding_policy_core.unimplemented_provider_message(provider)
     if message:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+        raise _EmbeddingsRequestRefused(message)
 
 
 _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
@@ -875,6 +989,24 @@ def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
     )
 
 
+def is_embeddings_refusal(exc: BaseException) -> TypeGuard[HTTPException]:
+    """Return whether the runtime refused the request itself: a pre-call 400, or a credential or policy error.
+
+    An upstream 400 (the adapter mapping a provider's rejection) is not a refusal.
+    """
+    return isinstance(exc, _EmbeddingsRequestRefused) or (
+        isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc)
+    )
+
+
+def embeddings_refusal_code(exc: HTTPException) -> str:
+    """The code a refusal carries: its ``error_code``, else ``provider_request_invalid`` (a pre-call 400)."""
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("error_code"):
+        return str(detail["error_code"])
+    return "provider_request_invalid"
+
+
 def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
     """Map a typed credential-resolution failure to a bounded public response."""
     code = getattr(exc, "policy_code", exc.code)
@@ -892,20 +1024,46 @@ def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPExcep
     )
 
 
-def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
+def _embeddings_provider_name(provider: str) -> str:
+    """The runtime's spelling of a provider: lower case, with ``local`` naming local_api (as the RAG helpers map it)."""
+    name = (provider or "").strip().lower()
+    return "local_api" if name == "local" else name
+
+
+def _refuse_admin_denied_provider(provider: str, model: str | None, *, allowlist: bool = True) -> None:
     """Refuse a provider the admin disabled or a model the override denies, as POST /embeddings does (ADR-086).
 
-    Every caller but POST /embeddings runs on the server's credential, so ``allowed_models`` applies. An override
-    store that cannot be read fails closed with 503 ``credential_store_unavailable``.
+    ``allowed_models`` applies unless ``allowlist`` is False, which only a call on the user's own key passes (the
+    rule its credential was resolved under). An override store that cannot be read fails closed with 503
+    ``credential_store_unavailable``.
+
+    The policy is always ``provider``'s. A ``provider:`` prefix on ``model`` is dropped only when it names that same
+    provider; any other colon is part of the model id (``nomic-embed-text:latest``), which is checked whole. A
+    mismatched prefix cannot run another provider's model: the batch function refuses it with a 400 first.
     """
     if model:
         prefix_provider, stripped_model = _split_provider_model(model)
-        if prefix_provider:
-            provider, model = prefix_provider, stripped_model
+        if prefix_provider and _embeddings_provider_name(prefix_provider) == _embeddings_provider_name(provider):
+            model = stripped_model
     try:
-        _overrides.capture_provider_override_call_snapshot(provider).enforce(model)
+        _overrides.capture_provider_override_call_snapshot(provider).enforce(model, allowlist=allowlist)
     except ByokResolutionError as exc:
         raise _embeddings_credential_http_exception(exc) from None
+
+
+def _refuse_invalid_credentials(credentials: object, provider: str) -> None:
+    """Fail closed on a handle the credential runtime did not issue for this provider, or one with no key."""
+    api_key = getattr(credentials, "api_key", None)
+    if (
+        not is_runtime_issued_provider_call_credentials(credentials, provider=provider)
+        or not isinstance(api_key, str)
+        or not api_key.strip()
+    ):
+        code = "invalid_provider_credentials"
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"error_code": code, "message": _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]},
+        )
 
 
 async def create_embeddings_batch_async(
@@ -917,8 +1075,14 @@ async def create_embeddings_batch_async(
     api_url: str | None = None,
     metadata: dict[str, Any] | None = None,
     cache_scope_sensitive: bool = False,
+    *,
+    credentials: ProviderCallCredentials | None = None,
 ) -> list[list[float]]:
-    """Async wrapper for embeddings with caching and circuit breaker"""
+    """Async wrapper for embeddings with caching and circuit breaker.
+
+    ``credentials`` is a runtime-issued handle: its key and endpoint replace the caller's (which must then be None),
+    and the call bypasses the shared cache and circuit breaker.
+    """
     # Compatibility shim: orchestrator owns request execution after legacy path removal.
     provider = (provider or "").strip().lower()
 
@@ -926,11 +1090,8 @@ async def create_embeddings_batch_async(
         prefix_provider, stripped_model = _split_provider_model(model_id)
         if prefix_provider:
             if provider and prefix_provider != provider.lower():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Model provider prefix '{prefix_provider}' does not match provider '{provider}'"
-                    ),
+                raise _EmbeddingsRequestRefused(
+                    f"Model provider prefix '{prefix_provider}' does not match provider '{provider}'"
                 )
             provider = prefix_provider
             model_id = stripped_model
@@ -942,12 +1103,24 @@ async def create_embeddings_batch_async(
     try:
         provider_enum = EmbeddingProvider(provider)
     except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown provider: {provider}"
-        ) from None
+        raise _EmbeddingsRequestRefused(f"Unknown provider: {provider}") from None
     _refuse_unimplemented_provider(provider)
-    _refuse_admin_denied_provider(provider, model_id)
+    if credentials is not None:
+        _refuse_invalid_credentials(credentials, provider)
+        if api_key is not None or api_url is not None:
+            # Key and endpoint both come from the handle, so a server key never meets a caller URL.
+            raise _EmbeddingsRequestRefused("Invalid embedding provider configuration")
+    _refuse_admin_denied_provider(
+        provider,
+        # Re-qualified: the prefix was stripped above, so the policy must not strip a second one from the name.
+        f"{provider}:{model_id}" if model_id else model_id,
+        allowlist=credentials is None or credentials.credential_source != USER_KEY_SOURCE,
+    )
+    if credentials is not None:
+        api_key = credentials.api_key
+        # The engine binds an OpenAI handle's endpoint itself; other providers take it here.
+        api_url = None if provider == EmbeddingProvider.OPENAI.value else provider_credential_base_url(credentials)
+        cache_scope_sensitive = True
 
     try:
         _validate_dimensions_request(provider, model_id or "", dimensions)
@@ -961,11 +1134,10 @@ async def create_embeddings_batch_async(
         if cache_scope_sensitive:
             config["_runtime_credentials_resolved"] = True
             config["_runtime_credentials_private"] = True
+        if credentials is not None and provider == EmbeddingProvider.OPENAI.value:
+            config[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = credentials
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid embedding provider configuration",
-        ) from exc
+        raise _EmbeddingsRequestRefused("Invalid embedding provider configuration") from exc
 
     cache_enabled = cache_scope_sensitive is not True
     backend_identity = _normalize_cache_backend_identity(config, provider)
@@ -1100,3 +1272,132 @@ async def create_embeddings_batch_async(
             detail="Embedding provider returned invalid embedding vectors",
         )
     return validated
+
+
+def create_embeddings_batch_blocking(
+    texts: list[str],
+    provider: str,
+    model_id: str | None = None,
+    dimensions: int | None = None,
+    *,
+    metadata: dict[str, Any] | None = None,
+    api_key: str | None = None,
+    api_url: str | None = None,
+    cache_scope_sensitive: bool = False,
+    credentials: ProviderCallCredentials | None = None,
+    timeout: float | None = None,
+) -> list[list[float]]:
+    """``create_embeddings_batch_async`` for synchronous code, run on the shared embeddings loop thread (TASK-13950.222).
+
+    Raises ``EmbeddingsBridgeError("on_event_loop")`` on a thread with a running loop and ``("reentrant")`` on the
+    bridge's own executor, both before anything is scheduled. A refusal (``is_embeddings_refusal``) is raised as the
+    runtime raised it; any other runtime ``HTTPException`` becomes ``EmbeddingsBridgeError("upstream")``.
+    ``metadata["user_id"]`` is dropped: per-user token budgets do not apply to synchronous callers.
+    """
+    _sync_bridge.refuse_if_on_event_loop()
+    if api_url and not api_key:
+        effective = (provider or "").strip() or (_split_provider_model(model_id or "")[0] or "")
+        if _embeddings_provider_name(effective) != EmbeddingProvider.LOCAL_API.value:
+            # build_provider_config would attach the server's key to the caller's URL.
+            raise _EmbeddingsRequestRefused("Invalid embedding provider configuration")
+    if metadata:
+        metadata = {key: value for key, value in metadata.items() if key != "user_id"}
+    try:
+        return _sync_bridge.run(
+            (list(texts), provider, model_id, dimensions),
+            {
+                "api_key": api_key,
+                "api_url": api_url,
+                "metadata": metadata,
+                "cache_scope_sensitive": cache_scope_sensitive,
+                "credentials": credentials,
+            },
+            timeout,
+        )
+    except HTTPException as exc:
+        if is_embeddings_refusal(exc):
+            raise
+        raise _sync_bridge.EmbeddingsBridgeError(
+            "upstream",
+            status_code=getattr(exc, "upstream_status_code", exc.status_code),
+            detail=exc.detail,
+        ) from None
+
+
+def _spec_field(spec: Any, name: str) -> Any:
+    return spec.get(name) if isinstance(spec, dict) else getattr(spec, name, None)
+
+
+def _refuse_a_spec_the_runtime_would_not_run(
+    spec: Any,
+    provider: str,
+    model: str | None,
+    api_key: str | None,
+    api_url: str | None,
+) -> None:
+    """Refuse a model spec whose model, endpoint or key differs from what the runtime would use.
+
+    The runtime builds its config from the server's (``build_provider_config``), not from the caller's per-user copy,
+    so a differing field would run a different model or send a different key. The provider is not compared:
+    ``embedding_call_target`` takes it from this spec whenever the spec names one. ``trust_remote_code``, ``dimensions``
+    and storage dirs are not compared either: the admin list owns remote code, and K's async path ignores the others.
+    """
+    try:
+        runtime = build_provider_config(EmbeddingProvider(provider), _split_provider_model(model or "")[1], api_key, api_url)
+    except ValueError:
+        return  # the runtime refuses this call by itself
+    differing = []
+    spec_model = _spec_field(spec, "model_name_or_path")
+    if spec_model and str(spec_model) != runtime.get("model_name_or_path"):
+        differing.append("model_name_or_path")
+    spec_url = _spec_field(spec, "api_url")
+    if provider != EmbeddingProvider.LOCAL_API.value and spec_url and str(spec_url) != runtime.get("api_url"):
+        differing.append("api_url")
+    spec_key = _spec_field(spec, "api_key")
+    if isinstance(spec_key, str) and spec_key.strip() and not api_key and spec_key.strip() != runtime.get("api_key"):
+        differing.append("api_key")
+    if differing:
+        # Field names only: never a value.
+        raise _sync_bridge.refuse(
+            "config_mismatch", "the model spec differs from the runtime's config in " + ", ".join(differing)
+        )
+
+
+def create_embeddings_batch_for_config_blocking(
+    texts: list[str],
+    user_app_config: dict[str, Any],
+    model_id_override: str | None = None,
+    *,
+    timeout: float | None = None,
+) -> list[list[float]]:
+    """The engine's ``create_embeddings_batch(texts, user_app_config, model_id_override)`` on the runtime (TASK-13950.222).
+
+    The config selects the model (``embedding_call_target``; an unconfigured override is a ``ValueError``), and a spec
+    the runtime would run differently is refused with ``EmbeddingsBridgeError("config_mismatch")``.
+    """
+    _sync_bridge.refuse_if_on_event_loop()  # before resolution, so a config error cannot hide the programming error
+    provider, model, api_key, api_url = embedding_call_target(user_app_config, model_id_override)
+    if api_url:
+        try:
+            configured_url = build_provider_config(EmbeddingProvider(provider), model).get("api_url")
+        except ValueError:
+            configured_url = None
+        if configured_url == api_url:
+            # Unlike the Workflows and K paths, which send the spec URL explicitly, this hands the server's own URL back
+            # to config, so any server key it attaches goes only to the server's own endpoint.
+            api_url = None
+    spec = _embedding_model_spec_from_config(user_app_config, model_id_override)
+    if spec is not None:
+        _refuse_a_spec_the_runtime_would_not_run(spec, provider, model, api_key, api_url)
+    return create_embeddings_batch_blocking(texts, provider, model, api_key=api_key, api_url=api_url, timeout=timeout)
+
+
+def create_embedding_for_config_blocking(
+    text: str,
+    user_app_config: dict[str, Any],
+    model_id_override: str | None = None,
+    *,
+    timeout: float | None = None,
+) -> list[float]:
+    """The engine's ``create_embedding(text, user_app_config, model_id_override)`` on the runtime: one vector."""
+    return create_embeddings_batch_for_config_blocking([text], user_app_config, model_id_override, timeout=timeout)[0]

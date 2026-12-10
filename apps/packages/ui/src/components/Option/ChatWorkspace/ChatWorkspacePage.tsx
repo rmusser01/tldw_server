@@ -48,7 +48,7 @@ const createInitialRuntimeState = (
       : null
 })
 
-export const ChatWorkspacePage = () => {
+export const ChatWorkspacePage = ({ targetWorkspaceId }: { targetWorkspaceId?: string } = {}) => {
   const rawWorkspaceId = useWorkspaceStore((state) => state.workspaceId)
   const storeHydrated = useWorkspaceStore((state) => state.storeHydrated)
   const storeHydrationError = useWorkspaceStore((state) => state.storeHydrationError)
@@ -80,6 +80,9 @@ export const ChatWorkspacePage = () => {
     [rawWorkspaceId]
   )
   const workspaceReady = storeHydrated && workspaceId !== null
+  const activationWorkspaceId = targetWorkspaceId ?? (workspaceReady ? workspaceId : null)
+  const targetIsActive = !targetWorkspaceId ||
+    (workspaceReady && workspaceId === targetWorkspaceId && serverWorkspace?.metadata.id === targetWorkspaceId)
   const [hadPersistedWorkspaceContent] = React.useState(() =>
     collectResearchWorkspaceLegacyLocalStorageKeys().some(
       (key) =>
@@ -89,7 +92,7 @@ export const ChatWorkspacePage = () => {
   )
 
   React.useEffect(() => {
-    if (!storeHydrated || workspaceId) return
+    if (targetWorkspaceId || !storeHydrated || workspaceId) return
     let cancelled = false
     void Promise.resolve().then(() => {
       const current = useWorkspaceStore.getState()
@@ -107,7 +110,7 @@ export const ChatWorkspacePage = () => {
     return () => {
       cancelled = true
     }
-  }, [hadPersistedWorkspaceContent, storeHydrated, workspaceId])
+  }, [hadPersistedWorkspaceContent, storeHydrated, targetWorkspaceId, workspaceId])
 
   const [workspaceContext, setWorkspaceContext] =
     React.useState<WorkspaceContextState>(() => ({
@@ -297,9 +300,11 @@ export const ChatWorkspacePage = () => {
   return (
     <div data-testid="chat-workspace-page" className="h-full min-h-0 w-full min-w-0">
       <h1 className="sr-only">Chat Workspace</h1>
-      {workspaceId && workspaceReady ? (
-        <ActivatedLocalWorkspace key={workspaceId} workspaceId={workspaceId} webClip={false}>
-          {console}
+      {activationWorkspaceId ? (
+        <ActivatedLocalWorkspace key={activationWorkspaceId} workspaceId={activationWorkspaceId} webClip={false}>
+          {targetIsActive ? console : (
+            <p role="alert" className="p-6 text-sm text-text-muted">Workspace not connected</p>
+          )}
         </ActivatedLocalWorkspace>
       ) : console}
     </div>

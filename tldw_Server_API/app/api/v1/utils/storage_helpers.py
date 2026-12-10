@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 from pathlib import Path as PathlibPath
 
 from tldw_Server_API.app.api.v1.schemas.storage_schemas import GeneratedFile, QuotaStatus
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import FILE_CATEGORY_VOICE_CLONE
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 
 def _principal_is_storage_admin(principal: AuthPrincipal) -> bool:
@@ -64,7 +65,7 @@ def _to_generated_file(record: dict) -> GeneratedFile:
         folder_tag=record.get("folder_tag"),
         tags=record.get("tags", []),
         is_transient=record.get("is_transient", False),
-        expires_at=_parse_datetime(record.get("expires_at")),
+        expires_at=parse_iso_utc(record.get("expires_at")),
         retention_policy=record.get("retention_policy", "user_default"),
         is_deleted=record.get("is_deleted", False),
         deleted_at=_parse_datetime(record.get("deleted_at")),

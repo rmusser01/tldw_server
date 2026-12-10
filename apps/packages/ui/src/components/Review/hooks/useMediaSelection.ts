@@ -5,6 +5,13 @@ import { mediaResultKey } from '@/components/Media/types'
 import { useNavigate } from 'react-router-dom'
 import { useStorage } from '@plasmohq/storage/hook'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
+import {
+  MEDIA_COLLECTIONS_PATH,
+  mediaCollectionItemPath,
+  mediaCollectionItemsPath,
+  mediaCollectionPath,
+  mediaCollectionsListPath
+} from '@/services/tldw/media-paths'
 import { clearSetting, setSetting } from '@/services/settings/registry'
 import { bgRequest } from '@/services/background-proxy'
 import {
@@ -42,6 +49,7 @@ const DEFAULT_MEDIA_LIBRARY_STORAGE_USAGE: MediaLibraryStorageUsage = {
 const READING_PROGRESS_SUPPORTED_MEDIA_TYPES = new Set([
   'document',
   'docx',
+  'ebook',
   'epub',
   'html',
   'markdown',
@@ -81,11 +89,44 @@ const areReadingProgressMapsEqual = (
 
 export type MediaCollectionRecord = {
   id: string
+  serverId?: number
+  source?: 'server' | 'local'
   name: string
   description?: string
   itemIds: string[]
+  serverItemIdsByMemberKey?: Record<string, number>
   createdAt: string
   updatedAt: string
+}
+
+const normalizeServerCollectionRecord = (raw: any): MediaCollectionRecord | null => {
+  const numId = Number(raw?.id)
+  if (!Number.isFinite(numId) || numId <= 0) return null
+  const items = Array.isArray(raw?.items) ? raw.items : []
+  const itemIds: string[] = []
+  const serverItemIdsByMemberKey: Record<string, number> = {}
+  for (const item of items) {
+    const mediaId = item?.media_id ?? item?.mediaId
+    const itemId = Number(item?.id)
+    if (mediaId != null && String(mediaId).trim()) {
+      const key = `media:${String(mediaId).trim()}`
+      if (!itemIds.includes(key)) itemIds.push(key)
+      if (Number.isFinite(itemId) && itemId > 0) {
+        serverItemIdsByMemberKey[key] = Math.trunc(itemId)
+      }
+    }
+  }
+  return {
+    id: String(Math.trunc(numId)),
+    serverId: Math.trunc(numId),
+    source: 'server',
+    name: String(raw?.name || raw?.title || `Collection ${numId}`),
+    description: typeof raw?.description === 'string' ? raw.description : '',
+    itemIds,
+    serverItemIdsByMemberKey,
+    createdAt: String(raw?.created_at || raw?.createdAt || new Date().toISOString()),
+    updatedAt: String(raw?.updated_at || raw?.updatedAt || new Date().toISOString())
+  }
 }
 
 type OwnedMediaValues<T> = { ownerScope: string; values: T[] }
@@ -130,13 +171,39 @@ export interface MediaBulkTrashRecovery {
 const restoreDeletedNote = (request: (init: Parameters<typeof bgRequest>[0]) => Promise<unknown>, id: string, version: number) =>
   request({ path: `/api/v1/notes/${encodeURIComponent(id)}/restore?expected_version=${version}` as any, method: 'POST' as any })
 
+const buildCollectionItemCreateBody = (
+  mediaId: number,
+  item?: MediaResultItem | null
+): {
+  source_url: string
+  media_id: number
+  status: 'completed'
+  title?: string
+} => {
+  const truncatedId = Math.trunc(mediaId)
+  const rawSource =
+    (typeof item?.meta?.source === 'string' && item.meta.source.trim()) ||
+    (typeof item?.raw?.url === 'string' && item.raw.url.trim()) ||
+    ''
+  const sourceUrl = rawSource || `media://${truncatedId}`
+  const title = typeof item?.title === 'string' && item.title.trim() ? item.title.trim() : undefined
+  return {
+    source_url: sourceUrl,
+    media_id: truncatedId,
+    status: 'completed',
+    ...(title ? { title } : {})
+  }
+}
+
 export interface UseMediaSelectionDeps {
   ownerScope: string | null
+  initialCollectionId?: string | null
   t: (key: string, opts?: Record<string, any>) => string
   message: {
     error: (msg: string) => void
     warning: (msg: string) => void
     success: (msg: string) => void
+    info?: (msg: string) => void
   }
   displayResults: MediaResultItem[]
   selected: MediaResultItem | null
@@ -149,7 +216,7 @@ export interface UseMediaSelectionDeps {
 
 export function useMediaSelection(deps: UseMediaSelectionDeps) {
   const {
-    t, message, displayResults, ownerScope,
+    t, message, displayResults, ownerScope, initialCollectionId,
     selected, setSelected, setSelectedContent, setSelectedDetail, setLastFetchedId,
     refetch
   } = deps
@@ -220,13 +287,116 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     'json'
   )
 
-  // Collections
-  const [mediaCollections, setMediaCollections, collectionsReady] = useOwnedMediaValues<MediaCollectionRecord>(
+  // Collections (server-backed primary with owned browser-local fallback & 1-click import)
+  const [localMediaCollections, setLocalMediaCollections, collectionsReady] = useOwnedMediaValues<MediaCollectionRecord>(
     MEDIA_COLLECTIONS_STORAGE_KEY, ownerScope, isOwnerCurrent
   )
-  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null)
+  const [serverMediaCollections, setServerMediaCollections] = useState<MediaCollectionRecord[] | null>(null)
+  const [serverCollectionsLoaded, setServerCollectionsLoaded] = useState(false)
+  const [serverCollectionsLoadFailed, setServerCollectionsLoadFailed] = useState(false)
+  const [importingLocalCollections, setImportingLocalCollections] = useState(false)
+  const collectionsSource: 'server' | 'local' = serverMediaCollections !== null ? 'server' : 'local'
+  const mediaCollections = serverMediaCollections !== null ? serverMediaCollections : localMediaCollections
+  const setMediaCollections = setLocalMediaCollections
+  const legacyLocalCollections = useMemo(
+    () => (collectionsSource === 'server' ? localMediaCollections : []),
+    [collectionsSource, localMediaCollections]
+  )
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(
+    () => initialCollectionId ?? null
+  )
   const [collectionDraftName, setCollectionDraftName] = useState('')
   const collectionAddPending = useRef(false)
+
+  const refreshServerCollections = useCallback(async () => {
+    if (typeof (tldwClient as any).listMediaCollections !== 'function') {
+      setServerCollectionsLoadFailed(false)
+      setServerCollectionsLoaded(true)
+      return
+    }
+    const { request, isCurrent } = captureOperation()
+    if (!isCurrent()) return
+    const PAGE_SIZE = 100
+    const MAX_COLLECTION_PAGES = 50
+    try {
+      const allNormalized: MediaCollectionRecord[] = []
+      const seenIds = new Set<string>()
+      for (let currentPage = 1; currentPage <= MAX_COLLECTION_PAGES; currentPage += 1) {
+        if (!isCurrent()) return
+        const response = await request<any>({
+          path: mediaCollectionsListPath(currentPage, PAGE_SIZE),
+          method: 'GET'
+        })
+        if (!isCurrent()) return
+        const rawItems = Array.isArray(response)
+          ? response
+          : Array.isArray(response?.items)
+            ? response.items
+            : Array.isArray(response?.collections)
+              ? response.collections
+              : null
+        if (!rawItems) {
+          if (currentPage === 1) {
+            setServerCollectionsLoadFailed(true)
+            return
+          }
+          break
+        }
+        for (const row of rawItems) {
+          const normalized = normalizeServerCollectionRecord(row)
+          if (normalized && !seenIds.has(normalized.id)) {
+            seenIds.add(normalized.id)
+            allNormalized.push(normalized)
+          }
+        }
+        if (Array.isArray(response) || rawItems.length === 0) {
+          break
+        }
+        const reportedTotal = Number(response?.total ?? response?.pagination?.total)
+        const reportedTotalPages = Number(response?.total_pages ?? response?.pagination?.total_pages)
+        const reportedPageSize = Number(response?.size ?? response?.per_page ?? response?.pagination?.per_page ?? PAGE_SIZE)
+        const reportedHasMore = response?.has_more ?? response?.pagination?.has_more
+        if (reportedHasMore === false) {
+          break
+        }
+        if (Number.isFinite(reportedTotalPages) && reportedTotalPages >= 0 && currentPage >= reportedTotalPages) {
+          break
+        }
+        if (Number.isFinite(reportedTotal) && reportedTotal >= 0 && allNormalized.length >= reportedTotal) {
+          break
+        }
+        if (
+          reportedHasMore !== true &&
+          !(Number.isFinite(reportedTotal) && allNormalized.length < reportedTotal) &&
+          rawItems.length < (Number.isFinite(reportedPageSize) && reportedPageSize > 0 ? reportedPageSize : PAGE_SIZE)
+        ) {
+          break
+        }
+      }
+      if (!isCurrent()) return
+      setServerMediaCollections(allNormalized)
+      setServerCollectionsLoadFailed(false)
+      setServerCollectionsLoaded(true)
+    } catch (error) {
+      if (!isCurrent()) return
+      const status = getErrorStatusCode(error)
+      if (status === 404 || status === 405 || status === 501) {
+        // Server collections endpoint unsupported in current environment; fall back to owned local collections.
+        setServerCollectionsLoadFailed(false)
+        setServerCollectionsLoaded(true)
+      } else {
+        // Transient failure: preserve any active ?collection= filter instead of clearing it.
+        setServerCollectionsLoadFailed(true)
+      }
+    }
+  }, [captureOperation])
+
+  useEffect(() => {
+    setServerMediaCollections(null)
+    setServerCollectionsLoaded(false)
+    setServerCollectionsLoadFailed(false)
+    void refreshServerCollections()
+  }, [refreshServerCollections, authorityKey, ownerScope])
 
   // Storage usage
   const [libraryStorageUsage, setLibraryStorageUsage] = useState<MediaLibraryStorageUsage>(
@@ -300,6 +470,12 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     () => mediaCollections.find((entry) => entry.id === activeCollectionId) || null,
     [activeCollectionId, mediaCollections]
   )
+  const activeServerCollectionId = useMemo(() => {
+    if (!activeCollection || activeCollection.source !== 'server') return null
+    return typeof activeCollection.serverId === 'number' && activeCollection.serverId > 0
+      ? activeCollection.serverId
+      : null
+  }, [activeCollection])
 
   useEffect(() => {
     if (bulkSelectionMode || bulkSelectedIds.length === 0) return
@@ -308,13 +484,14 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
 
   useEffect(() => {
     if (!activeCollectionId) return
+    if (!collectionsReady || !serverCollectionsLoaded || serverCollectionsLoadFailed) return
     const exists = mediaCollections.some((entry) => entry.id === activeCollectionId)
     if (!exists) {
       setActiveCollectionId(null)
     }
-  }, [activeCollectionId, mediaCollections])
+  }, [activeCollectionId, collectionsReady, mediaCollections, serverCollectionsLoaded, serverCollectionsLoadFailed])
 
-  // Reading progress
+  // Reading progress (batch-first with graceful per-item fallback)
   useEffect(() => {
     const { signal, isCurrent } = captureOperation()
     if (!isCurrent()) return
@@ -329,13 +506,55 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       updateReadingProgressMap([])
       return
     }
+    const getReadingProgressBatch = (tldwClient as any).getReadingProgressBatch
     const getReadingProgress = (tldwClient as any).getReadingProgress
-    if (typeof getReadingProgress !== 'function') {
+    if (typeof getReadingProgressBatch !== 'function' && typeof getReadingProgress !== 'function') {
       updateReadingProgressMap([])
       return
     }
     let cancelled = false
     const fetchProgress = async () => {
+      if (typeof getReadingProgressBatch === 'function') {
+        try {
+          const batch = await getReadingProgressBatch.call(tldwClient, mediaIds, { signal })
+          if (cancelled || !isCurrent()) return
+          const batchMap =
+            batch && typeof batch === 'object'
+              ? (batch.progress && typeof batch.progress === 'object'
+                  ? batch.progress
+                  : batch.items && typeof batch.items === 'object'
+                    ? batch.items
+                    : null)
+              : null
+          if (batchMap) {
+            const entries: Array<[string, number]> = []
+            for (const mediaId of mediaIds) {
+              const row = batchMap[mediaId] ?? batchMap[Number(mediaId)]
+              if (row && row.has_progress !== false) {
+                const pct = row.percent_complete
+                if (typeof pct === 'number' && pct > 0) {
+                  entries.push([mediaId, pct])
+                }
+              }
+            }
+            updateReadingProgressMap(entries)
+            return
+          }
+        } catch (error) {
+          if (cancelled || !isCurrent()) return
+          const status = getErrorStatusCode(error)
+          if (status != null && status >= 500) {
+            readingProgressUnavailableRef.current = true
+            updateReadingProgressMap([])
+            return
+          }
+          // Fall through to legacy per-item endpoint if batch endpoint is absent/unmocked
+        }
+      }
+      if (typeof getReadingProgress !== 'function') {
+        updateReadingProgressMap([])
+        return
+      }
       const entries: Array<[string, number]> = []
       for (const mediaId of mediaIds) {
         if (cancelled || !isCurrent()) return
@@ -813,6 +1032,41 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       message.warning(t('review:mediaPage.collectionInvalidName', { defaultValue: 'Use a unique collection name (1–120 characters) and a description up to 2000 characters.' }))
       return null
     }
+    if (collectionsSource === 'server') {
+      const { request, isCurrent } = captureOperation()
+      if (!isCurrent()) return null
+      try {
+        const saved = id
+          ? await request<any>({
+              path: mediaCollectionPath(id),
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: { name, description }
+            })
+          : await request<any>({
+              path: MEDIA_COLLECTIONS_PATH,
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: { name, description, kind: 'media' }
+            })
+        if (!isCurrent()) return null
+        const normalized = normalizeServerCollectionRecord(saved)
+        if (!normalized) return null
+        setServerMediaCollections((rows) => {
+          const current = rows || []
+          return id
+            ? current.map((row) => (row.id === id ? { ...row, ...normalized, itemIds: row.itemIds, serverItemIdsByMemberKey: row.serverItemIdsByMemberKey } : row))
+            : [...current, normalized]
+        })
+        setActiveCollectionId(normalized.id)
+        return normalized.id
+      } catch {
+        if (isCurrent()) {
+          message.error(t('review:mediaPage.collectionSaveFailed', { defaultValue: 'Could not save collections. Please try again.' }))
+        }
+        return null
+      }
+    }
     const now = new Date().toISOString()
     const collectionId = id || crypto.randomUUID()
     if (!await saveCollections(rows => id
@@ -820,18 +1074,255 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       : [...rows, { id: collectionId, name, description, itemIds: [], createdAt: now, updatedAt: now }])) return null
     setActiveCollectionId(collectionId)
     return collectionId
-  }, [isOwnerCurrent, mediaCollections, message, saveCollections, t])
+  }, [captureOperation, collectionsSource, isOwnerCurrent, mediaCollections, message, saveCollections, t])
 
   const handleRemoveCollectionMember = useCallback(async (id: string, memberId: string) => {
+    if (collectionsSource === 'server') {
+      const { request, isCurrent } = captureOperation()
+      if (!isCurrent()) return false
+      const target = mediaCollections.find((row) => row.id === id)
+      const serverItemId = target?.serverItemIdsByMemberKey?.[memberId]
+      if (!serverItemId) {
+        setServerMediaCollections((rows) =>
+          (rows || []).map((row) =>
+            row.id === id
+              ? { ...row, itemIds: row.itemIds.filter((value) => value !== memberId) }
+              : row
+          )
+        )
+        return true
+      }
+      try {
+        await request({
+          path: mediaCollectionItemPath(id, serverItemId),
+          method: 'DELETE'
+        })
+        if (!isCurrent()) return false
+        setServerMediaCollections((rows) =>
+          (rows || []).map((row) => {
+            if (row.id !== id) return row
+            const nextMap = { ...(row.serverItemIdsByMemberKey || {}) }
+            delete nextMap[memberId]
+            return {
+              ...row,
+              itemIds: row.itemIds.filter((value) => value !== memberId),
+              serverItemIdsByMemberKey: nextMap,
+              updatedAt: new Date().toISOString()
+            }
+          })
+        )
+        return true
+      } catch {
+        if (isCurrent()) {
+          message.error(t('review:mediaPage.collectionSaveFailed', { defaultValue: 'Could not save collections. Please try again.' }))
+        }
+        return false
+      }
+    }
     return saveCollections(rows => rows.map(row => row.id === id
       ? { ...row, itemIds: row.itemIds.filter(value => value !== memberId), updatedAt: new Date().toISOString() } : row))
-  }, [saveCollections])
+  }, [captureOperation, collectionsSource, mediaCollections, message, saveCollections, t])
 
   const handleDeleteCollection = useCallback(async (id: string) => {
+    if (collectionsSource === 'server') {
+      const { request, isCurrent } = captureOperation()
+      if (!isCurrent()) return false
+      try {
+        await request({
+          path: mediaCollectionPath(id),
+          method: 'DELETE'
+        })
+        if (!isCurrent()) return false
+        setServerMediaCollections((rows) => (rows || []).filter((row) => row.id !== id))
+        if (activeCollectionId === id) setActiveCollectionId(null)
+        return true
+      } catch {
+        if (isCurrent()) {
+          message.error(t('review:mediaPage.collectionSaveFailed', { defaultValue: 'Could not save collections. Please try again.' }))
+        }
+        return false
+      }
+    }
     const saved = await saveCollections(rows => rows.filter(row => row.id !== id))
     if (saved && activeCollectionId === id) setActiveCollectionId(null)
     return saved
-  }, [activeCollectionId, saveCollections])
+  }, [activeCollectionId, captureOperation, collectionsSource, message, saveCollections, t])
+
+  const handleImportLocalCollectionsToServer = useCallback(async () => {
+    if (collectionsSource !== 'server' || legacyLocalCollections.length === 0 || importingLocalCollections) {
+      return 0
+    }
+    const { request, isCurrent } = captureOperation()
+    if (!isCurrent()) return 0
+    setImportingLocalCollections(true)
+    let importedCount = 0
+    let migratedMediaItemCount = 0
+    let failedCollectionCount = 0
+    let failedItemCount = 0
+    let skippedNonMediaCount = 0
+    const remainingLocalCollections: MediaCollectionRecord[] = []
+    try {
+      for (const localCol of legacyLocalCollections) {
+        if (!isCurrent()) return importedCount
+        const existing = (serverMediaCollections || []).find(
+          (row) => row.name.toLowerCase() === localCol.name.toLowerCase()
+        )
+        const hasImportableMedia = localCol.itemIds.some((memberId) => {
+          if (memberId.startsWith('note:')) return false
+          const mediaId = Number(memberId.replace(/^media:/, ''))
+          return Number.isFinite(mediaId) && mediaId > 0
+        })
+        if (!hasImportableMedia && localCol.itemIds.length > 0) {
+          const noteMembers = localCol.itemIds.filter((memberId) => memberId.startsWith('note:'))
+          if (noteMembers.length > 0) {
+            skippedNonMediaCount += noteMembers.length
+            remainingLocalCollections.push({
+              ...localCol,
+              itemIds: noteMembers
+            })
+            continue
+          }
+        }
+        let targetId = existing?.id
+        if (!targetId) {
+          try {
+            const created = await request<any>({
+              path: MEDIA_COLLECTIONS_PATH,
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: {
+                name: localCol.name,
+                description: localCol.description || '',
+                kind: 'media'
+              }
+            })
+            if (!isCurrent()) return importedCount
+            const normalized = normalizeServerCollectionRecord(created)
+            targetId = normalized?.id
+          } catch {
+            if (!isCurrent()) return importedCount
+            failedCollectionCount += 1
+            remainingLocalCollections.push(localCol)
+            continue
+          }
+        }
+        if (!targetId) {
+          failedCollectionCount += 1
+          remainingLocalCollections.push(localCol)
+          continue
+        }
+        const existingMembers = new Set(existing?.itemIds || [])
+        const unmigratedMemberIds: string[] = []
+        for (const memberId of localCol.itemIds) {
+          if (!isCurrent()) return importedCount
+          if (memberId.startsWith('note:')) {
+            skippedNonMediaCount += 1
+            unmigratedMemberIds.push(memberId)
+            continue
+          }
+          const mediaId = Number(memberId.replace(/^media:/, ''))
+          if (!Number.isFinite(mediaId) || mediaId <= 0) continue
+          const canonicalKey = `media:${Math.trunc(mediaId)}`
+          if (existingMembers.has(canonicalKey)) continue
+          const knownItem =
+            selectedMetadata.current.get(canonicalKey) ||
+            displayResults.find((row) => mediaResultKey(row) === canonicalKey) ||
+            null
+          try {
+            await request({
+              path: mediaCollectionItemsPath(targetId),
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: buildCollectionItemCreateBody(mediaId, knownItem)
+            })
+            existingMembers.add(canonicalKey)
+            migratedMediaItemCount += 1
+          } catch (error) {
+            if (!isCurrent()) return importedCount
+            if (getErrorStatusCode(error) === 409) {
+              existingMembers.add(canonicalKey)
+              migratedMediaItemCount += 1
+              continue
+            }
+            failedItemCount += 1
+            unmigratedMemberIds.push(memberId)
+          }
+        }
+        if (unmigratedMemberIds.length > 0) {
+          remainingLocalCollections.push({
+            ...localCol,
+            itemIds: unmigratedMemberIds
+          })
+        } else {
+          importedCount += 1
+        }
+      }
+      if (!isCurrent()) return importedCount
+      await setLocalMediaCollections(remainingLocalCollections)
+      await refreshServerCollections()
+      if (failedCollectionCount > 0 || failedItemCount > 0) {
+        message.warning(
+          t('review:mediaPage.collectionsImportPartial', {
+            defaultValue:
+              'Imported {{imported}} collection(s); {{failed}} item(s) could not be imported and were preserved locally.',
+            imported: importedCount,
+            failed: failedItemCount + failedCollectionCount
+          })
+        )
+      } else if (skippedNonMediaCount > 0) {
+        if (importedCount === 0 && migratedMediaItemCount === 0) {
+          message.warning(
+            t('review:mediaPage.collectionsImportNotesOnly', {
+              defaultValue:
+                'No media items were imported; {{skipped}} note item(s) cannot be stored in server media collections and were kept locally.',
+              skipped: skippedNonMediaCount
+            })
+          )
+        } else {
+          const notify = message.info ?? message.warning
+          notify(
+            t('review:mediaPage.collectionsImportSkippedNotes', {
+              defaultValue:
+                'Imported {{imported}} collection(s) ({{items}} media item(s)); {{skipped}} note item(s) were kept locally.',
+              imported: importedCount,
+              items: migratedMediaItemCount,
+              skipped: skippedNonMediaCount
+            })
+          )
+        }
+      } else {
+        message.success(
+          t('review:mediaPage.collectionsImported', {
+            defaultValue: 'Imported {{count}} local collection(s) to server.',
+            count: importedCount
+          })
+        )
+      }
+      return importedCount
+    } catch {
+      if (isCurrent()) {
+        message.error(
+          t('review:mediaPage.collectionsImportFailed', {
+            defaultValue: 'Could not import all local collections. Please try again.'
+          })
+        )
+      }
+      return importedCount
+    } finally {
+      setImportingLocalCollections(false)
+    }
+  }, [
+    captureOperation,
+    collectionsSource,
+    displayResults,
+    importingLocalCollections,
+    legacyLocalCollections,
+    message,
+    refreshServerCollections,
+    serverMediaCollections,
+    setLocalMediaCollections,
+    t
+  ])
 
   const checkCollectionMembers = useCallback(async (ids: string[]) => {
     const { request, isCurrent } = captureOperation()
@@ -876,6 +1367,101 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     const failed = checked.filter(row => !row.available).map(row => row.id)
     if (failed.length) message.warning(t('review:mediaPage.collectionPartialAdd', { defaultValue: 'Not added (unavailable or inaccessible): {{ids}}', ids: failed.join(', ') }))
     if (!selectedItemIds.length) return
+    if (collectionsSource === 'server') {
+      const { request, isCurrent } = captureOperation()
+      if (!isCurrent()) return
+      let targetId = existing?.id
+      if (!targetId) {
+        try {
+          const created = await request<any>({
+            path: MEDIA_COLLECTIONS_PATH,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { name, description: '', kind: 'media' }
+          })
+          if (!isCurrent()) return
+          targetId = normalizeServerCollectionRecord(created)?.id
+        } catch {
+          if (isCurrent()) {
+            message.error(
+              t('review:mediaPage.collectionSaveFailed', {
+                defaultValue: 'Could not save collections. Please try again.'
+              })
+            )
+          }
+          return
+        }
+      }
+      if (!targetId) return
+      const existingMembers = new Set(existing?.itemIds || [])
+      const selectedByKey = new Map(
+        bulkSelectedItems.map((item) => [mediaResultKey(item), item])
+      )
+      let addedCount = 0
+      const failedMemberKeys: string[] = []
+      for (const memberKey of selectedItemIds) {
+        if (!isCurrent()) return
+        if (memberKey.startsWith('note:')) continue
+        const mediaId = Number(memberKey.replace(/^media:/, ''))
+        if (!Number.isFinite(mediaId) || mediaId <= 0) continue
+        const canonicalKey = `media:${Math.trunc(mediaId)}`
+        if (existingMembers.has(canonicalKey)) {
+          addedCount += 1
+          continue
+        }
+        const item =
+          selectedByKey.get(canonicalKey) ||
+          selectedMetadata.current.get(canonicalKey) ||
+          null
+        try {
+          await request({
+            path: mediaCollectionItemsPath(targetId),
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: buildCollectionItemCreateBody(mediaId, item)
+          })
+          existingMembers.add(canonicalKey)
+          addedCount += 1
+        } catch (error) {
+          if (!isCurrent()) return
+          if (getErrorStatusCode(error) === 409) {
+            existingMembers.add(canonicalKey)
+            addedCount += 1
+            continue
+          }
+          failedMemberKeys.push(memberKey)
+        }
+      }
+      if (!isCurrent()) return
+      if (addedCount > 0 || !existing) {
+        await refreshServerCollections()
+      }
+      if (failedMemberKeys.length > 0 && addedCount === 0) {
+        message.error(
+          t('review:mediaPage.collectionSaveFailed', {
+            defaultValue: 'Could not save collections. Please try again.'
+          })
+        )
+        return
+      }
+      setActiveCollectionId(targetId)
+      setCollectionDraftName('')
+      if (failedMemberKeys.length > 0) {
+        message.warning(
+          t('review:mediaPage.collectionPartialAdd', {
+            defaultValue: 'Not added (unavailable or inaccessible): {{ids}}',
+            ids: failedMemberKeys.join(', ')
+          })
+        )
+      } else {
+        message.success(
+          t('review:mediaPage.collectionSaved', {
+            defaultValue: 'Saved selection to collection.'
+          })
+        )
+      }
+      return
+    }
     const now = new Date().toISOString()
     let id = existing?.id || crypto.randomUUID()
     if (!await saveCollections(rows => {
@@ -892,7 +1478,89 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     setCollectionDraftName('')
     message.success(t('review:mediaPage.collectionSaved', { defaultValue: 'Saved selection to collection.' }))
     } finally { collectionAddPending.current = false }
-  }, [activeCollection?.name, bulkSelectedItems, checkCollectionMembers, collectionDraftName, collectionsReady, isOwnerCurrent, mediaCollections, message, saveCollections, t])
+  }, [activeCollection?.name, bulkSelectedItems, captureOperation, checkCollectionMembers, collectionDraftName, collectionsReady, collectionsSource, isOwnerCurrent, mediaCollections, message, refreshServerCollections, saveCollections, t])
+
+  const handleBulkGenerateEmbeddings = useCallback(async () => {
+    const { isCurrent } = captureOperation()
+    if (!isCurrent()) return
+    const mediaIds = bulkSelectedMediaItems
+      .map((item) => Number(item.id))
+      .filter((id) => Number.isFinite(id) && id > 0)
+      .map((id) => Math.trunc(id))
+    if (mediaIds.length === 0) {
+      message.warning(
+        t('review:mediaPage.bulkEmbedNoMedia', {
+          defaultValue: 'Select at least one media item to generate embeddings.'
+        })
+      )
+      return
+    }
+    try {
+      const res = await tldwClient.batchGenerateMediaEmbeddings(mediaIds)
+      if (!isCurrent()) return
+      const submitted = res?.submitted ?? mediaIds.length
+      message.success(
+        t('review:mediaPage.bulkEmbedSuccess', {
+          defaultValue: 'Queued embeddings for {{count}} item(s).',
+          count: submitted
+        })
+      )
+    } catch (err: any) {
+      if (!isCurrent()) return
+      message.error(
+        err?.message ||
+          t('review:mediaPage.bulkEmbedFailed', {
+            defaultValue: 'Failed to queue embeddings.'
+          })
+      )
+    }
+  }, [bulkSelectedMediaItems, captureOperation, message, t])
+
+  const handleBulkReprocess = useCallback(async () => {
+    const { isCurrent } = captureOperation()
+    if (!isCurrent()) return
+    const mediaIds = bulkSelectedMediaItems
+      .map((item) => Number(item.id))
+      .filter((id) => Number.isFinite(id) && id > 0)
+      .map((id) => Math.trunc(id))
+    if (mediaIds.length === 0) {
+      message.warning(
+        t('review:mediaPage.bulkReprocessNoMedia', {
+          defaultValue: 'Select at least one media item to reprocess.'
+        })
+      )
+      return
+    }
+    let succeeded = 0
+    let failed = 0
+    for (const mediaId of mediaIds) {
+      if (!isCurrent()) return
+      try {
+        await tldwClient.reprocessMedia(mediaId)
+        succeeded += 1
+      } catch {
+        failed += 1
+      }
+    }
+    if (!isCurrent()) return
+    if (failed > 0) {
+      message.warning(
+        t('review:mediaPage.bulkReprocessPartial', {
+          defaultValue: 'Reprocessed {{succeeded}} item(s), {{failed}} failed.',
+          succeeded,
+          failed
+        })
+      )
+    } else {
+      message.success(
+        t('review:mediaPage.bulkReprocessSuccess', {
+          defaultValue: 'Queued reprocessing for {{count}} item(s).',
+          count: succeeded
+        })
+      )
+    }
+    void refetch()
+  }, [bulkSelectedMediaItems, captureOperation, message, refetch, t])
 
   const handleOpenSelectionInMultiReview = useCallback(
     async (items = bulkSelectedMediaItems) => {
@@ -1190,9 +1858,16 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     bulkSelectedNoteCount,
     // Collections
     mediaCollections, setMediaCollections,
+    collectionsSource,
+    serverCollectionsLoaded,
+    serverCollectionsLoadFailed,
+    legacyLocalCollections,
+    importingLocalCollections,
     activeCollectionId, setActiveCollectionId,
+    activeServerCollectionId,
     collectionDraftName, setCollectionDraftName,
     activeCollection,
+    refreshServerCollections,
     // Storage
     libraryStorageUsage,
     refreshLibraryStorageUsage,
@@ -1207,7 +1882,10 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     handleBulkRemoveKeywords,
     handleBulkDelete,
     handleBulkExport,
+    handleBulkGenerateEmbeddings,
+    handleBulkReprocess,
     handleAddSelectionToCollection,
+    handleImportLocalCollectionsToServer,
     handleSaveCollection, handleRemoveCollectionMember, handleDeleteCollection, handleCheckCollection,
     handleOpenSelectionInMultiReview,
     handleOpenCollectionInMultiReview,

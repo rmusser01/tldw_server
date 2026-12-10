@@ -31,27 +31,31 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
     WorkflowsSchedulerDB,
 )
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerError, get_global_scheduler
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
+    acp as _ensure_acp_handlers,  # noqa: F401  # register acp_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    acp as _ensure_acp_handlers,  # noqa: F401  # register acp_run
+    watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
     workflows as _ensure_handlers,  # noqa: F401  # register workflow_run
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_with_status_cached
+from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
@@ -171,6 +175,7 @@ class _WFRecurringScheduler:
         # Cache of per-user scheduler DB handles
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
         self._rescan_task: asyncio.Task | None = None
+        self._schedule_sources: dict[str, int] = {}
 
     async def start(self) -> None:
         async with self._lock:
@@ -284,6 +289,7 @@ class _WFRecurringScheduler:
                     if not s.enabled or s.id in seen_schedule_ids:
                         continue
                     seen_schedule_ids.add(s.id)
+                    self._schedule_sources[s.id] = uid
                     effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
                     acp_cfg = getattr(s, "acp_config_json", None)
                     if acp_cfg:
@@ -297,22 +303,29 @@ class _WFRecurringScheduler:
             logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
+        return sorted(self._schedule_store_inventory().owners)
+
+    def _schedule_store_inventory(self) -> ScheduleStoreInventory:
         if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
-            return [DatabasePaths.get_single_user_id()]
-        return self._local_schedule_user_ids()
+            return ScheduleStoreInventory({DatabasePaths.get_single_user_id()})
+        return self._local_schedule_store_inventory()
+
+    def _local_schedule_user_ids(self) -> list[int]:
+        return sorted(self._local_schedule_store_inventory().owners)
 
     @staticmethod
-    def _local_schedule_user_ids() -> list[int]:
-        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
-
-        user_ids = {DatabasePaths.get_single_user_id()}
+    def _local_schedule_store_inventory() -> ScheduleStoreInventory:
+        inventory = ScheduleStoreInventory({DatabasePaths.get_single_user_id()})
         try:
-            # Discovery, including retirement recovery, must not create storage.
+            # The generic local inventory creates its base directory; discovery here must not.
             base = DatabasePaths.resolve_user_db_base_dir()
-            user_ids.update(enumerate_user_ids_cached(base))
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Workflows scheduler: failed to enumerate user dirs: {exc}")
-        return sorted(user_ids)
+            owners, inventory.complete = enumerate_user_ids_with_status_cached(base)
+            inventory.owners.update(owners)
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+            inventory.complete = False
+        if not inventory.complete:
+            logger.warning("Workflows scheduler owner discovery was incomplete")
+        return inventory
 
     def _get_db(self, user_id: int) -> WorkflowsSchedulerDB:
         """Reuse the shared PostgreSQL database or open the user’s SQLite database."""
@@ -362,23 +375,25 @@ class _WFRecurringScheduler:
     async def _rescan_once(self) -> None:
         if not self._aps:
             return
-        schedule_owners = self._schedule_scan_user_ids()
         if await self._may_submit_cron():
-            await self._recover_schedule_retirements(schedule_owners)
+            await self._recover_schedule_retirements(self._schedule_scan_user_ids())
         # Collect desired enabled schedule IDs from all users
         desired: set[str] = set()
         seen_schedule_ids: set[str] = set()
-        for uid in schedule_owners:
+        inventory = self._schedule_store_inventory()
+        for uid in sorted(inventory.owners):
             try:
                 items = self._list_registered_schedules(uid)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
-                items = []
+                inventory.failed_reads.add(uid)
+                continue
             for s in items:
                 if not s.enabled or s.id in seen_schedule_ids:
                     continue
                 seen_schedule_ids.add(s.id)
                 desired.add(s.id)
+                self._schedule_sources[s.id] = uid
                 effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
                 acp_cfg = getattr(s, "acp_config_json", None)
                 if acp_cfg:
@@ -387,10 +402,23 @@ class _WFRecurringScheduler:
                     self._add_job(s, effective_uid)
         # Remove jobs that no longer exist or are disabled
         try:
-            current_ids = {j.id for j in (self._aps.get_jobs() or [])}
-            for jid in list(current_ids - desired):
+            jobs = {job.id: job for job in self._aps.get_jobs()}
+            # A legacy SQLite store can contain another user's schedules. Use
+            # the physical source from the last scan while keeping callback ownership intact.
+            self._schedule_sources = {sid: uid for sid, uid in self._schedule_sources.items() if sid in jobs}
+            shared_owner = (
+                DatabasePaths.get_single_user_id() if self._db.backend.config.backend_type == BackendType.POSTGRESQL else None
+            )
+            for jid in jobs.keys() - desired:
+                args = jobs[jid].args
+                source = self._schedule_sources.get(jid, args[1] if len(args) > 1 else None)
+                if shared_owner is not None:
+                    source = shared_owner
+                if not inventory.can_remove_missing(source):
+                    continue
                 try:
                     self._aps.remove_job(jid)
+                    self._schedule_sources.pop(jid, None)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(f"Workflows scheduler: failed to remove job {jid}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
@@ -496,7 +524,6 @@ class _WFRecurringScheduler:
         ``workflow_run``, using the ACP-specific configuration stored in
         ``acp_config_json``.
         """
-        import json as _json
 
         if not self._aps:
             return

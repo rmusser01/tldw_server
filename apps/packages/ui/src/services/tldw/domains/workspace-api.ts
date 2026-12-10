@@ -890,9 +890,7 @@ export interface WorkspaceNoteCreateRequest {
   keywords?: string[]
 }
 
-export interface WorkspaceNoteUpdateRequest {
-  title?: string
-  content?: string
+export interface WorkspaceNoteUpdateRequest extends WorkspaceNoteCreateRequest {
   keywords_json?: string
   version: number
 }

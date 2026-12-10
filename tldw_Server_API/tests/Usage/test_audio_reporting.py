@@ -26,17 +26,18 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Ledger seconds the test controls, per period."""
     used = {"today": 0.0, "month": 0.0}
 
-    async def _today(entity_value: str, category: str) -> float:
+    async def _today(scope: str, entity_value: str, category: str) -> float:
         """Today's recorded seconds."""
         return used["today"] if category == "minutes" else 0.0
 
-    async def _month(entity_value: str, category: str) -> float:
+    async def _month(scope, entity_value, category, start, end):
         """This month's recorded seconds."""
-        return used["month"] if category == "minutes" else 0.0
+        return {"total": used["month"] if category == "minutes" else 0.0}
 
-    monkeypatch.setattr(audio_quota, "ledger_used_today", _today)
-    monkeypatch.setattr(audio_quota, "ledger_used_this_month", _month)
-    monkeypatch.setattr(audio_quota, "_get_daily_ledger", AsyncMock(return_value=None))
+    async def get_ledger():
+        return SimpleNamespace(total_for_day=_today, peek_range=_month)
+
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", get_ledger)
     return used
 
 
@@ -62,10 +63,13 @@ async def test_daily_and_monthly_minutes_come_from_the_ledger(ledger: dict) -> N
 @pytest.mark.parametrize("reader", ["get_daily_minutes_used", "get_monthly_minutes_used"])
 async def test_mocked_reporting_does_not_initialize_real_ledger(ledger: dict, monkeypatch, reader: str) -> None:
     constructor = Mock(side_effect=RuntimeError("real database initialization is not allowed in this unit test"))
+    get_pool = AsyncMock(side_effect=AssertionError("real pool access is not allowed in this unit test"))
     monkeypatch.setattr(audio_quota, "_daily_ledger", None)
     monkeypatch.setattr(audio_quota, "ResourceDailyLedger", constructor)
+    monkeypatch.setattr(audio_quota, "get_db_pool", get_pool)
 
     assert await getattr(audio_quota, reader)(7) == 0.0
+    get_pool.assert_not_called()
     constructor.assert_not_called()
 
 
@@ -100,6 +104,33 @@ async def test_monthly_denial_is_named_monthly_with_no_daily_limit(
     allowed, _remaining = await audio_quota.check_daily_minutes_allow(7, 5.0)
     assert allowed is False
     assert await audio_quota.monthly_minutes_exhausted(7, 5.0) is True
+
+
+@pytest.mark.parametrize("store_failure", ["none", "unavailable"])
+async def test_monthly_minutes_exhausted_fails_open_when_store_unavailable(
+    store_failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Public monthly_minutes_exhausted fails open on store outage while admission checks still raise."""
+    from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
+
+    async def _limits(_user_id: int) -> dict:
+        """A monthly limit with no daily limit."""
+        return {"daily_minutes": None, "monthly_minutes": 60, "concurrent_jobs": None}
+
+    async def _unavailable_ledger():
+        """Return None or raise AudioQuotaStoreUnavailable depending on the case."""
+        if store_failure == "unavailable":
+            raise AudioQuotaStoreUnavailable("ledger offline")
+        return None
+
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", _limits)
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", _unavailable_ledger)
+
+    assert await audio_quota.monthly_minutes_exhausted(7, 1.0) is False
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.check_daily_minutes_allow(7, 1.0)
+    with pytest.raises(AudioQuotaStoreUnavailable):
+        await audio_quota.consume_daily_minutes(7, 1.0)
 
 
 def test_dead_rg_handle_machinery_is_gone() -> None:

@@ -27,8 +27,8 @@ async def audio_postgres(isolated_test_environment, monkeypatch):
         "datetime",
         SimpleNamespace(now=lambda _tz: datetime(2026, 9, 10, 12, tzinfo=timezone.utc)),
     )
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
     monkeypatch.setattr(audio_quota, "_daily_ledger", None)
+    monkeypatch.setattr(audio_quota, "_legacy_backfill_day", None)
     quota_checks.reset_ledger_cache()
     # Per-test databases reuse user IDs, but the resolver cache is process-local.
     quota_resolver.invalidate_all()
@@ -45,10 +45,11 @@ async def audio_profile_user(audio_postgres, minutes_used, monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import LedgerEntry, ResourceDailyLedger
-    from tldw_Server_API.app.core.Usage import quota_checks, quota_resolver
+    from tldw_Server_API.app.core.Usage import audio_quota, quota_checks, quota_resolver
 
     client, fixture_pool = audio_postgres
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
+    monkeypatch.setattr(audio_quota, "datetime", datetime)
 
     async def seed_profile_user():
         """Keep pooled profile setup on the same loop as the actual portal."""
@@ -246,7 +247,7 @@ async def test_postgres_audio_jobs_increment_current_day_without_replacing_minut
 
 
 @pytest.mark.asyncio
-async def test_postgres_legacy_audio_backfill_preserves_current_day_usage_once(audio_postgres, monkeypatch) -> None:
+async def test_postgres_legacy_audio_backfill_preserves_current_day_usage_once(audio_postgres) -> None:
     from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger
     from tldw_Server_API.app.core.Usage import audio_quota
 
@@ -260,10 +261,9 @@ async def test_postgres_legacy_audio_backfill_preserves_current_day_usage_once(a
     ledger = ResourceDailyLedger(db_pool=pool)
     await ledger.initialize()
 
-    await audio_quota._backfill_audio_usage_daily_to_ledger(ledger)
+    await audio_quota._backfill_audio_usage_daily_to_ledger(ledger, audio_quota.datetime.now(timezone.utc))
     # A new process retries the backfill; the existing operation id prevents double counting.
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
-    await audio_quota._backfill_audio_usage_daily_to_ledger(ledger)
+    await audio_quota._backfill_audio_usage_daily_to_ledger(ledger, audio_quota.datetime.now(timezone.utc))
 
     rows = await pool.fetch("SELECT day_utc, entity_value, units, op_id FROM resource_daily_ledger")
     assert rows == [
@@ -281,11 +281,12 @@ async def test_postgres_legacy_audio_backfill_preserves_current_day_usage_once(a
 async def test_postgres_audio_reads_backfill_legacy_usage_before_new_writes(
     audio_postgres, monkeypatch, reader: str
 ) -> None:
+    from tldw_Server_API.app.core.DB_Management import Resource_Daily_Ledger
     from tldw_Server_API.app.core.Usage import audio_quota
 
     _client, pool = audio_postgres
-    monkeypatch.setattr(audio_quota, "datetime", datetime)
-    today = datetime.now(timezone.utc).date()
+    monkeypatch.setattr(Resource_Daily_Ledger, "datetime", audio_quota.datetime)
+    today = audio_quota.datetime.now(timezone.utc).date()
     await pool.execute(
         "INSERT INTO audio_usage_daily (user_id, day, minutes_used) VALUES ($1, $2, $3)",
         7, today, 2.5,
@@ -301,15 +302,15 @@ async def test_postgres_audio_reads_backfill_legacy_usage_before_new_writes(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("minutes_used", [None])
 @pytest.mark.parametrize("daily_limit", [30.0])
-async def test_postgres_reporting_first_backfills_legacy_usage(configured_audio_profile_user, monkeypatch, restart_audio_ledger_caches):
+async def test_postgres_reporting_first_backfills_legacy_usage(configured_audio_profile_user, restart_audio_ledger_caches):
     """A profile-first upgrade reports migrated daily usage and remaining allowance."""
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-    from tldw_Server_API.app.core.Usage import audio_quota, quota_checks
+    from tldw_Server_API.app.core.Usage import quota_checks
 
     client, profile_pool, user_id, headers = configured_audio_profile_user
-    monkeypatch.setattr(audio_quota, "datetime", datetime)
     restart_audio_ledger_caches()
     quota_checks.reset_ledger_cache()
+
     async def seed_legacy_usage() -> None:
         pool = await get_db_pool()
         assert pool is profile_pool
@@ -333,3 +334,47 @@ async def test_postgres_reporting_first_backfills_legacy_usage(configured_audio_
         assert response.json()["quotas"]["audio"]["daily_minutes_used"] == 2.5  # nosec B101 - pytest regression assertion.
     finally:
         quota_checks.reset_ledger_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minutes_used", [None])
+@pytest.mark.parametrize("daily_limit", [30.0], ids=["configured-limit"])
+async def test_postgres_charge_visible_in_audio_and_profile(configured_audio_profile_user):
+    """The charging ledger feeds both public quota views even after the AuthNZ pool changes."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    client, profile_pool, user_id, headers = configured_audio_profile_user
+    charging_pool = await get_db_pool()
+    assert charging_pool is not profile_pool
+    assert charging_pool.settings.DATABASE_URL == profile_pool.settings.DATABASE_URL
+    allowed, remaining = await audio_quota.consume_daily_minutes(user_id, 1.5, operation_id="ninety-seconds")
+    assert (allowed, remaining) == (True, 28.5)
+    response = client.get("/api/v1/audio/stream/limits", headers=headers)
+    assert response.status_code == 200
+    assert (response.json()["used_today_minutes"], response.json()["remaining_minutes"]) == (1.5, 28.5)
+    response = client.get("/api/v1/users/me/profile", headers=headers)
+    assert response.status_code == 200
+    audio = response.json()["quotas"]["audio"]
+    assert (audio["daily_minutes_used"], audio["daily_minutes_remaining"]) == (1.5, 28.5)
+
+
+@pytest.mark.asyncio
+async def test_postgres_warm_audio_tier_and_job_use_no_ddl(audio_postgres, monkeypatch):
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    _client, pool = audio_postgres
+    original_execute = pool.execute
+    ddl = []
+
+    async def execute(query, *args):
+        if "CREATE TABLE" in query:
+            ddl.append(query)
+        return await original_execute(query, *args)
+
+    monkeypatch.setattr(pool, "execute", execute)
+    for tier in ("standard", "premium"):
+        await audio_quota.set_user_tier(7, tier)
+        await audio_quota.increment_jobs_started(7)
+        assert await audio_quota.get_user_tier(7) == tier
+    assert ddl == []

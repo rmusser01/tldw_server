@@ -32,7 +32,10 @@ const toSyncPayload = (annotations: Annotation[]) => ({
     note: ann.note,
     annotation_type: ann.annotationType ?? "highlight",
     chapter_title: ann.chapterTitle,
-    percentage: ann.percentage
+    percentage: ann.percentage,
+    ...(ann.rects?.length ? { rects: ann.rects } : {}),
+    ...(ann.quotePrefix ? { quote_prefix: ann.quotePrefix } : {}),
+    ...(ann.quoteSuffix ? { quote_suffix: ann.quoteSuffix } : {})
   })),
   client_ids: annotations.map((ann) => ann.id)
 })
@@ -133,7 +136,10 @@ export function useAnnotationSync(mediaId: number | null, debounceMs = 2000) {
           note: annotation.note,
           annotation_type: annotation.annotationType ?? "highlight",
           chapter_title: annotation.chapterTitle,
-          percentage: annotation.percentage
+          percentage: annotation.percentage,
+          ...(annotation.rects?.length ? { rects: annotation.rects } : {}),
+          ...(annotation.quotePrefix ? { quote_prefix: annotation.quotePrefix } : {}),
+          ...(annotation.quoteSuffix ? { quote_suffix: annotation.quoteSuffix } : {})
         })),
         submitted.map((annotation) => annotation.id),
         owner

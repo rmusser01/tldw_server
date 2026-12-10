@@ -29,7 +29,6 @@ from collections import Counter  # noqa: F401 - kept only for verify's unchanged
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from functools import partial
 from numbers import Real
 from types import SimpleNamespace  # noqa: F401  # no longer read here; kept so rag_split verify sees the same top-level imports as its base
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, TypedDict, cast, overload
@@ -68,14 +67,7 @@ from tldw_Server_API.app.core.testing import (
 )
 
 from .generation_executor import execute_generation_phase  # noqa: F401  # read as up.execute_generation_phase
-from .hyde import (
-    _embedding_model_from_config,
-    _embedding_provider_from_config,
-    _mark_runtime_used_for_embeddings,
-    _resolve_runtime_embedding_call,
-    _run_sync_embedding_call,
-    _runtime_local_embedding_call_kwargs,
-)
+from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan
 
@@ -2375,6 +2367,7 @@ async def unified_rag_pipeline(
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
     state = _run_state.PipelineState(rcfg)
+    stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:
         _prepare.prepare_request(rcfg, state)
 
@@ -2448,7 +2441,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             # ========== PRODUCTION DEFAULTS (env-based) ==========
             # If running in production, enable stricter guardrails by default
-            _query_prep.apply_guardrail_defaults(rcfg, state)
+            await _query_prep.apply_guardrail_defaults(rcfg, state)
 
             # ========== QUERY EXPANSION ==========
             await _query_prep.run_query_expansion(rcfg, state)
@@ -2517,6 +2510,10 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             await _self_correct.run_rewrite_loop(rcfg, state)
 
             # ========== RERANKING ==========
+            if stage_rankings is not None:
+                stage_rankings["pre_rerank_documents"] = _rerank.ranking_identities(
+                    state.result.documents or [], state.top_k,
+                )
             await _rerank.run_rerank(rcfg, state)
 
             # ========== SELF-CORRECTING RAG: WEB SEARCH FALLBACK (Stage 3) ==========
@@ -2532,12 +2529,34 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
             await _generation.run_generation(rcfg, state)
 
-            await _verification.check_citations_and_groundedness(rcfg, state)
+            # Publish initial citation reports in stage order. Let claims and repairs finish
+            # before a strict gate can replace the answer they are meant to evaluate.
+            defer_gate = state.require_hard_citations and (
+                rcfg.verification.enable_claims
+                or rcfg.verification.enable_post_verification
+                or (state.enable_numeric_fidelity and state.numeric_fidelity_behavior != "continue")
+            )
+            state.citation_candidate_answer = state.result.generated_answer
+            state.answer_declined = False
+            initial_candidate = state.citation_candidate_answer
+            _verification.check_answer_citations(state, enforce=not defer_gate)
+            initial_documents = state.result.documents
+            await _verification.run_fast_groundedness(rcfg, state)
             await _claims.run_claims(rcfg, state)
-
             await _verification.run_numeric_fidelity(rcfg, state)
-
             await _verification.run_post_verification(rcfg, state)
+            adopted_rerun = bool((state.result.metadata.get("adaptive_rerun") or {}).get("adopted"))
+            if not adopted_rerun and (
+                defer_gate
+                or state.claims_payload is not None
+                or state.citation_candidate_answer != initial_candidate
+                or state.result.documents is not initial_documents
+            ):
+                _verification.check_answer_citations(
+                    state,
+                    enforce=not state.answer_declined,
+                    candidate_answer=state.citation_candidate_answer,
+                )
 
             await _post_processing.finish_answer(rcfg, state)
 
@@ -2555,7 +2574,11 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
             TypeError,
             ValueError,
             asyncio.TimeoutError,
-        ):
+        ) as exc:
+            if (rcfg.runtime.evaluation_fixed_base or rcfg.runtime.evaluation_corpus_index is not None) and (
+                isinstance(exc, (TimeoutError, ConnectionError)) or getattr(exc, "retryable", False)
+            ):
+                raise ConnectionError("Retrieval index temporarily unavailable") from None
             state.result.errors.append("pipeline_failed")
             logger.error("Unified pipeline failed")
             if rcfg.resilience.fallback_on_error:
@@ -2577,6 +2600,12 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
                 state.result,
                 state.resolved_request,
                 retrieval_plan=state.retrieval_plan,
+            )
+
+        if stage_rankings is not None:
+            limit = stage_rankings.setdefault("final_k", state.top_k)
+            stage_rankings["reranked_documents"] = _rerank.ranking_identities(
+                state.result.documents or [], limit,
             )
 
         # Convert to Pydantic response
@@ -2649,6 +2678,8 @@ async def unified_batch_pipeline(
     Returns:
         List of results in the same order as queries
     """
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
     if credential_runtime is not None:
         kwargs["credential_runtime"] = credential_runtime
     semaphore = asyncio.Semaphore(max_concurrent)
@@ -2691,42 +2722,14 @@ async def unified_batch_pipeline(
     else:
         try:
             from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                create_embeddings_batch,
                 get_embedding_config,
             )
 
             # Get embeddings for representative texts
-            cfg = get_embedding_config()
-            provider = _embedding_provider_from_config(cfg)
-            effective_model = _embedding_model_from_config(cfg)
-            handle = None
-            call_kwargs: dict[str, Any] = {}
-            if credential_runtime is not None:
-                if provider == "openai":
-                    handle, call_kwargs = await _resolve_runtime_embedding_call(
-                        credential_runtime,
-                        provider,
-                        effective_model,
-                    )
-                else:
-                    call_kwargs = _runtime_local_embedding_call_kwargs(cfg, provider)
-            vectors = await _run_sync_embedding_call(
-                partial(
-                    create_embeddings_batch,
-                    rep_texts,
-                    cfg,
-                    None,
-                    **call_kwargs,
-                ),
-                on_success=(
-                    partial(
-                        _mark_runtime_used_for_embeddings,
-                        credential_runtime=credential_runtime,
-                        handle=handle,
-                    )
-                    if handle is not None
-                    else None
-                ),
+            vectors = await _embed_texts_via_runtime(
+                rep_texts,
+                get_embedding_config(),
+                credential_runtime=credential_runtime,
             )
 
             # Normalize vectors to unit length for cosine
@@ -2864,7 +2867,7 @@ async def unified_batch_pipeline(
                         result = await task
                         head_results[head_idx] = result
                     except BaseException as exc:  # noqa: BLE001 - surface as error
-                        if isinstance(exc, _RAG_PROVIDER_FAILURES):
+                        if isinstance(exc, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(exc):
                             raise
                         err = exc
                         head_results[head_idx] = exc
@@ -2923,7 +2926,7 @@ async def unified_batch_pipeline(
             head_results = await asyncio.gather(*fallback_coroutines, return_exceptions=True)
 
     for head_result in head_results:
-        if isinstance(head_result, _RAG_PROVIDER_FAILURES):
+        if isinstance(head_result, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(head_result):
             raise head_result
 
     # Build final results in original order, reusing unique results

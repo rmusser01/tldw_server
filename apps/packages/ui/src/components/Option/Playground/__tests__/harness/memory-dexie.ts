@@ -47,7 +47,19 @@ const PAGE_ASSIST_SCHEMA: Record<string, string> = {
   sttRecordings: "id, createdAt",
   mediaReadAlongAudioCache:
     "id, createdAt, lastUsedAt, [lastUsedAt+sizeBytes+id], mediaId, mediaKind, segmentId, settingsSignature, textHash",
-  searchTokens: "&[token+history_id], token"
+  searchTokens: "&[token+history_id], token",
+  chatCanvasDocuments: "id, conversationKey, updatedAt, createdAt",
+  chatCanvasRevisions:
+    "id, documentId, versionNumber, parentRevisionId, createdAt, [documentId+versionNumber]",
+  chatReviewAnnotations:
+    "id, targetKey, messageId, documentId, revisionId, status, createdAt",
+  chatSemanticTraces: "id, conversationKey, mode, transitionKind, createdAt",
+  syncConsentState: "scopeKey, consentRevision, syncEnabled, updatedAt",
+  syncOutbox:
+    "clientEnvelopeId, scopeKey, datasetId, consentRevision, domain, objectId, status, createdAt",
+  syncConflicts: "conflictId, scopeKey, datasetId, domain, objectId, status, createdAt",
+  syncAttachmentManifests:
+    "manifestId, scopeKey, datasetId, conversationId, state, updatedAt"
 }
 
 const clone = <T,>(value: T): T => (value === undefined ? value : structuredClone(value))

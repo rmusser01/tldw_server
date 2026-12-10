@@ -622,7 +622,10 @@ it.each(["/chat", "/settings"])("places the history validator above sidebar cons
   expect(view.getByTestId("selection-probe")).toHaveTextContent("present")
 })
 
-it.each(["/chat-workspace", "/research-workspace"])("places one fresh controller above %s", (path) => {
+const workspaceChatEntry = "/chat?mode=workspace&workspace=workspace-1"
+const workspaceHistoryPaths = [workspaceChatEntry, "/research-workspace"]
+
+it.each(workspaceHistoryPaths)("places one fresh controller above %s", (path) => {
   delete (globalThis as any).__tldwOptionShell
   const seen: any[] = []
   function Probe() {
@@ -672,23 +675,29 @@ it("reuses the shell controller and gives chat route reentry a fresh lifetime", 
   expect(seen.at(-1)).not.toBe(first)
 })
 
-it.each(["/chat-workspace", "/research-workspace"])("publishes reactive workspace route search on %s without replacing H1", path => {
+it.each(workspaceHistoryPaths)("publishes reactive workspace route search on %s without replacing H1", path => {
   delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell
   const seen: unknown[] = []
+  const url = new URL(path, "https://workspace.test")
+  const searchFor = (chatId: string) => {
+    const params = new URLSearchParams(url.search)
+    params.set("chatId", chatId)
+    return `?${params}`
+  }
   function Probe() {
     const search = React.useContext(WorkspaceChatRouteSearchContext)
     const selection = useHistorySelectionContext()
     const navigate = useNavigate()
     seen.push(selection?.getReference)
     return <><output aria-label="Workspace route search">{search}</output>
-      <button onClick={() => navigate(`${path}?chatId=chat-C`)}>Next query</button></>
+      <button onClick={() => navigate(`${url.pathname}${searchFor("chat-C")}`)}>Next query</button></>
   }
-  const view = render(<MemoryRouter initialEntries={[`${path}?chatId=chat-B`]}><OptionLayout><Probe /></OptionLayout></MemoryRouter>)
-  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent("?chatId=chat-B")
+  const view = render(<MemoryRouter initialEntries={[`${url.pathname}${searchFor("chat-B")}`]}><OptionLayout><Probe /></OptionLayout></MemoryRouter>)
+  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent(searchFor("chat-B"))
   const first = seen.at(-1)
   expect(first).toBeTypeOf("function")
   fireEvent.click(screen.getByRole("button", { name: "Next query" }))
-  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent("?chatId=chat-C")
+  expect(screen.getByLabelText("Workspace route search")).toHaveTextContent(searchFor("chat-C"))
   expect(seen.at(-1)).toBe(first)
   view.unmount()
   delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell

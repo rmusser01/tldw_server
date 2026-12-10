@@ -42,14 +42,27 @@ import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 import { ServerChatList } from "./ChatSidebar/ServerChatList"
 import { LocalChatList } from "./ChatSidebar/LocalChatList"
 import { FolderChatList } from "./ChatSidebar/FolderChatList"
+import { NeedsAttentionSection } from "./ChatSidebar/NeedsAttentionSection"
+import {
+  projectAttentionQueue,
+  resolveAttentionRoute,
+  useChatAttentionStore,
+  type ChatAttentionItem
+} from "@/store/chat-attention"
+import { useACPSessionsStore } from "@/store/acp-sessions"
+import { useAgentWorkbenchStore } from "@/store/agent-workbench"
+import {
+  serverChatSaveStatusStore,
+  toServerChatSaveStatus
+} from "@/store/server-chat-save-status"
 import {
   normalizeSidebarShortcutSelection,
   type SidebarShortcutAction
 } from "./ChatSidebar/shortcut-actions"
 import { isSidebarShortcutRouteActive } from "./ChatSidebar/shortcut-active"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
 import { NotesDockButton } from "@/components/Common/NotesDock"
-import { ModeToggle } from "@/components/Sidepanel/Chat/ModeToggle"
 
 interface ChatSidebarProps {
   /** Whether sidebar is collapsed */
@@ -147,15 +160,185 @@ export function ChatSidebar({
   const serverHistoryOverviewEnabled = useChatSurfaceCoordinatorStore(
     (state) => shouldEnableOptionalResource(state, "server-history")
   )
-  // XP-11 (#3101, decision 6): the chat list belongs to /chat. Elsewhere the
-  // sidebar keeps its navigation, Settings and tools, and reads no history.
-  const showChatList = isMainChatRoute(location.pathname)
+  // Global chat history stays out of workspace chat and other surfaces.
+  const showChatList = isMainChatRoute(location.pathname, location.search)
   const serverHistoryPanelVisible = showChatList &&
     !collapsed && recentHistoryVisible && (currentTab === "server" || currentTab === "all")
 
   const clearChat = useClearChat()
   const temporaryChat = useStoreMessageOption((state) => state.temporaryChat)
+  const activeStreaming = useStoreMessageOption((state) => state.streaming)
+  const activeServerChatId = useStoreMessageOption((state) => state.serverChatId)
+  const activeHistoryId = useStoreMessageOption((state) => state.historyId)
+  const activeServerChatTitle = useStoreMessageOption(
+    (state) => state.serverChatTitle
+  )
   const startRouteTransition = useRouteTransitionStore((state) => state.start)
+
+  const attentionOwnerKey = readOwner.ownerKey || "default"
+  const manualUnreadById = useChatAttentionStore(
+    (state) => state.manualUnreadByOwner[attentionOwnerKey]
+  )
+  const unseenResultById = useChatAttentionStore(
+    (state) => state.unseenResultByOwner[attentionOwnerKey]
+  )
+  const clearManualUnreadOnDeliberateVisit = useChatAttentionStore(
+    (state) => state.clearManualUnreadOnDeliberateVisit
+  )
+  const clearUnseenResult = useChatAttentionStore(
+    (state) => state.clearUnseenResult
+  )
+  const acpSessionsMap = useACPSessionsStore((state) => state.sessions)
+  const workbenchRunsBySessionId = useAgentWorkbenchStore((state) => state.runsBySessionId)
+  const fleetByParentSessionId = useAgentWorkbenchStore((state) => state.fleetByParentSessionId)
+  const [saveStatusEntries, setSaveStatusEntries] = React.useState(
+    () => serverChatSaveStatusStore.getState().entries
+  )
+  React.useEffect(() => {
+    return serverChatSaveStatusStore.subscribe((state) => {
+      setSaveStatusEntries(state.entries)
+    })
+  }, [])
+
+  const attentionItems = useMemo(() => {
+    const failedServerChatIds = Object.entries(saveStatusEntries)
+      .filter(([, entry]) => toServerChatSaveStatus(entry) === "failed")
+      .map(([chatId]) => ({
+        chatId,
+        title:
+          chatId === activeServerChatId && activeServerChatTitle
+            ? activeServerChatTitle
+            : undefined
+      }))
+
+    const acpSessions = Object.values(acpSessionsMap || {}).map((session) => ({
+      sessionId: session.id,
+      title: session.name || session.agentType || undefined,
+      state: session.state,
+      updatedAt: session.updatedAt
+    }))
+
+    const agentRuns = [
+      ...Object.values(workbenchRunsBySessionId || {}).map((run) => ({
+        sessionId: run.sessionId,
+        conversationId: run.conversationId ?? null,
+        title: run.title,
+        state: run.state,
+        pendingPermissionsCount: run.pendingPermissions.length,
+        pendingAskUserCount: run.pendingAskUsers.length,
+        updatedAt: run.updatedAt,
+        isFleetChild: run.isFleetChild,
+        parentSessionId: run.parentSessionId ?? null,
+      })),
+      ...Object.entries(fleetByParentSessionId || {}).flatMap(([parentId, children]) =>
+        children
+          .filter((child) => child.status === "running" || child.status === "failed")
+          .map((child) => ({
+            sessionId: child.child_session_id,
+            conversationId: workbenchRunsBySessionId[parentId]?.conversationId ?? null,
+            title: child.label || child.child_id,
+            state: child.status,
+            updatedAt: child.created_at,
+            isFleetChild: true,
+            parentSessionId: parentId,
+          }))
+      ),
+    ]
+
+    const runningChats =
+      activeStreaming && !location.pathname.startsWith("/chat")
+        ? [
+            {
+              chatId: activeServerChatId || activeHistoryId || "active-chat",
+              source: (activeServerChatId ? "server" : "local") as
+                | "server"
+                | "local",
+              title: activeServerChatTitle || undefined
+            }
+          ]
+        : []
+
+    return projectAttentionQueue({
+      ownerKey: attentionOwnerKey,
+      acpSessions,
+      agentRuns,
+      failedServerChatIds,
+      runningChats,
+      unseenResults: Object.values(unseenResultById || {}),
+      manualUnread: Object.values(manualUnreadById || {})
+    })
+  }, [
+    acpSessionsMap,
+    activeHistoryId,
+    activeServerChatId,
+    activeServerChatTitle,
+    activeStreaming,
+    attentionOwnerKey,
+    fleetByParentSessionId,
+    location.pathname,
+    manualUnreadById,
+    saveStatusEntries,
+    unseenResultById,
+    workbenchRunsBySessionId,
+  ])
+
+  const handleSelectAttentionItem = React.useCallback(
+    (item: ChatAttentionItem) => {
+      if (item.targetKind === "acp") {
+        const targetRoute = resolveAttentionRoute(item) || `/chat?session=${encodeURIComponent(item.id)}`
+        navigate(targetRoute)
+        onConversationSelected?.()
+        return
+      }
+      if (item.targetKind === "server") {
+        if (!location.pathname.startsWith("/chat")) {
+          navigate(`/chat?chat=${encodeURIComponent(item.id)}`)
+        } else if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("tldw:open-server-chat", {
+              detail: { chatId: item.id }
+            })
+          )
+        }
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("tldw:open-history", {
+            detail: { historyId: item.id }
+          })
+        )
+      }
+      clearManualUnreadOnDeliberateVisit(
+        attentionOwnerKey,
+        item.id,
+        item.capturedRevision
+      )
+      clearUnseenResult(attentionOwnerKey, item.id)
+      onConversationSelected?.()
+    },
+    [
+      attentionOwnerKey,
+      clearManualUnreadOnDeliberateVisit,
+      clearUnseenResult,
+      location.pathname,
+      navigate,
+      onConversationSelected
+    ]
+  )
+
+  const handleDismissAttentionItem = React.useCallback(
+    (item: ChatAttentionItem) => {
+      if (item.kind === "manual_unread") {
+        clearManualUnreadOnDeliberateVisit(
+          attentionOwnerKey,
+          item.id,
+          item.capturedRevision
+        )
+      } else if (item.kind === "unseen_result") {
+        clearUnseenResult(attentionOwnerKey, item.id)
+      }
+    },
+    [attentionOwnerKey, clearManualUnreadOnDeliberateVisit, clearUnseenResult]
+  )
 
   // Count only the verified view's successful server folder snapshot.
   const folderData = useFolderStore(useShallow(state => ({
@@ -334,7 +517,9 @@ export function ChatSidebar({
           : t('common:chatSidebar.tabs.folders', 'Folders'),
     },
   ];
-  const settingsShortcutActive = isSidebarShortcutRouteActive('/settings', location.pathname);
+  const hostedMode = isHostedTldwDeployment();
+  const settingsDestination = hostedMode ? "/account" : "/settings";
+  const settingsShortcutActive = isSidebarShortcutRouteActive(settingsDestination, location.pathname);
   const focusRingClasses =
     "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
   const recentConversationsExpanded = recentHistoryVisible
@@ -371,9 +556,9 @@ export function ChatSidebar({
         aria-label={historyLandmarkLabel}
         id={sidebarId}
         data-testid="chat-sidebar"
-      data-chat-sidebar
+        data-chat-sidebar
         className={cn(
-          "flex flex-col h-screen items-center py-4 gap-2 w-12 overflow-x-hidden overflow-y-auto no-scrollbar border-r border-border bg-surface2",
+          "flex flex-col h-dvh items-center py-4 gap-2 w-12 overflow-x-hidden overflow-y-auto no-scrollbar border-r border-border bg-surface2",
           className
         )}
       >
@@ -474,7 +659,7 @@ export function ChatSidebar({
               aria-label={t("common:chatSidebar.settings", "Settings")}
               aria-current={settingsShortcutActive ? "page" : undefined}
               data-testid="chat-sidebar-settings"
-              onClick={() => navigate("/settings")}
+              onClick={() => navigate(settingsDestination)}
               className={cn(
                 "p-2 rounded-lg",
                 focusRingClasses,
@@ -497,9 +682,9 @@ export function ChatSidebar({
       aria-label={historyLandmarkLabel}
       id={sidebarId}
       data-testid="chat-sidebar"
-        data-chat-sidebar
+      data-chat-sidebar
       className={cn(
-        "flex h-screen min-h-0 flex-col overflow-hidden border-r border-border bg-surface2",
+        "flex h-dvh min-h-0 flex-col overflow-hidden border-r border-border bg-surface2",
         className
       )}
       style={{ width: "var(--sidebar-width)" }}
@@ -647,6 +832,11 @@ export function ChatSidebar({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto" data-chat-sidebar-scroll>
+        <NeedsAttentionSection
+          items={attentionItems}
+          onSelectItem={handleSelectAttentionItem}
+          onDismissItem={handleDismissAttentionItem}
+        />
         {showChatList && (
           <>
             {/* Recent Conversations */}
@@ -773,7 +963,7 @@ export function ChatSidebar({
       {/* Footer */}
       <div className="shrink-0 border-t border-border px-3 py-2">
         <button
-          onClick={() => navigate("/settings")}
+          onClick={() => navigate(settingsDestination)}
           aria-current={settingsShortcutActive ? "page" : undefined}
           data-testid="chat-sidebar-settings"
           className={cn(
@@ -788,28 +978,23 @@ export function ChatSidebar({
           <span>{t("common:chatSidebar.settings", "Settings")}</span>
         </button>
         <div className="mt-2 border-t border-border pt-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-0 flex-1 basis-40">
-              <ModeToggle />
-            </div>
-            <div className="flex flex-wrap gap-1">
-              <NotesDockButton
-                appearance="ghost"
-                className="shrink-0"
-                tooltipPlacement="top"
-                ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
-              />
-              <QuickChatHelperButton
-                variant="inline"
-                showToggle={false}
-                appearance="ghost"
-                className="shrink-0"
-                ariaLabel={t(
-                  "option:quickChatHelper.tooltipSidebar",
-                  "Open Quick Chat Helper (sidebar)"
-                )}
-              />
-            </div>
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            <NotesDockButton
+              appearance="ghost"
+              className="shrink-0"
+              tooltipPlacement="top"
+              ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
+            />
+            <QuickChatHelperButton
+              variant="inline"
+              showToggle={false}
+              appearance="ghost"
+              className="shrink-0"
+              ariaLabel={t(
+                "option:quickChatHelper.tooltipSidebar",
+                "Open Quick Chat Helper (sidebar)"
+              )}
+            />
           </div>
         </div>
       </div>

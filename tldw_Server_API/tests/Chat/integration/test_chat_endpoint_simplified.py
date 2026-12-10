@@ -727,6 +727,50 @@ def test_chat_completion_basic(authenticated_client, mock_chacha_db, setup_depen
         mock_llm.assert_called_once()
 
 
+@pytest.mark.parametrize("template_name", [None, "omitted_fields"])
+def test_chat_completion_preserves_literal_prompt_text(
+    authenticated_client, mock_chacha_db, setup_dependencies, monkeypatch, tmp_path, template_name,
+):
+    from tldw_Server_API.app.core.Chat import prompt_template_manager
+
+    monkeypatch.setattr(prompt_template_manager, "PROMPT_TEMPLATES_DIR", tmp_path)
+    monkeypatch.setattr(prompt_template_manager, "_loaded_templates", {
+        "raw_passthrough": prompt_template_manager.DEFAULT_RAW_PASSTHROUGH_TEMPLATE,
+    })
+    if template_name:
+        (tmp_path / f"{template_name}.json").write_text(json.dumps({"name": template_name}), encoding="utf-8")
+
+    literal = """a < b && c > d; "λ" and '雪'
+{{ still_literal }}"""
+    messages = [
+        {"role": "system", "content": "\nsystem " + literal + "\n"},
+        {"role": "system", "content": "before\n\n\n\nafter"},
+        {"role": "user", "content": "user " + literal},
+        {"role": "assistant", "content": "assistant " + literal},
+        {"role": "user", "content": [{"type": "text", "text": literal}, {"type": "text", "text": "end & <"}]},
+    ]
+    body = {"model": "test-model", "api_provider": "openai", "messages": messages, "save_to_db": False}
+    if template_name:
+        body["prompt_template_name"] = template_name
+    with (
+        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as provider,
+        patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test-key"})),
+    ):
+        provider.return_value = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        response = authenticated_client.post("/api/v1/chat/completions", json=body)
+
+    assert response.status_code == 200, response.text
+    call = provider.call_args.kwargs
+    assert call["system_message"] == messages[0]["content"] + "\n\n" + messages[1]["content"]
+    sent = [message for message in call["messages_payload"] if message["role"] != "system"]
+    for actual, expected in zip(sent, messages[2:], strict=True):
+        assert actual["role"] == expected["role"]
+        content = expected["content"]
+        text_parts = [content] if isinstance(content, str) else [part["text"] for part in content]
+        received = actual["content"]
+        assert ([received] if isinstance(received, str) else [part["text"] for part in received]) == text_parts
+
+
 def test_chat_completion_missing_saved_llamacpp_grammar_is_bad_request(
     authenticated_client,
     mock_chacha_db,

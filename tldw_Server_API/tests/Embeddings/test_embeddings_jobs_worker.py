@@ -305,21 +305,15 @@ async def test_embeddings_worker_storage_uses_user_scoped_chroma_manager(monkeyp
             captured["user_id"] = user_id
             captured["user_embedding_config"] = user_embedding_config
 
-        def store_in_chroma(
-            self,
-            collection_name,
-            texts,
-            embeddings,
-            ids,
-            metadatas,
-            embedding_model_id_for_dim_check=None,
-        ):
-            captured["collection_name"] = collection_name
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            captured["media_id"] = media_id
             captured["texts"] = texts
             captured["embeddings"] = embeddings
-            captured["ids"] = ids
             captured["metadatas"] = metadatas
-            captured["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
+            captured["embedding_model_id_for_dim_check"] = model
 
     monkeypatch.setattr(jobs_worker, "ChromaDBManager", FakeChromaDBManager)
 
@@ -335,8 +329,7 @@ async def test_embeddings_worker_storage_uses_user_scoped_chroma_manager(monkeyp
 
     assert result["embedding_count"] == 1
     assert captured["user_id"] == "user-42"
-    assert captured["collection_name"] == "user_user-42_media_embeddings"
-    assert captured["ids"] == ["media_42_chunk_0"]
+    assert captured["media_id"] == 42  # nosec B101
     assert captured["embedding_model_id_for_dim_check"] == "test-model"
     assert captured["metadatas"][0]["chunk_type"] == "text"
 
@@ -376,21 +369,15 @@ async def test_embeddings_worker_storage_uses_first_normalized_chunk_type(monkey
             captured["user_id"] = user_id
             captured["user_embedding_config"] = user_embedding_config
 
-        def store_in_chroma(
-            self,
-            collection_name,
-            texts,
-            embeddings,
-            ids,
-            metadatas,
-            embedding_model_id_for_dim_check=None,
-        ):
-            captured["collection_name"] = collection_name
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            captured["media_id"] = media_id
             captured["texts"] = texts
             captured["embeddings"] = embeddings
-            captured["ids"] = ids
             captured["metadatas"] = metadatas
-            captured["embedding_model_id_for_dim_check"] = embedding_model_id_for_dim_check
+            captured["embedding_model_id_for_dim_check"] = model
 
     monkeypatch.setattr(jobs_worker, "ChromaDBManager", FakeChromaDBManager)
 
@@ -497,7 +484,7 @@ async def test_embeddings_worker_content_job_delays_complete_until_root_bookkeep
         await jobs_worker._handle_job(job)
 
     assert ("complete", "user-808", 808) not in call_order
-    assert captured["error"] == ("user-808", 808, "root update failed")
+    assert "error" not in captured  # nosec B101
 
 
 @pytest.mark.asyncio
@@ -587,7 +574,7 @@ async def test_embeddings_worker_chunking_skip_delays_complete_until_root_bookke
         await jobs_worker._handle_job(job)
 
     assert ("complete", "user-707", 707) not in call_order
-    assert captured["error"] == ("user-707", 707, "root update failed")
+    assert "error" not in captured  # nosec B101
 
 
 async def _run_a_refused_job(monkeypatch, job_type: str, model: str, provider: str):
@@ -637,7 +624,7 @@ async def test_worker_fails_an_unimplemented_provider_without_the_fallback(monke
 
     assert error.retryable is False
     assert str(error) == "Provider 'voyage' not implemented"
-    assert root_calls == [{"root": "root-1", "status": "failed", "error": "Provider 'voyage' not implemented"}]
+    assert root_calls == []  # nosec B101
 
 
 DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -673,8 +660,33 @@ async def test_worker_fails_an_admin_denied_model_without_the_fallback(monkeypat
 
     assert error.retryable is False
     assert str(error) == DENIED_MESSAGE
-    assert root_calls == [{"root": "root-1", "status": "failed", "error": DENIED_MESSAGE}]
+    assert root_calls == []  # nosec B101
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "job_type",
+    ["embeddings_embedding", "content_embeddings"],
+    ids=["jobs-embedding", "jobs-content"],
+)
+async def test_worker_fails_a_denied_tagged_local_api_model(monkeypatch, job_type):
+    """An Ollama-style tag is part of the model id: the denial applies to local_api, not to a provider named by it."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    tagged = "nomic-embed-text:latest"
+    set_llm_provider_overrides_cache_for_tests(
+        {"local_api": LLMProviderOverride(provider="local_api", denied_models=[tagged])}
+    )
+
+    error, root_calls = await _run_a_refused_job(monkeypatch, job_type, tagged, "local_api")
+
+    assert error.retryable is False
+    assert str(error) == DENIED_MESSAGE
+    assert root_calls == []  # nosec B101
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -771,8 +783,9 @@ async def test_main_loads_the_override_store_before_taking_jobs(authnz_users_db,
         def __init__(self, *_a, **_kw) -> None:
             pass
 
-        async def run(self, *, handler) -> None:
+        async def run(self, *, handler, on_failed=None, **_kwargs) -> None:
             assert handler is jobs_worker._handle_job
+            assert callable(on_failed)
             order.append("run")
 
     monkeypatch.setattr(overrides, "standalone_llm_provider_overrides", lambda: _RecordingStore(order))

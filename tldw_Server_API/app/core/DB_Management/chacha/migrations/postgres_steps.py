@@ -2360,10 +2360,45 @@ def _migrate_from_v91_to_v92_postgres(ctx, conn: Any) -> None:
 
 
 _DOCUMENT_CHAT_OWNER = "owner_id = current_setting('app.current_user_id', true)"
+_MESSAGE_ORDER_OWNER = """EXISTS (
+    SELECT 1 FROM messages AS message
+    WHERE message.id = message_insertion_order.message_id
+      AND message.client_id = current_setting('app.current_user_id', true)
+)"""
+
+
+def _postgres_owner_policy_matches(ctx, conn: Any, *, table: str, policy_name: str, predicate: str) -> bool:
+    policies = ctx.backend.execute(
+        "SELECT policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
+        "WHERE schemaname = current_schema() AND tablename = %s",
+        (table,),
+        connection=conn,
+    ).rows
+    if len(policies) != 1:
+        return False
+    policy = policies[0]
+
+    def normalize(value: str | None) -> tuple[str, ...]:
+        # pg_policies deparses string literals with doubled single quotes.
+        parts = re.split(r"('(?:[^']|'')*')", value or "")
+        return tuple(
+            part if index % 2 else ctx.normalize_postgres_catalog_expression(part)
+            for index, part in enumerate(parts)
+        )
+
+    expected = normalize(predicate)
+    return (
+        policy["policyname"] == policy_name
+        and policy["permissive"] == "PERMISSIVE"
+        and policy["roles"] == "{public}"
+        and policy["cmd"] == "ALL"
+        and normalize(policy["qual"]) == expected
+        and normalize(policy["with_check"]) == expected
+    )
 
 
 def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
-    """Validate link ownership and enabled order triggers without runtime DDL."""
+    """Validate link and order ownership and enabled triggers without runtime DDL."""
     backend = ctx.backend
     shape_ok = backend.execute(
         """SELECT c.relrowsecurity AND c.relforcerowsecurity
@@ -2390,20 +2425,11 @@ def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
             WHERE c.oid = to_regclass('document_chat_links') AND c.relnamespace = to_regnamespace(current_schema())""",
         connection=conn,
     ).scalar
-    policies = backend.execute(
-        "SELECT policyname, permissive, roles::text, cmd, qual, with_check FROM pg_policies "
-        "WHERE schemaname = current_schema() AND tablename = 'document_chat_links'",
-        connection=conn,
-    ).rows
-    normalize = ctx.normalize_postgres_catalog_expression
-    expected = normalize(_DOCUMENT_CHAT_OWNER)
-    if not shape_ok or len(policies) != 1:
+    if not shape_ok:
         raise SchemaError("Document chat links PostgreSQL schema is missing or unsafe.")  # noqa: TRY003
-    policy = policies[0]
-    if (
-        policy["policyname"] != "document_chat_links_owner"
-        or policy["permissive"] != "PERMISSIVE" or policy["roles"] != "{public}" or policy["cmd"] != "ALL"
-        or normalize(policy["qual"]) != expected or normalize(policy["with_check"]) != expected
+    if not _postgres_owner_policy_matches(
+        ctx, conn, table="document_chat_links", policy_name="document_chat_links_owner",
+        predicate=_DOCUMENT_CHAT_OWNER,
     ):
         raise SchemaError("Document chat links PostgreSQL ownership policy drifted.")  # noqa: TRY003
     order_ok = backend.execute(
@@ -2414,15 +2440,23 @@ def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
                         AND tgname IN ('messages_lock_insertion_order', 'messages_record_insertion_order'))
                     OR (tgrelid = c.oid AND tgname = 'message_insertion_order_immutable')))
             FROM pg_class c
-            WHERE c.oid = to_regclass('message_insertion_order')""",
+            WHERE c.oid = to_regclass('message_insertion_order') AND c.relnamespace = to_regnamespace(current_schema())""",
         connection=conn,
     ).scalar
     if not order_ok:
         raise SchemaError("Message insertion order PostgreSQL catalog is incomplete or unsafe.")  # noqa: TRY003
+    if not _postgres_owner_policy_matches(
+        ctx, conn, table="message_insertion_order", policy_name="message_insertion_order_tenant_isolation",
+        predicate=_MESSAGE_ORDER_OWNER,
+    ):
+        raise SchemaError("Message insertion order PostgreSQL ownership policy drifted.")  # noqa: TRY003
 
 
-def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
-    """Reconcile both V92 catalogs before publishing the new version."""
+def _ensure_postgres_workspace_catalogs(ctx, conn: Any) -> None:
+    """Complete both workspace lineages with their existing forced owner policies."""
+    from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import build_research_study_rls_sql
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
+
     message_order_schema.ensure_postgres_chat_catalog(
         ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
     )
@@ -2435,7 +2469,17 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
             f"USING ({_DOCUMENT_CHAT_OWNER}) WITH CHECK ({_DOCUMENT_CHAT_OWNER})",
         ):
             ctx.backend.execute(statement, connection=conn)
+    if not ctx.backend.table_exists("research_study_outputs", connection=conn):
+        for statement in RESEARCH_STUDY_SCHEMA:
+            ctx.backend.execute(statement, connection=conn)
+    for statement in build_research_study_rls_sql():
+        ctx.backend.execute(statement, connection=conn)
     verify_postgres_v93_catalog(ctx, conn)
+
+
+def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
+    """Converge both V92 catalogs and add Research Study publication storage."""
+    _ensure_postgres_workspace_catalogs(ctx, conn)
     ctx.backend.execute(
         "UPDATE db_schema_version SET version = 93 WHERE schema_name = %s AND version = 92",
         (ctx.schema_name,), connection=conn,
@@ -2444,7 +2488,75 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Chat catalog convergence failed PostgreSQL version verification.")  # noqa: TRY003
 
 
-# Source schema version -> step name for the v72 to v93 upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
+def _migrate_from_v93_to_v94_postgres(ctx, conn: Any) -> None:
+    """Extend renderer and asset CHECK constraints while retaining row policies."""
+    for statement in (
+        """ALTER TABLE persona_visual_packs
+           DROP CONSTRAINT persona_visual_packs_renderer_type_check,
+           ADD CONSTRAINT persona_visual_packs_renderer_type_check
+           CHECK (renderer_type IN ('sprite_frames','sprite_sheet','static_image','live2d','video_clips'))""",
+        """ALTER TABLE persona_visual_assets
+           DROP CONSTRAINT persona_visual_assets_asset_role_check,
+           ADD CONSTRAINT persona_visual_assets_asset_role_check
+           CHECK (asset_role IN ('frame','still_pose','sprite_sheet','preview','generated_candidate','video_clip'))""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 94 WHERE schema_name = %s AND version = 93",
+        (ctx.schema_name,),
+        connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 94:
+        raise SchemaError("Persona video PostgreSQL migration failed version verification.")
+
+
+def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
+    """Add private conversion staging and receipts with forced owner RLS."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
+
+    for statement in (
+        *PERSONA_VIDEO_CONVERSION_SCHEMA,
+        "ALTER TABLE persona_visual_conversion_sources ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE persona_visual_conversion_sources FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS persona_video_sources_owner ON persona_visual_conversion_sources",
+        """CREATE POLICY persona_video_sources_owner ON persona_visual_conversion_sources
+           USING (user_id = current_setting('app.current_user_id', true))
+           WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
+        "ALTER TABLE persona_visual_conversion_publications ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE persona_visual_conversion_publications FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS persona_video_publications_owner ON persona_visual_conversion_publications",
+        """CREATE POLICY persona_video_publications_owner ON persona_visual_conversion_publications
+           USING (user_id = current_setting('app.current_user_id', true))
+           WITH CHECK (user_id = current_setting('app.current_user_id', true))""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 95 WHERE schema_name = %s AND version = 94",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 95:
+        raise SchemaError("Persona conversion PostgreSQL migration failed version verification.")
+
+
+def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
+    """Complete catalogs for either lineage that already passed the V92 collision."""
+    _ensure_postgres_workspace_catalogs(ctx, conn)
+    # Published V93 passed the older scheduler bootstrap without these columns.
+    ctx.backend.execute(
+        "ALTER TABLE flashcard_reviews "
+        "ADD COLUMN IF NOT EXISTS pre_review_state_json TEXT, "
+        "ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+        raise SchemaError("Workspace catalog PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+# Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
 # `_POSTGRES_SCHEMA_VERSION` on CharactersRAGDB, and extend FROZEN_POSTGRES in the pins file.
@@ -2470,4 +2582,7 @@ POSTGRES_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_postgres",
     91: "_migrate_from_v91_to_v92_postgres",
     92: "_migrate_from_v92_to_v93_postgres",
+    93: "_migrate_from_v93_to_v94_postgres",
+    94: "_migrate_from_v94_to_v95_postgres",
+    95: "_migrate_from_v95_to_v96_postgres",
 }

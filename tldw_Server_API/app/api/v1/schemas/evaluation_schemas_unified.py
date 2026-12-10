@@ -515,7 +515,7 @@ class GEvalRequest(BaseModel):
         max_length=50000
     )
     metrics: Optional[list[Literal["fluency", "consistency", "relevance", "coherence"]]] = Field(
-        default=["fluency", "consistency", "relevance", "coherence"]
+        default=["fluency", "consistency", "relevance", "coherence"], min_length=1,
     )
     api_name: Optional[str] = Field("openai", description="LLM API to use")
     model: Optional[str] = Field(
@@ -602,7 +602,9 @@ class PropositionEvaluationResponse(BaseModel):
 class RAGEvaluationResponse(BaseModel):
     """RAG evaluation response"""
     metrics: dict[str, EvaluationMetric]
-    overall_score: float = Field(..., ge=0.0, le=1.0)
+    overall_score: Optional[float] = Field(
+        ..., ge=0.0, le=1.0, description="Aggregate over available metrics, or null when none were scored."
+    )
     retrieval_quality: float = Field(..., ge=0.0, le=1.0)
     generation_quality: float = Field(..., ge=0.0, le=1.0)
     suggestions: Optional[list[str]] = None

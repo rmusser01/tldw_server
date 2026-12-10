@@ -106,12 +106,7 @@ class _BrokenCreateVersionDb:
 @pytest.mark.asyncio
 async def test_create_version_returns_404_before_db_call_when_media_missing(monkeypatch):
     db = _BrokenCreateVersionDb()
-    monkeypatch.setattr(
-        media_versions_endpoint,
-        "check_media_exists",
-        lambda _db, media_id: None,
-        raising=True,
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists", lambda _db, media_id: None)
 
     with pytest.raises(HTTPException) as exc_info:
         await create_version(
@@ -148,10 +143,7 @@ async def test_create_version_maps_db_errors_when_media_exists(
 ):
     logger_stub = _patch_endpoint_logger(monkeypatch)
     monkeypatch.setattr(
-        media_versions_endpoint,
-        "check_media_exists",
-        lambda _db, media_id: media_id,
-        raising=True,
+        "tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists", lambda _db, media_id: media_id
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -180,10 +172,7 @@ async def test_create_version_maps_db_errors_when_media_exists(
 async def test_create_version_sanitizes_unexpected_error_log(monkeypatch):
     logger_stub = _patch_endpoint_logger(monkeypatch)
     monkeypatch.setattr(
-        media_versions_endpoint,
-        "check_media_exists",
-        lambda _db, media_id: media_id,
-        raising=True,
+        "tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists", lambda _db, media_id: media_id
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -214,17 +203,25 @@ async def test_create_version_sanitizes_unexpected_error_log(monkeypatch):
 async def test_create_version_requires_the_analyzed_source(monkeypatch, changed):
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.schemas.media_response_models import MediaDetailResponse
     from tldw_Server_API.app.api.v1.utils.media_analysis import media_source_sha256
 
     db = _BrokenCreateVersionDb()
     db.create_document_version = Mock(return_value={"version_number": 2, "uuid": "version-uuid-2"})
     text = "x" * 1_405_967
-    monkeypatch.setattr(media_versions_endpoint, "check_media_exists", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists", lambda *_args, **_kwargs: True)
     read_text = Mock(return_value=text)
-    monkeypatch.setattr(media_versions_endpoint, "read_saved_media_text", read_text)
-    monkeypatch.setattr(media_versions_endpoint, "get_full_media_details_rich", lambda **_kwargs: {"id": 42})
-    monkeypatch.setattr(media_versions_endpoint, "MediaDetailResponse", lambda **_kwargs: MediaDetailResponse.model_construct(id=42))
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text", read_text)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_db.api.get_full_media_details_rich",
+        lambda **_kwargs: {
+            "media_id": 42,
+            "source": {"title": "t", "type": "pdf"},
+            "processing": {},
+            "content": {"metadata": {}, "text": text, "word_count": 1},
+            "keywords": [],
+            "timestamps": [],
+        },
+    )
 
     request = create_version(
         media_id=42,

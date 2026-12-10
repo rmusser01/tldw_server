@@ -88,6 +88,7 @@ export interface HistorySendTurn {
     id?: string
     /** "model (Provider)", for messages about this reply (CC-N2). */
     label?: string
+    provider?: string
   }
   /**
    * How the reply ended when it should stay in the transcript instead of in

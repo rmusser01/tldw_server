@@ -3317,11 +3317,20 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     const history = resolveKnowledgeNoteProvenance(originalMetadata)
     if (history.state === 'deleted') return t('option:notesSearch.sourceHistoryRemoved', { defaultValue: 'Source history was removed. Ordinary edits keep it removed.' })
     if (history.reconciliation) return t('option:notesSearch.sourceHistoryReconciled', { defaultValue: 'Retained source history differs from the portable copy. The retained history is used.' })
-    if (history.provenance?.origin === 'knowledge_qa') {
+    if (
+      history.provenance?.origin === 'knowledge_qa' ||
+      history.provenance?.origin === 'reviewed_sources'
+    ) {
+      const originLabel =
+        history.provenance.origin === 'reviewed_sources'
+          ? t('option:notesSearch.provenanceReviewedSources', {
+              defaultValue: 'Origin: Reviewed Sources',
+            })
+          : t('option:notesSearch.provenanceKnowledgeQa', {
+              defaultValue: 'Origin: Knowledge QA',
+            })
       return [
-        t('option:notesSearch.provenanceKnowledgeQa', {
-          defaultValue: 'Origin: Knowledge QA',
-        }),
+        originLabel,
         history.provenance.trust_state,
         history.provenance.evidence_origin,
         history.provenance.thread_id

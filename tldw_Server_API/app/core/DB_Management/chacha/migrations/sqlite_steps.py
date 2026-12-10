@@ -2424,15 +2424,25 @@ def _migrate_from_v85_to_v86(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Reconcile the two V86 catalogs without rebuilding existing link rows."""
+def _ensure_sqlite_workspace_catalogs(ctx, conn: sqlite3.Connection) -> None:
+    """Complete the two workspace lineages without recreating their rows."""
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
+
     message_order_schema.ensure_sqlite_chat_catalog(
         ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
     )
     if not ctx.backend.table_exists("document_chat_links", connection=conn):
         for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
             conn.execute(statement)
+    if not ctx.backend.table_exists("research_study_outputs", connection=conn):
+        for statement in RESEARCH_STUDY_SCHEMA:
+            conn.execute(statement)
     verify_sqlite_v87_catalog(conn)
+
+
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Converge both V86 catalogs and add Research Study publication storage."""
+    _ensure_sqlite_workspace_catalogs(ctx, conn)
     conn.execute(
         "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
         (ctx.schema_name,),
@@ -2460,6 +2470,66 @@ def verify_sqlite_v87_catalog(conn: sqlite3.Connection) -> None:
     ).fetchone()
     if order_objects[0] != 3:
         raise SchemaError("Message insertion order SQLite catalog is incomplete.")  # noqa: TRY003
+
+
+def _migrate_from_v87_to_v88_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Replace the two constrained visual tables without firing inbound cascades."""
+    if not conn.in_transaction or conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise SchemaError("Persona visual catalog rebuild requires an isolated migration transaction.")
+    indexes = []
+    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V44_TO_V45):
+        if statement.startswith("CREATE TABLE IF NOT EXISTS persona_visual_packs ("):
+            conn.execute(statement.replace(
+                "CREATE TABLE IF NOT EXISTS persona_visual_packs (", "CREATE TABLE persona_visual_packs_v88 (",
+            ).replace("'static_image','live2d'", "'static_image','live2d','video_clips'"))
+        elif statement.startswith("CREATE TABLE IF NOT EXISTS persona_visual_assets ("):
+            conn.execute(statement.replace(
+                "CREATE TABLE IF NOT EXISTS persona_visual_assets (", "CREATE TABLE persona_visual_assets_v88 (",
+            ).replace("'preview','generated_candidate'", "'preview','generated_candidate','video_clip'"))
+        elif statement.startswith((
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_visual_packs_",
+            "CREATE INDEX IF NOT EXISTS idx_persona_visual_packs_",
+            "CREATE INDEX IF NOT EXISTS idx_persona_visual_assets_",
+        )):
+            indexes.append(statement)
+    conn.execute("ALTER TABLE persona_visual_packs_v88 ADD COLUMN companion_behavior_json TEXT")
+    conn.execute("INSERT INTO persona_visual_packs_v88 SELECT * FROM persona_visual_packs")
+    conn.execute("INSERT INTO persona_visual_assets_v88 SELECT * FROM persona_visual_assets")
+    conn.execute("DROP TABLE persona_visual_assets")
+    conn.execute("DROP TABLE persona_visual_packs")
+    conn.execute("ALTER TABLE persona_visual_packs_v88 RENAME TO persona_visual_packs")
+    conn.execute("ALTER TABLE persona_visual_assets_v88 RENAME TO persona_visual_assets")
+    for statement in indexes:
+        conn.execute(statement)
+    if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise SchemaError("Persona visual catalog rebuild failed foreign-key verification.")
+    conn.execute(
+        "UPDATE db_schema_version SET version = 88 WHERE schema_name = ? AND version = 87",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add private conversion sources and resumable publication receipts."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PERSONA_VIDEO_CONVERSION_SCHEMA
+
+    for statement in PERSONA_VIDEO_CONVERSION_SCHEMA:
+        conn.execute(statement)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 89 WHERE schema_name = ? AND version = 88",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Complete catalogs for either lineage that already passed the V86 collision."""
+    _ensure_sqlite_workspace_catalogs(ctx, conn)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
+        (ctx.schema_name,),
+    )
+    if sqlite_schema._get_db_version(ctx, conn) != 90:
+        raise SchemaError("Workspace catalog SQLite migration failed version verification.")  # noqa: TRY003
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2550,4 +2620,7 @@ SQLITE_STEPS: dict[int, str] = {
     84: "migrate_sqlite_transcripts",
     85: "_migrate_from_v85_to_v86",
     86: "_migrate_from_v86_to_v87_sqlite",
+    87: "_migrate_from_v87_to_v88_sqlite",
+    88: "_migrate_from_v88_to_v89_sqlite",
+    89: "_migrate_from_v89_to_v90_sqlite",
 }

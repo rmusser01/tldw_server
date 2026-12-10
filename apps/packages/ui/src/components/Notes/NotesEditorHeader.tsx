@@ -19,7 +19,9 @@ import {
   Eye as EyeIcon,
   Edit3 as EditIcon,
   Columns2 as SplitIcon,
+  MessageSquare as MessageSquareIcon,
   MoreHorizontal,
+  PanelRight as PanelRightIcon,
   Printer as PrinterIcon
 } from 'lucide-react'
 
@@ -48,6 +50,8 @@ interface NotesEditorHeaderProps {
   canDelete: boolean
   isDirty?: boolean
   saveIndicator?: SaveIndicatorState
+  hideInlineRetry?: boolean
+  hideSecondaryActions?: boolean
   lastSavedAt?: string | null
   /** Version, last save and server shown in the status pill's tooltip. */
   saveStatusDetail?: string | null
@@ -59,6 +63,8 @@ interface NotesEditorHeaderProps {
   onChangeEditorMode: (mode: 'edit' | 'split' | 'preview') => void
   onCopy: (mode: 'content' | 'markdown') => void
   onGenerateFlashcards: () => void
+  onGenerateQuiz?: () => void
+  onChatAboutNote?: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
   onExport: (format: 'md' | 'json' | 'print') => void
@@ -66,6 +72,9 @@ interface NotesEditorHeaderProps {
   onSaveAndNew?: () => void
   onDelete: () => void
   studioBadgeLabel?: string | null
+  showInspectorToggle?: boolean
+  inspectorOpen?: boolean
+  onToggleInspector?: () => void
 }
 
 const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
@@ -93,6 +102,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   canDelete,
   isDirty,
   saveIndicator = 'idle',
+  hideInlineRetry = false,
+  hideSecondaryActions = false,
   lastSavedAt,
   saveStatusDetail = null,
   onOpenLinkedConversation,
@@ -103,6 +114,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onChangeEditorMode,
   onCopy,
   onGenerateFlashcards,
+  onGenerateQuiz,
+  onChatAboutNote,
   onCreateStudyPack,
   onOpenNotesStudio,
   onExport,
@@ -110,6 +123,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onSaveAndNew,
   onDelete,
   studioBadgeLabel = null,
+  showInspectorToggle = false,
+  inspectorOpen = false,
+  onToggleInspector,
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const { token } = theme.useToken()
@@ -220,7 +236,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             : t('option:notesSearch.pinNoteAction', { defaultValue: 'Pin' }),
           icon: (
             <StarIcon
-              className={`w-4 h-4 ${isPinned ? 'fill-current text-amber-500' : ''}`}
+              className={`w-4 h-4 ${isPinned ? 'fill-current text-warn' : ''}`}
             />
           ),
           disabled: !canPin
@@ -265,6 +281,28 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         }
       ]
 
+      if (onChatAboutNote) {
+        aiChildren.push({
+          key: 'chat-about-note',
+          label: t('option:notesSearch.chatAboutNoteAction', {
+            defaultValue: 'Chat about this note'
+          }),
+          icon: (<MessageSquareIcon className="w-4 h-4" />),
+          disabled: !hasContent
+        })
+      }
+
+      if (onGenerateQuiz) {
+        aiChildren.push({
+          key: 'generate-quiz',
+          label: t('option:notesSearch.generateQuizAction', {
+            defaultValue: 'Generate quiz'
+          }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canGenerateFlashcards
+        })
+      }
+
       if (isMobileViewport) {
         aiChildren.push({
           key: 'study-pack',
@@ -284,59 +322,61 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     }
 
     // --- Export group ---
-    items.push({
-      type: 'group' as const,
-      label: t('option:notesSearch.overflowGroupExport', { defaultValue: 'Export' }),
-      children: [
-        {
-          key: 'copy-submenu',
-          label: t('option:notesSearch.toolbarCopyTooltip', { defaultValue: 'Copy' }),
-          icon: (<CopyIcon className="w-4 h-4" />),
-          disabled: !hasContent,
-          children: [
-            {
-              key: 'copy-content',
-              label: t('option:notesSearch.copyModeContentOnly', {
-                defaultValue: 'Content only'
-              })
-            },
-            {
-              key: 'copy-markdown',
-              label: t('option:notesSearch.copyModeMarkdown', {
-                defaultValue: 'Markdown with title'
-              })
-            }
-          ]
-        },
-        {
-          key: 'export-submenu',
-          label: t('option:notesSearch.exportSingleAction', { defaultValue: 'Export' }),
-          icon: (<FileDownIcon className="w-4 h-4" />),
-          disabled: !canExport,
-          children: [
-            {
-              key: 'export-md',
-              label: t('option:notesSearch.exportSingleMd', {
-                defaultValue: 'Markdown (.md)'
-              })
-            },
-            {
-              key: 'export-json',
-              label: t('option:notesSearch.exportSingleJson', {
-                defaultValue: 'JSON (.json)'
-              })
-            },
-            {
-              key: 'export-print',
-              label: t('option:notesSearch.exportSinglePrint', {
-                defaultValue: 'Print / Save as PDF'
-              }),
-              icon: (<PrinterIcon className="w-4 h-4" />)
-            }
-          ]
-        }
-      ]
-    })
+    if (!hideSecondaryActions || canExport || hasContent) {
+      items.push({
+        type: 'group' as const,
+        label: t('option:notesSearch.overflowGroupExport', { defaultValue: 'Export' }),
+        children: [
+          {
+            key: 'copy-submenu',
+            label: t('option:notesSearch.toolbarCopyTooltip', { defaultValue: 'Copy' }),
+            icon: (<CopyIcon className="w-4 h-4" />),
+            disabled: !hasContent,
+            children: [
+              {
+                key: 'copy-content',
+                label: t('option:notesSearch.copyModeContentOnly', {
+                  defaultValue: 'Content only'
+                })
+              },
+              {
+                key: 'copy-markdown',
+                label: t('option:notesSearch.copyModeMarkdown', {
+                  defaultValue: 'Markdown with title'
+                })
+              }
+            ]
+          },
+          {
+            key: 'export-submenu',
+            label: t('option:notesSearch.exportSingleAction', { defaultValue: 'Export' }),
+            icon: (<FileDownIcon className="w-4 h-4" />),
+            disabled: !canExport,
+            children: [
+              {
+                key: 'export-md',
+                label: t('option:notesSearch.exportSingleMd', {
+                  defaultValue: 'Markdown (.md)'
+                })
+              },
+              {
+                key: 'export-json',
+                label: t('option:notesSearch.exportSingleJson', {
+                  defaultValue: 'JSON (.json)'
+                })
+              },
+              {
+                key: 'export-print',
+                label: t('option:notesSearch.exportSinglePrint', {
+                  defaultValue: 'Print / Save as PDF'
+                }),
+                icon: (<PrinterIcon className="w-4 h-4" />)
+              }
+            ]
+          }
+        ]
+      })
+    }
 
     // --- Danger divider + delete ---
     items.push({ type: 'divider' as const })
@@ -363,12 +403,15 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     canExport,
     canDelete,
     hasContent,
+    hideSecondaryActions,
     backlinkConversationId,
     templateOptions,
     onDuplicate,
     onSaveAndNew,
     onApplyTemplate,
     onTogglePin,
+    onChatAboutNote,
+    onGenerateQuiz,
     t
   ])
 
@@ -397,6 +440,12 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         break
       case 'flashcards':
         onGenerateFlashcards()
+        break
+      case 'chat-about-note':
+        onChatAboutNote?.()
+        break
+      case 'generate-quiz':
+        onGenerateQuiz?.()
         break
       case 'study-pack':
         onCreateStudyPack?.()
@@ -449,6 +498,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             state={displayedSaveState}
             lastSavedAt={lastSavedAt}
             onRetry={onSave}
+            hideInlineRetry={hideInlineRetry}
             detail={saveStatusDetail}
           />
         </div>
@@ -530,7 +580,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           </Button>
         </Tooltip>
 
-        {!isMobileViewport && onSaveAndNew ? (
+        {!isMobileViewport && !hideSecondaryActions && onSaveAndNew ? (
           <Tooltip
             title={
               saveUnavailableReason || (!canSave
@@ -632,7 +682,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           </div>
         )}
 
-        {!isMobileViewport && onCreateStudyPack ? (
+        {!isMobileViewport && !hideSecondaryActions && onCreateStudyPack ? (
           <Tooltip
             title={
               canCreateStudyPack
@@ -655,6 +705,29 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
                 defaultValue: 'Create study pack'
               })}
             </Button>
+          </Tooltip>
+        ) : null}
+
+        {showInspectorToggle && onToggleInspector ? (
+          <Tooltip
+            title={
+              inspectorOpen
+                ? t('option:notesSearch.inspectorHideTooltip', { defaultValue: 'Hide inspector' })
+                : t('option:notesSearch.inspectorShowTooltip', { defaultValue: 'Show inspector' })
+            }
+          >
+            <Button
+              size={toolbarButtonSize}
+              type={inspectorOpen ? 'primary' : 'default'}
+              icon={<PanelRightIcon className="w-4 h-4" />}
+              className={touchTargetIconOnlyClass}
+              aria-pressed={inspectorOpen}
+              aria-label={t('option:notesSearch.inspectorToggleAria', {
+                defaultValue: 'Toggle note inspector'
+              })}
+              data-testid="notes-inspector-toggle"
+              onClick={onToggleInspector}
+            />
           </Tooltip>
         ) : null}
 

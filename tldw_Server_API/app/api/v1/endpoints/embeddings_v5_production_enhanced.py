@@ -28,6 +28,7 @@ import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
 import tldw_Server_API.app.core.Embeddings.request_policy as _policy
+import tldw_Server_API.app.core.Embeddings.sync_loop_thread as _sync_bridge
 import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
 import tldw_Server_API.app.core.Streaming.streams as _streams
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -60,7 +61,6 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
 )
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import registry as circuit_breaker_registry
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 # DLQ/admin metrics
 dlq_requeued_total = get_or_create_counter(
@@ -232,6 +232,8 @@ async def _embeddings_router_lifespan(app):
         logger.info("Shutting down embeddings service")
         await _runtime.embedding_cache.stop_cleanup_task()
         await _runtime.connection_manager.close_all()
+        # Stop, never latch: a restarted app (or an in-process worker during a graceful stop) can start it again.
+        await asyncio.to_thread(_sync_bridge.stop, timeout=10)
         logger.info("Embeddings service shutdown complete")
 
 router = APIRouter(
@@ -353,16 +355,7 @@ async def create_embedding_endpoint(
     x_provider: str | None = Header(None, alias="x-provider"),
     response: Response = None
 ):
-    if env_flag_enabled("EMBEDDINGS_ORCHESTRATOR_ENABLED"):
-        return await _requests._create_embedding_with_orchestrator(
-            request=request,
-            embedding_request=embedding_request,
-            current_user=current_user,
-            background_tasks=background_tasks,
-            x_provider=x_provider,
-            response=response,
-        )
-    return await _requests._create_embedding_legacy(
+    return await _requests._create_embedding_with_orchestrator(
         request=request,
         embedding_request=embedding_request,
         current_user=current_user,
@@ -1727,6 +1720,10 @@ async def schedule_reembed(
         rid = ensure_request_id(request) if request is not None else None
         tp = ensure_traceparent(request) if request is not None else ""
         priority = max(1, min(10, int((req.priority or 50) / 10)))
+        from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+        from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config, admitted_media_payload
+
+        payload["media_generation"] = reserve_media_generation(str(uid), _user_embedding_config())
         root_row = jm.create_job(
             domain="embeddings",
             queue=root_queue,
@@ -1739,7 +1736,7 @@ async def schedule_reembed(
         )
         from tldw_Server_API.app.core.Embeddings import redis_pipeline
 
-        stage_payload = dict(payload)
+        stage_payload = admitted_media_payload(root_row, payload)
         stage_payload["root_job_uuid"] = root_row.get("uuid")
         stage_payload["parent_job_uuid"] = root_row.get("uuid")
         stage_payload["user_id"] = uid

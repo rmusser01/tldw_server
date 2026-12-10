@@ -110,6 +110,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   } = deps
 
   const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
+  const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
   const [largePreviewReady, setLargePreviewReady] = React.useState(true)
   const { config, loading, authorityLoading } = useCanonicalConnectionConfig()
   const capturedConfig = config ? { ...config } : null
@@ -203,11 +204,21 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     [wikilinkCandidates]
   )
 
-  const activeWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
+  const rawActiveWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
     if (editorDisabled) return null
     if (editorCursorIndex == null) return null
     return getActiveWikilinkQuery(content, editorCursorIndex)
   }, [content, editorCursorIndex, editorDisabled])
+
+  const rawWikilinkKey = rawActiveWikilinkQuery
+    ? `${rawActiveWikilinkQuery.start}:${rawActiveWikilinkQuery.query}`
+    : null
+
+  const activeWikilinkQuery = React.useMemo<ActiveWikilinkQuery | null>(() => {
+    if (!rawActiveWikilinkQuery) return null
+    if (dismissedWikilinkKey && dismissedWikilinkKey === rawWikilinkKey) return null
+    return rawActiveWikilinkQuery
+  }, [dismissedWikilinkKey, rawActiveWikilinkQuery, rawWikilinkKey])
 
   const serverLookupsEnabled = isOnline && authorityScope != null && configReady
 
@@ -430,23 +441,21 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
       }
       if (event.key === 'Escape') {
         event.preventDefault()
-        const closeCursor = activeWikilinkQuery.start
-        setEditorCursorIndex(closeCursor)
-        window.requestAnimationFrame(() => {
-          const textarea = contentTextareaRef.current
-          if (!textarea) return
-          textarea.focus()
-          textarea.setSelectionRange(closeCursor, closeCursor)
-        })
+        // Dismiss the suggestion popover in place without jumping the caret backwards.
+        if (rawWikilinkKey) {
+          setDismissedWikilinkKey(rawWikilinkKey)
+        }
+        return
       }
     },
-    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
+    [activeWikilinkQuery, applyWikilinkSuggestion, content, contentTextareaRef, editorDisabled, rawWikilinkKey, resizeEditorTextarea, setContentDirty, setEditorCursorIndex, wikilinkSelectionIndex, wikilinkSuggestions]
   )
 
   // Effects
   React.useEffect(() => {
     setWikilinkSelectionIndex(0)
-  }, [activeWikilinkQuery?.start, activeWikilinkQuery?.query])
+    setDismissedWikilinkKey((current) => (current && current === rawWikilinkKey ? current : null))
+  }, [rawWikilinkKey])
 
   React.useEffect(() => {
     if (wikilinkSuggestions.length === 0) return

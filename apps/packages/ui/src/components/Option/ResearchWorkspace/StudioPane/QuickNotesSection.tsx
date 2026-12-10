@@ -827,6 +827,10 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
 
   useEffect(() => {
     if (!noteFocusTarget) return
+    if (noteFocusTarget.field === "content" && editorMode === "preview") {
+      setEditorMode("edit")
+      return
+    }
 
     const timer = window.setTimeout(() => {
       if (noteFocusTarget.field === "title") {
@@ -836,14 +840,13 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
         const textArea = contentInputRef.current?.resizableTextArea?.textArea
         textArea?.focus()
       }
+      clearNoteFocusTarget()
     }, 0)
-
-    clearNoteFocusTarget()
 
     return () => {
       window.clearTimeout(timer)
     }
-  }, [clearNoteFocusTarget, noteFocusTarget])
+  }, [clearNoteFocusTarget, editorMode, noteFocusTarget])
 
   const serializeNoteForEditor = useCallback(
     (note: NoteListItem) => ({

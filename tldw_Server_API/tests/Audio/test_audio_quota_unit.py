@@ -1,4 +1,4 @@
-import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -50,20 +50,21 @@ class _AlwaysFailingAudioQuotaPool:
 async def test_daily_ledger_init_failure_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    class _FailingLedger:
-        async def initialize(self) -> None:
-            raise RuntimeError("audio ledger init failed at /private/audio-ledger.db")
-
+    initialize = AsyncMock(side_effect=RuntimeError("audio ledger init failed at /private/audio-ledger.db"))
     logger_stub = _LoggerStub()
+    monkeypatch.setattr(audio_quota, "get_db_pool", AsyncMock(return_value=_FailingAudioQuotaPool()))
     monkeypatch.setattr(audio_quota, "_daily_ledger", None)
-    monkeypatch.setattr(audio_quota, "ResourceDailyLedger", _FailingLedger)
+    monkeypatch.setattr(
+        audio_quota, "ResourceDailyLedger", lambda db_pool: SimpleNamespace(db_pool=db_pool, initialize=initialize)
+    )
     monkeypatch.setattr(audio_quota, "LedgerEntry", object())
     monkeypatch.setattr(audio_quota, "logger", logger_stub)
 
     ledger = await audio_quota._get_daily_ledger()
 
     assert ledger is None
-    assert logger_stub.debugs == ["Audio quotas ResourceDailyLedger init failed; continuing without ledger"]
+    initialize.assert_awaited_once_with()
+    assert logger_stub.debugs == ["Audio quotas ResourceDailyLedger init or legacy migration failed"]
     assert "audio ledger init failed" not in str(logger_stub.debugs)
     assert "/private/audio-ledger.db" not in str(logger_stub.debugs)
 
@@ -149,17 +150,16 @@ async def test_set_user_tier_failure_log_is_sanitized(monkeypatch):
 async def test_get_daily_minutes_used_failure_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    async def _failing_ledger_used_today(entity_value: str, category: str) -> float:  # noqa: ARG001
-        raise RuntimeError("audio minutes read failed at /private/audio-quota.db")
-
+    read = AsyncMock(side_effect=RuntimeError("audio minutes read failed at /private/audio-quota.db"))
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(audio_quota, "ledger_used_today", _failing_ledger_used_today)
-    monkeypatch.setattr(audio_quota, "_get_daily_ledger", AsyncMock(return_value=None))
+    ledger = SimpleNamespace(total_for_day=read)
+    monkeypatch.setattr(audio_quota, "_get_daily_ledger", AsyncMock(return_value=ledger))
     monkeypatch.setattr(audio_quota, "logger", logger_stub)
 
     minutes = await audio_quota.get_daily_minutes_used(123)
 
     assert minutes == 0.0
+    read.assert_awaited_once_with("user", "123", "minutes")
     assert logger_stub.debugs == ["get_daily_minutes_used failed"]
     assert "audio minutes read failed" not in str(logger_stub.debugs)
     assert "/private/audio-quota.db" not in str(logger_stub.debugs)
@@ -318,153 +318,52 @@ async def test_add_daily_minutes_shadow_path_failure_log_is_sanitized(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_get_daily_ledger_backfill_failure_log_is_sanitized(monkeypatch):
+@pytest.mark.parametrize("failure", ["pool", "postgres-read", "sqlite-read", "ledger-add"])
+async def test_incomplete_migration_log_is_sanitized(monkeypatch, failure):
     from tldw_Server_API.app.core.Usage import audio_quota
 
-    class _Ledger:
-        async def initialize(self) -> None:
-            return None
+    error = RuntimeError("backend error at /private/audio.db for user 123")
 
-    async def _failing_backfill(ledger):  # noqa: ARG001
-        raise RuntimeError("legacy backfill failed at /private/audio-legacy.db")
+    class Pool:
+        pass
 
-    logger_stub = _LoggerStub()
+    pool = Pool()
+    pool.pool = object() if failure == "postgres-read" else None
+    pool.fetchval = AsyncMock(return_value=True)
+    pool.fetch = AsyncMock(return_value=[{"user_id": 123, "minutes_used": 1.0}])
+    get_pool = AsyncMock(return_value=pool)
+    if failure == "pool":
+        get_pool.side_effect = error
+    elif failure in ("sqlite-read", "postgres-read"):
+        pool.fetch.side_effect = error
+    ledger = SimpleNamespace(db_pool=pool, initialize=AsyncMock(), add=AsyncMock(side_effect=error))
+    monkeypatch.setattr(audio_quota, "get_db_pool", get_pool)
+    monkeypatch.setattr(audio_quota, "_ensure_tables", AsyncMock())
+    monkeypatch.setattr(audio_quota, "ResourceDailyLedger", lambda db_pool: ledger)
     monkeypatch.setattr(audio_quota, "_daily_ledger", None)
-    monkeypatch.setattr(audio_quota, "ResourceDailyLedger", _Ledger)
-    monkeypatch.setattr(audio_quota, "LedgerEntry", object())
-    monkeypatch.setattr(audio_quota, "_backfill_audio_usage_daily_to_ledger", _failing_backfill)
-    monkeypatch.setattr(audio_quota, "logger", logger_stub)
-
-    ledger = await audio_quota._get_daily_ledger()
-
-    assert ledger is not None
-    assert logger_stub.debugs == ["Audio quotas: legacy audio_usage_daily backfill failed; continuing without backfill"]
-    assert "legacy backfill failed" not in str(logger_stub.debugs)
-    assert "/private/audio-legacy.db" not in str(logger_stub.debugs)
-
-
-@pytest.mark.asyncio
-async def test_backfill_postgres_query_failure_log_is_sanitized(monkeypatch):
-    from tldw_Server_API.app.core.Usage import audio_quota
-
-    class _FailingPostgresPool:
-        pool = object()
-
-        async def fetchval(self, query):
-            assert query == "SELECT to_regclass('public.audio_usage_daily') IS NOT NULL"  # nosec B101 -- Exact legacy-table probe.
-            return True
-
-        async def fetch(self, *args, **kwargs):  # noqa: ARG002
-            raise RuntimeError("postgres backfill query failed at /private/audio-pg.db")
-
-    async def _fake_get_db_pool():
-        return _FailingPostgresPool()
-
-    async def _noop_ensure_tables(pool):  # noqa: ARG001
-        return None
-
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
-    monkeypatch.setattr(audio_quota, "get_db_pool", _fake_get_db_pool)
-    monkeypatch.setattr(audio_quota, "_ensure_tables", _noop_ensure_tables)
     monkeypatch.setattr(audio_quota, "logger", logger_stub)
 
-    await audio_quota._backfill_audio_usage_daily_to_ledger(object())
-
-    assert logger_stub.debugs == ["Audio quotas: legacy backfill query (Postgres) failed"]
-    assert "postgres backfill query failed" not in str(logger_stub.debugs)
-    assert "/private/audio-pg.db" not in str(logger_stub.debugs)
-
-
-@pytest.mark.asyncio
-async def test_backfill_sqlite_query_failure_log_is_sanitized(monkeypatch):
-    from tldw_Server_API.app.core.Usage import audio_quota
-
-    class _FailingSQLitePool:
-        pool = None
-
-        async def fetch(self, *args, **kwargs):  # noqa: ARG002
-            raise RuntimeError("sqlite backfill query failed at /private/audio-sqlite.db")
-
-    async def _fake_get_db_pool():
-        return _FailingSQLitePool()
-
-    async def _noop_ensure_tables(pool):  # noqa: ARG001
-        return None
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
-    monkeypatch.setattr(audio_quota, "get_db_pool", _fake_get_db_pool)
-    monkeypatch.setattr(audio_quota, "_ensure_tables", _noop_ensure_tables)
-    monkeypatch.setattr(audio_quota, "logger", logger_stub)
-
-    await audio_quota._backfill_audio_usage_daily_to_ledger(object())
-
-    assert logger_stub.debugs == ["Audio quotas: legacy backfill query (SQLite) failed"]
-    assert "sqlite backfill query failed" not in str(logger_stub.debugs)
-    assert "/private/audio-sqlite.db" not in str(logger_stub.debugs)
-
-
-@pytest.mark.asyncio
-async def test_backfill_ledger_add_failure_log_is_sanitized(monkeypatch):
-    from tldw_Server_API.app.core.Usage import audio_quota
-
-    class _SQLitePool:
-        pool = None
-
-        async def fetch(self, *args, **kwargs):  # noqa: ARG002
-            return [(123, 1.0)]
-
-    class _FailingLedger:
-        async def add(self, entry) -> None:  # noqa: ARG002
-            raise RuntimeError("ledger backfill add failed at /private/audio-ledger.db")
-
-    async def _fake_get_db_pool():
-        return _SQLitePool()
-
-    async def _noop_ensure_tables(pool):  # noqa: ARG001
-        return None
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
-    monkeypatch.setattr(audio_quota, "get_db_pool", _fake_get_db_pool)
-    monkeypatch.setattr(audio_quota, "_ensure_tables", _noop_ensure_tables)
-    monkeypatch.setattr(audio_quota, "LedgerEntry", lambda **kwargs: kwargs)
-    monkeypatch.setattr(audio_quota, "logger", logger_stub)
-
-    await audio_quota._backfill_audio_usage_daily_to_ledger(_FailingLedger())
-
-    assert logger_stub.debugs == ["Audio quotas: ResourceDailyLedger legacy backfill add failed"]
-    assert "ledger backfill add failed" not in str(logger_stub.debugs)
-    assert "/private/audio-ledger.db" not in str(logger_stub.debugs)
-    assert "123" not in str(logger_stub.debugs)
-
-
-@pytest.mark.asyncio
-async def test_backfill_outer_failure_log_is_sanitized(monkeypatch):
-    from tldw_Server_API.app.core.Usage import audio_quota
-
-    async def _failing_get_db_pool():
-        raise RuntimeError("legacy backfill pool failed at /private/audio-pool.db")
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(audio_quota, "_audio_minutes_legacy_backfill_done", False)
-    monkeypatch.setattr(audio_quota, "get_db_pool", _failing_get_db_pool)
-    monkeypatch.setattr(audio_quota, "logger", logger_stub)
-
-    await audio_quota._backfill_audio_usage_daily_to_ledger(object())
-
-    assert logger_stub.debugs == [
-        "Audio quotas: legacy audio_usage_daily backfill to ResourceDailyLedger failed; continuing without backfill"
-    ]
-    assert "legacy backfill pool failed" not in str(logger_stub.debugs)
-    assert "/private/audio-pool.db" not in str(logger_stub.debugs)
+    assert await audio_quota._get_daily_ledger() is None
+    assert audio_quota._daily_ledger is None
+    assert logger_stub.debugs == ["Audio quotas ResourceDailyLedger init or legacy migration failed"]
+    if failure == "pool":
+        ledger.initialize.assert_not_awaited()
+    else:
+        ledger.initialize.assert_awaited_once_with()
+        pool.fetch.assert_awaited_once()
+    if failure == "postgres-read":
+        pool.fetchval.assert_awaited_once_with("SELECT to_regclass('public.audio_usage_daily') IS NOT NULL")
+    if failure == "ledger-add":
+        ledger.add.assert_awaited_once()
+    else:
+        ledger.add.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_user_tier_default_and_set_roundtrip():
-    from tldw_Server_API.app.core.Usage.audio_quota import get_user_tier, set_user_tier
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.Usage.audio_quota import get_user_tier, set_user_tier
 
     uid = 777777
     pool = await get_db_pool()

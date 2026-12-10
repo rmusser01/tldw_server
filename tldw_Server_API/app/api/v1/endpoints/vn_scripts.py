@@ -181,7 +181,7 @@ async def list_scripts(
 ) -> VNScriptListResponse:
     """List owned VN scripts."""
     bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
-    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset)
+    rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset, include_drafts=False)
     return VNScriptListResponse(
         items=[VNScriptResponse.model_validate(row) for row in rows],
         **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
@@ -244,20 +244,19 @@ async def get_draft_graph(
 ) -> VNScriptAuthoringGraphResponse:
     """Compute the authoring graph for the stored draft without persistence."""
     try:
-        script = service.get_script(script_id)
+        script = service.get_script_with_draft(script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
             script,
             profile_store=profile_store,
         )
-        draft = service.get_draft(script_id)["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
-            draft,
+            script["draft"]["draft"],
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
         return VNScriptAuthoringGraphResponse.model_validate(
-            service.get_draft_graph(
-                script_id,
+            service.build_stored_draft_graph(
+                script,
                 audio_refs=audio_refs,
                 policy_profile=policy_profile,
                 generation_profile=generation_profile,
@@ -407,20 +406,25 @@ async def validate_draft(
 ) -> VNScriptValidationResponse:
     """Validate a draft without publishing."""
     try:
+        script = service.get_script(script_id)
         policy_profile, generation_profile, generation_profiles = await _resolve_script_profiles(
-            service.get_script(script_id),
+            script,
             profile_store=profile_store,
         )
-        draft = request.draft if request.draft is not None else service.get_draft(script_id)["draft"]
+        draft = request.draft
+        if draft is None:
+            if script["draft"] is None:
+                raise ValueError("draft_not_found")
+            draft = script["draft"]["draft"]
         audio_refs = await _resolve_accessible_audio_refs(
             draft,
             files_repo=files_repo,
             owner_user_id=service.owner_user_id,
         )
         return VNScriptValidationResponse.model_validate(
-            service.validate_draft(
-                script_id,
-                draft,
+            service.validate_loaded_draft(
+                script,
+                request.draft,
                 audio_refs=audio_refs,
                 policy_profile=policy_profile,
                 generation_profile=generation_profile,
@@ -428,7 +432,7 @@ async def validate_draft(
             )
         )
     except ValueError as exc:
-        raise _handle_value_error(exc) from exc
+        raise _handle_value_error(exc, service=service, script_id=script_id) from exc
 
 
 @router.post("/scripts/{script_id}/draft/snippet-preview", response_model=VNScriptSnippetPreviewResponse)
@@ -869,9 +873,9 @@ def _handle_value_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=vn_error_detail(ERROR_INVALID_REQUEST, reason, details={"reason": reason}),
         )
-    if reason in {"draft_revision_conflict", "idempotency_key_conflict"}:
+    if reason in {"draft_revision_conflict", "draft_validation_context_changed", "idempotency_key_conflict"}:
         details: dict[str, Any] = {"reason": reason}
-        if reason == "draft_revision_conflict":
+        if reason != "idempotency_key_conflict":
             current_revision = _current_draft_revision(service, script_id)
             if current_revision is not None:
                 details["current_revision"] = current_revision

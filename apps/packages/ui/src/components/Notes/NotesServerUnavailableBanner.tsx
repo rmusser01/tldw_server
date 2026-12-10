@@ -7,7 +7,13 @@ import { RecoveryCallout } from '@/components/ui/state'
  * The editor stays usable: saves that fail because the server is down keep
  * the draft on this device and send it once the server answers (NS-05).
  */
-const NotesServerUnavailableBanner = ({ unavailable }: { unavailable: boolean }) => {
+const NotesServerUnavailableBanner = ({
+  unavailable,
+  onRetry
+}: {
+  unavailable: boolean
+  onRetry?: () => void
+}) => {
   const { t } = useTranslation(['option'])
   const title = t('option:notesSearch.serverUnavailableTitle', {
     defaultValue: 'Notes server unavailable'
@@ -35,6 +41,16 @@ const NotesServerUnavailableBanner = ({ unavailable }: { unavailable: boolean })
           data-testid="notes-server-unavailable-banner"
           title={title}
           message={message}
+          primaryAction={
+            onRetry
+              ? {
+                  label: t('option:notesSearch.retryConnection', {
+                    defaultValue: 'Retry connection'
+                  }),
+                  onClick: onRetry
+                }
+              : undefined
+          }
         />
       )}
     </>

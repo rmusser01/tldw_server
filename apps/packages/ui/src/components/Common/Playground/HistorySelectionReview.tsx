@@ -7,8 +7,9 @@ import { useShowAfterDelay } from "@/hooks/useShowAfterDelay"
 import { classifyCharacterChatFailureRecovery } from "@/hooks/chat/useCharacterChatMode"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 import { Button } from "@/components/Common/Button"
+import { ChatProviderEndpoint } from "@/components/Common/Playground/ChatProviderEndpoint"
 import { ContinuedReplyRecovery } from "@/components/Common/Playground/ContinuedReplyRecovery"
-import { openModelSelector } from "@/components/Option/Playground/playground-cockpit-actions"
+import { openModelSelector, openModelSettings } from "@/components/Option/Playground/playground-cockpit-actions"
 import { RecoveryCallout, StatePanel } from "@/components/ui/state"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import { keepHistoryTurnRecovery } from "@/services/history-turn-keep"
@@ -88,6 +89,7 @@ export function HistorySelectionReview({
   getSavedQuestionReview,
   onRetrySavedQuestion,
   onSwitchModel = () => openModelSelector(),
+  onOpenModelSettings = () => openModelSettings(),
   surface = "playground"
 }: {
   selection: HistorySelectionController
@@ -99,6 +101,7 @@ export function HistorySelectionReview({
    * and the side panel both answer.
    */
   onSwitchModel?: () => void
+  onOpenModelSettings?: () => void
   onExpand?: () => void
   onBind?: () => void
   onReprepareRecovery?: (turn: HistoryTurnRecovery) => void
@@ -835,6 +838,9 @@ export function HistorySelectionReview({
                 : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
+          {entry.turn.failure_provider && (
+            <ChatProviderEndpoint provider={entry.turn.failure_provider} />
+          )}
           <p>
             {entry.turn.persistence === "server" && entry.turn.admission
               ? text(
@@ -867,6 +873,17 @@ export function HistorySelectionReview({
                   onSwitchModel()
               }}>
               {text("switchModel", "Switch model")}
+            </Button>
+          )}
+          {entry.turn.failure_action === "open-model-settings" && (
+            <Button
+              variant="text"
+              disabled={sendInProgress}
+              onClick={() => {
+                if (mounted.current && renderedSource.isCurrent() && renderedSelectionIsCurrent())
+                  onOpenModelSettings()
+              }}>
+              {text("openModelSettings", "Open model settings")}
             </Button>
           )}
         </>

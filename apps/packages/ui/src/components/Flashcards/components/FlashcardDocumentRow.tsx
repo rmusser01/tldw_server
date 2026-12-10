@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Checkbox, Input, Select, Typography, type InputRef } from "antd"
+import { Button, Checkbox, Input, Select, Typography } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
 
 import { Alert, Badge } from "@/components/ui/primitives"
@@ -73,7 +73,7 @@ export const FlashcardDocumentRow: React.FC<FlashcardDocumentRowProps> = ({
   })
 
   const rowRef = React.useRef<HTMLDivElement | null>(null)
-  const frontInputRef = React.useRef<InputRef | null>(null)
+  const frontInputRef = React.useRef<TextAreaRef | null>(null)
   const backInputRef = React.useRef<TextAreaRef | null>(null)
   const notesInputRef = React.useRef<TextAreaRef | null>(null)
   const selectionRef = React.useRef<Record<EditableTextField, TextSelection>>({
@@ -90,16 +90,16 @@ export const FlashcardDocumentRow: React.FC<FlashcardDocumentRowProps> = ({
       : "No deck"
   const modelBadgeLabel =
     savedCard.model_type === "cloze"
-      ? "Fill-in-blank"
-      : savedCard.reverse
-        ? "Reversible"
-        : "Standard"
+      ? "Cloze"
+      : savedCard.reverse || savedCard.model_type === "basic_reverse"
+        ? "Basic + Reverse"
+        : "Basic"
   const sourceMeta = getFlashcardSourceMeta(savedCard)
 
   const getFieldElement = React.useCallback(
     (field: EditableTextField): HTMLInputElement | HTMLTextAreaElement | null => {
       if (field === "front") {
-        return frontInputRef.current?.input ?? null
+        return frontInputRef.current?.resizableTextArea?.textArea ?? null
       }
       if (field === "back") {
         return backInputRef.current?.resizableTextArea?.textArea ?? null
@@ -182,10 +182,15 @@ export const FlashcardDocumentRow: React.FC<FlashcardDocumentRowProps> = ({
       data-testid={`flashcards-document-row-${savedCard.uuid}`}
       tabIndex={-1}
     >
-      <div className="pt-1">
+      <div
+        className="pt-1"
+        onClick={(event) => event.stopPropagation()}
+        onFocus={(event) => event.stopPropagation()}
+      >
         <Checkbox
           checked={selectAllAcross ? true : selected}
           disabled={selectAllAcross}
+          onClick={(event) => event.stopPropagation()}
           onChange={(event) => onToggleSelect(savedCard.uuid, event.target.checked)}
           data-testid={`flashcards-document-row-select-${savedCard.uuid}`}
           aria-label={`Select document row for ${savedCard.front.slice(0, 80)}`}
@@ -236,9 +241,10 @@ export const FlashcardDocumentRow: React.FC<FlashcardDocumentRowProps> = ({
           </div>
         </div>
         {isEditing ? (
-          <Input
+          <TextArea
             ref={frontInputRef}
             value={draft.front}
+            autoSize={{ minRows: 2, maxRows: 8 }}
             onChange={(event) => {
               setUploadError(null)
               setField("front", event.target.value)

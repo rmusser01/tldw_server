@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "从报告目标开始",
         "description": "先定义简报目标，再连接订阅源和模板。"
-      }
+      },
+      "custom": "自定义监视列表",
+      "starterPack": "从入门包开始"
     },
     "boundaries": {
       "alerts": "内容匹配提醒将在之后配置。此设置定义监视列表及其初始收集范围。"
@@ -1013,7 +1015,9 @@
       "openOverview": "打开概览",
       "openAlerts": "打开提醒",
       "exportRuns": "导出活动 CSV",
-      "exportSources": "导出订阅源 OPML"
+      "exportSources": "导出订阅源 OPML",
+      "discoverFeeds": "使用 AI 发现订阅源",
+      "browseStarterLists": "浏览入门订阅源列表"
     },
     "keyHint": "在此页面按 . 可打开命令。",
     "categories": {
@@ -1092,7 +1096,8 @@
     "totalItems": "{{total}} 条提醒",
     "validation": {
       "required": "名称和匹配模式为必填项",
-      "saveFailed": "保存内容提醒规则失败"
+      "saveFailed": "保存内容提醒规则失败",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "规则名称",
@@ -1101,7 +1106,13 @@
       "severity": "严重程度",
       "pattern": "匹配模式",
       "sourceTags": "订阅源标签",
-      "sourceTagsPlaceholder": "安全公告, cti"
+      "sourceTagsPlaceholder": "安全公告, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "提醒状态",
@@ -1111,12 +1122,23 @@
       "allRules": "所有规则",
       "allSeverity": "所有严重程度",
       "feed": "订阅源",
-      "allFeeds": "所有订阅源"
+      "allFeeds": "所有订阅源",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "标为已读",
       "markUnread": "标为未读",
-      "dismiss": "忽略"
+      "dismiss": "忽略",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "条目 #{{id}}",
@@ -1125,7 +1147,74 @@
     },
     "emptyInboxNoRules": "当有更新匹配您的某条规则时，提醒会显示在这里。",
     "totalItems_one": "{{total}} 条提醒",
-    "totalItems_other": "{{total}} 条提醒"
+    "totalItems_other": "{{total}} 条提醒",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "切换状态栏",
@@ -1204,6 +1293,9 @@
         "label": "说法追踪",
         "title": "跨来源追踪重复出现的说法",
         "description": "订阅说法聚类，无需手动添加标签即可追踪同一说法在各订阅源中的演变。"
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2318,17 @@
       "filtered": "已筛除",
       "error": "仅摘要",
       "label": "已收集的文本",
-      "summary": "摘要"
+      "summary": "摘要",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "排序",
       "newest": "最新优先",
       "oldest": "最早优先",
-      "unreadFirst": "未读优先"
+      "unreadFirst": "未读优先",
+      "alertSeverity": "Alert severity"
     },
     "empty": "未找到更新",
     "unknownSource": "未知订阅源",
@@ -2317,7 +2413,15 @@
       },
       "confirmDescriptionScoped_one": "范围：{{scope}}。这将把 {{count}} 条更新标为已读。",
       "chatSelected": "就所选内容聊天（{{count}}）",
-      "watchlistRequired": "请先选择一个监视列表。"
+      "watchlistRequired": "请先选择一个监视列表。",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "已保存的视图",
@@ -2364,7 +2468,14 @@
       "openOriginal": "在新标签页中打开所选更新。",
       "refresh": "刷新订阅源、更新和智能计数。",
       "newFlow": "打开“添加订阅源”，开始添加新的订阅源。",
-      "help": "打开此快捷键帮助面板。"
+      "help": "打开此快捷键帮助面板。",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "已选择来自 {{source}} 的 {{title}}（{{state}}）。",
@@ -2390,7 +2501,9 @@
       "group": "按新闻事件分组",
       "error": "无法按新闻事件分组。正在显示全部更新。",
       "none": "本页没有被多个订阅源报道的新闻事件。",
-      "heading": "{{count}} 个订阅源报道了同一新闻事件"
+      "heading": "{{count}} 个订阅源报道了同一新闻事件",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "更新列表",
     "articleListRegionAria": "更新列表和分类处理控件",
@@ -2405,7 +2518,24 @@
     "feedFiltersRegionAria": "订阅源筛选器",
     "feedListAria": "订阅源列表",
     "readerRegionAria": "更新阅读器",
-    "sourceCapHint": "仅显示前 {{limit}} 个订阅源。请使用“订阅源”标签页中的筛选器缩小订阅源列表。"
+    "sourceCapHint": "仅显示前 {{limit}} 个订阅源。请使用“订阅源”标签页中的筛选器缩小订阅源列表。",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2570,13 @@
       "sourceCount_one": "{{count}} 个来源",
       "sourceCount_other": "{{count}} 个来源",
       "excludedCount_one": "{{count}} 条未排队的更新",
-      "excludedCount_other": "{{count}} 条未排队的更新"
+      "excludedCount_other": "{{count}} 条未排队的更新",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "威胁情报 / 开源情报",
@@ -2488,7 +2624,9 @@
         "alerts": "提醒证据",
         "state": "阅读和排队状态",
         "link": "链接"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2670,8 @@
       "partial": "部分完成",
       "pending": "待处理",
       "sent": "已发送",
-      "stored": "已存储"
+      "stored": "已存储",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "已完成",
@@ -2608,7 +2747,19 @@
     "totalItems_other": "{{total}} 份报告",
     "deliveryIssuesBannerTitle_one": "在 {{count}} 份报告中检测到投递问题。",
     "deliveryIssuesBannerTitle_other": "在 {{count}} 份报告中检测到投递问题。",
-    "chatAbout": "就此聊天"
+    "chatAbout": "就此聊天",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "模板",
@@ -2678,7 +2829,8 @@
       "description": "描述",
       "format": "格式",
       "updated": "更新时间",
-      "actions": "操作"
+      "actions": "操作",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "模板名称",
@@ -2711,7 +2863,10 @@
       "renderWarningsTitle": "渲染警告",
       "renderErrorTitle": "实时预览失败",
       "renderErrorHint": "请检查模板语法或选择其他运行，然后重试实时预览。",
-      "liveEmpty": "暂无预览内容。模板将在片刻后渲染。"
+      "liveEmpty": "暂无预览内容。模板将在片刻后渲染。",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "变量",
@@ -2781,8 +2936,66 @@
     "versionLoaded": "已加载模板版本 {{version}}",
     "versionTools": "版本工具",
     "visual": {
-      "tab": "可视化"
-    }
+      "tab": "可视化",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "设置",
@@ -2821,9 +3034,12 @@
         "cluster": "主题",
         "members": "陈述",
         "updated": "更新时间",
-        "subscribed": "已纳入"
-      }
-    }
+        "subscribed": "已纳入",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | 监视列表",
   "subViews": {
@@ -2882,5 +3098,122 @@
     "pageOf": "第 {{page}} 页，共 {{pages}} 页",
     "workspacePages": "监视列表分页",
     "rulePages": "规则分页"
+  },
+  "discoveryChat": {
+    "title": "发现订阅源",
+    "findFeedsButton": "查找订阅源",
+    "discoverWithAi": "使用 AI 发现",
+    "targetWatchlistLabel": "目标监视列表",
+    "defaultWatchlistBadge": "默认监视列表",
+    "watchlistFallbackName": "监视列表 #{{id}}",
+    "clearChat": "清空对话",
+    "openInChat": "在对话中打开",
+    "offlineTitle": "服务器离线",
+    "offlineDescription": "在发现订阅源前，请先在设置中连接到您的 tldw 服务器。",
+    "noModelTitle": "未配置 AI 模型",
+    "noModelDescription": "请在设置 -> 提供商中配置或选择 AI 模型以开始发现订阅源。",
+    "unreachableModelTitle": "所选模型无法连接",
+    "unreachableModelDescription": "请在设置 -> 提供商中检查模型提供商连接或选择其他模型。",
+    "openProviderSettings": "设置 -> 提供商",
+    "noToolsTitle": "所选模型不支持实时工具调用",
+    "noToolsDescription": "您仍可以请求订阅源建议，并使用内联的“测试 URL”按钮实时验证订阅源。",
+    "capabilityWebSearchOff": "网络搜索已关闭",
+    "capabilityWebSearchOffHint": "网络搜索已关闭。请粘贴 URL 或请求推荐以进行实时验证。",
+    "capabilityPreviewOff": "实时订阅源预览已禁用",
+    "capabilityPreviewOffHint": "服务器策略已禁用实时订阅源预览。",
+    "emptyTitle": "为您的监视列表查找可靠的订阅源",
+    "emptyDescription": "询问 RSS 订阅源、博客、简报或受监视站点。发现的订阅源会在添加前进行实时验证。",
+    "starterAiTech": "查找 AI 和科技新闻的优质 RSS 订阅源",
+    "starterReliableNews": "为此监视列表推荐可靠的新闻订阅源",
+    "starterCybersecurity": "发现网络安全领域的博客和简报",
+    "starterReleaseNotes": "查找官方发布说明和工程博客",
+    "thinking": "正在搜索并验证订阅源...",
+    "toolActivity": {
+      "webSearch": "网络搜索",
+      "verifyFeed": "验证订阅源",
+      "addFeed": "添加订阅源",
+      "readWatchlists": "检查监视列表"
+    },
+    "untestedUrlsLabel": "提到的未测试 URL",
+    "testUrl": "测试 URL",
+    "inputLabel": "发现提示词",
+    "inputPlaceholder": "请求查找 RSS 订阅源、博客，或粘贴网站 URL...",
+    "send": "发送",
+    "stop": "停止",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "网站",
+      "forum": "论坛"
+    },
+    "added": "已添加",
+    "alreadyInWatchlist": "已在监视列表中",
+    "itemCount_one": "{{count}} 条最近更新",
+    "itemCount_other": "{{count}} 条最近更新",
+    "feedNameLabel": "订阅源名称",
+    "openFeedUrl": "打开订阅源 URL：{{url}}",
+    "headlinesHeading": "示例更新",
+    "addToWatchlist": "添加到监视列表",
+    "addedToWatchlist": "已添加到监视列表",
+    "addAllVerified": "添加所有已验证项 ({{count}})",
+    "discoveredFeedsLabel": "待测试的已发现订阅源",
+    "testAndAdd": "测试并添加"
+  },
+  "starterLists": {
+    "toolbarButton": "入门列表",
+    "emptyStateButton": "浏览入门列表",
+    "modalTitle": "入门订阅源列表",
+    "loading": "正在加载入门订阅源列表...",
+    "errorContext": "入门订阅源列表",
+    "emptyCatalog": "暂无可用的入门订阅源列表。",
+    "noMatchingPacks": "没有符合筛选条件的入门列表。",
+    "resetFilters": "重置筛选条件",
+    "searchPlaceholder": "搜索入门列表或订阅源...",
+    "searchLabel": "搜索入门列表",
+    "domains": {
+      "filterLabel": "按领域筛选",
+      "all": "全部",
+      "news": "新闻",
+      "general": "常规",
+      "ctiOsint": "威胁情报 / 开源情报"
+    },
+    "feedCount_one": "{{count}} 个订阅源",
+    "feedCount_other": "{{count}} 个订阅源",
+    "alreadyAddedCount": "已添加 {{count}} 个",
+    "backToLists": "返回入门列表",
+    "targetMode": {
+      "label": "目标位置",
+      "createNew": "创建新监视列表",
+      "addToCurrent": "添加到当前监视列表 ({{name}})"
+    },
+    "watchlistNameLabel": "监视列表名称",
+    "watchlistNamePlaceholder": "输入监视列表名称",
+    "scheduleStarterMonitor": "安排入门监视器",
+    "schedulePresetLabel": "监视器计划",
+    "schedule": {
+      "daily": "每天 (08:00)",
+      "weekdays": "工作日 (周一至周五 08:00)",
+      "hourly": "每小时",
+      "none": "仅手动（无计划）"
+    },
+    "timezoneLabel": "时区",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "此包中的订阅源",
+    "selectAll": "全选",
+    "deselectAll": "取消全选",
+    "selectedCount": "已选择 {{selected}} / {{total}}",
+    "inThisWatchlist": "在此监视列表中",
+    "inAnotherWatchlist": "在其他监视列表中",
+    "paywallFree": "免费无付费墙",
+    "allFeedsAlreadyAdded": "此包中的所有订阅源均已在此监视列表中",
+    "applyCreate": "创建监视列表并添加订阅源",
+    "applyAddToCurrent": "添加到当前监视列表",
+    "applyOperation": "应用入门列表",
+    "appliedCreatedTitle": "已创建 {{name}}",
+    "appliedUpdatedTitle": "已更新 {{name}}",
+    "appliedSummary_one": "已向 {{name}} 添加 {{count}} 个订阅源。",
+    "appliedSummary_other": "已向 {{name}} 添加 {{count}} 个订阅源。",
+    "appliedSummaryWithExisting_one": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
+    "appliedSummaryWithExisting_other": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
+    "discoverMoreWithAi": "使用 AI 发现更多"
   }
 }

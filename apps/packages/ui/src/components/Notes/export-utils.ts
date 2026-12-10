@@ -267,12 +267,7 @@ const renderStudioSectionHtml = (
   const cueItems = Array.isArray(section.items)
     ? section.items.map((item) => String(item || "")).filter((item) => item.length > 0)
     : []
-  const contentText =
-    typeof section.content === "string"
-      ? section.content
-      : kind !== "cue" && cueItems.length > 0
-        ? cueItems.join("\n")
-        : ""
+  const contentText = typeof section.content === "string" ? section.content : ""
   const cueMarkup =
     cueItems.length > 0
       ? `<ul class="studio-cue-list">${cueItems
@@ -329,22 +324,22 @@ export const getDefaultStudioPaperSizeFromLocale = (locale?: string | null): Not
   return "A4"
 }
 
-const STUDIO_PRINT_STYLES = `
-  :root {
-    --studio-paper-size: A4;
+const toCssPaperSize = (paperSize: NotesStudioPaperSize): string => {
+  if (paperSize === "US Letter") return "Letter"
+  if (paperSize === "A5") return "A5"
+  return "A4"
+}
+
+const buildStudioPrintStyles = (paperSize: NotesStudioPaperSize): string => `
+  @page {
+    size: ${toCssPaperSize(paperSize)};
+    margin: 12mm;
   }
   body {
     margin: 0;
     font-family: "Atkinson Hyperlegible", "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
     color: #1f2937;
     background: #ffffff;
-  }
-  body[data-paper-size="US Letter"] { --studio-paper-size: Letter; }
-  body[data-paper-size="A4"] { --studio-paper-size: A4; }
-  body[data-paper-size="A5"] { --studio-paper-size: A5; }
-  @page {
-    size: var(--studio-paper-size);
-    margin: 12mm;
   }
   .notes-studio-print-shell {
     max-width: 920px;
@@ -404,7 +399,7 @@ const STUDIO_PRINT_STYLES = `
     grid-column: 1 / span 2;
   }
   .studio-handwriting-accent {
-    font-family: "Patrick Hand", "Comic Sans MS", "Bradley Hand", "Segoe Print", cursive;
+    font-family: "Patrick Hand", "Bradley Hand", "Segoe Print", "Apple Chancery", cursive;
     letter-spacing: 0.01em;
   }
   .studio-section {
@@ -449,11 +444,6 @@ const STUDIO_PRINT_STYLES = `
     width: 100%;
     height: auto;
   }
-  .studio-page-break {
-    break-after: page;
-    page-break-after: always;
-    height: 0;
-  }
 `
 
 export const buildStudioPrintableHtml = (
@@ -486,7 +476,7 @@ export const buildStudioPrintableHtml = (
   <meta charset="utf-8" />
   <meta name="referrer" content="no-referrer" />
   <title>${escapeHtml(title)} - ${escapeHtml(labels.printTitleSuffix)}</title>
-  <style>${STUDIO_PRINT_STYLES}</style>
+  <style>${buildStudioPrintStyles(paperSize)}</style>
 </head>
 <body data-paper-size="${escapeHtml(paperSize)}">
   <div class="notes-studio-print-shell notebook-font-fallback" data-paper-size="${escapeHtml(paperSize)}">
@@ -503,7 +493,6 @@ export const buildStudioPrintableHtml = (
       </section>
       ${diagramMarkup}
     </main>
-    <div class="studio-page-break"></div>
   </div>
 </body>
 </html>`

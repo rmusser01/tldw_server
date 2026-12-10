@@ -8,6 +8,7 @@ import os
 import tempfile
 import threading
 import time
+import uuid
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import Any
@@ -42,9 +43,15 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPAgentUpdateRequest,
     ACPAsyncPromptRequest,
     ACPAsyncPromptResponse,
+    ACPAskUserAnswerRequest,
     ACPCheckpointListResponse,
+    ACPDispatchHoldRequest,
     ACPHealthResponse,
+    ACPPermissionDecisionRequest,
+    ACPPermissionDecisionResponse,
+    ACPPlanUpdateRequest,
     ACPRollbackRequest,
+    ACPSteerDirectiveRequest,
     ACPRollbackResponse,
     ACPSessionCancelRequest,
     ACPSessionCloseRequest,
@@ -68,6 +75,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consume
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.sse_consumer import SSEConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
+    SessionWebSocketSender,
     ACPGovernanceDeniedError,
     get_runner_client,
 )
@@ -138,6 +146,57 @@ def get_or_create_session_event_bus(session_id: str) -> SessionEventBus:
 
 _CHECKPOINT_CONSUMERS: dict[str, CheckpointConsumer] = {}
 _CHECKPOINT_CONSUMERS_LOCK = threading.Lock()
+_DETACHED_PROMPT_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def _safe_ws_send_json(stream: WebSocketStream, payload: dict[str, Any]) -> bool:
+    """Send JSON on a WebSocketStream without failing if the observer detached."""
+    try:
+        await stream.send_json(payload)
+        return True
+    except Exception:
+        return False
+
+
+async def _enforce_acp_prompt_guards(*, session_id: str, user_id: int) -> None:
+    """Unified D5 admission guard shared across REST and WebSocket prompt submission."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    hold = get_acp_interactive_control_hub().is_dispatch_held(session_id)
+    if hold is not None and hold.get("held"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "dispatch_held",
+                "message": hold.get("reason") or "Session dispatches are currently held",
+            },
+        )
+    _acp_enforce_control_rate_limit(user_id=int(user_id), action="prompt")
+    try:
+        store = await get_acp_session_store()
+        token_error = await store.check_token_quota(session_id)
+        if token_error:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=token_error,
+            )
+        rec = await store.get_session(session_id)
+        if rec and rec.budget_exhausted:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "code": "budget_exhausted",
+                    "message": "Session token budget has been exhausted",
+                    "token_budget": rec.token_budget,
+                    "total_tokens": rec.usage.total_tokens,
+                },
+            )
+    except HTTPException:
+        raise
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("ACP prompt admission guard check failed (non-blocking): {}", exc)
 
 _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS = (
     ACPResponseError,
@@ -1059,6 +1118,8 @@ async def _execute_acp_prompt(
     prompt: list[dict[str, Any]],
     user_id: int,
     require_access_check: bool = True,
+    attempt_id: str | None = None,
+    command_id: str | None = None,
 ) -> tuple[dict[str, Any], ACPTokenUsage | None]:
     if require_access_check:
         await _require_session_access(client, session_id=session_id, user_id=int(user_id))
@@ -1070,7 +1131,83 @@ async def _execute_acp_prompt(
         session_id=session_id,
         prompt=prompt,
     )
+    # Drain any queued safe-boundary steering directives that were not live-forwarded (A09).
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
 
+    queued_steers = get_acp_interactive_control_hub().pop_pending_steers(session_id)
+    if queued_steers:
+        steer_lines = "\n".join(f"- {item.get('content', '')}" for item in queued_steers if item.get("content"))
+        if steer_lines:
+            runtime_prompt = [
+                {"type": "text", "text": f"[User Steering Directives]\n{steer_lines}\n"},
+                *runtime_prompt,
+            ]
+
+    resolved_attempt_id = attempt_id or f"att_{uuid.uuid4().hex[:16]}"
+    attempt_db: Any | None = None
+    attempt_inserted = False
+    allocated_generation: int | None = None
+    try:
+        store = await get_acp_session_store()
+        db = getattr(store, "_db", None)
+        if db is not None and hasattr(db, "record_session_attempt"):
+            attempt_db = db
+            # Check command_id idempotency BEFORE checking busy state or inserting rows.
+            if command_id and hasattr(db, "get_attempt_by_command_id"):
+                existing_cmd = db.get_attempt_by_command_id(session_id, command_id)
+                if isinstance(existing_cmd, dict):
+                    existing_id = str(existing_cmd.get("attempt_id") or "")
+                    existing_status = str(existing_cmd.get("status") or "running")
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "code": "duplicate_command_id",
+                            "attempt_id": existing_id,
+                            "status": existing_status,
+                            "detail": f"Command '{command_id}' was already accepted as attempt '{existing_id}' ({existing_status}).",
+                        },
+                    )
+            # Check active prompt admission BEFORE persisting a new session_attempts row.
+            active_snap = (
+                client.get_active_attempt_snapshot(session_id)
+                if callable(getattr(client, "get_active_attempt_snapshot", None))
+                else None
+            )
+            if active_snap is not None:
+                raise ACPResponseError("A prompt is already active for this session")
+
+            existing_latest = db.get_latest_attempt(session_id) if hasattr(db, "get_latest_attempt") else None
+            next_gen = int((existing_latest or {}).get("generation", 0)) + 1
+            recorded = db.record_session_attempt(
+                attempt_id=resolved_attempt_id,
+                session_id=session_id,
+                generation=next_gen,
+                command_id=command_id,
+                status="running",
+            )
+            if isinstance(recorded, dict) and recorded.get("attempt_id") != resolved_attempt_id:
+                existing_id = str(recorded.get("attempt_id") or "")
+                existing_status = str(recorded.get("status") or "running")
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "duplicate_command_id",
+                        "attempt_id": existing_id,
+                        "status": existing_status,
+                        "detail": f"Command '{command_id}' was already accepted as attempt '{existing_id}' ({existing_status}).",
+                    },
+                )
+            allocated_generation = int((recorded or {}).get("generation") or next_gen)
+            attempt_inserted = True
+    except (HTTPException, ACPResponseError):
+        raise
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        attempt_db = None
+
+    attempt_terminal_status = "failed"
+    attempt_stop_reason: str | None = None
     try:
         await _check_prompt_governance(
             client,
@@ -1079,8 +1216,21 @@ async def _execute_acp_prompt(
             user_id=int(user_id),
         )
         native_text: list[str] = []
-        result = await client.prompt(session_id, runtime_prompt, on_native_text=native_text.append)
+        prompt_sig = inspect.signature(client.prompt)
+        prompt_kwargs: dict[str, Any] = {}
+        if "on_native_text" in prompt_sig.parameters:
+            prompt_kwargs["on_native_text"] = native_text.append
+        if "attempt_id" in prompt_sig.parameters:
+            prompt_kwargs["attempt_id"] = resolved_attempt_id
+        if "command_id" in prompt_sig.parameters:
+            prompt_kwargs["command_id"] = command_id
+        if "generation" in prompt_sig.parameters and allocated_generation is not None:
+            prompt_kwargs["generation"] = allocated_generation
+        result = await client.prompt(session_id, runtime_prompt, **prompt_kwargs)
+        attempt_stop_reason = result.get("stopReason") if isinstance(result, dict) else None
+        attempt_terminal_status = "cancelled" if attempt_stop_reason == "cancelled" else "completed"
     except ACPGovernanceDeniedError:
+        attempt_terminal_status = "blocked"
         _acp_record_audit_event(
             action="prompt_blocked",
             user_id=int(user_id),
@@ -1088,7 +1238,8 @@ async def _execute_acp_prompt(
             metadata={"reason_code": "governance_blocked"},
         )
         raise
-    except ACPResponseError:
+    except ACPResponseError as exc:
+        attempt_terminal_status = "cancelled" if "cancelled" in str(exc).lower() else "failed"
         _acp_record_audit_event(
             action="prompt_failed",
             user_id=int(user_id),
@@ -1096,6 +1247,14 @@ async def _execute_acp_prompt(
             metadata={"reason_code": "failed_runtime"},
         )
         raise
+    finally:
+        if attempt_inserted and attempt_db is not None and hasattr(attempt_db, "settle_session_attempt"):
+            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                attempt_db.settle_session_attempt(
+                    resolved_attempt_id,
+                    status=attempt_terminal_status,
+                    stop_reason=attempt_stop_reason,
+                )
 
     turn_usage = await _record_acp_prompt(
         session_id=session_id,
@@ -1106,7 +1265,7 @@ async def _execute_acp_prompt(
     if used_bootstrap:
         await _clear_acp_bootstrap_state(session_id)
 
-    # Check token budget after recording usage — auto-terminate if exceeded
+    # Check token budget after recording usage — auto-terminate DB AND live runner if exceeded
     budget_terminated = False
     try:
         store = await get_acp_session_store()
@@ -1114,11 +1273,13 @@ async def _execute_acp_prompt(
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.warning("Budget enforcement check failed for session {}", session_id)
     if budget_terminated:
-        # Inject budget exhaustion notice into the result
         result["budget_exhausted"] = True
         result["budget_termination_notice"] = (
             "Session auto-terminated: token budget exhausted"
         )
+        if hasattr(client, "close_session"):
+            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                await client.close_session(session_id)
         _acp_record_audit_event(
             action="budget_terminated",
             user_id=int(user_id),
@@ -1254,6 +1415,7 @@ async def acp_session_stream(
     reconnect_broadcaster: Any | None = None
     reconnect_conn_id: str | None = None
     prompt_task: asyncio.Task | None = None
+    delivery_watch: asyncio.Task | None = None
 
     try:
         await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
@@ -1263,6 +1425,8 @@ async def acp_session_stream(
         async def _send_callback(message: dict[str, Any]) -> None:
             await stream.send_json(message)
         send_callback = _send_callback
+
+        outgoing = stream
 
         # Register this WebSocket with the session.
         # NOTE: client.register_websocket uses the runner's internal
@@ -1279,7 +1443,7 @@ async def acp_session_stream(
             )
 
             async def _ws_send_str(msg: str) -> None:
-                await stream.send_json(json.loads(msg))
+                await outgoing.send_json(json.loads(msg))
 
             reconnect_conn_id = f"ws-{session_id}-{id(stream)}"
             reconnect_broadcaster = await start_reconnect_replay(
@@ -1288,29 +1452,71 @@ async def acp_session_stream(
                 send_callback=_ws_send_str,
                 from_sequence=last_sequence,
             )
-        await client.register_websocket(session_id, send_callback)
+        sender = await client.register_websocket(session_id, send_callback)
+        outgoing = sender or stream
+        if isinstance(sender, SessionWebSocketSender):
+            async def close_failed_delivery() -> None:
+                await sender.failed.wait()
+                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await websocket.close(code=1013)
 
-        # Send connected message
-        await stream.send_json({
+            delivery_watch = asyncio.create_task(close_failed_delivery())
+
+        # Send connected message with active attempt & parked pending permissions replay (D5)
+        active_attempt = (
+            client.get_active_attempt_snapshot(session_id)
+            if callable(getattr(client, "get_active_attempt_snapshot", None))
+            else None
+        )
+        pending_permissions = (
+            client.list_pending_permissions_snapshot(session_id)
+            if callable(getattr(client, "list_pending_permissions_snapshot", None))
+            else []
+        )
+        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+            get_acp_interactive_control_hub,
+        )
+
+        control_hub = get_acp_interactive_control_hub()
+        pending_ask_user = control_hub.list_pending_ask_user(session_id)
+        current_plan = control_hub.get_plan(session_id)
+        dispatch_hold = control_hub.is_dispatch_held(session_id)
+        connected_payload: dict[str, Any] = {
             "type": "connected",
             "session_id": session_id,
-            "last_sequence": last_sequence,
+            "last_sequence": bus.current_sequence if bus is not None else last_sequence,
             "agent_capabilities": client.agent_capabilities,
-        })
+        }
+        if active_attempt is not None:
+            connected_payload["active_attempt"] = active_attempt
+        if pending_permissions:
+            connected_payload["pending_permissions"] = pending_permissions
+        if pending_ask_user:
+            connected_payload["pending_ask_user"] = pending_ask_user
+        if current_plan is not None:
+            connected_payload["plan"] = current_plan
+        if dispatch_hold is not None:
+            connected_payload["dispatch_hold"] = dispatch_hold
+        await outgoing.send_json(connected_payload)
+        for pending_card in pending_permissions:
+            await outgoing.send_json(pending_card)
+        for ask_card in pending_ask_user:
+            await outgoing.send_json(ask_card)
 
         logger.info("WebSocket connected for ACP session {} (user={})", session_id, user_id)
 
         async def _run_socket_prompt(data: dict[str, Any]) -> None:
             try:
-                await _handle_client_message(client, session_id, data, stream, user_id=int(user_id))
+                await _handle_client_message(client, session_id, data, outgoing, user_id=int(user_id))
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.exception("Error handling WebSocket prompt for session {}", session_id)
-                await stream.send_json({
+                await _safe_ws_send_json(outgoing, {
                     "type": "error", "code": "internal_error", "message": str(exc),
                     "session_id": session_id,
                 })
 
         def _observe_socket_prompt(task: asyncio.Task) -> None:
+            _DETACHED_PROMPT_TASKS.discard(task)
             if not task.cancelled() and task.exception() is not None:
                 logger.warning("ACP WebSocket prompt response task failed")
 
@@ -1320,27 +1526,28 @@ async def acp_session_stream(
                 data = await stream.receive_json()
                 if data.get("type") == "prompt":
                     if prompt_task is not None and not prompt_task.done():
-                        await stream.send_json({
+                        await outgoing.send_json({
                             "type": "error", "code": "prompt_busy",
                             "message": "A prompt is already active for this session",
                             "session_id": session_id,
                         })
                     else:
                         prompt_task = asyncio.create_task(_run_socket_prompt(data))
+                        _DETACHED_PROMPT_TASKS.add(prompt_task)
                         prompt_task.add_done_callback(_observe_socket_prompt)
                 else:
                     await _handle_client_message(
                         client,
                         session_id,
                         data,
-                        stream,
+                        outgoing,
                         user_id=int(user_id),
                     )
             except WebSocketDisconnect:
-                logger.info("WebSocket disconnected for ACP session {}", session_id)
+                logger.info("WebSocket disconnected for ACP session {} (observer detached)", session_id)
                 break
             except json.JSONDecodeError as e:
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "invalid_json",
                     "message": f"Invalid JSON: {e}",
@@ -1348,7 +1555,7 @@ async def acp_session_stream(
                 })
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                 logger.exception("Error handling WebSocket message for session {}", session_id)
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "internal_error",
                     "message": str(e),
@@ -1358,13 +1565,14 @@ async def acp_session_stream(
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("WebSocket error for ACP session {}", session_id)
     finally:
-        if prompt_task is not None:
-            if not prompt_task.done():
-                try:
-                    await client.cancel(session_id)
-                except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                    logger.warning("Failed to send ACP Stop during socket cleanup")
-            await asyncio.gather(prompt_task, return_exceptions=True)
+        if delivery_watch is not None:
+            delivery_watch.cancel()
+            await asyncio.gather(delivery_watch, return_exceptions=True)
+        if send_callback is not None:
+            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                await client.unregister_websocket(session_id, send_callback)
+        # D5: Closing a browser socket detaches an observer only. Never cancel an
+        # accepted server-owned prompt on disconnect; it settles in _DETACHED_PROMPT_TASKS.
         if reconnect_broadcaster is not None:
             from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
                 stop_reconnect_replay,
@@ -1372,13 +1580,6 @@ async def acp_session_stream(
 
             # logs (never silently suppresses) cleanup failures
             await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
-        # Unregister WebSocket
-        if send_callback is not None:
-            try:
-                client = await get_runner_client()
-                await client.unregister_websocket(session_id, send_callback)
-            except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                pass
         await stream.stop()
         _acp_ws_release_quota(ws_quota_token)
 
@@ -1575,7 +1776,7 @@ async def _handle_client_message(
     client: Any,
     session_id: str,
     data: dict[str, Any],
-    stream: WebSocketStream,
+    stream: WebSocketStream | SessionWebSocketSender,
     user_id: int | None = None,
 ) -> None:
     """Handle a message from the WebSocket client."""
@@ -1612,11 +1813,21 @@ async def _handle_client_message(
                     exc,
                 )
 
+        respond_sig = inspect.signature(client.respond_to_permission)
+        respond_kwargs: dict[str, Any] = {}
+        if "scope" in respond_sig.parameters and data.get("scope") is not None:
+            respond_kwargs["scope"] = data.get("scope")
+        if "attempt_id" in respond_sig.parameters and data.get("attempt_id") is not None:
+            respond_kwargs["attempt_id"] = data.get("attempt_id")
+        if "generation" in respond_sig.parameters and data.get("generation") is not None:
+            respond_kwargs["generation"] = data.get("generation")
+
         success = await client.respond_to_permission(
             session_id,
             request_id,
             approved,
             batch_approve_tier,
+            **respond_kwargs,
         )
         logger.debug(
             "ACP permission response processed: session_id={} request_id={} approved={} success={}",
@@ -1658,15 +1869,21 @@ async def _handle_client_message(
 
     elif msg_type == "cancel":
         try:
-            await client.cancel(session_id)
-            await stream.send_json({
+            cancel_sig = inspect.signature(client.cancel)
+            cancel_kwargs: dict[str, Any] = {}
+            if "attempt_id" in cancel_sig.parameters and data.get("attempt_id") is not None:
+                cancel_kwargs["attempt_id"] = data.get("attempt_id")
+            if "generation" in cancel_sig.parameters and data.get("generation") is not None:
+                cancel_kwargs["generation"] = data.get("generation")
+            await client.cancel(session_id, **cancel_kwargs)
+            await _safe_ws_send_json(stream, {
                 "type": "update",
                 "session_id": session_id,
                 "update_type": "cancelled",
                 "data": {"message": "Operation cancelled"},
             })
         except ACPResponseError as e:
-            await stream.send_json({
+            await _safe_ws_send_json(stream, {
                 "type": "error",
                 "code": "cancel_failed",
                 "message": str(e),
@@ -1676,7 +1893,7 @@ async def _handle_client_message(
     elif msg_type == "prompt":
         prompt = data.get("prompt", [])
         if not prompt:
-            await stream.send_json({
+            await _safe_ws_send_json(stream, {
                 "type": "error",
                 "code": "missing_prompt",
                 "message": "prompt message requires prompt array",
@@ -1685,12 +1902,16 @@ async def _handle_client_message(
             return
 
         try:
+            if user_id is not None:
+                await _enforce_acp_prompt_guards(session_id=session_id, user_id=int(user_id))
             result, turn_usage = await _execute_acp_prompt(
                 client=client,
                 session_id=session_id,
                 prompt=prompt,
-                user_id=int(user_id),
+                user_id=int(user_id) if user_id is not None else 0,
                 require_access_check=False,
+                attempt_id=data.get("attempt_id"),
+                command_id=data.get("command_id"),
             )
             response: dict[str, Any] = {
                 "type": "prompt_complete",
@@ -1700,10 +1921,22 @@ async def _handle_client_message(
             }
             if turn_usage is not None:
                 response["usage"] = turn_usage.model_dump()
-            await stream.send_json(response)
+            sent = await _safe_ws_send_json(stream, response)
+            if not sent and hasattr(client, "_broadcast_to_session"):
+                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await client._broadcast_to_session(session_id, response)
+        except HTTPException as e:
+            err_code = "budget_exhausted" if e.status_code == status.HTTP_429_TOO_MANY_REQUESTS else "prompt_rejected"
+            err_msg = e.detail.get("message") if isinstance(e.detail, dict) else str(e.detail)
+            await _safe_ws_send_json(stream, {
+                "type": "error",
+                "code": err_code,
+                "message": err_msg or "Prompt rejected",
+                "session_id": session_id,
+            })
         except ACPGovernanceDeniedError as e:
             payload = dict(getattr(e, "governance", {}) or {})
-            await stream.send_json({
+            await _safe_ws_send_json(stream, {
                 "type": "error",
                 "code": "governance_blocked",
                 "message": str(e),
@@ -1711,12 +1944,86 @@ async def _handle_client_message(
                 "data": {"governance": payload},
             })
         except ACPResponseError as e:
-            await stream.send_json({
+            code = "prompt_busy" if "already active" in str(e).lower() else "prompt_failed"
+            await _safe_ws_send_json(stream, {
                 "type": "error",
-                "code": "prompt_failed",
+                "code": code,
                 "message": str(e),
                 "session_id": session_id,
             })
+
+    elif msg_type == "ask_user_response":
+        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+            get_acp_interactive_control_hub,
+        )
+
+        request_id = data.get("request_id")
+        if not request_id:
+            await _safe_ws_send_json(stream, {
+                "type": "error",
+                "code": "missing_request_id",
+                "message": "ask_user_response requires request_id",
+                "session_id": session_id,
+            })
+            return
+        ok, err_code = get_acp_interactive_control_hub().answer_ask_user(
+            session_id=session_id,
+            request_id=str(request_id),
+            selected_option_ids=data.get("selected_option_ids") or [],
+            free_text=data.get("free_text"),
+            cancelled=bool(data.get("cancelled", False)),
+            attempt_id=data.get("attempt_id"),
+            generation=data.get("generation"),
+        )
+        if not ok:
+            await _safe_ws_send_json(stream, {
+                "type": "error",
+                "code": err_code or "ask_user_error",
+                "message": f"Unable to answer ask_user {request_id}: {err_code}",
+                "session_id": session_id,
+            })
+
+    elif msg_type in {"steer", "redirect"}:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+            get_acp_interactive_control_hub,
+        )
+
+        content = str(data.get("content") or "").strip()
+        if not content:
+            await _safe_ws_send_json(stream, {
+                "type": "error",
+                "code": "missing_content",
+                "message": f"{msg_type} requires non-empty content",
+                "session_id": session_id,
+            })
+            return
+        directive = get_acp_interactive_control_hub().record_directive(
+            session_id=session_id,
+            mode=msg_type,
+            content=content,
+            attempt_id=data.get("attempt_id"),
+            generation=int(data.get("generation") or 0),
+            command_id=data.get("command_id"),
+        )
+        forward_info = await _dispatch_session_control_directive(client, session_id, directive)
+        await _safe_ws_send_json(stream, {
+            "type": "update",
+            "session_id": session_id,
+            "update_type": f"{msg_type}_accepted",
+            "data": {**directive.to_dict(), **forward_info},
+        })
+
+    elif msg_type == "dispatch_hold":
+        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+            get_acp_interactive_control_hub,
+        )
+
+        state = get_acp_interactive_control_hub().set_dispatch_hold(
+            session_id,
+            held=bool(data.get("held", False)),
+            reason=data.get("reason"),
+        )
+        await _safe_ws_send_json(stream, state)
 
     else:
         await stream.send_json({
@@ -2629,6 +2936,61 @@ def _generate_session_name(cwd: str) -> str:
     return f"{project_name} ({time_str})"
 
 
+def _get_chacha_db_for_acp_user(user: User) -> Any | None:
+    """Best-effort per-user ChaChaNotes DB accessor for ADR-050 workspace close fencing."""
+    try:
+        from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+
+        uid = int(user.id)
+        return chacha_db_provider.create_and_prepare_chacha_db(
+            user_id=uid,
+            client_id=chacha_db_provider.tenant_client_id(uid, None),
+        )
+    except Exception:
+        return None
+
+
+def _assert_workspace_admission_open(user: User, workspace_id: str | None) -> None:
+    """Enforce ADR-050 workspace close fence before admitting a workspace-bound ACP session."""
+    if not workspace_id:
+        return
+    db = _get_chacha_db_for_acp_user(user)
+    ws_store = getattr(db, "workspace_store", db) if db is not None else None
+    if ws_store is None or not hasattr(ws_store, "get_workspace"):
+        logger.warning(
+            "Workspace close-fence check unavailable (DB missing) for workspace {}",
+            workspace_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "workspace_admission_check_unavailable",
+                "detail": f"Cannot verify admission state for workspace '{workspace_id}'.",
+            },
+        )
+    try:
+        workspace = ws_store.get_workspace(workspace_id, include_deleted=True)
+    except Exception as exc:
+        logger.exception("Workspace close-fence lookup failed for workspace {}", workspace_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "workspace_admission_check_unavailable",
+                "detail": f"Failed to verify admission state for workspace '{workspace_id}'.",
+            },
+        ) from exc
+    if workspace is None:
+        return
+    if bool(workspace.get("native_chat_admission_closed")) or bool(workspace.get("deleted")):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "workspace_closing",
+                "detail": f"Workspace '{workspace_id}' is closing or deleted and cannot admit new ACP sessions.",
+            },
+        )
+
+
 @router.post(
     "/sessions/new",
     response_model=ACPSessionNewResponse,
@@ -2643,6 +3005,7 @@ async def acp_session_new(
 
     Optionally specify a session name, agent type, tags, and MCP server configs.
     """
+    _assert_workspace_admission_open(user, payload.workspace_id)
     # Quota check: max concurrent sessions per user
     try:
         store = await get_acp_session_store()
@@ -2842,38 +3205,8 @@ async def acp_session_prompt(
     payload: ACPSessionPromptRequest,
     user: User = Depends(get_request_user),
 ) -> ACPSessionPromptResponse:
-    _acp_enforce_control_rate_limit(user_id=int(user.id), action="prompt")
-    # Token quota check
-    try:
-        store = await get_acp_session_store()
-        token_error = await store.check_token_quota(payload.session_id)
-        if token_error:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=token_error,
-            )
-    except HTTPException:
-        raise
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Token quota check failed (non-blocking): {}", exc)
-    # Budget exhaustion pre-check — reject prompts on budget-exhausted sessions
-    try:
-        store = await get_acp_session_store()
-        rec = await store.get_session(payload.session_id)
-        if rec and rec.budget_exhausted:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail={
-                    "code": "budget_exhausted",
-                    "message": "Session token budget has been exhausted",
-                    "token_budget": rec.token_budget,
-                    "total_tokens": rec.usage.total_tokens,
-                },
-            )
-    except HTTPException:
-        raise
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Budget exhaustion pre-check failed (non-blocking): {}", exc)
+    await _enforce_acp_prompt_guards(session_id=payload.session_id, user_id=int(user.id))
+    resolved_attempt_id = payload.attempt_id or f"att_{uuid.uuid4().hex[:16]}"
     try:
         client = await get_runner_client()
         result, turn_usage = await _execute_acp_prompt(
@@ -2881,6 +3214,8 @@ async def acp_session_prompt(
             session_id=payload.session_id,
             prompt=payload.prompt,
             user_id=int(user.id),
+            attempt_id=resolved_attempt_id,
+            command_id=payload.command_id,
         )
     except ACPGovernanceDeniedError as exc:
         logger.warning("ACP session/prompt blocked by governance for user {}: {}", user.id, exc)
@@ -2894,6 +3229,14 @@ async def acp_session_prompt(
     except HTTPException:
         raise
     except ACPResponseError as exc:
+        if "already active" in str(exc).lower():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "prompt_busy",
+                    "message": "A prompt is already active for this session",
+                },
+            ) from exc
         logger.error("ACP session/prompt failed for user {}", user.id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -2903,6 +3246,7 @@ async def acp_session_prompt(
         stop_reason=result.get("stopReason"),
         raw_result=result,
         usage=turn_usage,
+        attempt_id=resolved_attempt_id,
     )
 
 
@@ -2918,7 +3262,13 @@ async def acp_session_cancel(
     try:
         client = await get_runner_client()
         await _require_session_access(client, session_id=payload.session_id, user_id=int(user.id))
-        await client.cancel(payload.session_id)
+        cancel_sig = inspect.signature(client.cancel)
+        cancel_kwargs: dict[str, Any] = {}
+        if "attempt_id" in cancel_sig.parameters and payload.attempt_id is not None:
+            cancel_kwargs["attempt_id"] = payload.attempt_id
+        if "generation" in cancel_sig.parameters and payload.generation is not None:
+            cancel_kwargs["generation"] = payload.generation
+        cancelled = await client.cancel(payload.session_id, **cancel_kwargs)
     except ACPResponseError as exc:
         logger.error("ACP session/cancel failed for user {}", user.id)
         _acp_record_audit_event(
@@ -2936,7 +3286,321 @@ async def acp_session_cancel(
         user_id=int(user.id),
         session_id=payload.session_id,
     )
-    return {"status": "ok"}
+    return {"status": "ok", "cancelled": bool(cancelled) if cancelled is not None else True}
+
+
+@router.post(
+    "/sessions/{session_id}/permissions/{request_id}/decision",
+    response_model=ACPPermissionDecisionResponse,
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_permission_decision(
+    session_id: str,
+    request_id: str,
+    payload: ACPPermissionDecisionRequest,
+    user: User = Depends(get_request_user),
+) -> ACPPermissionDecisionResponse:
+    """Resolve a parked ACP permission decision over REST (D5 parity with WS)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+
+    respond_sig = inspect.signature(client.respond_to_permission)
+    respond_kwargs: dict[str, Any] = {}
+    if "scope" in respond_sig.parameters and payload.scope is not None:
+        respond_kwargs["scope"] = payload.scope
+    if "attempt_id" in respond_sig.parameters and payload.attempt_id is not None:
+        respond_kwargs["attempt_id"] = payload.attempt_id
+    if "generation" in respond_sig.parameters and payload.generation is not None:
+        respond_kwargs["generation"] = payload.generation
+
+    resolved = await client.respond_to_permission(
+        session_id,
+        request_id,
+        payload.approved,
+        payload.batch_approve_tier,
+        **respond_kwargs,
+    )
+    if not resolved:
+        pending_cards = (
+            client.list_pending_permissions_snapshot(session_id)
+            if callable(getattr(client, "list_pending_permissions_snapshot", None))
+            else []
+        )
+        if any(card.get("request_id") == request_id for card in pending_cards):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "attempt_stale", "message": "Decision attempt_id/generation did not match active attempt"},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "permission_not_found", "message": f"Permission request {request_id} not found"},
+        )
+
+    _acp_record_audit_event(
+        action="permission_response",
+        user_id=int(user.id),
+        session_id=session_id,
+        metadata={
+            "request_id": request_id,
+            "approved": bool(payload.approved),
+            "scope": payload.scope or "once",
+            "batch_approve_tier": payload.batch_approve_tier,
+        },
+    )
+    return ACPPermissionDecisionResponse(
+        resolved=True,
+        request_id=request_id,
+        session_id=session_id,
+        approved=bool(payload.approved),
+        scope=payload.scope or "once",
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/permissions/revoke",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_permission_revoke(
+    session_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Revoke in-session exact-input and batch-tier permission grants (A07)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    revoker = getattr(client, "revoke_session_grants", None)
+    counts = revoker(session_id) if callable(revoker) else {"revoked_tiers": 0, "revoked_exact_grants": 0}
+    _acp_record_audit_event(
+        action="permission_revoked",
+        user_id=int(user.id),
+        session_id=session_id,
+        metadata=counts,
+    )
+    return {"status": "ok", "session_id": session_id, **counts}
+
+
+@router.post(
+    "/sessions/{session_id}/ask-user/{request_id}",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_ask_user_answer(
+    session_id: str,
+    request_id: str,
+    payload: ACPAskUserAnswerRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Answer or cancel a structured Ask-User card over REST (A06)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    ok, err_code = get_acp_interactive_control_hub().answer_ask_user(
+        session_id=session_id,
+        request_id=request_id,
+        selected_option_ids=payload.selected_option_ids,
+        free_text=payload.free_text,
+        cancelled=payload.cancelled,
+        attempt_id=payload.attempt_id,
+        generation=payload.generation,
+    )
+    if not ok:
+        if err_code in {"attempt_stale", "ask_user_expired"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": err_code})
+        if err_code in {"explicit_answer_required", "invalid_option_id", "single_select_only", "free_text_not_allowed"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": err_code})
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"code": err_code or "ask_user_not_found"})
+    return {"status": "ok", "request_id": request_id, "session_id": session_id, "cancelled": payload.cancelled}
+
+
+async def _dispatch_session_control_directive(
+    client: Any,
+    session_id: str,
+    directive: Any,
+) -> dict[str, Any]:
+    """Forward steer/redirect directives to the live ACP runner when supported and mark consumed."""
+    forwarder = getattr(client, "forward_session_control", None)
+    if not callable(forwarder):
+        return {"forwarded": False, "delivery": "queued_for_next_turn"}
+    try:
+        res = await forwarder(
+            session_id,
+            mode=str(getattr(directive, "mode", "steer")),
+            content=str(getattr(directive, "content", "")),
+            attempt_id=getattr(directive, "attempt_id", None),
+            generation=int(getattr(directive, "generation", 0) or 0),
+            command_id=getattr(directive, "command_id", None),
+        )
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Failed to forward ACP control directive for session {}: {}", session_id, exc)
+        return {"forwarded": False, "delivery": "queued_for_next_turn"}
+    if isinstance(res, dict) and res.get("forwarded"):
+        directive.consumed = True
+    return res if isinstance(res, dict) else {"forwarded": False, "delivery": "queued_for_next_turn"}
+
+
+@router.post(
+    "/sessions/{session_id}/steer",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_steer(
+    session_id: str,
+    payload: ACPSteerDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Queue or live-forward a safe-boundary steering directive for the active run (A09; never satisfies approval)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    try:
+        directive = get_acp_interactive_control_hub().record_directive(
+            session_id=session_id,
+            mode="steer",
+            content=payload.content,
+            attempt_id=payload.attempt_id,
+            generation=int(payload.generation or 0),
+            command_id=payload.command_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": "invalid_steer", "message": str(exc)}) from exc
+    forward_info = await _dispatch_session_control_directive(client, session_id, directive)
+    return {"status": "accepted", "directive": directive.to_dict(), **forward_info}
+
+
+@router.post(
+    "/sessions/{session_id}/redirect",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_redirect(
+    session_id: str,
+    payload: ACPSteerDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Record and live-forward an interrupting redirect directive preserving completed tools (A09)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    try:
+        directive = get_acp_interactive_control_hub().record_directive(
+            session_id=session_id,
+            mode="redirect",
+            content=payload.content,
+            attempt_id=payload.attempt_id,
+            generation=int(payload.generation or 0),
+            command_id=payload.command_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": "invalid_redirect", "message": str(exc)}) from exc
+    forward_info = await _dispatch_session_control_directive(client, session_id, directive)
+    return {"status": "accepted", "directive": directive.to_dict(), **forward_info}
+
+
+@router.post(
+    "/sessions/{session_id}/dispatch-hold",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_dispatch_hold(
+    session_id: str,
+    payload: ACPDispatchHoldRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Toggle emergency dispatch hold without describing in-flight work as cancelled (A10)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    state = get_acp_interactive_control_hub().set_dispatch_hold(
+        session_id,
+        held=payload.held,
+        reason=payload.reason,
+    )
+    if hasattr(client, "_broadcast_to_session"):
+        with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+            await client._broadcast_to_session(session_id, state)
+    return state
+
+
+@router.get(
+    "/sessions/{session_id}/plan",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.read"))],
+)
+async def acp_session_get_plan(
+    session_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    plan = get_acp_interactive_control_hub().get_plan(session_id)
+    return plan or {"type": "plan_update", "session_id": session_id, "tasks": []}
+
+
+@router.post(
+    "/sessions/{session_id}/plan",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
+)
+async def acp_session_set_plan(
+    session_id: str,
+    payload: ACPPlanUpdateRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    snap = get_acp_interactive_control_hub().update_plan(
+        session_id,
+        tasks=payload.tasks,
+        attempt_id=payload.attempt_id,
+        generation=int(payload.generation or 0),
+    )
+    if hasattr(client, "_broadcast_to_session"):
+        with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+            await client._broadcast_to_session(session_id, snap)
+    return snap
+
+
+@router.get(
+    "/sessions/{session_id}/capabilities-preview",
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.read"))],
+)
+async def acp_session_capabilities_preview(
+    session_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    """Return admitted capabilities, supported MCP transports (HTTP/SSE), and dispatch hold status (A11)."""
+    client = await get_runner_client()
+    await _require_session_access(client, session_id=session_id, user_id=int(user.id))
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    hub = get_acp_interactive_control_hub()
+    return {
+        "session_id": session_id,
+        "agent_capabilities": dict(getattr(client, "agent_capabilities", {}) or {}),
+        "supported_mcp_transports": ["http", "sse"],
+        "supports_session_load": False,
+        "dispatch_hold": hub.is_dispatch_held(session_id),
+        "active_attempt": (
+            client.get_active_attempt_snapshot(session_id)
+            if callable(getattr(client, "get_active_attempt_snapshot", None))
+            else None
+        ),
+    }
 
 
 @router.post(
@@ -3581,19 +4245,24 @@ async def acp_session_fork(
             detail="Failed to create forked ACP session",
         ) from exc
 
-    forked = await store.fork_session(
-        source_session_id=session_id,
-        new_session_id=new_session_id,
-        message_index=payload.message_index,
-        user_id=int(user.id),
-        name=payload.name,
-    )
-    if not forked:
+    try:
+        forked = await store.fork_session(
+            source_session_id=session_id,
+            new_session_id=new_session_id,
+            message_index=payload.message_index,
+            user_id=int(user.id),
+            name=payload.name,
+        )
+        if not forked:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="fork_failed")
+    except (Exception, asyncio.CancelledError):
         closer = getattr(client, "close_session", None)
         if callable(closer):
-            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await closer(new_session_id)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="fork_failed")
+            try:
+                await asyncio.shield(closer(new_session_id))
+            except Exception as exc:
+                logger.warning("Failed to close ACP runtime {} after fork failure ({})", new_session_id, type(exc).__name__)
+        raise
 
     return ACPSessionForkResponse(
         session_id=forked.session_id,

@@ -11,7 +11,7 @@ type EventOnlyHostsProps = {
 
 export const EventOnlyHosts = ({
   commandPaletteProps,
-  includePromptCommands = false
+  includePromptCommands = true
 }: EventOnlyHostsProps) => (
   <>
     <CommandPaletteHost

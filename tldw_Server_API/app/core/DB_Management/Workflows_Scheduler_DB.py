@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +24,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, QueryResult
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, QueryResult
 from .backends.factory import DatabaseBackendFactory
 from .backends.sqlite_backend import SQLiteBackend
 
@@ -205,7 +205,24 @@ class WorkflowsSchedulerDB:
         if cfg.backend_type != BackendType.SQLITE:
             yield None
             return
-        with SQLiteBackend.open_existing(cfg) as backend:
+        with ExitStack() as stack:
+            open_error = None
+            try:
+                backend = stack.enter_context(SQLiteBackend.open_existing(cfg))
+            except DatabaseError as exc:
+                if not cfg.sqlite_path:
+                    raise
+                backend, open_error = None, exc
+            if backend is None and cfg.sqlite_path:
+                # Only a missing directory entry confirms absence after a failed open.
+                try:
+                    Path(cfg.sqlite_path).lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if open_error is not None:
+                        raise open_error
+                    raise DatabaseError("Could not open existing workflow scheduler SQLite database")
             if backend is None or not backend.table_exists("workflow_schedules"):
                 yield None
                 return

@@ -867,6 +867,14 @@ class ChatCompletionRequest(BaseModel):
             "`legacy` keeps existing chat execution behavior."
         ),
     )
+    max_tool_calls: Optional[int] = Field(
+        None,
+        ge=1,
+        description=(
+            "[Extension] Optional per-turn cap for server-side auto-executed tool calls "
+            "(clamped to the server's configured cap)."
+        ),
+    )
     user: Optional[str] = Field(None, description="End-user identifier for monitoring.")
     research_context: Optional[ResearchChatContext] = Field(
         None,

@@ -2,10 +2,14 @@ Database Migrations Overview
 
 This project maintains multiple logical databases with distinct migration registries:
 
-- Content databases (Media/ChaCha/etc.)
+- Media database
   - Registry: `schema_version` (single-row integer) and `schema_migrations` (for legacy tracking via the DatabaseMigrator).
   - Location: Managed primarily within the package-native `tldw_Server_API/app/core/DB_Management/media_db` package and the `db_migration.py` helper.
   - Backends: SQLite (default) and PostgreSQL (optional). PostgreSQL migrations are applied inline via helper methods on `MediaDatabase`.
+
+- ChaChaNotes content database
+  - Registry: `db_schema_version`, with the `rag_char_chat_schema` row.
+  - Location: the backend-specific ordered steps in `DB_Management/chacha/migrations/` and the historical bootstrap ladder.
 
 - Evaluations/Audit databases
   - Registry: `schema_version` and `migrations` tables for applied steps and verification.
@@ -18,11 +22,29 @@ Why two registries?
 
 Guidance
 
-- When changing Media/ChaCha schema: update `MediaDatabase._CURRENT_SCHEMA_VERSION` and add inline migration helpers or SQLite migration SQL files (under `DB_Management/migrations/`).
+- When changing the Media schema: update `MediaDatabase._CURRENT_SCHEMA_VERSION` and add the migration to the owning backend's catalog.
+- When changing ChaChaNotes: advance the affected `CharactersRAGDB` version, append the step to its backend registry, and update the structure pins.
 - When changing Evaluations/Audit schema: update the appropriate migration module and record the step in the module’s registry tables.
 - Keep tests aligned with the registry logic: content tests should validate `schema_version` and FTS/RLS; evaluation tests should validate both `schema_version` and `migrations` integrity.
 
 ## SQLite migration transactions
+
+The `python -m tldw_Server_API.app.core.DB_Management.migrate_db` CLI defaults
+to the per-user SQLite Media DB. Set `TLDW_DB_PATH` or supply `--db-path PATH`
+before the command to select a file. Run `migrate` on a fresh database to create
+the current native Media schema. For existing Media files, the packaged catalog
+starts with the version 22 to 23 upgrade. `status` and `verify` open the file
+read-only and check the same schema family and supported version range. A
+newer native schema version blocks migration even when the ledger lists an
+older upgrade. Prompt Studio applies its own ordered schema files through its runtime.
+The per-user path and SQLite content ownership follow [ADR-020](ADR/020-db-management-per-user-paths-and-content-backend.md).
+
+For a database with a custom SQL/JSON catalog, supply `--migrations-dir PATH`
+before `status`, `migrate`, `rollback` or `verify`. Keep the catalog under the
+database directory. Its numbered upgrades must form a continuous sequence
+from the starting version, with one executable file per version. Register new
+packaged Media SQL filenames in `DatabaseMigrator._MEDIA_CATALOG`. Downgrades
+require a JSON migration defining `down_sql` for each version being removed.
 
 `DatabaseMigrator` runs each migration body, its successful `schema_migrations`
 entry, and its `schema_version` update in one `BEGIN IMMEDIATE` transaction.
@@ -44,7 +66,30 @@ legacy wrapper. The runner executes these connection settings outside its
 transaction. Other setting spellings in the body fail instead of being silently
 ignored. These scripts are intended to run through `DatabaseMigrator`.
 
+## SQLite AuthNZ version history
+
+Each forward callback and its `schema_migrations` row commit together. Interrupted upgrades can resume after the last committed version. The SQLite writer rechecks the ledger before invoking a callback, including when two processes start against the same new file. The managed connection defers legacy callback commits, including an implicit commit made by Python's `executescript`. Direct calls to the historical callback functions retain their standalone commit behavior.
+
+The registered table rebuilds that require foreign keys disabled declare this on the migration. The runner changes the connection setting before its transaction and restores the previous setting afterward. The standalone v82, v85 and v87 callbacks also manage this setting when called outside an active transaction. Use the registered runner for the v91 and v92 profile rebuilds.
+
+The AuthNZ CLI takes the same migration lock for upgrades and rollbacks. It checks every recorded version above the requested rollback target before applying a down callback. A missing rollback or an unknown recorded version stops the operation with its schema and history intact. Supported rollbacks commit their callbacks and marker removals as one transaction. The intentionally retained billing tables have explicit no-op rollback callbacks.
+
+An older build may already have committed part of a step without recording its version. The ledger cannot distinguish that state from a pending migration. Before resuming such a database, preserve a backup and compare the affected schema and data against the migration. Restore a known-good snapshot or perform a documented, verified repair when the data is ambiguous. The runner treats unrecorded versions as pending.
+
 ## SQLite permissions and failed-upgrade recovery
+
+Migration snapshots live in `backups/` beside the source SQLite file. Each
+snapshot has an exclusively reserved filename and an adjacent `.db.json`
+sidecar that records its source path and version. Keep the pair together.
+`DatabaseMigrator.rollback_to_backup(path)` verifies the recorded absolute
+source path against the target before taking a safety snapshot and restoring.
+This also supports older timestamp-named snapshots with a matching sidecar.
+
+If the sidecar is missing, unreadable, or identifies a different source,
+automatic restore fails. For an unverified historical file or a relocated
+database, inspect a disposable copy offline and confirm its contents against
+known records before using the deployment's recovery procedure. Historical
+same-name collisions may already have overwritten an earlier snapshot.
 
 Run upgrade preflight as the account that will perform migrations, after stopping
 all server and worker writers. That account needs write access to each database,
@@ -65,10 +110,17 @@ older binary on the migrated copy or merge a backup over a live data directory.
 
 ## Chat and Document Workspace catalog upgrade
 
-SQLite schema 87 and PostgreSQL schema 93 reconcile two different catalogs
-that previously used the same version numbers. The upgrade retains existing
-Chat history, startup and provenance receipts, and Document Workspace links.
-It does not infer insertion order for older messages.
+The current ChaChaNotes versions are SQLite 90 and PostgreSQL 96. Two
+lineages previously used SQLite 86 and PostgreSQL 92 for different catalogs.
+The 86-to-87 and 92-to-93 steps handle either starting catalog and add
+Research Study publication receipts. The next two steps retain dev's
+Persona video catalog and conversion staging changes in order. The final
+89-to-90 and 95-to-96 steps also cover databases whose markers already
+passed the collision on either lineage.
+
+The upgrade retains existing Chat history and sequence values, startup and
+provenance receipts, Document Workspace links, Study publications, and Persona
+data. It does not infer insertion order for older messages.
 
 Drain all server and worker processes using the database and retain a verified
 pre-upgrade backup before starting the upgraded software. The older binaries
@@ -85,6 +137,19 @@ and writes. Keep forced row-level security enabled. Do not grant migration
 version writes or schema ownership to the runtime role. See the
 [PostgreSQL setup guide](Development/POSTGRES_SETUP_GUIDE.md) for the owner and
 runtime separation.
+
+## SQLite Media search indexes
+
+The first normal Media DB open after upgrading rebuilds the legacy media and
+keyword FTS5 indexes from eligible source rows. The media index retains the
+title and the exact body used for search, including the aliases configured
+at indexing time. The keyword index retains the indexed spelling. SQLite
+uses these stored values to remove obsolete terms during subsequent edits.
+
+Allow space for the additional indexed text and time for a write transaction
+on the first open of each database. Both indexes switch together. If repair
+fails, a subsequent normal open retries it. Later opens keep the stored
+indexes, including their existing synonym expansions.
 
 ## Legacy SQLite Media DB recovery
 
@@ -149,10 +214,12 @@ only when a caller explicitly allows it during Redis setup.
 
 The Redis lease lasts five minutes and renews at one-third of that interval
 while schema work runs. The runners confirm the owning token before each
-version and before recording success. A failed renewal, expired key, or
-replacement token makes the current run fail. Check the database's version
-and migration history before retrying. Earlier committed versions and any
-writes explicitly committed by a legacy migration callback can remain.
+version and before committing the recorded result. A failed renewal, expired
+key, or replacement token rolls back the in-flight SQLite step and makes the
+current run fail. Check the database's version and migration history before
+retrying. Earlier committed versions remain; only databases interrupted on an
+older build before managed callback transactions can contain partial writes
+committed by a legacy migration callback without a recorded version.
 
 ## Temporary document upload handoffs
 

@@ -57,6 +57,7 @@ from .prompt_studio_db.session import PromptStudioSessionOps
 
 # Local imports
 from .Prompts_DB import ConflictError, DatabaseError, InputError, PromptsDatabase, SchemaError
+from .sql_utils import execute_sqlite_script
 
 _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -710,6 +711,16 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             self._ensure_extensions(conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
                 self._apply_postgres_migrations(conn, scripts)
+            tag_column = self.backend.execute(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = 'prompt_studio_test_cases'::regclass "
+                "AND attname = 'tag_list_json' AND NOT attisdropped",
+                connection=conn,
+            )
+            if not tag_column.rows:
+                self.backend.execute(
+                    "ALTER TABLE prompt_studio_test_cases ADD COLUMN IF NOT EXISTS tag_list_json TEXT",
+                    connection=conn,
+                )
             # Ensure auxiliary tables exist even on existing DBs (idempotency mapping)
             try:
                 self.backend.execute(
@@ -955,7 +966,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+0', 'BOOLEAN DEFAULT FALSE', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+1', 'BOOLEAN DEFAULT TRUE', stmt, flags=re.IGNORECASE)
 
-        stmt = re.sub(r'JSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
+        stmt = re.sub(r'\bJSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'DATETIME', 'TIMESTAMPTZ', stmt, flags=re.IGNORECASE)
 
         stmt = replace_collate_nocase(stmt)
@@ -1124,15 +1135,13 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             conn = self.get_connection()
             cursor = conn.cursor()
 
-            # Check if prompt studio tables exist
-            cursor.execute("""
-                SELECT name FROM sqlite_master
-                WHERE type='table' AND name='prompt_studio_projects'
-            """)
-
-            if not cursor.fetchone():
-                logger.info("Initializing Prompt Studio schema...")
-                self._apply_prompt_studio_migrations(conn, scripts)
+            self._apply_prompt_studio_migrations(conn, scripts)
+            tag_column = "SELECT 1 FROM pragma_table_info('prompt_studio_test_cases') WHERE name = 'tag_list_json'"
+            if not conn.execute(tag_column).fetchone():
+                # Recheck after obtaining the migration write lock: another opener may have upgraded it.
+                with self.transaction() as upgrade:
+                    if not upgrade.execute(tag_column).fetchone():
+                        upgrade.execute("ALTER TABLE prompt_studio_test_cases ADD COLUMN tag_list_json TEXT")
             # Ensure auxiliary tables exist even on existing DBs
             try:
                 cursor.execute(
@@ -1251,14 +1260,32 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return cursor
 
     def _apply_prompt_studio_migrations(self, conn: sqlite3.Connection, scripts: dict[str, str]) -> None:
-        """Apply the validated SQLite scripts in dependency order."""
-        for filename, sql in scripts.items():
-            logger.info("Applying migration: {}", filename)
-            try:
-                conn.executescript(sql)
-                conn.commit()
-            except sqlite3.Error as exc:
-                raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+        """Bootstrap the schema or repair legacy search indexes in one transaction."""
+        fts = "004_prompt_studio_fts.sql"
+
+        def pending() -> dict[str, str]:
+            rows = conn.execute(
+                """SELECT name FROM sqlite_master
+                   WHERE (type='table' AND name='prompt_studio_projects')
+                      OR (type='view' AND name='prompt_studio_test_cases_fts_content')"""
+            )
+            objects = {row[0] for row in rows}
+            if "prompt_studio_projects" not in objects:
+                return scripts
+            if fts in scripts and "prompt_studio_test_cases_fts_content" not in objects:
+                return {fts: scripts[fts]}
+            return {}
+
+        if not pending():
+            return
+        with self.transaction():
+            # Another opener may have upgraded the database while we waited for the write lock.
+            for filename, sql in pending().items():
+                logger.info("Applying migration: {}", filename)
+                try:
+                    execute_sqlite_script(conn, sql)
+                except sqlite3.Error as exc:
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################
@@ -1445,6 +1472,9 @@ class PromptStudioDatabase:
         return PromptsRepository(self._impl).list(
             project_id, page=page, per_page=per_page, include_deleted=include_deleted
         )
+
+    def delete_prompt(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
+        return PromptsRepository(self._impl).delete(prompt_id, hard_delete=hard_delete)
 
     # Signature delegation ------------------------------------------------
 
@@ -1651,6 +1681,12 @@ class PromptStudioDatabase:
 
     def get_test_case(self, test_case_id: int, *, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return TestCasesRepository(self._impl).get(test_case_id, include_deleted=include_deleted)
+
+    def list_test_cases_for_export(
+        self, project_id: int, *, is_golden: Optional[bool] = None, tags: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Read the matching export fields from one database snapshot."""
+        return TestCasesRepository(self._impl).for_export(project_id, is_golden=is_golden, tags=tags)
 
     def list_test_cases(
         self,

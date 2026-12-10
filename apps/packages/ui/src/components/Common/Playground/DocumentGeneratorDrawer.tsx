@@ -16,6 +16,7 @@ import {
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { Alert } from "@/components/ui/primitives"
 import { ModalFooter } from "@/components/ui/layout"
@@ -129,6 +130,8 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
   const { t } = useTranslation(["playground", "common"])
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const showPromptPresetTools = uiMode === "pro" || developerToolsEnabled
   const [promptForm] = Form.useForm()
   const [formState, setFormState] = React.useReducer(
     (prev: GeneratorFormState, action: GeneratorFormAction) => ({
@@ -319,9 +322,9 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
   }, [documentType, ensureTldwClient, promptForm, t])
 
   React.useEffect(() => {
-    if (!open || uiMode !== "pro") return
+    if (!open || !showPromptPresetTools) return
     void loadPromptConfig()
-  }, [open, uiMode, documentType, loadPromptConfig])
+  }, [open, showPromptPresetTools, documentType, loadPromptConfig])
 
   const refreshJobs = React.useCallback(async () => {
     if (jobs.length === 0) return
@@ -689,7 +692,7 @@ export const DocumentGeneratorDrawer: React.FC<DocumentGeneratorDrawerProps> = (
           </div>
         </div>
 
-        {uiMode === "pro" && (
+        {showPromptPresetTools && (
           <div className="rounded-md border border-border bg-surface2 p-3">
             <div className="flex items-center justify-between">
               <div>

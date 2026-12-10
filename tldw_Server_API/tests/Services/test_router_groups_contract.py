@@ -266,6 +266,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("agent-orchestration",),
         "/agent-orchestration",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.setup",
@@ -273,6 +274,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("setup",),
         "/setup/status",
+        "setup",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.metrics",
@@ -280,6 +282,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("metrics",),
         "/metrics/text",
+        "",
     ),
     (
         "tldw_Server_API.app.api.v1.endpoints.authnz_debug",
@@ -287,6 +290,7 @@ MINIMAL_TAIL_ROUTER_DEFINITION_DATA = (
         "/api/v1",
         ("authnz-debug",),
         "/authnz-debug/status",
+        "",
     ),
 )
 
@@ -4444,6 +4448,15 @@ def test_minimal_test_router_specs_participate_in_route_policy(
     assert registered_count == sum(not spec.route_key for spec in specs)
     assert expected_counts - actual_counts == Counter()
     assert set(actual_counts) - set(expected_counts) == set()
+
+
+def test_minimal_optional_setup_router_participates_in_route_policy() -> None:
+    """Verify setup API routes can be disabled by generated runtime configs."""
+    from tldw_Server_API.app.api.v1.router_groups.minimal import iter_minimal_optional_router_specs
+
+    setup_spec = next(spec for spec in iter_minimal_optional_router_specs() if spec.name == "setup")
+
+    assert setup_spec.route_key == "setup"
 
 
 def test_minimal_source_delegates_always_included_routers_to_imported_specs() -> None:
@@ -8651,8 +8664,9 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
             "prefix": prefix,
             "tags": tags,
             "path": path,
+            "route_key": route_key,
         }
-        for module_name, expected_name, prefix, tags, path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, prefix, tags, path, route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     router_definitions = tuple(definitions_by_module.values())
     access_count = {
@@ -8761,7 +8775,7 @@ def test_iter_minimal_optional_router_specs_defers_tail_attr_lookup(
         spec = selected_specs[str(definition["expected_name"])]
         assert spec.prefix == definition["prefix"]
         assert spec.tags == definition["tags"]
-        assert spec.route_key == ""
+        assert spec.route_key == definition["route_key"]
         assert spec.skip_context == "in minimal test app"
         assert spec.default_stable is True
         assert [exc.__name__ for exc in spec.skip_exceptions] == [
@@ -8792,11 +8806,11 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
 
     tail_modules = {
         module_name
-        for module_name, _expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, _expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
     expected_names = {
         expected_name
-        for _module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for _module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     }
 
     specs = list(iter_minimal_optional_router_specs())
@@ -8827,7 +8841,7 @@ def test_iter_minimal_optional_router_specs_skips_tail_missing_import_failures(
     assert debug_messages == [
         f"Skipping {expected_name} router in minimal test app: "
         f"{module_name} missing during import"
-        for module_name, expected_name, _prefix, _tags, _path in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
+        for module_name, expected_name, _prefix, _tags, _path, _route_key in MINIMAL_TAIL_ROUTER_DEFINITION_DATA
     ]
 
 
@@ -10358,7 +10372,7 @@ def test_iter_minimal_optional_router_specs_populates_llm_specs(monkeypatch: pyt
     assert by_first_path["/agent-orchestration"].route_key == ""
     assert by_first_path["/setup/status"].prefix == "/api/v1"
     assert by_first_path["/setup/status"].tags == ("setup",)
-    assert by_first_path["/setup/status"].route_key == ""
+    assert by_first_path["/setup/status"].route_key == "setup"
     assert by_first_path["/metrics/text"].prefix == "/api/v1"
     assert by_first_path["/metrics/text"].tags == ("metrics",)
     assert by_first_path["/metrics/text"].route_key == ""

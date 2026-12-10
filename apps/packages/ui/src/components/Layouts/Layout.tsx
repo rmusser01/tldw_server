@@ -35,12 +35,12 @@ import { useLayoutEffectsOwner } from "@/hooks/useLayoutEffectsOwner"
 import { useChatSidebar } from "@/hooks/useFeatureFlags"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { ChatSidebar } from "@/components/Common/ChatSidebar"
-import { isMainChatRoute } from "./header-action-policy"
+import { getChatWorkspaceRouteKey, isMainChatRoute } from "./header-action-policy"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { setSettingsReturnTo } from "@/utils/settings-return"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
-import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
+import { CHAT_WORKSPACE_PATH, VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { useSetting } from "@/hooks/useSetting"
 import { CHAT_BACKGROUND_IMAGE_SETTING } from "@/services/settings/ui-settings"
 import { useStoreMessageOption } from "@/store/option"
@@ -158,7 +158,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   }, [sidebarRouteKey, hideHeader, retireModelSettings])
   const pendingSidebarOpenRef = React.useRef<string | null>(null)
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING)
-  const isChatScreen = location.pathname === "/chat"
+  const isChatScreen = location.pathname === "/chat" && isMainChatRoute(location.pathname, location.search)
   const shouldRenderChatSidebar =
     showChatSidebar &&
     shellSidebarEnabled &&
@@ -174,7 +174,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   // The drawer is named after what ChatSidebar shows on this route (XP-11).
   const mobileSidebarTitle = location.pathname.startsWith("/knowledge")
     ? t("common:knowledgeSidebar.title", "Knowledge history")
-    : isMainChatRoute(location.pathname)
+    : isMainChatRoute(location.pathname, location.search)
       ? t("common:chatSidebar.title", "Chats")
       : t("common:chatSidebar.menuTitle", "Menu")
   const chatScreenBackgroundStyle =
@@ -794,12 +794,13 @@ function RootLayoutShell({
       </LayoutShellContext.Provider>
     </DemoModeProvider>
   )
-  const isWorkspaceRoute = ["/chat-workspace", "/research-workspace"].includes(location.pathname)
+  const workspaceRouteKey = getChatWorkspaceRouteKey(location.pathname, location.search) ??
+    ([CHAT_WORKSPACE_PATH, "/research-workspace"].includes(location.pathname) ? location.pathname : null)
   const isPlaygroundRoute = ["/chat", "/model-playground"].includes(location.pathname)
   return (
     <HistorySelectionProvider
-      key={isWorkspaceRoute ? location.pathname : isPlaygroundRoute ? "chat" : "sidebar"}
-      storageKey={isWorkspaceRoute ? undefined : "tldw-h1-playground-reference"}
+      key={workspaceRouteKey ?? (isPlaygroundRoute ? "chat" : "sidebar")}
+      storageKey={workspaceRouteKey ? undefined : "tldw-h1-playground-reference"}
       onCapture={(capture) => {
         const display = formatSelectedHistory(capture)
         useStoreMessageOption.setState({ history: display.history, messages: display.messages })

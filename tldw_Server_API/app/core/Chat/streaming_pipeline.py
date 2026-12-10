@@ -9,11 +9,12 @@ The streaming implementation remains in ``streaming_utils``. This module gives
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import Any, Callable
-from collections.abc import Awaitable
 from functools import partial
 from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from typing import TYPE_CHECKING
 import asyncio
 import contextlib
@@ -39,7 +40,7 @@ class StreamingPipelineRequest:
     on_first_output: Callable[..., Any] | None = None
     idle_timeout: float | None = None
     heartbeat_interval: float | None = None
-    text_transform: Callable[[str], str] | None = None
+    text_transform: Callable[[str], str | Awaitable[str]] | None = None
     before_success_callback: Callable[..., Any] | None = None
     system_message_id: str | None = None
     continuation_metadata: dict[str, Any] | None = None
@@ -50,6 +51,7 @@ class StreamingPipelineRequest:
     capture_provider_reasoning: bool | None = None
     retain_reasoning: bool | None = None
     selected_text_event_is_supported: Callable[[Any], bool] | None = None
+    defer_provider_finish: bool | None = None
 
 
 def create_chat_streaming_response(
@@ -80,6 +82,7 @@ def create_chat_streaming_response(
         "capture_provider_reasoning": request.capture_provider_reasoning,
         "retain_reasoning": request.retain_reasoning,
         "selected_text_event_is_supported": request.selected_text_event_is_supported,
+        "defer_provider_finish": request.defer_provider_finish,
     }
     factory_kwargs.update(
         {
@@ -412,11 +415,14 @@ async def save_callback(
             except cs._CHAT_NONCRITICAL_EXCEPTIONS:
                 req_user_id = None
 
+            requested_max_tool_calls = (
+                cst.cleaned_args.get("_chat_max_tool_calls") if isinstance(cst.cleaned_args, dict) else None
+            )
             autoexec_result = await cs.execute_assistant_tool_calls(
                 tool_calls=tool_calls,
                 user_id=str(req_user_id) if req_user_id is not None else None,
                 client_id=cst.client_id,
-                max_tool_calls=cs.get_chat_max_tool_calls(),
+                max_tool_calls=cs.resolve_chat_max_tool_calls(requested_max_tool_calls),
                 timeout_ms=cs.get_chat_tool_timeout_ms(),
                 allow_catalog=cs._resolve_chat_autoexec_allow_catalog(cst.cleaned_args),
                 attach_idempotency=cs.should_attach_tool_idempotency(),
@@ -580,7 +586,10 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                         success=False,
                         error_type=error_type,
                     )
-                    if cst.provider_manager and error and not cancelled:
+                    if (
+                        cst.provider_manager and error and not cancelled
+                        and not isinstance(cst.stream_mod_state.get("pending_stop_error"), ModerationExecutionError)
+                    ):
                         cst.provider_manager.record_failure(cst.selected_provider, RuntimeError(error_type))
                     cst.stream_failure_recorded = True
                 except cs._CHAT_NONCRITICAL_EXCEPTIONS:
@@ -618,6 +627,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                 selected_text_event_is_supported=(
                     cs._selected_durable_stream_event_is_text if cst.native_persistence == "selected_durable_text" else None
                 ),
+                defer_provider_finish=True,
             ),
             stream_factory=cs.create_streaming_response_with_timeout,
         )

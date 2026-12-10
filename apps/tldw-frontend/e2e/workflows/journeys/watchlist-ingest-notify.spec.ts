@@ -372,8 +372,7 @@ const setupWatchlistJourneyRoutes = async (page: Page) => {
 }
 
 const openWatchlistCommandPalette = async (page: Page) => {
-  await page.getByTestId("watchlists-help-icon").click()
-  await expect(page.getByTestId("watchlists-help-panel")).toBeVisible()
+  await page.getByTestId("watchlists-more-actions").click()
   await page.getByTestId("watchlists-open-command-palette").click()
   const commandPalette = page.getByTestId("watchlists-command-palette").getByRole("dialog")
   await expect(commandPalette).toBeVisible()
@@ -399,7 +398,13 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
 
       await expect(page.getByTestId("watchlists-container-shell")).toContainText(WATCHLIST.name)
       await expect(page.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-      // Repeated guidance and commands now live in the Help disclosure.
+      await page.getByTestId("watchlists-help-icon").click()
+      const helpPanel = page.getByTestId("watchlists-help-panel")
+      await expect(helpPanel).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(helpPanel).toBeHidden()
+
+      // Workspace commands live in the More actions menu.
       const commandPalette = await openWatchlistCommandPalette(page)
       await expect(page.getByTestId("watchlists-command-palette-input")).toBeVisible()
       await page.getByTestId("watchlists-command-nav-monitors").click()
@@ -433,7 +438,7 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
     })
 
     await test.step("Verify the ingested article appears in Updates", async () => {
-      await page.getByTestId("watchlists-sub-view-items").click()
+      await page.getByRole("tab", { name: /Updates/i }).click()
 
       const row = page.getByTestId("watchlists-item-row-9001")
       await expect(row).toBeVisible()

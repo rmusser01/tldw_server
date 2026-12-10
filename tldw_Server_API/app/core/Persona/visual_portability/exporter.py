@@ -10,9 +10,22 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from PIL import Image
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Persona.visual_artwork import ARTWORK_MANIFEST_KEY, encode_native_artwork
-from tldw_Server_API.app.core.Persona.visual_service import VISUAL_STORAGE_PREFIX
+from tldw_Server_API.app.core.Persona.visual_asset_constraints import (
+    MAX_VISUAL_IMAGE_DIMENSION,
+    VISUAL_MIME_EXTENSIONS,
+)
+from tldw_Server_API.app.core.Persona.visual_service import (
+    MAX_VISUAL_UPLOAD_BYTES,
+    VISUAL_STORAGE_PREFIX,
+    PersonaVisualService,
+    PersonaVisualServiceError,
+)
+from tldw_Server_API.app.core.Persona.visual_video import MAX_VISUAL_VIDEO_BYTES, VISUAL_VIDEO_MIME
+from tldw_Server_API.app.core.Persona.visuals import validate_sprite_static_coverage
 from tldw_Server_API.app.core.Utils.path_utils import staged_output_path
 
 from .archive import (
@@ -20,6 +33,7 @@ from .archive import (
     DEFAULT_MAX_MEMBER_SIZE_BYTES,
     validate_archive_members,
 )
+from .chatbook_exporter import project_chatbook_fallback_pack, validate_chatbook_metadata_size
 from .constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
@@ -35,6 +49,7 @@ from .fingerprints import (
     sha256_file,
 )
 from .models import PersonaVisualPackExportOptions, PersonaVisualPackExportResult
+from .preview import PersonaVisualPackImportPreviewer
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -80,11 +95,28 @@ class PersonaVisualPackExporter:
             persona_id=persona_id,
             user_id=self.user_id,
         )
+        projection = project_chatbook_fallback_pack(pack, assets) if options.chatbook_fallback else None
+        source_pack_fingerprint = None
+        if projection:
+            assets = projection.assets
+            pack = {**pack, "title": projection.title, "renderer_type": "sprite_frames"}
+            pack_payload = {
+                "source_pack_id": pack["id"],
+                "source_persona_id": projection.persona_id,
+                "title": projection.title,
+                "renderer_type": "sprite_frames",
+                "manifest_version": 1,
+                "visual_manifest": projection.manifest,
+            }
+            source_pack_fingerprint = projection.native_pack_fingerprint
+        else:
+            pack_payload = self._export_pack_row(pack)
         warnings: list[str] = []
         archive_path = self._archive_path(pack)
         payload_fingerprint = ""
+        compression = zipfile.ZIP_STORED if projection else zipfile.ZIP_DEFLATED
         with staged_output_path(archive_path):
-            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with zipfile.ZipFile(archive_path, "w", compression=compression) as archive:
                 exported_assets, asset_checksums, asset_fingerprints = self._export_assets(
                     assets,
                     options=options,
@@ -92,7 +124,7 @@ class PersonaVisualPackExporter:
                     archive=archive,
                 )
                 sections: dict[str, Any] = {
-                    "metadata/pack.json": {"pack": self._export_pack_row(pack)},
+                    "metadata/pack.json": {"pack": pack_payload},
                     "metadata/assets.json": {"assets": exported_assets},
                 }
                 fingerprint_payload = {
@@ -101,6 +133,8 @@ class PersonaVisualPackExporter:
                 }
                 payload_fingerprint = canonical_payload_fingerprint(fingerprint_payload)
                 metadata_payloads = {path: canonical_json_bytes(payload) for path, payload in sorted(sections.items())}
+                if projection:
+                    validate_chatbook_metadata_size(metadata_payloads)
                 checksums = {path: sha256_bytes(content) for path, content in metadata_payloads.items()}
                 checksums.update(asset_checksums)
                 manifest = self._archive_manifest(
@@ -110,6 +144,7 @@ class PersonaVisualPackExporter:
                     warnings=warnings,
                     checksums=checksums,
                     canonical_fingerprint=payload_fingerprint,
+                    source_pack_fingerprint=source_pack_fingerprint,
                 )
                 manifest_payload = canonical_json_bytes(manifest)
                 checksums[MANIFEST_PATH] = sha256_bytes(manifest_payload)
@@ -120,11 +155,17 @@ class PersonaVisualPackExporter:
                     MANIFEST_PATH: manifest_payload,
                     **metadata_payloads,
                     CHECKSUMS_PATH: checksums_payload,
-                    "README.md": self._readme_payload(pack),
-                    "signatures/README.md": b"Signatures are reserved for future persona visual pack versions.\n",
                 }
+                if not projection:
+                    archive_payloads["README.md"] = self._readme_payload(pack)
+                    archive_payloads["signatures/README.md"] = (
+                        b"Signatures are reserved for future persona visual pack versions.\n"
+                    )
                 _write_payloads_to_archive(archive, archive_payloads)
-            validate_archive_members(archive_path)
+            if projection:
+                self._validate_chatbook_archive(archive_path, projection.manifest, exported_assets)
+            else:
+                validate_archive_members(archive_path, allow_video_members=pack["renderer_type"] == "video_clips")
             archive_hash = sha256_file(archive_path)
             file_size_bytes = archive_path.stat().st_size
             self._progress(
@@ -138,6 +179,9 @@ class PersonaVisualPackExporter:
                 canonical_payload_fingerprint=payload_fingerprint,
                 file_size_bytes=file_size_bytes,
                 warnings=warnings,
+                source_pack_fingerprint=source_pack_fingerprint,
+                omitted_states=projection.omitted_states if projection else (),
+                omitted_actions=projection.omitted_actions if projection else (),
             )
 
     def _export_assets(
@@ -153,19 +197,34 @@ class PersonaVisualPackExporter:
         asset_fingerprints: list[dict[str, Any]] = []
         total_asset_bytes = 0
 
-        for asset in assets:
-            exported = self._export_asset_row(asset)
+        for index, asset in enumerate(assets):
             asset_id = str(asset["id"])
+            if options.chatbook_fallback:
+                exported = {
+                    "source_asset_id": asset_id,
+                    **{key: asset[key] for key in ("asset_role", "mime_type", "width", "height")},
+                }
+                extension = VISUAL_MIME_EXTENSIONS[asset["mime_type"]]
+                archive_path = f"assets/persona_visuals/{index:03d}{extension}"
+            else:
+                exported = self._export_asset_row(asset)
+                archive_path = self._asset_archive_path(asset)
             asset_path = self._asset_storage_path(asset)
             if asset_path.is_file():
                 asset_size_bytes = asset_path.stat().st_size
-                if asset_size_bytes > DEFAULT_MAX_MEMBER_SIZE_BYTES:
+                if options.chatbook_fallback and (
+                    asset_size_bytes != asset["byte_size"] or asset_size_bytes > MAX_VISUAL_UPLOAD_BYTES
+                ):
+                    raise PersonaVisualPackExportError("invalid_chatbook_raster_asset")
+                member_limit = (
+                    MAX_VISUAL_VIDEO_BYTES if asset["mime_type"] == VISUAL_VIDEO_MIME else DEFAULT_MAX_MEMBER_SIZE_BYTES
+                )
+                if asset_size_bytes > member_limit:
                     raise PersonaVisualPackExportError(f"asset_too_large:asset:{asset_id}")
                 total_asset_bytes += asset_size_bytes
                 if total_asset_bytes > DEFAULT_MAX_ARCHIVE_SIZE_BYTES:
                     raise PersonaVisualPackExportError("archive_too_large")
                 expected_sha256 = str(asset.get("checksum_sha256") or "")
-                archive_path = self._asset_archive_path(asset)
                 asset_sha256 = _write_file_to_archive_with_sha256(
                     archive,
                     archive_path=archive_path,
@@ -188,7 +247,7 @@ class PersonaVisualPackExporter:
             else:
                 exported["asset_bytes_status"] = ASSET_BYTES_STATUS_MISSING
                 warnings.append(f"missing_asset_bytes:asset:{asset_id}")
-                if options.strict:
+                if options.strict or options.chatbook_fallback:
                     raise ValueError(f"missing_asset_bytes:asset:{asset_id}")
                 asset_fingerprints.append(
                     {
@@ -202,6 +261,41 @@ class PersonaVisualPackExporter:
 
         return exported_assets, asset_checksums, asset_fingerprints
 
+    def _validate_chatbook_archive(
+        self,
+        archive_path: Path,
+        manifest: dict[str, Any],
+        assets: list[dict[str, Any]],
+    ) -> None:
+        """Verify serialized inventory and the actual raster/static fallback bytes."""
+        preview = PersonaVisualPackImportPreviewer().create_preview(
+            archive_path=archive_path, owner_user_id=self.user_id,
+        )
+        if preview["status"] != "completed":
+            raise PersonaVisualPackExportError("invalid_chatbook_fallback_archive")
+        probed_assets = []
+        with zipfile.ZipFile(archive_path) as archive:
+            for asset in assets:
+                member = archive.getinfo(asset["asset_path"])
+                if member.file_size != asset["asset_size_bytes"]:
+                    raise PersonaVisualPackExportError("invalid_chatbook_raster_asset")
+                try:
+                    width, height, mime, frames = PersonaVisualService._probe_image_bytes(archive.read(member))
+                except (PersonaVisualServiceError, Image.DecompressionBombError) as exc:
+                    raise PersonaVisualPackExportError("invalid_chatbook_raster_asset") from exc
+                if (
+                    (width, height, mime) != (asset["width"], asset["height"], asset["mime_type"])
+                    or width * height * frames > 4 * MAX_VISUAL_IMAGE_DIMENSION**2
+                ):
+                    raise PersonaVisualPackExportError("invalid_chatbook_raster_asset")
+                probed_assets.append({
+                    "id": asset["source_asset_id"],
+                    "detected_mime_type": mime,
+                    "decoded_frame_count": frames,
+                })
+        if not validate_sprite_static_coverage(manifest, probed_assets).is_valid:
+            raise PersonaVisualPackExportError("invalid_chatbook_static_coverage")
+
     def _archive_manifest(
         self,
         *,
@@ -211,6 +305,7 @@ class PersonaVisualPackExporter:
         warnings: list[str],
         checksums: dict[str, str],
         canonical_fingerprint: str,
+        source_pack_fingerprint: str | None,
     ) -> dict[str, Any]:
         sections = [
             {"path": path, "sha256": checksum}
@@ -222,11 +317,13 @@ class PersonaVisualPackExporter:
             "schema_version": PERSONA_VISUAL_PACK_SCHEMA_VERSION,
             "exported_by": {"app": "tldw_server"},
             "exported_at": datetime.now(timezone.utc).isoformat(),
-            "archive_profile": "backup",
+            "archive_profile": "chatbook_fallback" if options.chatbook_fallback else "backup",
             "pack_title": pack["title"],
             "renderer_type": pack["renderer_type"],
-            "source_pack_fingerprint": canonical_payload_fingerprint(
-                {"pack": _canonical_pack_for_fingerprint(self._export_pack_row(pack))}
+            "source_pack_fingerprint": (
+                source_pack_fingerprint or canonical_payload_fingerprint(
+                    {"pack": _canonical_pack_for_fingerprint(self._export_pack_row(pack))}
+                )
             ),
             "canonical_payload_fingerprint": canonical_fingerprint,
             "counts": {
@@ -235,7 +332,9 @@ class PersonaVisualPackExporter:
                 "missing_assets": len(assets) - assets_with_bytes,
             },
             "include_images": True,
-            "provenance_mode": ("full" if options.include_full_provenance else "redacted"),
+            "provenance_mode": (
+                "full" if options.include_full_provenance and not options.chatbook_fallback else "redacted"
+            ),
             "trust_hints": {
                 "source_owner_user_id": self.user_id,
                 "source_persona_id": pack["persona_id"],
@@ -365,17 +464,14 @@ def _safe_archive_component(value: str) -> str:
 
 
 def _asset_extension(asset: Mapping[str, Any]) -> str:
+    mime_type = str(asset.get("mime_type") or "").lower()
+    if mime_type == VISUAL_VIDEO_MIME:
+        return ".webm"
     filename = str(asset.get("original_filename") or asset.get("storage_key") or "")
     suffix = Path(filename).suffix.lower()
     if suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
         return ".jpg" if suffix == ".jpeg" else suffix
-    mime_type = str(asset.get("mime_type") or "").lower()
-    return {
-        "image/png": ".png",
-        "image/jpeg": ".jpg",
-        "image/webp": ".webp",
-        "image/gif": ".gif",
-    }.get(mime_type, ".bin")
+    return VISUAL_MIME_EXTENSIONS.get(mime_type, ".bin")
 
 
 def _export_timestamp(value: Any) -> Any:

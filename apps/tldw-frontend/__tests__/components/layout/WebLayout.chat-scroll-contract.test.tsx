@@ -71,7 +71,15 @@ const optionStoreState = vi.hoisted(() => ({
 
 const capabilityProbe = vi.hoisted(() => ({
   actualDrawer: false,
-  paletteProps: null as { onToggleSidebar?: () => void; onSwitchModel?: () => void } | null,
+  paletteProps: null as {
+    onToggleSidebar?: () => void;
+    onSwitchModel?: () => void;
+    additionalCommands?: unknown[];
+  } | null,
+  promptCommands: [{ id: 'prompt-probe', label: 'Prompt probe' }] as Array<{
+    id: string;
+    label: string;
+  }>,
 }));
 
 const connectionState = vi.hoisted(() => ({
@@ -447,6 +455,10 @@ vi.mock('@/components/Common/CommandPaletteHost', () => ({
   },
 }));
 
+vi.mock('@/components/Option/Prompt/usePromptPaletteCommands', () => ({
+  usePromptPaletteCommands: () => capabilityProbe.promptCommands,
+}));
+
 vi.mock('@/components/Common/TutorialRunner', () => ({
   TutorialRunner: () => <div data-testid="tutorial-runner" />,
 }));
@@ -707,10 +719,12 @@ describe('WebLayout /chat scroll contract', () => {
   });
 
   it.each([
-    ['/chat', 'modal'],
-    ['/chat-workspace', 'inline'],
-  ])('shows corroborated diagnostics and rechecks on Retry on %s', async (pathname, presentation) => {
+    ['/chat', '', 'modal'],
+    ['/chat-workspace', '', 'inline'],
+    ['/chat', '?mode=workspace&workspace=workspace-1', 'inline'],
+  ])('shows corroborated diagnostics and rechecks on Retry on %s%s', async (pathname, search, presentation) => {
     routerState.location.pathname = pathname;
+    routerState.location.search = search;
     const firstCheck = deferred();
     const retryCheck = deferred();
     connectionState.value.checkOnce = vi
@@ -1371,6 +1385,87 @@ describe('WebLayout /chat scroll contract', () => {
     expect(mediaQueryModule.useTablet).toEqual(expect.any(Function));
     expect(mediaQueryModule.useMediaQuery).toEqual(expect.any(Function));
   });
+
+  it('preserves desktop sidebar collapsed preference across route changes', () => {
+    featureFlagState.showChatSidebar = true;
+    layoutUiState.value.chatSidebarCollapsed = false;
+    const view = render(
+      <OptionLayout>
+        <div>Chat route</div>
+      </OptionLayout>
+    );
+    layoutUiState.value.setChatSidebarCollapsed.mockClear();
+
+    routerState.location.pathname = '/notes';
+    view.rerender(
+      <OptionLayout>
+        <div>Notes route</div>
+      </OptionLayout>
+    );
+
+    expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalledWith(true);
+  });
+
+  it('uses h-dvh on viewport-constrained /chat, wires prompt palette commands, and dispatches model settings on /chat', () => {
+    const onOpenModelSettings = vi.fn();
+    window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
+    try {
+      const html = renderToStaticMarkup(
+        <OptionLayout>
+          <div>Chat route</div>
+        </OptionLayout>
+      );
+      expect(html).toContain('h-dvh min-h-0');
+
+      render(
+        <OptionLayout>
+          <div>Chat route</div>
+        </OptionLayout>
+      );
+      expect(capabilityProbe.paletteProps?.additionalCommands).toEqual(
+        capabilityProbe.promptCommands
+      );
+      capabilityProbe.paletteProps?.onSwitchModel?.();
+      expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
+
+      const source = readFileSync(webLayoutSourcePath, 'utf8');
+      expect(source).toContain('will reload the page when finished.');
+      expect(source).not.toContain('will reload the extension when finished.');
+      expect(source).toContain('import(\'@/components/Common/Settings/CurrentChatModelSettings\')');
+      expect(source).not.toContain(
+        "import { CurrentChatModelSettings } from '@/components/Common/Settings/CurrentChatModelSettings'"
+      );
+    } finally {
+      window.removeEventListener('tldw:open-model-settings', onOpenModelSettings);
+    }
+  });
+
+  it('keeps the root shell mounted across /chat -> /workspace -> /chat without remounting route shell state', () => {
+    routerState.location.pathname = '/chat';
+    const view = render(
+      <OptionLayout>
+        <div>Route body</div>
+      </OptionLayout>
+    );
+    const initialMain = view.container.querySelector('main#main-content');
+    expect(initialMain).not.toBeNull();
+
+    routerState.location.pathname = '/workspace';
+    view.rerender(
+      <OptionLayout>
+        <div>Workspace body</div>
+      </OptionLayout>
+    );
+    expect(view.container.querySelector('main#main-content')).toBe(initialMain);
+
+    routerState.location.pathname = '/chat';
+    view.rerender(
+      <OptionLayout>
+        <div>Chat body again</div>
+      </OptionLayout>
+    );
+    expect(view.container.querySelector('main#main-content')).toBe(initialMain);
+  });
 });
 
 describe('WebLayout bypass block (#2889)', () => {
@@ -1448,35 +1543,68 @@ vi.mock('@/services/chat-history-selection', () => ({
   confirmLegacyHistoryProjection: vi.fn(),
 }));
 
-it.each(['/chat-workspace', '/research-workspace'])('shares one fresh H1 controller for %s', (path) => {
+const workspaceHistoryLocations = [
+  { pathname: '/chat', search: '?mode=workspace&workspace=workspace-1' },
+  { pathname: '/chat/', search: '?mode=workspace&workspace=workspace-1' },
+  { pathname: '/research-workspace', search: '' },
+];
+
+it.each(workspaceHistoryLocations)('shares one fresh H1 controller for $pathname$search without the global bookmark', (location) => {
   delete (globalThis as any).__tldwOptionShell;
-  routerState.location.pathname = path;
+  Object.assign(routerState.location, location);
+  const bookmarkKey = 'tldw-h1-playground-reference';
+  const bookmark = JSON.stringify({
+    profile_id: 'profile',
+    client_session_id: 'client',
+    owner_key: 'owner',
+    owner_kind: 'native',
+    conversation_id: 'global-conversation',
+  });
+  sessionStorage.setItem(bookmarkKey, bookmark);
   let controller: unknown;
+  let storedConversation: string | undefined;
   function Probe() {
-    const current = useHistorySelectionContext()?.getReference ?? null;
-    React.useEffect(() => { controller = current; }, [current]);
+    const current = useHistorySelectionContext();
+    React.useEffect(() => {
+      controller = current?.getReference ?? null;
+      storedConversation = current?.getStoredReference()?.conversation_id;
+    }, [current]);
     return <output data-testid="workspace-controller">{current ? 'present' : 'absent'}</output>;
   }
-  const view = render(<OptionLayout><Probe /></OptionLayout>);
-  expect(view.getByTestId('header')).toHaveAttribute('data-history-controller', 'present');
-  expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
-  const first = controller;
-  routerState.location.pathname = '/chat';
-  view.rerender(<OptionLayout><Probe /></OptionLayout>);
-  expect(controller).not.toBe(first);
-  const playground = controller;
-  routerState.location.pathname = path;
-  view.rerender(<OptionLayout><Probe /></OptionLayout>);
-  expect(controller).not.toBe(playground);
-  expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
-  cleanup();
-  delete (globalThis as any).__tldwOptionShell;
+  try {
+    const view = render(<OptionLayout><Probe /></OptionLayout>);
+    expect(view.getByTestId('header')).toHaveAttribute('data-history-controller', 'present');
+    expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
+    expect(storedConversation).toBeUndefined();
+    const first = controller;
+    Object.assign(routerState.location, { pathname: '/chat', search: '' });
+    view.rerender(<OptionLayout><Probe /></OptionLayout>);
+    expect(controller).not.toBe(first);
+    expect(storedConversation).toBe('global-conversation');
+    const playground = controller;
+    Object.assign(routerState.location, location);
+    view.rerender(<OptionLayout><Probe /></OptionLayout>);
+    expect(controller).not.toBe(playground);
+    expect(view.getByTestId('workspace-controller')).toHaveTextContent('present');
+    expect(storedConversation).toBeUndefined();
+    expect(sessionStorage.getItem(bookmarkKey)).toBe(bookmark);
+  } finally {
+    cleanup();
+    sessionStorage.removeItem(bookmarkKey);
+    routerState.location.search = '';
+    delete (globalThis as any).__tldwOptionShell;
+  }
 });
 
-it.each(['/chat-workspace', '/research-workspace'])('publishes reactive workspace route search on %s without replacing H1', path => {
+it.each(workspaceHistoryLocations)('publishes reactive workspace route search on $pathname$search without replacing H1', ({ pathname, search }) => {
   delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell;
-  routerState.location.pathname = path;
-  routerState.location.search = '?chatId=chat-B';
+  const searchFor = (chatId: string) => {
+    const params = new URLSearchParams(search);
+    params.set('chatId', chatId);
+    return `?${params}`;
+  };
+  routerState.location.pathname = pathname;
+  routerState.location.search = searchFor('chat-B');
   const seen: unknown[] = [];
   function Probe() {
     const search = React.useContext(WorkspaceChatRouteSearchContext);
@@ -1484,14 +1612,15 @@ it.each(['/chat-workspace', '/research-workspace'])('publishes reactive workspac
     return <output aria-label="Workspace route search">{search}</output>;
   }
   const view = render(<OptionLayout><Probe /></OptionLayout>);
-  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent('?chatId=chat-B');
+  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent(searchFor('chat-B'));
   const first = seen.at(-1);
   expect(first).toBeTypeOf('function');
-  routerState.location.search = '?chatId=chat-C';
+  routerState.location.search = searchFor('chat-C');
   view.rerender(<OptionLayout><Probe /></OptionLayout>);
-  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent('?chatId=chat-C');
+  expect(screen.getByLabelText('Workspace route search')).toHaveTextContent(searchFor('chat-C'));
   expect(seen.at(-1)).toBe(first);
   view.unmount();
+  routerState.location.search = '';
   delete (globalThis as typeof globalThis & { __tldwOptionShell?: unknown }).__tldwOptionShell;
 });
 

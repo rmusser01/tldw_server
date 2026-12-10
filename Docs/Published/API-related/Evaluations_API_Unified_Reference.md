@@ -107,6 +107,8 @@ curl -H "Authorization: Bearer sk-..." https://api.example.com/api/v1/evaluation
 Unified evaluation endpoints include standard response headers that surface current limits and remaining allowances:
 
 - X-RateLimit-Tier
+- `X-RateLimit-Source` identifies the evaluation admission path on successful runs. `resource_governor` means the governor admitted the request. `legacy_local` means the local daily evaluation and token quota checks ran without a governor decision.
+- `X-RateLimit-Fallback-Reason: rg_decision_unavailable` is present when an enabled governor could not provide a decision. Disabled-governor and custom-tier requests omit this header.
 - X-RateLimit-PerMinute-Limit
 - X-RateLimit-PerMinute-Remaining
 - X-RateLimit-Daily-Limit
@@ -313,7 +315,7 @@ Summary: `{ "test_id": "...", "status": "...", "arms": [ {"arm_id":"...","provid
 Paginated results. Response `{ "summary": {...}, "results": [ { "result_id": "...", "test_id": "...", "arm_id": "...", "query_id": "...", "ranked_ids": ["..."], "scores": [0.9], "metrics": {"ndcg": 0.72}, "latency_ms": 12.3, "ranked_distances": [0.1], "ranked_metadatas": [{"source": "..."}], "ranked_documents": ["..."], "rerank_scores": [0.7], "created_at": "2026-01-12T00:00:00Z" } ], "page": 1, "page_size": 50, "total": 120 }`.
 
 `GET /api/v1/evaluations/embeddings/abtest/{test_id}/significance?metric=ndcg`
-Statistical significance for chosen metric.
+The paired two-sided sign test supports `ndcg` (default), `recall_at_k`, `mrr` and `hit_at_k`. Each arm pair uses every query with a finite value for both arms. Ties do not contribute to the count. The response is a symmetric matrix of p-values with `1.0` on the diagonal. Other metric names return HTTP 422.
 
 `GET /api/v1/evaluations/embeddings/abtest/{test_id}/events`
 SSE event stream of progress/updates.
@@ -327,14 +329,18 @@ Delete a test.
 ### G-Eval Summarization
 `POST /api/v1/evaluations/geval`
 
-Evaluates summary quality using Google's G-Eval framework.
+The judge runs each requested metric once. Omit `metrics` or send `null` to run fluency, consistency, relevance and coherence. Duplicate entries share a judgment. An empty list returns HTTP 422 before the judge runs.
+
+The response includes the selected metrics. Fluency uses a 1–3 scale and the other metrics use 1–5. The API maps each scale to 0–1 and averages those normalized scores. A provider failure or unreadable score returns an error and does not send a completion event.
+
+Labeled summarization and RAG reference-answer or mixed recipes give the judge the candidate, source context and gold reference. Recipe reports retain partial sample results in the run metadata and list affected candidate and sample IDs under `unavailable_judgments`. Recommendations use candidates whose required judgments succeeded. Unlabeled summarization uses the source alone. These two recipes use version 2 for new runs. Repeating a request with missing judgments lets the judge try again. Historical version 1 reports are recomputed from the stored evidence when available.
 
 **Request:**
 ```json
 {
   "source_text": "Original long document...",
   "summary": "Concise summary...",
-  "metrics": ["fluency", "consistency", "relevance", "coherence"],
+  "metrics": ["fluency", "consistency"],
   "api_name": "openai",
   "save_results": true
 }
@@ -346,16 +352,16 @@ Evaluates summary quality using Google's G-Eval framework.
   "metrics": {
     "fluency": {
       "score": 0.85,
-      "raw_score": 2.55,
+      "raw_score": 2.7,
       "explanation": "Well-structured with minor grammatical issues"
     },
     "consistency": {
       "score": 0.92,
-      "raw_score": 4.6,
+      "raw_score": 4.68,
       "explanation": "Highly consistent with source material"
     }
   },
-  "average_score": 0.88,
+  "average_score": 0.885,
   "summary_assessment": "High-quality summary with excellent factual accuracy",
   "evaluation_time": 2.34,
   "metadata": {
@@ -591,6 +597,10 @@ Example response:
 `POST /api/v1/evaluations/ocr` - Evaluate OCR text quality on provided content
 
 `POST /api/v1/evaluations/ocr-pdf` - Evaluate OCR text quality on uploaded PDF
+
+Both routes accept `max_cer`, `max_wer`, `min_coverage`, and `min_page_coverage` as inclusive thresholds. Each threshold requires its metric to be selected. An unknown threshold, an incompatible metric selection, or a limit outside its valid range returns HTTP 422.
+
+Each item with thresholds includes `passed`. Its value is `null` when a required measurement is unavailable, and `unavailable_metrics` lists the missing measurements. The summary reports the total `count`, the `assessed_count` for which every requested limit was measured, and the `pass_rate` among those assessed items. With no assessed items, including a request without thresholds, the pass rate is `null`. Per-page grades apply the text thresholds. Page coverage measures the whole document.
 
 ## Webhook Management
 

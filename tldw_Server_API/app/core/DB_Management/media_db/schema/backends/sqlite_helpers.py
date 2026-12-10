@@ -16,14 +16,21 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.claim_vector_work import CLAIM_VECTOR_WORK_DDL
 from tldw_Server_API.app.core.DB_Management.media_db.schema.document_workspace_schema import (
     ensure_sqlite_document_workspace_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
+    sqlite_email_fts_current,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
     apply_sqlite_core_media_schema,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.fts import (
     ensure_sqlite_fts_structures,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
+    ensure_sqlite_claims_delivery_receipts,
 )
 
 try:
@@ -129,6 +136,7 @@ MIN_SUPPORTED_SQLITE_MEDIA_DB_MIGRATION_VERSION = 22
 
 
 class _SupportsExecutescript(Protocol):
+    def execute(self, statement: str) -> Any: ...
     def executescript(self, script: str) -> Any: ...
 
 
@@ -160,11 +168,16 @@ def ensure_sqlite_post_core_structures(
     db._ensure_sqlite_claims_extensions(conn)
     db._ensure_sqlite_data_tables(conn)
     ensure_sqlite_fts_structures(db, conn)
-    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL)
+    from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
+
+    conn.executescript(_SQLITE_COLLECTIONS_AND_CONTENT_ITEMS_SQL + "\n" + SINK_RECEIPT_DDL + ";")
     conn.executescript(db._AUDIO_PRESETS_TABLE_SQL)
     ensure_sqlite_document_workspace_schema(conn)
+    ensure_sqlite_claims_delivery_receipts(db, conn)
     db._ensure_sqlite_visibility_columns(conn)
     db._ensure_sqlite_source_hash_column(conn)
+    for statement in CLAIM_VECTOR_WORK_DDL:
+        conn.execute(statement)
     db._ensure_sqlite_email_schema(conn)
 
 
@@ -176,7 +189,7 @@ def ensure_sqlite_post_core_structures(
 # declared current. The version check below is still performed on every
 # construction; only the redundant re-creation of known-present structures is
 # skipped once it has succeeded for a given database.
-_VERIFIED_SCHEMAS: dict[str, tuple[str, int, int, int, int]] = {}
+_VERIFIED_SCHEMAS: dict[str, tuple[str, int, int, int, int, int]] = {}
 _VERIFIED_SCHEMAS_LOCK = threading.Lock()
 
 
@@ -215,11 +228,18 @@ def reset_schema_verification_cache() -> None:
 
 def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
     """Initialize or migrate the SQLite schema through package-owned coordination."""
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.fts_structures import (
+        ensure_sqlite_media_keyword_fts,
+    )
 
     conn = db.get_connection()
     try:
         current_db_version = db._get_db_version(conn)
         target_version = db._CURRENT_SCHEMA_VERSION
+        if current_db_version == target_version:
+            # A restored WAL database can retain the cached main-file identity.
+            # Verify this required writer format even on a warm or best-effort open.
+            ensure_sqlite_media_keyword_fts(db, conn)
 
         logging.info(
             "Checking DB schema. Current version: {}. Code supports: {}",
@@ -228,21 +248,29 @@ def bootstrap_sqlite_schema(db: SupportsSqlitePostCoreStructures) -> None:
         )
 
         if current_db_version == target_version:
-            verification_key = _schema_verification_key(db, target_version)
-            if (
-                verification_key is not None
-                and _VERIFIED_SCHEMAS.get(verification_key[0]) == verification_key
-            ):
-                # Structures already verified for this database in this process.
-                return
+            file_key = _schema_verification_key(db, target_version)
+            verification_key = None
+            if file_key is not None:
+                # A backup restored into WAL can change the schema without touching
+                # the main file's inode or ctime. SQLite advances its schema cookie.
+                schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                verification_key = (*file_key, schema_cookie)
+                if _VERIFIED_SCHEMAS.get(verification_key[0]) == verification_key:
+                    return
 
             logging.debug("Database schema is up to date.")
             conn.executescript(db._MEDIA_FILES_TABLE_SQL)
             conn.executescript(db._TTS_HISTORY_TABLE_SQL)
             ensure_sqlite_post_core_structures(db, conn)
-            if verification_key is not None:
-                with _VERIFIED_SCHEMAS_LOCK:
-                    _VERIFIED_SCHEMAS[verification_key[0]] = verification_key
+            if file_key is not None and verification_key is not None:
+                # Bootstrap itself can advance the cookie. Confirm the email
+                # FTS table and triggers are present before memoizing it.
+                final_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                if sqlite_email_fts_current(conn):
+                    verification_key = (*file_key, final_cookie)
+                    with _VERIFIED_SCHEMAS_LOCK:
+                        # Retain only the latest verified state for each path.
+                        _VERIFIED_SCHEMAS[verification_key[0]] = verification_key
             return
 
         if current_db_version > target_version:

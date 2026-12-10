@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -213,19 +213,34 @@ class VNScriptsRepository:
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        conditions = ["id = ?"]
+        conditions = ["script.id = ?"]
         params: list[Any] = [script_id]
         if owner_user_id is not None:
-            conditions.append("owner_user_id = ?")
+            conditions.append("script.owner_user_id = ?")
             params.append(owner_user_id)
         if not include_deleted:
-            conditions.append("deleted = 0")
+            conditions.append("script.deleted = 0")
         cursor = self.db.execute_query(
-            f"SELECT * FROM vn_scripts WHERE {' AND '.join(conditions)}",  # nosec B608
+            f"""
+            SELECT script.*, draft.script_id, draft.revision, draft.draft_json,
+                   draft.diagnostics_json, draft.updated_at AS draft_updated_at
+            FROM vn_scripts AS script
+            LEFT JOIN vn_script_drafts AS draft
+              ON draft.script_id = script.id
+             AND draft.owner_user_id = script.owner_user_id
+             AND script.deleted = 0
+            WHERE {" AND ".join(conditions)}
+            """,  # nosec B608
             tuple(params),
         )
         row = cursor.fetchone()
-        return self._script_with_draft(row) if row is not None else None
+        if row is None:
+            return None
+        script = _decode_script(row)
+        script["draft"] = (
+            _decode_draft(row, updated_at_key="draft_updated_at") if row["script_id"] is not None else None
+        )
+        return script
 
     def list_scripts(
         self,
@@ -234,7 +249,9 @@ class VNScriptsRepository:
         limit: int = 50,
         offset: int = 0,
         include_deleted: bool = False,
+        include_drafts: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
+        """Return an owned metadata page, with complete drafts when requested by the caller."""
         self._ensure_schema_initialized()
         where_clause = "owner_user_id = ?" if include_deleted else "owner_user_id = ? AND deleted = 0"
         total_cursor = self.db.execute_query(
@@ -253,7 +270,8 @@ class VNScriptsRepository:
             """,  # nosec B608
             (owner_user_id, max(1, min(int(limit), 100)), max(0, int(offset))),
         )
-        return [self._script_with_draft(row) for row in cursor.fetchall()], total
+        decode = self._script_with_draft if include_drafts else _decode_script
+        return [decode(row) for row in cursor.fetchall()], total
 
     def update_script(
         self,
@@ -399,24 +417,41 @@ class VNScriptsRepository:
         script_id: int,
         *,
         owner_user_id: int,
+        if_revision: int,
+        validated_script: Mapping[str, Any],
         diagnostics: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Store diagnostics only while the draft and its script validation inputs still match."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
+            # The SQLite write transaction keeps the parent and draft stable through the update.
+            script_row = conn.execute(
+                "SELECT * FROM vn_scripts WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (script_id, owner_user_id),
+            ).fetchone()
+            if script_row is None:
+                raise ValueError("script_not_found")
+            current = _decode_script(script_row)
+            context_fields = (
+                "primary_asset_pack_id", "policy_profile_id", "generation_profile_id",
+                "generation_profiles", "content_rating",
+            )
+            if any(current[field] != validated_script[field] for field in context_fields):
+                raise ValueError("draft_validation_context_changed")
+            row = conn.execute(
                 """
                 UPDATE vn_script_drafts
                 SET diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE script_id = ? AND owner_user_id = ?
+                WHERE script_id = ? AND owner_user_id = ? AND revision = ?
+                RETURNING *
                 """,
-                (_json_dump(dict(diagnostics)), script_id, owner_user_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("script_not_found")
-        draft = self.get_draft(script_id, owner_user_id=owner_user_id)
-        if draft is None:
-            raise RuntimeError("updated_diagnostics_not_found")
-        return draft
+                (_json_dump(dict(diagnostics)), script_id, owner_user_id, if_revision),
+            ).fetchone()
+            if row is None:
+                if self.get_draft(script_id, owner_user_id=owner_user_id) is None:
+                    raise ValueError("script_not_found")
+                raise ValueError("draft_revision_conflict")
+            return _decode_draft(row)
 
     def create_manifest_snapshot(
         self,
@@ -497,7 +532,7 @@ class VNScriptsRepository:
         self,
         *,
         owner_user_id: int,
-        asset_pack_id: int,
+        asset_pack_id: int | None,
         generated_file_ids: set[int],
     ) -> dict[int, list[dict[str, str]]]:
         """Find generated files referenced by published script manifest snapshots."""
@@ -509,10 +544,10 @@ class VNScriptsRepository:
             SELECT id, manifest_json
             FROM vn_script_manifest_snapshots
             WHERE owner_user_id = ?
-              AND asset_pack_id = ?
+              AND (? IS NULL OR asset_pack_id = ?)
               AND version_id IS NOT NULL
             """,
-            (owner_user_id, asset_pack_id),
+            (owner_user_id, asset_pack_id, asset_pack_id),
         )
         blockers: dict[int, list[dict[str, str]]] = {}
         for row in cursor.fetchall():
@@ -532,6 +567,22 @@ class VNScriptsRepository:
                     }
                 )
         return blockers
+
+    def find_published_storage_paths(self, *, owner_user_id: int, storage_paths: set[str]) -> set[str]:
+        """Match exact paths retained by this owner's published manifest snapshots."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT DISTINCT ref.value
+            FROM vn_script_manifest_snapshots AS snapshot
+            JOIN json_tree(CASE WHEN json_valid(snapshot.manifest_json) THEN snapshot.manifest_json ELSE '{}' END) AS ref
+            WHERE snapshot.owner_user_id = ? AND snapshot.version_id IS NOT NULL
+              AND ref.key = 'storage_ref' AND ref.type = 'text'
+              AND ref.value IN (SELECT value FROM json_each(?))
+            """,
+            (owner_user_id, json.dumps(sorted(storage_paths))),
+        ).fetchall()
+        return {row["value"] for row in rows}
 
     def create_version(
         self,
@@ -1144,14 +1195,14 @@ def _decode_script(row: Any) -> dict[str, Any]:
     }
 
 
-def _decode_draft(row: Any) -> dict[str, Any]:
+def _decode_draft(row: Any, *, updated_at_key: str = "updated_at") -> dict[str, Any]:
     return {
         "script_id": int(row["script_id"]),
         "owner_user_id": int(row["owner_user_id"]),
         "revision": int(row["revision"]),
         "draft": _json_load(row["draft_json"], {}),
         "diagnostics": _json_load(row["diagnostics_json"], {"valid": True, "errors": [], "warnings": []}),
-        "updated_at": row["updated_at"],
+        "updated_at": row[updated_at_key],
     }
 
 

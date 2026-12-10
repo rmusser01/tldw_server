@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Почати з мети звіту",
         "description": "Спершу визначте мету зведення, а потім під’єднайте стрічки й шаблони."
-      }
+      },
+      "custom": "Власний список спостереження",
+      "starterPack": "Почати зі стартового пакета"
     },
     "boundaries": {
       "alerts": "Сповіщення про збіг вмісту налаштовуються пізніше. Тут визначаються список спостереження та початкове охоплення збирання."
@@ -1027,7 +1029,9 @@
       "openOverview": "Відкрити «Огляд»",
       "openAlerts": "Відкрити «Сповіщення»",
       "exportRuns": "Експорт активності в CSV",
-      "exportSources": "Експорт стрічок в OPML"
+      "exportSources": "Експорт стрічок в OPML",
+      "discoverFeeds": "Знайти стрічки за допомогою ШІ",
+      "browseStarterLists": "Переглянути стартові списки стрічок"
     },
     "keyHint": "Натисніть . на цій сторінці, щоб відкрити команди.",
     "categories": {
@@ -1106,7 +1110,8 @@
     "totalItems": "Сповіщень: {{total}}",
     "validation": {
       "required": "Вкажіть назву та шаблон пошуку",
-      "saveFailed": "Не вдалося зберегти правило сповіщення"
+      "saveFailed": "Не вдалося зберегти правило сповіщення",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "Назва правила",
@@ -1115,7 +1120,13 @@
       "severity": "Важливість",
       "pattern": "Шаблон пошуку",
       "sourceTags": "Теги стрічок",
-      "sourceTagsPlaceholder": "бюлетені, cti"
+      "sourceTagsPlaceholder": "бюлетені, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "Статус сповіщення",
@@ -1125,12 +1136,23 @@
       "allRules": "Усі правила",
       "allSeverity": "Будь-яка важливість",
       "feed": "Стрічка",
-      "allFeeds": "Усі стрічки"
+      "allFeeds": "Усі стрічки",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "Позначити прочитаним",
       "markUnread": "Позначити непрочитаним",
-      "dismiss": "Приховати"
+      "dismiss": "Приховати",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "Матеріал #{{id}}",
@@ -1141,7 +1163,74 @@
     "totalItems_few": "{{total}} сповіщення",
     "totalItems_many": "{{total}} сповіщень",
     "totalItems_one": "{{total}} сповіщення",
-    "totalItems_other": "{{total}} сповіщення"
+    "totalItems_other": "{{total}} сповіщення",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Показати або сховати панель стану",
@@ -1232,6 +1321,9 @@
         "label": "відстеження тверджень",
         "title": "Відстеження повторюваних тверджень у різних джерелах",
         "description": "Підпишіться на групи тверджень, щоб стежити, як те саме твердження змінюється в різних стрічках, без ручного проставлення тегів."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2324,13 +2416,17 @@
       "filtered": "Відфільтровано",
       "error": "Лише анонс",
       "label": "Зібраний текст",
-      "summary": "Анонс"
+      "summary": "Анонс",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "Сортування",
       "newest": "Спершу нові",
       "oldest": "Спершу старі",
-      "unreadFirst": "Спершу непрочитані"
+      "unreadFirst": "Спершу непрочитані",
+      "alertSeverity": "Alert severity"
     },
     "empty": "Оновлення не знайдено",
     "unknownSource": "Невідома стрічка",
@@ -2421,7 +2517,15 @@
       "confirmDescriptionScoped_many": "Область: {{scope}}. {{count}} оновлень буде позначено як прочитані.",
       "confirmDescriptionScoped_one": "Область: {{scope}}. {{count}} оновлення буде позначено як прочитане.",
       "chatSelected": "Обговорити вибрані ({{count}})",
-      "watchlistRequired": "Спочатку виберіть список спостереження."
+      "watchlistRequired": "Спочатку виберіть список спостереження.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "Збережені подання",
@@ -2472,7 +2576,14 @@
       "openOriginal": "Відкрити вибране оновлення в новій вкладці.",
       "refresh": "Оновити стрічки, оновлення й лічильники розумних стрічок.",
       "newFlow": "Відкрити вікно додавання нової стрічки.",
-      "help": "Відкрити цю довідку щодо комбінацій клавіш."
+      "help": "Відкрити цю довідку щодо комбінацій клавіш.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "Вибрано: {{title}} з {{source}} ({{state}}).",
@@ -2502,7 +2613,9 @@
       "group": "Групувати за сюжетами",
       "error": "Не вдалося згрупувати сюжети. Показано всі оновлення.",
       "none": "На цій сторінці немає сюжетів, що трапляються в кількох стрічках.",
-      "heading": "Той самий сюжет, стрічок: {{count}}"
+      "heading": "Той самий сюжет, стрічок: {{count}}",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "Список оновлень",
     "articleListRegionAria": "Список оновлень і керування розбором",
@@ -2517,7 +2630,24 @@
     "feedFiltersRegionAria": "Фільтри стрічок",
     "feedListAria": "Список стрічок",
     "readerRegionAria": "Перегляд оновлення",
-    "sourceCapHint": "Показано перші стрічки: {{limit}}. Щоб звузити список, скористайтеся фільтрами на вкладці «Стрічки»."
+    "sourceCapHint": "Показано перші стрічки: {{limit}}. Щоб звузити список, скористайтеся фільтрами на вкладці «Стрічки».",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2558,7 +2688,13 @@
       "excludedCount_one": "{{count}} оновлення не в черзі",
       "excludedCount_few": "{{count}} оновлення не в черзі",
       "excludedCount_many": "{{count}} оновлень не в черзі",
-      "excludedCount_other": "{{count}} оновлення не в черзі"
+      "excludedCount_other": "{{count}} оновлення не в черзі",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "Кіберрозвідка (CTI / OSINT)",
@@ -2610,7 +2746,9 @@
         "alerts": "Підтвердження сповіщень",
         "state": "Прочитання та черга",
         "link": "Посилання"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2654,7 +2792,8 @@
       "partial": "Частково",
       "pending": "Очікування",
       "sent": "Надіслано",
-      "stored": "Збережено"
+      "stored": "Збережено",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "Завершено",
@@ -2734,7 +2873,19 @@
     "deliveryIssuesBannerTitle_few": "Виявлено проблеми з доставкою у {{count}} звітах.",
     "deliveryIssuesBannerTitle_many": "Виявлено проблеми з доставкою у {{count}} звітах.",
     "deliveryIssuesBannerTitle_other": "Виявлено проблеми з доставкою у {{count}} звіту.",
-    "chatAbout": "Обговорити"
+    "chatAbout": "Обговорити",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "Шаблони",
@@ -2804,7 +2955,8 @@
       "description": "Опис",
       "format": "Формат",
       "updated": "Оновлено",
-      "actions": "Дії"
+      "actions": "Дії",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "Назва шаблону",
@@ -2837,7 +2989,10 @@
       "renderWarningsTitle": "Попередження під час відображення",
       "renderErrorTitle": "Не вдалося побудувати перегляд",
       "renderErrorHint": "Перевірте синтаксис шаблону або виберіть інший запуск і повторіть перегляд.",
-      "liveEmpty": "Перегляду поки немає. Шаблон відобразиться за кілька секунд."
+      "liveEmpty": "Перегляду поки немає. Шаблон відобразиться за кілька секунд.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "Змінні",
@@ -2913,8 +3068,66 @@
     "versionLoaded": "Завантажено версію шаблону {{version}}",
     "versionTools": "Робота з версіями",
     "visual": {
-      "tab": "Візуальний"
-    }
+      "tab": "Візуальний",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "Налаштування",
@@ -2953,9 +3166,12 @@
         "cluster": "Тема",
         "members": "Твердження",
         "updated": "Оновлено",
-        "subscribed": "Включено"
-      }
-    }
+        "subscribed": "Включено",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | Списки спостереження",
   "subViews": {
@@ -3016,5 +3232,130 @@
     "pageOf": "Сторінка {{page}} з {{pages}}",
     "workspacePages": "Сторінки списків спостереження",
     "rulePages": "Сторінки правил"
+  },
+  "discoveryChat": {
+    "title": "Пошук стрічок",
+    "findFeedsButton": "Знайти стрічки",
+    "discoverWithAi": "Знайти з ШІ",
+    "targetWatchlistLabel": "Цільовий список спостереження",
+    "defaultWatchlistBadge": "Список за замовчуванням",
+    "watchlistFallbackName": "Список спостереження #{{id}}",
+    "clearChat": "Очистити чат",
+    "openInChat": "Відкрити в чаті",
+    "offlineTitle": "Сервер не в мережі",
+    "offlineDescription": "Підключіться до сервера tldw у Налаштуваннях перед пошуком стрічок.",
+    "noModelTitle": "Модель ШІ не налаштовано",
+    "noModelDescription": "Налаштуйте або виберіть модель ШІ в Налаштування -> Провайдери, щоб розпочати пошук стрічок.",
+    "unreachableModelTitle": "Вибрана модель недоступна",
+    "unreachableModelDescription": "Перевірте підключення провайдера моделі в Налаштування -> Провайдери або виберіть іншу модель.",
+    "openProviderSettings": "Налаштування -> Провайдери",
+    "noToolsTitle": "Вибрана модель не підтримує виклик інструментів наживо",
+    "noToolsDescription": "Ви все ще можете просити рекомендації стрічок і використовувати кнопки «Перевірити URL» для перевірки наживо.",
+    "capabilityWebSearchOff": "Вебпошук вимкнено",
+    "capabilityWebSearchOffHint": "Вебпошук вимкнено. Вставте URL або попросіть рекомендації для перевірки наживо.",
+    "capabilityPreviewOff": "Попередній перегляд наживо вимкнено",
+    "capabilityPreviewOffHint": "Попередній перегляд стрічок наживо вимкнено політикою сервера.",
+    "emptyTitle": "Знайдіть надійні стрічки для вашого списку спостереження",
+    "emptyDescription": "Запитуйте RSS-стрічки, блоги, розсилки або сайти для моніторингу. Знайдені стрічки перевіряються наживо перед додаванням.",
+    "starterAiTech": "Знайти найкращі RSS-стрічки новин про ШІ та технології",
+    "starterReliableNews": "Запропонувати надійні новинні стрічки для цього списку спостереження",
+    "starterCybersecurity": "Знайти блоги й розсилки про кібербезпеку",
+    "starterReleaseNotes": "Знайти офіційні примітки до випусків та інженерні блоги",
+    "thinking": "Пошук і перевірка стрічок...",
+    "toolActivity": {
+      "webSearch": "Вебпошук",
+      "verifyFeed": "Перевірити стрічку",
+      "addFeed": "Додати стрічку",
+      "readWatchlists": "Перевірити списки"
+    },
+    "untestedUrlsLabel": "Згадані неперевірені URL",
+    "testUrl": "Перевірити URL",
+    "inputLabel": "Запит для пошуку стрічок",
+    "inputPlaceholder": "Попросіть знайти RSS-стрічки, блоги або вставте URL сайту...",
+    "send": "Надіслати",
+    "stop": "Зупинити",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Сайт",
+      "forum": "Форум"
+    },
+    "added": "Додано",
+    "alreadyInWatchlist": "Уже в списку спостереження",
+    "itemCount_one": "{{count}} недавнє оновлення",
+    "itemCount_few": "{{count}} недавні оновлення",
+    "itemCount_many": "{{count}} недавніх оновлень",
+    "itemCount_other": "{{count}} недавнього оновлення",
+    "feedNameLabel": "Назва стрічки",
+    "openFeedUrl": "Відкрити URL стрічки: {{url}}",
+    "headlinesHeading": "Приклади оновлень",
+    "addToWatchlist": "Додати до списку",
+    "addedToWatchlist": "Додано до списку",
+    "addAllVerified": "Додати всі перевірені ({{count}})",
+    "discoveredFeedsLabel": "Знайдені стрічки для перевірки",
+    "testAndAdd": "Перевірити й додати"
+  },
+  "starterLists": {
+    "toolbarButton": "Стартові списки",
+    "emptyStateButton": "Переглянути стартові списки",
+    "modalTitle": "Стартові списки стрічок",
+    "loading": "Завантаження стартових списків стрічок...",
+    "errorContext": "стартові списки стрічок",
+    "emptyCatalog": "Стартові списки стрічок недоступні.",
+    "noMatchingPacks": "Жоден стартовий список не відповідає фільтру.",
+    "resetFilters": "Скинути фільтри",
+    "searchPlaceholder": "Пошук стартових списків або стрічок...",
+    "searchLabel": "Пошук стартових списків",
+    "domains": {
+      "filterLabel": "Фільтр за областю",
+      "all": "Усі",
+      "news": "Новини",
+      "general": "Загальний",
+      "ctiOsint": "Кіберрозвідка (CTI / OSINT)"
+    },
+    "feedCount_one": "{{count}} стрічка",
+    "feedCount_few": "{{count}} стрічки",
+    "feedCount_many": "{{count}} стрічок",
+    "feedCount_other": "{{count}} стрічки",
+    "alreadyAddedCount": "вже додано: {{count}}",
+    "backToLists": "Назад до стартових списків",
+    "targetMode": {
+      "label": "Призначення",
+      "createNew": "Створити новий список спостереження",
+      "addToCurrent": "Додати до поточного списку ({{name}})"
+    },
+    "watchlistNameLabel": "Назва списку спостереження",
+    "watchlistNamePlaceholder": "Введіть назву списку спостереження",
+    "scheduleStarterMonitor": "Запланувати стартовий монітор",
+    "schedulePresetLabel": "Розклад монітора",
+    "schedule": {
+      "daily": "Щодня (08:00)",
+      "weekdays": "У будні (пн-пт 08:00)",
+      "hourly": "Щогодини",
+      "none": "Лише вручну (без розкладу)"
+    },
+    "timezoneLabel": "Часовий пояс",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Стрічки в цьому пакеті",
+    "selectAll": "Вибрати все",
+    "deselectAll": "Зняти вибір",
+    "selectedCount": "Вибрано {{selected}} із {{total}}",
+    "inThisWatchlist": "У цьому списку",
+    "inAnotherWatchlist": "В іншому списку",
+    "paywallFree": "Без платного доступу",
+    "allFeedsAlreadyAdded": "Усі стрічки цього пакета вже є в цьому списку",
+    "applyCreate": "Створити список і додати стрічки",
+    "applyAddToCurrent": "Додати до поточного списку",
+    "applyOperation": "застосувати стартовий список",
+    "appliedCreatedTitle": "Створено {{name}}",
+    "appliedUpdatedTitle": "Оновлено {{name}}",
+    "appliedSummary_one": "Додано {{count}} стрічку до {{name}}.",
+    "appliedSummary_few": "Додано {{count}} стрічки до {{name}}.",
+    "appliedSummary_many": "Додано {{count}} стрічок до {{name}}.",
+    "appliedSummary_other": "Додано {{count}} стрічок до {{name}}.",
+    "appliedSummaryWithExisting_one": "Додано {{count}} нову стрічку ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_few": "Додано {{count}} нові стрічки ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_many": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
+    "appliedSummaryWithExisting_other": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
+    "discoverMoreWithAi": "Знайти більше з ШІ"
   }
 }

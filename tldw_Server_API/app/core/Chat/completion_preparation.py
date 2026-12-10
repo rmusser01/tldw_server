@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_service import inject_research_context_into_prompt, resolve_moderation_chat_type
 from tldw_Server_API.app.core.Chat.completion_admission import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.Chat.generation_metadata import sanitize_generation_metadata
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
@@ -473,7 +474,7 @@ async def _settle_selected_durable_result(
         raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
     prepared = {"id": str(uuid.uuid4()), "sender": "assistant", "content": payload["content"],
         "images": [], "tool_calls": None, "extra_metadata": {
-            **assistant_generation_extra(payload),
+            **sanitize_generation_metadata(payload.get("generation_metadata")),
             "sender_role": "assistant", "history_result_v1": result_metadata},
         "parent_message_id": reference["input_message_id"]}
     try:
@@ -503,7 +504,10 @@ async def _settle_selected_durable_result(
 async def _build_chat_history_context(state: ChatCompletionCall, deps: Any) -> None:
     """Build the character and history context, the saver for this turn and the templated prompt."""
     # --- Character/Conversation Context, History, and Current Turn ---
-    state.continuation_runtime: dict[str, Any] = {}
+    state.continuation_runtime: dict[str, Any] = {
+        "resolved_target_provider": state.target_api_provider,
+        "resolved_target_model": state.model,
+    }
     if state.native_history_selection is not None or state.selected_durable:
         from tldw_Server_API.app.core.Chat.persistence_service import (
             native_history_owner_key,

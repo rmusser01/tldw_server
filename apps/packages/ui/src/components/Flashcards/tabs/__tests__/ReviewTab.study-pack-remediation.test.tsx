@@ -92,6 +92,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -329,7 +332,6 @@ describe("ReviewTab study-pack remediation", () => {
     )
 
     fireEvent.click(screen.getByTestId("flashcards-review-assistant-toggle"))
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
 
     expect(
       screen.getByText(/Cells rely on ATP to power active transport\./)

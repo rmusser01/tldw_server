@@ -3,7 +3,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
-import { DEFAULT_COMPANION_HOME_LAYOUT } from "@/store/companion-home-layout"
 
 const mocks = vi.hoisted(() => ({
   fetchCompanionHomeSnapshot: vi.fn(),
@@ -11,9 +10,14 @@ const mocks = vi.hoisted(() => ({
   listScheduledTasks: vi.fn(),
   listScheduledTaskResults: vi.fn(),
   listNotifications: vi.fn(),
+  markNotificationsRead: vi.fn(),
   updatePersonalizationOptIn: vi.fn(),
   loadCompanionHomeLayout: vi.fn(),
   saveCompanionHomeLayout: vi.fn(),
+  loadWebHomeLayout: vi.fn(),
+  saveWebHomeLayout: vi.fn(),
+  resetWebHomeLayout: vi.fn(),
+  listChats: vi.fn(),
   callerRefresh: vi.fn(),
   callerForbidden: vi.fn(),
   capabilitiesState: {
@@ -35,51 +39,47 @@ vi.mock("@/hooks/useConnectionState", () => ({ useIsConnected: () => true }))
 vi.mock("@/hooks/useCallerCapabilities", async () => {
   const { buildChatSurfaceScopeKeyFromConfig } = await import("@/services/chat-surface-scope")
   return {
-  useCallerCapabilities: () => ({
-    scheduledTasks: "allowed", notifications: "allowed", monitoringAlerts: "denied",
-    loading: false, userId: 7,
-    scopeKey: `${buildChatSurfaceScopeKeyFromConfig({ serverUrl: "https://home.test", authMode: "multi-user" }, { userId: 7 })}:manual`,
-    refresh: mocks.callerRefresh, refreshAfterForbidden: mocks.callerForbidden
-  })
+    useCallerCapabilities: () => ({
+      scheduledTasks: "allowed",
+      notifications: "allowed",
+      monitoringAlerts: "denied",
+      loading: false,
+      userId: 7,
+      scopeKey: `${buildChatSurfaceScopeKeyFromConfig(
+        { serverUrl: "https://home.test", authMode: "multi-user" },
+        { userId: 7 }
+      )}:manual`,
+      refresh: mocks.callerRefresh,
+      refreshAfterForbidden: mocks.callerForbidden
+    })
   }
 })
-vi.mock("@/services/tldw/TldwApiClient", async importOriginal => {
+vi.mock("@/services/tldw/TldwApiClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/tldw/TldwApiClient")>()
-  return { ...actual, tldwClient: {
-    ...actual.tldwClient,
-    getConfig: async () => null,
-    ensureConfigForRequest: async () => ({ serverUrl: "https://home.test", authMode: "multi-user" })
-  } }
+  return {
+    ...actual,
+    tldwClient: {
+      ...actual.tldwClient,
+      getConfig: async () => null,
+      ensureConfigForRequest: async () => ({
+        serverUrl: "https://home.test",
+        authMode: "multi-user"
+      }),
+      listChats: (...args: unknown[]) => mocks.listChats(...args)
+    }
+  }
 })
 vi.mock("@/services/service-prompts", () => ({
   isServicePromptScopeUnresolvedError: () => false,
   loadServicePromptSnapshot: async (_ids: string[], { signal }: { signal: AbortSignal }) => ({
-    requestScope: { config: { serverUrl: "https://home.test", authMode: "multi-user" }, userId: 7 },
-    scopeSignal: signal, release: vi.fn()
+    requestScope: {
+      config: { serverUrl: "https://home.test", authMode: "multi-user" },
+      userId: 7
+    },
+    scopeSignal: signal,
+    release: vi.fn()
   })
 }))
-
-vi.mock("@/design-system", async () => {
-  const actual = await vi.importActual<typeof import("@/design-system")>(
-    "@/design-system"
-  )
-
-  return {
-    ...actual,
-    getDesignSystemState: (
-      key: Parameters<typeof actual.getDesignSystemState>[0]
-    ) => {
-      const state = actual.getDesignSystemState(key)
-      if (key === "setup_required" && state) {
-        return {
-          ...state,
-          label: "Registry setup required"
-        }
-      }
-      return state
-    }
-  }
-})
 
 vi.mock("@/services/companion-home", () => ({
   fetchCompanionHomeSnapshot: (...args: unknown[]) =>
@@ -90,14 +90,15 @@ vi.mock("@/services/companion", () => ({
   fetchPersonalizationProfile: (...args: unknown[]) =>
     mocks.fetchPersonalizationProfile(...args),
   updatePersonalizationOptIn: (...args: unknown[]) =>
-    mocks.updatePersonalizationOptIn(...args)
+    mocks.updatePersonalizationOptIn(...args),
+  updateCompanionGoal: vi.fn(),
+  setCompanionGoalStatus: vi.fn()
 }))
 
 vi.mock("@/services/scheduled-tasks-control-plane", async () => {
   const actual = await vi.importActual<typeof import("@/services/scheduled-tasks-control-plane")>(
     "@/services/scheduled-tasks-control-plane"
   )
-
   return {
     ...actual,
     listScheduledTasks: (...args: unknown[]) => mocks.listScheduledTasks(...args),
@@ -110,10 +111,10 @@ vi.mock("@/services/notifications", async () => {
   const actual = await vi.importActual<typeof import("@/services/notifications")>(
     "@/services/notifications"
   )
-
   return {
     ...actual,
-    listNotifications: (...args: unknown[]) => mocks.listNotifications(...args)
+    listNotifications: (...args: unknown[]) => mocks.listNotifications(...args),
+    markNotificationsRead: (...args: unknown[]) => mocks.markNotificationsRead(...args)
   }
 })
 
@@ -121,75 +122,21 @@ vi.mock("@/store/companion-home-layout", async () => {
   const actual = await vi.importActual<typeof import("@/store/companion-home-layout")>(
     "@/store/companion-home-layout"
   )
-
   return {
     ...actual,
-    DEFAULT_COMPANION_HOME_LAYOUT: [
-      {
-        id: "inbox-preview",
-        title: "Inbox Preview",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "needs-attention",
-        title: "Needs Attention",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "resume-work",
-        title: "Resume Work",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "goals-focus",
-        title: "Goals / Focus",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "recent-activity",
-        title: "Recent Activity",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "reading-queue",
-        title: "Reading Queue",
-        kind: "core",
-        fixed: false,
-        visible: true
-      }
-    ],
-    loadCompanionHomeLayout: (...args: unknown[]) =>
-      mocks.loadCompanionHomeLayout(...args),
-    saveCompanionHomeLayout: (...args: unknown[]) =>
-      mocks.saveCompanionHomeLayout(...args)
+    loadCompanionHomeLayout: (...args: unknown[]) => mocks.loadCompanionHomeLayout(...args),
+    saveCompanionHomeLayout: (...args: unknown[]) => mocks.saveCompanionHomeLayout(...args),
+    loadWebHomeLayout: (...args: unknown[]) => mocks.loadWebHomeLayout(...args),
+    saveWebHomeLayout: (...args: unknown[]) => mocks.saveWebHomeLayout(...args),
+    resetWebHomeLayout: (...args: unknown[]) => mocks.resetWebHomeLayout(...args)
   }
 })
 
+import {
+  DEFAULT_COMPANION_HOME_LAYOUT,
+  DEFAULT_WEB_HOME_LAYOUT
+} from "@/store/companion-home-layout"
 import { CompanionHomePage } from "../CompanionHomePage"
-
-const createDeferred = <T,>() => {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return {
-    promise,
-    resolve,
-    reject
-  }
-}
 
 const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
   surface: "options",
@@ -197,12 +144,12 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
     {
       id: "inbox-1",
       entityId: "reflection-1",
-      entityType: "notification",
+      entityType: "reflection",
       source: "canonical_inbox",
       title: "Unread reflection",
       summary: "This is still waiting in your inbox.",
-      updatedAt: "2026-03-20T10:00:00Z",
-      href: "/companion"
+      updatedAt: "2030-01-02T10:00:00Z",
+      href: "/companion?section=reflections&id=reflection-1"
     }
   ],
   needsAttention: [
@@ -213,8 +160,8 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
       source: "goal",
       title: "Finish queue review",
       summary: "Progress needs an explicit update.",
-      updatedAt: "2026-03-18T10:00:00Z",
-      href: "/companion"
+      updatedAt: "2030-01-01T10:00:00Z",
+      href: "/companion?section=goals&id=goal-1"
     }
   ],
   resumeWork: [
@@ -225,8 +172,20 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
       source: "note",
       title: "Draft outline",
       summary: "Turn the queue review into a checklist.",
-      updatedAt: "2026-03-19T12:00:00Z",
-      href: "/notes"
+      updatedAt: "2030-01-02T12:00:00Z",
+      href: "/notes?note=note-1"
+    }
+  ],
+  continueWorking: [
+    {
+      id: "resume-1",
+      entityId: "note-1",
+      entityType: "note",
+      source: "note",
+      title: "Draft outline",
+      summary: "Turn the queue review into a checklist.",
+      updatedAt: "2030-01-02T12:00:00Z",
+      href: "/notes?note=note-1"
     }
   ],
   goalsFocus: [
@@ -237,22 +196,12 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
       source: "goal",
       title: "Finish queue review",
       summary: "0 / 3 complete",
-      updatedAt: "2026-03-19T09:00:00Z",
-      href: "/companion"
+      updatedAt: "2030-01-02T09:00:00Z",
+      href: "/companion?section=goals&id=goal-1",
+      meta: { completedCount: 0, targetCount: 3 }
     }
   ],
-  recentActivity: [
-    {
-      id: "activity-1",
-      entityId: "reading-1",
-      entityType: "reading_item",
-      source: "reading",
-      title: "Queue article",
-      summary: "Captured while researching.",
-      updatedAt: "2026-03-20T08:00:00Z",
-      href: "/collections"
-    }
-  ],
+  recentActivity: [],
   readingQueue: [
     {
       id: "reading-1",
@@ -261,21 +210,22 @@ const buildSnapshot = (overrides: Record<string, unknown> = {}) => ({
       source: "reading",
       title: "Queue article",
       summary: "Saved for later reading.",
-      updatedAt: "2026-03-20T07:00:00Z",
-      href: "/collections"
+      updatedAt: "2030-01-02T07:00:00Z",
+      href: "/collections?item=reading-1"
     }
   ],
   degradedSources: [],
   summary: {
-    activityCount: 1,
+    activityCount: 0,
     inboxCount: 1,
     needsAttentionCount: 1,
-    resumeWorkCount: 1
+    resumeWorkCount: 1,
+    continueWorkingCount: 1
   },
   ...overrides
 })
 
-const buildScheduledTask = (overrides: Record<string, unknown> = {}) => ({
+const buildScheduledTask = () => ({
   id: "watchlist_job:release",
   primitive: "watchlist_job",
   title: "Release monitor",
@@ -294,8 +244,7 @@ const buildScheduledTask = (overrides: Record<string, unknown> = {}) => ({
     latest_output_id: 202,
     result_count: 2,
     source_label: "Release feed"
-  },
-  ...overrides
+  }
 })
 
 const renderPage = (
@@ -307,31 +256,17 @@ const renderPage = (
     </MemoryRouter>
   )
 
-describe("CompanionHomePage", () => {
-  it("keeps enabled Personalization and other Home sources when the Companion router is absent", async () => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: true, hasPersona: true, hasCompanion: false }
-    renderPage()
-    expect((await screen.findByText("Companion routes are unavailable")).isConnected).toBe(true)
-    await screen.findByText("Nothing new from automations.")
-    expect(mocks.fetchPersonalizationProfile).toHaveBeenCalledTimes(1)
-    expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options", { companionAvailable: false })
-    expect(mocks.listScheduledTasks).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole("button", { name: "Enable Companion" })).toBeNull()
-    expect(screen.queryByRole("link", { name: "Open conversation" })).toBeNull()
-    expect((screen.getByRole("heading", { name: "Automation Inbox" })).isConnected).toBe(true)
-  })
-
+describe("CompanionHomePage (WebUI Control Center + Sidepanel divergence)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.capabilitiesState.capabilities = { hasPersonalization: true, hasPersona: true, hasCompanion: true }
+    mocks.capabilitiesState.capabilities = {
+      hasPersonalization: true,
+      hasPersona: true,
+      hasCompanion: true
+    }
     mocks.capabilitiesState.loading = false
     mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot())
-    mocks.listScheduledTasks.mockResolvedValue({
-      items: [],
-      total: 0,
-      partial: false,
-      errors: []
-    })
+    mocks.listScheduledTasks.mockResolvedValue({ items: [], total: 0, partial: false, errors: [] })
     mocks.listScheduledTaskResults.mockResolvedValue({
       items: [],
       total: 0,
@@ -339,252 +274,35 @@ describe("CompanionHomePage", () => {
       offset: 0,
       has_more: false
     })
-    mocks.listNotifications.mockResolvedValue({
-      items: [],
-      total: 0
-    })
+    mocks.listNotifications.mockResolvedValue({ items: [], total: 0 })
+    mocks.markNotificationsRead.mockResolvedValue({ updated: 1 })
+    mocks.listChats.mockResolvedValue([
+      { id: "chat-1", title: "Weekly research chat", updated_at: "2030-01-02T11:00:00Z" }
+    ])
     mocks.fetchPersonalizationProfile.mockResolvedValue({
       enabled: true,
-      updated_at: "2026-03-20T10:00:00Z"
+      updated_at: "2030-01-02T10:00:00Z"
     })
     mocks.updatePersonalizationOptIn.mockResolvedValue({
       enabled: true,
-      updated_at: "2026-03-20T10:05:00Z"
+      updated_at: "2030-01-02T10:05:00Z"
     })
-    mocks.loadCompanionHomeLayout.mockResolvedValue([
-      {
-        id: "inbox-preview",
-        title: "Inbox Preview",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "needs-attention",
-        title: "Needs Attention",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "resume-work",
-        title: "Resume Work",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "goals-focus",
-        title: "Goals / Focus",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "recent-activity",
-        title: "Recent Activity",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "reading-queue",
-        title: "Reading Queue",
-        kind: "core",
-        fixed: false,
-        visible: true
-      }
-    ])
+    mocks.loadCompanionHomeLayout.mockResolvedValue(
+      DEFAULT_COMPANION_HOME_LAYOUT.map((c) => ({ ...c }))
+    )
     mocks.saveCompanionHomeLayout.mockResolvedValue(undefined)
-  })
-
-  it("shows a setup band that names the waiting cards instead of a dead-end when personalization is unavailable", async () => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: false, hasPersona: false, hasCompanion: true }
-    mocks.listScheduledTasks.mockResolvedValueOnce({
-      items: [
-        buildScheduledTask({
-          title: "Source monitor",
-          source_ref: {
-            job_id: 55,
-            latest_run_id: 155,
-            latest_output_id: 255,
-            result_count: 1
-          }
-        })
-      ],
-      total: 1,
-      partial: false,
-      errors: []
-    })
-
-    renderPage()
-
-    expect(await screen.findByText("Companion setup required")).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Personalization configuration guide" })).toHaveAttribute("href", "https://github.com/rmusser01/tldw_server/blob/main/Docs/Product/Personalization_Design.md#current-status-v02x-dev")
-    expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(await screen.findByRole("link", { name: /Source monitor/i })).toHaveAttribute(
-      "href",
-      "/scheduled-tasks?tab=results&result_id=255"
+    mocks.loadWebHomeLayout.mockResolvedValue(
+      DEFAULT_WEB_HOME_LAYOUT.map((c) => ({ ...c }))
     )
-    // XS-17: the empty personalized cards are named once in the setup band.
-    expect(screen.getByTestId("companion-home-waiting-on-setup")).toHaveTextContent("Inbox Preview")
-    expect(
-      screen.queryByText("Companion unavailable")
-    ).not.toBeInTheDocument()
-    expect(mocks.fetchCompanionHomeSnapshot).not.toHaveBeenCalled()
-    expect(mocks.fetchPersonalizationProfile).not.toHaveBeenCalled()
-    expect(mocks.listScheduledTasks).toHaveBeenCalledTimes(1)
-  })
-
-  it("renders the default core dashboard cards", async () => {
-    const snapshot = createDeferred<ReturnType<typeof buildSnapshot>>()
-    mocks.fetchCompanionHomeSnapshot.mockReturnValueOnce(snapshot.promise)
-    renderPage()
-
-    await waitFor(() => {
-      expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options", { companionAvailable: true })
-    })
-
-    expect(screen.getByText("Loading your companion home dashboard.")).toBeInTheDocument()
-    await act(async () => {
-      snapshot.resolve(buildSnapshot())
-    })
-    expect(await screen.findByRole("heading", { name: "Inbox Preview" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Needs Attention" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Resume Work" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Goals / Focus" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Recent Activity" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Reading Queue" })).toBeInTheDocument()
-
-    const summary = screen.getByTestId("companion-home-summary")
-    expect(within(summary).getByText("Inbox")).toBeInTheDocument()
-    expect(within(summary).getByText("Goals")).toBeInTheDocument()
-    expect(within(summary).getByText("Reading")).toBeInTheDocument()
-    expect(within(summary).getByText("Resume")).toBeInTheDocument()
-  })
-
-  // Setup-blocked cards fold into the setup band (XS-17, covered below).
-  it.each([
-    [true, true, true, "Temporarily unavailable"],
-    [true, true, false, "Reading queue is clear"]
-  ])("classifies an empty reading queue by its actual prerequisites (%s, %s, %s)", async (available, enabled, degraded, label) => {
-    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true, hasCompanion: true }
-    mocks.fetchPersonalizationProfile.mockResolvedValue({ enabled })
-    mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot({
-      readingQueue: [],
-      degradedSources: degraded ? ["reading"] : []
-    }))
-    renderPage()
-    const heading = await screen.findByRole("heading", { name: "Reading Queue" })
-    const card = within(heading.closest("section")!)
-    expect(card.getAllByText(label).length).toBeGreaterThan(0)
-  })
-
-  it.each([
-    ["personalization is unavailable", false, true],
-    ["the Companion is turned off", true, false]
-  ])("XS-17: folds the setup-blocked cards into one notice when %s", async (_label, available, enabled) => {
-    const layout = createDeferred<typeof DEFAULT_COMPANION_HOME_LAYOUT>()
-    mocks.loadCompanionHomeLayout.mockReturnValueOnce(layout.promise)
-    mocks.capabilitiesState.capabilities = { hasPersonalization: available, hasPersona: true, hasCompanion: true }
-    mocks.fetchPersonalizationProfile.mockResolvedValue({ enabled })
-    mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot({
-      inbox: [],
-      needsAttention: [],
-      resumeWork: [],
-      goalsFocus: [],
-      recentActivity: [],
-      readingQueue: []
-    }))
-    renderPage()
-
-    const notice = await screen.findByTestId("companion-home-waiting-on-setup")
-    expect(screen.getByTestId("companion-home-core-layout-loading")).toBeInTheDocument()
-    expect(notice).toHaveTextContent("Inbox Preview, Needs Attention.")
-    // The setup notice exists before the persisted core layout is available.
-    layout.resolve(DEFAULT_COMPANION_HOME_LAYOUT)
-    await waitFor(() => {
-      for (const title of [
-        "Inbox Preview",
-        "Needs Attention",
-        "Resume Work",
-        "Goals / Focus",
-        "Recent Activity",
-        "Reading Queue"
-      ]) {
-        expect(notice).toHaveTextContent(title)
-        expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument()
-      }
-    })
-    expect(screen.queryByText("Registry setup required")).not.toBeInTheDocument()
-    expect(screen.getAllByText("Companion setup required")).toHaveLength(1)
-    expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    if (!available) expect(mocks.fetchCompanionHomeSnapshot).not.toHaveBeenCalled()
-  })
-
-  it("XS-17: keeps a card that already has items while the Companion is turned off", async () => {
-    mocks.fetchPersonalizationProfile.mockResolvedValue({ enabled: false })
-    mocks.fetchCompanionHomeSnapshot.mockResolvedValue(buildSnapshot({
-      inbox: [],
-      needsAttention: [],
-      resumeWork: [],
-      goalsFocus: [],
-      recentActivity: []
-    }))
-    renderPage()
-
-    expect(await screen.findByRole("heading", { name: "Reading Queue" })).toBeInTheDocument()
-    const notice = await screen.findByTestId("companion-home-waiting-on-setup")
-    expect(notice).toHaveTextContent("Inbox Preview")
-    expect(notice).not.toHaveTextContent("Reading Queue")
-  })
-
-  it("XS-17: shows no setup notice once the Companion is ready", async () => {
-    renderPage()
-
-    expect(await screen.findByRole("heading", { name: "Reading Queue" })).toBeInTheDocument()
-    expect(screen.queryByTestId("companion-home-waiting-on-setup")).not.toBeInTheDocument()
-  })
-
-  it("renders scheduled-task result and failure signals in Automation Inbox", async () => {
-    mocks.listScheduledTasks.mockResolvedValueOnce({
-      items: [
-        buildScheduledTask(),
-        buildScheduledTask({
-          id: "watchlist_job:failed",
-          title: "Broken monitor",
-          status: "failed",
-          source_ref: {
-            job_id: 43,
-            latest_run_id: 103
-          }
-        })
-      ],
-      total: 2,
-      partial: false,
-      errors: []
-    })
-
-    renderPage()
-
-    expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /Release monitor/i })).toHaveAttribute(
-      "href",
-      "/scheduled-tasks?tab=results&result_id=202"
+    mocks.saveWebHomeLayout.mockResolvedValue(undefined)
+    mocks.resetWebHomeLayout.mockResolvedValue(
+      DEFAULT_WEB_HOME_LAYOUT.map((c) => ({ ...c }))
     )
-    expect(screen.getByText("New result")).toBeInTheDocument()
-    expect(screen.getAllByText("Watchlists").length).toBeGreaterThan(0)
-    expect(screen.getByRole("link", { name: /Broken monitor/i })).toHaveAttribute(
-      "href",
-      "/scheduled-tasks?tab=results&run_id=103"
-    )
-    expect(screen.getByText("Needs attention")).toBeInTheDocument()
   })
 
   it("prefers surfaced normalized scheduled-task results in Automation Inbox", async () => {
     mocks.listScheduledTaskResults.mockResolvedValueOnce({
-      total: 2,
+      total: 3,
       limit: 50,
       offset: 0,
       has_more: false,
@@ -650,10 +368,10 @@ describe("CompanionHomePage", () => {
       ]
     })
 
-    renderPage()
+    renderPage({ surface: "sidepanel" })
 
     expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /Possible answer found/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /Possible answer found/i })).toHaveAttribute(
       "href",
       "/scheduled-tasks?tab=results&result_id=rq-result-42"
     )
@@ -672,12 +390,12 @@ describe("CompanionHomePage", () => {
   it("keeps Companion Home usable when scheduled-task loading fails", async () => {
     mocks.listScheduledTasks.mockRejectedValueOnce(new Error("scheduled tasks unavailable"))
 
-    renderPage()
+    renderPage({ surface: "sidepanel" })
 
     expect(await screen.findByRole("heading", { name: "Inbox Preview" })).toBeInTheDocument()
     expect(screen.getByText("Unread reflection")).toBeInTheDocument()
     expect(screen.getByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByText("Automation signals unavailable")).toBeInTheDocument()
+    expect(await screen.findByText("Automation signals unavailable")).toBeInTheDocument()
   })
 
   it("surfaces partial automation state when normalized result loading fails", async () => {
@@ -691,10 +409,10 @@ describe("CompanionHomePage", () => {
       new Error("scheduled task results unavailable")
     )
 
-    renderPage()
+    renderPage({ surface: "sidepanel" })
 
     expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /Release monitor/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /Release monitor/i })).toHaveAttribute(
       "href",
       "/scheduled-tasks?tab=results&result_id=202"
     )
@@ -727,279 +445,142 @@ describe("CompanionHomePage", () => {
       ]
     })
 
-    renderPage()
+    renderPage({ surface: "sidepanel" })
 
     expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
-    expect(screen.getAllByRole("link", { name: /Release monitor/i })).toHaveLength(1)
+    expect(await screen.findAllByRole("link", { name: /Release monitor/i })).toHaveLength(1)
     expect(mocks.listNotifications).toHaveBeenCalledWith({ limit: 50 }, expect.objectContaining({
       servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
     }))
   })
 
-  it("does not flash the default core layout before the persisted layout resolves", async () => {
-    const deferred = createDeferred<
-      Awaited<ReturnType<typeof mocks.loadCompanionHomeLayout>>
-    >()
-    mocks.loadCompanionHomeLayout.mockReturnValueOnce(deferred.promise)
-
-    renderPage()
-
-    await screen.findByRole("button", { name: "Customize Home" })
-    expect(screen.getByRole("heading", { name: "Inbox Preview" })).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Needs Attention" })).toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: "Resume Work" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: "Recent Activity" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: "Reading Queue" })).not.toBeInTheDocument()
-
-    deferred.resolve([
-      {
-        id: "inbox-preview",
-        title: "Inbox Preview",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "needs-attention",
-        title: "Needs Attention",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "recent-activity",
-        title: "Recent Activity",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "resume-work",
-        title: "Resume Work",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "goals-focus",
-        title: "Goals / Focus",
-        kind: "core",
-        fixed: false,
-        visible: false
-      },
-      {
-        id: "reading-queue",
-        title: "Reading Queue",
-        kind: "core",
-        fixed: false,
-        visible: true
-      }
-    ])
-
-    const recent = await screen.findByRole("heading", { name: "Recent Activity" })
-    const resume = screen.getByRole("heading", { name: "Resume Work" })
-    expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
-    expect(recent.compareDocumentPosition(resume) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  it("renders core cards according to the persisted layout override", async () => {
-    mocks.loadCompanionHomeLayout.mockResolvedValueOnce([
-      {
-        id: "inbox-preview",
-        title: "Inbox Preview",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "needs-attention",
-        title: "Needs Attention",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "recent-activity",
-        title: "Recent Activity",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "resume-work",
-        title: "Resume Work",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "goals-focus",
-        title: "Goals / Focus",
-        kind: "core",
-        fixed: false,
-        visible: false
-      },
-      {
-        id: "reading-queue",
-        title: "Reading Queue",
-        kind: "core",
-        fixed: false,
-        visible: true
-      }
-    ])
-
-    renderPage()
-
-    await waitFor(() => {
-      expect(mocks.loadCompanionHomeLayout).toHaveBeenCalledWith("options")
+  it("renders the asymmetric WebUI Control Center with Action Center, Continue Working, Companions, Workspace Hub, and System Health", async () => {
+    mocks.listNotifications.mockResolvedValueOnce({
+      total: 1,
+      items: [
+        {
+          id: 50,
+          kind: "reminder",
+          title: "Review model quota",
+          message: "Daily budget reached 80%",
+          severity: "warning",
+          created_at: "2030-01-02T11:30:00Z"
+        }
+      ]
     })
 
-    expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
+    renderPage({ modelCount: 4 })
 
-    const recent = screen.getByRole("heading", { name: "Recent Activity" })
-    const resume = screen.getByRole("heading", { name: "Resume Work" })
-    expect(recent.compareDocumentPosition(resume) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
+    expect(await screen.findByTestId("home-control-center-grid")).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Action Center" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Continue Working" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Companions" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Workspace Hub" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "System Health" })).toBeInTheDocument()
 
-  it("opens the customize drawer and persists layout changes", async () => {
-    renderPage()
-
-    await screen.findByRole("button", { name: "Customize Home" })
-    fireEvent.click(screen.getByRole("button", { name: "Customize Home" }))
-
-    expect(screen.getByRole("dialog", { name: "Customize Home" })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: /hide goals \/ focus/i }))
-
-    await waitFor(() => {
-      expect(mocks.saveCompanionHomeLayout).toHaveBeenCalledWith(
-        "options",
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: "goals-focus",
-            visible: false
-          })
-        ])
-      )
-    })
-    expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
-  })
-
-  it("does not let a slow persisted load clobber an earlier user layout change", async () => {
-    const deferred = createDeferred<
-      Awaited<ReturnType<typeof mocks.loadCompanionHomeLayout>>
-    >()
-    mocks.loadCompanionHomeLayout.mockReturnValueOnce(deferred.promise)
-
-    renderPage()
-
-    await screen.findByRole("button", { name: "Customize Home" })
-    fireEvent.click(screen.getByRole("button", { name: "Customize Home" }))
-    fireEvent.click(screen.getByRole("button", { name: /hide goals \/ focus/i }))
-
-    await waitFor(() => {
-      expect(mocks.saveCompanionHomeLayout).toHaveBeenCalledWith(
-        "options",
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: "goals-focus",
-            visible: false
-          })
-        ])
-      )
-    })
-    expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
-
-    deferred.resolve([
-      {
-        id: "inbox-preview",
-        title: "Inbox Preview",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "needs-attention",
-        title: "Needs Attention",
-        kind: "system",
-        fixed: true,
-        visible: true
-      },
-      {
-        id: "resume-work",
-        title: "Resume Work",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "goals-focus",
-        title: "Goals / Focus",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "recent-activity",
-        title: "Recent Activity",
-        kind: "core",
-        fixed: false,
-        visible: true
-      },
-      {
-        id: "reading-queue",
-        title: "Reading Queue",
-        kind: "core",
-        fixed: false,
-        visible: true
-      }
-    ])
-
-    await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: "Goals / Focus" })).not.toBeInTheDocument()
-    })
-  })
-
-  it("shows scoped degraded states for mixed cards when upstream sources are unavailable", async () => {
-    mocks.fetchCompanionHomeSnapshot.mockResolvedValueOnce(
-      buildSnapshot({
-        needsAttention: [],
-        resumeWork: [],
-        degradedSources: ["workspace", "reading"]
-      })
+    expect(await screen.findByRole("link", { name: "Review model quota" })).toHaveAttribute(
+      "href",
+      "/notifications?selected=50"
     )
+    expect(screen.getByRole("link", { name: "Weekly research chat" })).toHaveAttribute(
+      "href",
+      "/chat?serverChatId=chat-1"
+    )
+    expect(screen.getByTestId("system-health-row-models")).toHaveTextContent("4 ready")
+  })
+
+  it("never gates Notifications, Automations, Reading, or Notes on Personalization opt-in (Decision #5)", async () => {
+    mocks.capabilitiesState.capabilities = {
+      hasPersonalization: false,
+      hasPersona: false,
+      hasCompanion: false
+    }
+    mocks.fetchCompanionHomeSnapshot.mockResolvedValueOnce(
+      buildSnapshot({ inbox: [], needsAttention: [], goalsFocus: [] })
+    )
+    mocks.listNotifications.mockResolvedValueOnce({
+      total: 1,
+      items: [
+        {
+          id: 77,
+          kind: "reminder",
+          title: "Standalone alert works without personalization",
+          message: "No opt-in gate",
+          severity: "info",
+          created_at: "2030-01-02T11:00:00Z"
+        }
+      ]
+    })
 
     renderPage()
 
+    expect(await screen.findByRole("heading", { name: "Action Center" })).toBeInTheDocument()
     expect(
-      await screen.findByText(
-        "Needs-attention signals are limited until companion and reading sources come back."
-      )
+      await screen.findByRole("link", { name: "Standalone alert works without personalization" })
     ).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        "Resume suggestions are limited until companion, reading, and note sources are available."
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Draft outline" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Queue article" })).toBeInTheDocument()
+    expect(mocks.fetchCompanionHomeSnapshot).toHaveBeenCalledWith("options", {
+      companionAvailable: false
+    })
+    expect(mocks.fetchPersonalizationProfile).not.toHaveBeenCalled()
   })
 
-  it("notifies the shell after enabling personalization successfully", async () => {
-    mocks.fetchPersonalizationProfile.mockResolvedValueOnce({
+  it("opens Customize Home drawer for WebUI zones, persists hide/reset, and calls onPersonalizationEnabled from scoped Goals opt-in", async () => {
+    mocks.fetchPersonalizationProfile.mockResolvedValue({
       enabled: false,
-      updated_at: "2026-03-20T10:00:00Z"
+      updated_at: "2030-01-02T10:00:00Z"
     })
+    mocks.fetchCompanionHomeSnapshot.mockResolvedValue(
+      buildSnapshot({ inbox: [], goalsFocus: [] })
+    )
     const onPersonalizationEnabled = vi.fn()
 
     renderPage({ onPersonalizationEnabled })
 
-    fireEvent.click(await screen.findByRole("button", { name: "Enable Companion" }))
+    await screen.findByRole("button", { name: "Customize Home" })
+    fireEvent.click(screen.getByRole("button", { name: "Customize Home" }))
+    expect(screen.getByRole("dialog", { name: "Customize Home" })).toBeInTheDocument()
 
+    fireEvent.click(screen.getByRole("button", { name: /Hide System Health/i }))
+    await waitFor(() => {
+      expect(mocks.saveWebHomeLayout).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "system-health", visible: false })
+        ]),
+        null
+      )
+    })
+    expect(screen.queryByRole("heading", { name: "System Health" })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("customize-home-reset"))
+    await waitFor(() => {
+      expect(mocks.resetWebHomeLayout).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.getByRole("heading", { name: "System Health" })).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: "Escape" })
+
+    // Scoped Personalization opt-in inside Continue Working -> Goals tab
+    fireEvent.click(screen.getByTestId("continue-working-tab-goals"))
+    fireEvent.click(
+      within(screen.getByTestId("continue-working-goals-opt-in")).getByRole("button", {
+        name: "Enable Personalization"
+      })
+    )
     await waitFor(() => {
       expect(mocks.updatePersonalizationOptIn).toHaveBeenCalledWith(true)
-    })
-    await waitFor(() => {
       expect(onPersonalizationEnabled).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it("renders the compact sidepanel stack when surface is sidepanel", async () => {
+    renderPage({ surface: "sidepanel" })
+
+    expect(await screen.findByRole("heading", { name: "Automation Inbox" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 1, name: "Companion" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Inbox Preview" })).toBeInTheDocument()
+    expect(screen.queryByTestId("home-control-center-grid")).not.toBeInTheDocument()
   })
 })

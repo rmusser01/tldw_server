@@ -5,6 +5,11 @@ import {
 
 export const CHAT_PATH = "/chat"
 export const CHAT_WORKSPACE_PATH = "/chat-workspace"
+export const CHAT_WORKSPACE_MODE = "workspace"
+
+export const isChatWorkspaceMode = (search: string | URLSearchParams): boolean =>
+  (typeof search === "string" ? new URLSearchParams(search) : search).get("mode") === CHAT_WORKSPACE_MODE
+
 export const RESEARCH_PATH = "/research"
 export const WORKSPACES_PATH = "/workspaces"
 export const PROTOTYPE_WORKSPACES_PATH = "/prototype-workspaces"

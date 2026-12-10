@@ -1,6 +1,10 @@
 import { type Page, type Route } from "@playwright/test"
 import AxeBuilder from "@axe-core/playwright"
 import promptFixtures from "../../../packages/ui/src/utils/__fixtures__/service-prompt-rendering.json"
+import type {
+  WorkspaceApiResponse,
+  WorkspaceSourceApiResponse
+} from "../../../packages/ui/src/services/tldw/domains/workspace-api"
 
 import { expect, test } from "./smoke.setup"
 import { seedAuth, waitForAppShell } from "../utils/helpers"
@@ -141,7 +145,13 @@ const makeChatSummary = (id: string, title = "Workspace smoke chat") => ({
 
 const installBackendFixture = async (
   page: Page,
-  options: { mode?: BackendFixtureMode; streamDelayMs?: number } = {}
+  options: {
+    mode?: BackendFixtureMode
+    streamDelayMs?: number
+    sourceId?: string
+    sourceTitle?: string
+    mediaId?: number
+  } = {}
 ): Promise<BackendFixture> => {
   const mode = options.mode ?? "success"
   const streamDelayMs = options.streamDelayMs ?? 4_000
@@ -151,6 +161,42 @@ const installBackendFixture = async (
     chatCompletions: [],
     ragSearches: []
   }
+  const workspacePath = `/api/v1/workspaces/${WORKSPACE_ID}`
+  const workspaceReads = new Map<string, unknown>([
+    [workspacePath, {
+      id: WORKSPACE_ID,
+      name: WORKSPACE_NAME,
+      workspace_profile: "research",
+      study_materials_policy: "general",
+      archived: false,
+      deleted: false,
+      banner_title: null,
+      banner_subtitle: null,
+      banner_color: null,
+      audio_provider: "openai",
+      audio_model: "gpt-4o-mini-tts",
+      audio_voice: "alloy",
+      audio_speed: 1,
+      created_at: nowIso(),
+      last_modified: nowIso(),
+      version: 1
+    } satisfies WorkspaceApiResponse],
+    [`${workspacePath}/sources`, [{
+      id: options.sourceId ?? READY_SOURCE_ID,
+      workspace_id: WORKSPACE_ID,
+      media_id: options.mediaId ?? READY_SOURCE_MEDIA_ID,
+      title: options.sourceTitle ?? READY_SOURCE_TITLE,
+      source_type: "pdf",
+      url: null,
+      position: 0,
+      selected: false,
+      added_at: nowIso(),
+      version: 1
+    }] satisfies WorkspaceSourceApiResponse[]],
+    [`${workspacePath}/artifacts`, []],
+    [`${workspacePath}/notes`, []],
+    ["/api/v1/notes/search/", { notes: [] }]
+  ])
 
   await page.route("**/openapi.json", async (route) => {
     await fulfillJson(route, 200, {
@@ -172,6 +218,11 @@ const installBackendFixture = async (
 
     if (method === "OPTIONS") {
       await fulfillOptions(route)
+      return
+    }
+
+    if (method === "GET" && workspaceReads.has(path)) {
+      await fulfillJson(route, 200, workspaceReads.get(path))
       return
     }
 
@@ -446,187 +497,59 @@ const installBackendFixture = async (
   return fixture
 }
 
-const seedChatWorkspaceState = async (
-  page: Page,
-  options: {
-    sourceId?: string
-    sourceTitle?: string
-    mediaId?: number
-  } = {}
-): Promise<void> => {
-  const sourceId = options.sourceId ?? READY_SOURCE_ID
-  const sourceTitle = options.sourceTitle ?? READY_SOURCE_TITLE
-  const mediaId = options.mediaId ?? READY_SOURCE_MEDIA_ID
-
+const seedChatWorkspaceState = async (page: Page): Promise<void> => {
   await seedAuth(page, {
     serverUrl: API_SERVER_URL,
     apiKey: API_KEY,
     allowOffline: false
   })
 
-  await page.addInitScript(
-    ({ mediaId, sourceId, sourceTitle }) => {
-      const seedValue = (key: string, value: unknown) => {
-        localStorage.setItem(key, JSON.stringify(value))
-        localStorage.setItem(`plasmo-storage-${key}`, JSON.stringify(value))
-      }
-      const now = "2026-06-30T12:00:00.000Z"
-      const source = {
-        id: sourceId,
-        mediaId,
-        title: sourceTitle,
-        type: "pdf",
-        status: "ready",
-        statusMessage: "Indexed for workspace smoke coverage.",
-        addedAt: now
-      }
-      const snapshot = {
-        workspaceId: "workspace-chat-live-smoke",
-        workspaceName: "Chat Live Smoke Workspace",
-        workspaceTag: "workspace:chat-live-smoke",
-        workspaceCreatedAt: now,
-        workspaceChatReferenceId: "workspace-chat-live-smoke",
-        sources: [source],
-        selectedSourceIds: [],
-        sourceFolders: [],
-        sourceFolderMemberships: [],
-        selectedSourceFolderIds: [],
-        activeFolderId: null,
-        generatedArtifacts: [],
-        notes: "",
-        currentNote: {
-          id: 1,
-          title: "Chat smoke note",
-          content: "",
-          keywords: [],
-          version: 1,
-          isDirty: false
-        },
-        workspaceBanner: {
-          title: "",
-          subtitle: "",
-          image: null
-        },
-        leftPaneCollapsed: false,
-        rightPaneCollapsed: false,
-        audioSettings: {
+  // Seed chat preferences only; canonical activation installs the workspace from its API fixture.
+  await page.addInitScript(() => {
+    const seedValue = (key: string, value: unknown) => {
+      localStorage.setItem(key, JSON.stringify(value))
+      localStorage.setItem(`plasmo-storage-${key}`, JSON.stringify(value))
+    }
+    const now = "2026-06-30T12:00:00.000Z"
+    seedValue("selectedModel", "tldw:e2e-chat-model")
+    seedValue("defaultApiProvider", "openai")
+    seedValue("selectedAssistant", {
+      kind: "persona",
+      id: "workspace_smoke_persona",
+      name: "Workspace Smoke Persona",
+      system_prompt: "Answer as the workspace smoke persona.",
+      metadata: { selectionMode: "overlay" }
+    })
+    seedValue("tldwModelsCache", {
+      version: 3,
+      timestamp: Date.parse(now),
+      scope: "http://127.0.0.1:8000|single-user|key|none",
+      models: [
+        {
+          id: "e2e-chat-model",
+          name: "e2e-chat-model",
           provider: "openai",
-          model: "gpt-4o-mini-tts",
-          voice: "alloy",
-          speed: 1,
-          format: "mp3"
+          type: "chat",
+          capabilities: ["chat"],
+          modalities: ["text"],
+          isConfigured: true,
+          providerIsConfigured: true,
+          catalogOnly: false
         }
-      }
-
-      seedValue("selectedModel", "tldw:e2e-chat-model")
-      seedValue("defaultApiProvider", "openai")
-      seedValue("selectedAssistant", {
-        kind: "persona",
-        id: "workspace_smoke_persona",
-        name: "Workspace Smoke Persona",
-        system_prompt: "Answer as the workspace smoke persona.",
-        metadata: { selectionMode: "overlay" }
-      })
-      seedValue("tldwModelsCache", {
-        version: 3,
-        timestamp: Date.parse(now),
-        scope: "http://127.0.0.1:8000|single-user|key|none",
-        models: [
-          {
-            id: "e2e-chat-model",
-            name: "e2e-chat-model",
-            provider: "openai",
-            type: "chat",
-            capabilities: ["chat"],
-            modalities: ["text"],
-            isConfigured: true,
-            providerIsConfigured: true,
-            catalogOnly: false
-          }
-        ]
-      })
-      localStorage.setItem(
-        "tldw-workspace",
-        JSON.stringify({
-          state: {
-            workspaceId: "workspace-chat-live-smoke",
-            workspaceName: "Chat Live Smoke Workspace",
-            workspaceTag: "workspace:chat-live-smoke",
-            workspaceCreatedAt: now,
-            workspaceChatReferenceId: "workspace-chat-live-smoke",
-            sources: [source],
-            selectedSourceIds: [],
-            sourceFolders: [],
-            sourceFolderMemberships: [],
-            selectedSourceFolderIds: [],
-            activeFolderId: null,
-            generatedArtifacts: [],
-            notes: "",
-            currentNote: snapshot.currentNote,
-            workspaceBanner: snapshot.workspaceBanner,
-            leftPaneCollapsed: false,
-            rightPaneCollapsed: false,
-            audioSettings: snapshot.audioSettings,
-            savedWorkspaces: [
-              {
-                id: "workspace-chat-live-smoke",
-                name: "Chat Live Smoke Workspace",
-                tag: "workspace:chat-live-smoke",
-                createdAt: now,
-                lastAccessedAt: now,
-                collectionId: null
-              }
-            ],
-            archivedWorkspaces: [],
-            workspaceCollections: [],
-            workspaceSnapshots: {
-              "workspace-chat-live-smoke": snapshot
-            },
-            workspaceChatSessions: {}
-          },
-          version: 1
-        })
-      )
-      localStorage.setItem(
-        "tldw-workspace:workspace:workspace-chat-live-smoke:snapshot",
-        JSON.stringify(snapshot)
-      )
-      localStorage.setItem(
-        "tldw-workspace",
-        JSON.stringify({
-          schema: "workspace_split_v1",
-          splitVersion: 1,
-          state: {
-            workspaceId: "workspace-chat-live-smoke",
-            savedWorkspaces: [
-              {
-                id: "workspace-chat-live-smoke",
-                name: "Chat Live Smoke Workspace",
-                tag: "workspace:chat-live-smoke",
-                createdAt: now,
-                lastAccessedAt: now,
-                collectionId: null
-              }
-            ],
-            archivedWorkspaces: [],
-            workspaceCollections: [],
-            workspaceIds: ["workspace-chat-live-smoke"],
-            workspaceSnapshots: {
-              "workspace-chat-live-smoke": snapshot
-            },
-            workspaceChatSessions: {}
-          },
-          version: 1
-        })
-      )
-    },
-    { mediaId, sourceId, sourceTitle }
-  )
+      ]
+    })
+  })
 }
 
 const openSeededChatWorkspace = async (page: Page): Promise<void> => {
-  await page.goto("/chat-workspace", { waitUntil: "domcontentloaded" })
+  const search = new URLSearchParams({ workspace: WORKSPACE_ID })
+  await page.goto(`/chat-workspace?${search}`, { waitUntil: "domcontentloaded" })
   await waitForAppShell(page)
+  await expect(page).toHaveURL(url =>
+    url.pathname === "/chat" &&
+    url.searchParams.get("mode") === "workspace" &&
+    url.searchParams.get("workspace") === WORKSPACE_ID
+  )
   await expect(page.getByTestId("chat-workspace-page")).toBeVisible()
   await expect(
     page.getByRole("heading", {
@@ -772,9 +695,9 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
       page
     }, testInfo) => {
       await page.setViewportSize(viewport)
-      await installBackendFixture(page)
       const sourceTitle = `WorkspaceSource${"LongTitle".repeat(16)}`
-      await seedChatWorkspaceState(page, { sourceTitle })
+      await installBackendFixture(page, { sourceTitle })
+      await seedChatWorkspaceState(page)
       await openSeededChatWorkspace(page)
       await expect(page.getByRole("main")).toHaveCount(1)
       await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1)
@@ -1196,12 +1119,13 @@ test.describe("Chat Workspace live-backend smoke coverage", () => {
   test("preserves draft and staged fallback context after send failure", async ({
     page
   }) => {
-    const fixture = await installBackendFixture(page, { mode: "failure" })
-    await seedChatWorkspaceState(page, {
+    const fixture = await installBackendFixture(page, {
+      mode: "failure",
       sourceId: FALLBACK_SOURCE_ID,
       sourceTitle: FALLBACK_SOURCE_TITLE,
       mediaId: 0
     })
+    await seedChatWorkspaceState(page)
     await openSeededChatWorkspace(page)
 
     await page

@@ -190,7 +190,7 @@ async def test_unprovisioned_billing_returns_not_available(billing_api) -> None:
     for route in ("overview", "subscriptions", "events"):
         response = await client.get(f"/api/v1/admin/billing/{route}")
         assert response.status_code == 404, (route, response.text)
-        assert response.json()["detail"] == "Billing is not available on this server."
+        assert response.json() == {"detail": "Billing is not available on this server."}, route
 
 
 @pytest.mark.parametrize("route", ["overview", "subscriptions", "events"])
@@ -220,7 +220,7 @@ async def test_unprovisioned_billing_checks_the_admin_role_first(billing_api) ->
     )
     response = await client.get("/api/v1/admin/billing/overview")
     assert response.status_code == 403
-    assert "admin" in str(response.json().get("detail", "")).lower()
+    assert response.json() == {"detail": "Access denied. Required role(s): admin"}
 
 
 async def test_partial_billing_schema_keeps_operational_errors_visible(billing_api) -> None:
@@ -232,6 +232,7 @@ async def test_partial_billing_schema_keeps_operational_errors_visible(billing_a
     events = await client.get("/api/v1/admin/billing/events")
     assert overview.status_code == 500
     assert "not available" not in overview.text.lower()
+    assert overview.json()["error"]["code"] == "internal_server_error"
     assert events.status_code == 200
     assert events.json() == {"items": [], "total": 0}
 

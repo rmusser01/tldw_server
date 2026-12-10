@@ -4,6 +4,12 @@ import { getChatTurnIdentitySupport } from "@/services/tldw/server-capabilities"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { ChatScope } from "@/types/chat-scope"
 import {
+  DEFAULT_CHAT_SETTINGS,
+  MAX_TOOL_CALLS_PER_TURN_KEY,
+  normalizeMaxToolCallsPerTurn
+} from "@/types/chat-settings"
+import { createSafeStorage } from "@/utils/safe-storage"
+import {
   getAllDefaultModelSettings,
   getModelSettings
 } from "@/services/model-settings"
@@ -27,6 +33,7 @@ type PageAssistModelOptions = {
   model: string
   toolChoice?: ToolChoice
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   saveToDb?: boolean
   conversationId?: string
   tldwTurn?: ChatTurnIdentity
@@ -68,6 +75,7 @@ export const pageAssistModel = async ({
   model,
   toolChoice,
   tools,
+  maxToolCalls,
   saveToDb,
   conversationId,
   tldwTurn,
@@ -168,6 +176,22 @@ export const pageAssistModel = async ({
     hasMcp: mcpHealthState !== "unavailable",
     counts: !tools && hasStoredFilterCounts ? toolCounts : undefined
   })
+  let storedMaxToolCalls: number | undefined
+  if (!tldwTurn && maxToolCalls === undefined) {
+    try {
+      const chatSettingsStorage = createSafeStorage()
+      storedMaxToolCalls = normalizeMaxToolCallsPerTurn(
+        await chatSettingsStorage.get(MAX_TOOL_CALLS_PER_TURN_KEY)
+      )
+    } catch {
+      storedMaxToolCalls = undefined
+    }
+  }
+  const hasToolsAttached = Array.isArray(toolRequest.tools) && toolRequest.tools.length > 0
+  const normalizedMaxToolCalls =
+    normalizeMaxToolCallsPerTurn(maxToolCalls) ??
+    storedMaxToolCalls ??
+    (hasToolsAttached ? DEFAULT_CHAT_SETTINGS.maxToolCallsPerTurn : undefined)
   const resolvedConversationId =
     conversationId && conversationId.trim().length > 0
       ? conversationId.trim()
@@ -334,6 +358,8 @@ export const pageAssistModel = async ({
         : undefined,
     toolChoice: toolRequest.toolChoice,
     tools: toolRequest.tools,
+    // Durable workspace turns do not use tools or the mutable tool budget.
+    maxToolCalls: tldwTurn ? undefined : normalizedMaxToolCalls,
     supportsMultimodal: modelSupportsMultimodal,
     saveToDb: resolvedSaveToDb,
     conversationId: finalConversationId,

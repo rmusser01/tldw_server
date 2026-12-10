@@ -27,7 +27,6 @@ tldw_Server_API/app/core/Jobs/manager.py::JobManager.list_jobs if owner_user_id 
 tldw_Server_API/app/core/Jobs/manager.py::JobManager.summarize_by_status if owner_user_id
 tldw_Server_API/app/core/Jobs/manager.py::JobManager.summarize_by_status if owner_user_id #2
 tldw_Server_API/app/core/Jobs/operations/postgres/lifecycle.py::_candidate_sql if owner_user_id
-tldw_Server_API/app/core/Jobs/operations/postgres/lifecycle.py::acquire_job if owner_user_id
 tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::_candidate_sql if owner_user_id
 tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::_candidate_sql if owner_user_id #2
 tldw_Server_API/app/core/Jobs/operations/sqlite/lifecycle.py::acquire_job if owner_user_id

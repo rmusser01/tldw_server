@@ -189,12 +189,16 @@ const historyRecoveryAvailable = () => {
 /** One controller per mounted view. Reopen references initialize a fresh writer. */
 export function useHistorySelection(
   options: {
+    active?: boolean
     storageKey?: string
     onCapture?: (
       capture: import("@/types/history-selection").HistorySelectionCaptureV1
     ) => void
   } = {}
 ) {
+  const active = options.active !== false
+  const wasActiveRef = useRef(active)
+  const activationEpochRef = useRef(active ? 1 : 0)
   const onCapture = useRef(options.onCapture)
   onCapture.current = options.onCapture
   const [state, setState] = useState<SelectionState>(initialState)
@@ -220,6 +224,20 @@ export function useHistorySelection(
     >()
   )
   const activeLogicalView = useRef("default")
+  if (active !== wasActiveRef.current) {
+    if (active) {
+      activationEpochRef.current += 1
+      identity.current = {
+        client: crypto.randomUUID(),
+        view: crypto.randomUUID(),
+        revision: -1
+      }
+      logicalViews.current.clear()
+      activeLogicalView.current = "default"
+    }
+    wasActiveRef.current = active
+  }
+  const activationEpoch = activationEpochRef.current
   const releaseOwnerLease = useRef<(() => void) | null>(null)
   const bindCandidate = useRef<{ target: HistoryLoadTarget; reference?: HistorySelectionReference | null; epoch: number } | null>(null)
   const epoch = useRef(0)
@@ -267,6 +285,13 @@ export function useHistorySelection(
       releaseOwnerLease.current?.()
     }
   }, [invalidate])
+  useEffect(() => {
+    if (active) return
+    invalidate()
+    releaseOwnerLease.current?.()
+    releaseOwnerLease.current = null
+    publish(initialState())
+  }, [active, invalidate, publish])
   const reset = useCallback(() => {
     invalidate()
     releaseOwnerLease.current?.()
@@ -1262,6 +1287,7 @@ export function useHistorySelection(
       : null
   }, [])
   const getReference = useCallback((): HistorySelectionReference | null => {
+    void activationEpoch
     const current = live.current
     return current.view && current.bookmarkScope
       ? {
@@ -1271,7 +1297,7 @@ export function useHistorySelection(
           pending_confirmation_reference: pendingReference(current.pending)
         }
       : null
-  }, [])
+  }, [activationEpoch])
   const prepareExpansionPath = useCallback(async (): Promise<string | null> => {
     const current = live.current
     if (current.status === "pending") return null
@@ -2148,22 +2174,30 @@ export const historySelectionExpansionPath = (
 /** Reuses an ancestor controller; a standalone surface allocates exactly one. */
 export function HistorySelectionProvider({
   children,
+  active = true,
   ...options
-}: Parameters<typeof useHistorySelection>[0] & { children: ReactNode }) {
+}: Parameters<typeof useHistorySelection>[0] & {
+  children: ReactNode
+  active?: boolean
+}) {
   const existing = useHistorySelectionContext()
   return existing
     ? createElement(Fragment, null, children)
-    : createElement(HistorySelectionOwner, options, children)
+    : createElement(HistorySelectionOwner, { ...options, active }, children)
 }
 function HistorySelectionOwner({
   children,
+  active = true,
   ...options
-}: Parameters<typeof useHistorySelection>[0] & { children?: ReactNode }) {
-  const selection = useHistorySelection(options)
+}: Parameters<typeof useHistorySelection>[0] & {
+  children?: ReactNode
+  active?: boolean
+}) {
+  const selection = useHistorySelection({ ...options, active })
   const draftAccount = useChatDraftOwner(() => {})
   return createElement(
     HistorySelectionContext.Provider,
-    { value: { ...selection, draftAccount } },
+    { value: active ? { ...selection, draftAccount } : null },
     children
   )
 }

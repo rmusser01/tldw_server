@@ -33,12 +33,15 @@ export type NotesBulkRunHandle = {
   start: (total: number) => void
   /** One note finished, whatever its outcome. */
   step: () => void
+  /** True once the user asked to cancel the active run. */
+  isCancelled: () => boolean
   /** Ends the run. Failed notes stay listed until dismissed or the next run starts. */
   finish: (failed?: NoteListItem[], tags?: string[]) => void
 }
 
 export function useNotesBulkRun(authorityScope?: string | null) {
   const activeRunRef = React.useRef<symbol | null>(null)
+  const cancelledRunRef = React.useRef<symbol | null>(null)
   const scopeRef = React.useRef(authorityScope)
   scopeRef.current = authorityScope
   const [progress, setProgress] = React.useState<NotesBulkProgress | null>(null)
@@ -53,6 +56,7 @@ export function useNotesBulkRun(authorityScope?: string | null) {
     if (activeRunRef.current) return null
     const run = Symbol(action)
     activeRunRef.current = run
+    cancelledRunRef.current = null
     const scope = scopeRef.current
     let done = 0
     let total = 0
@@ -70,9 +74,11 @@ export function useNotesBulkRun(authorityScope?: string | null) {
         done += 1
         setProgress({ action, done, total })
       },
+      isCancelled: () => cancelledRunRef.current === run,
       finish: (failed = [], tags) => {
         if (!isActive()) return
         activeRunRef.current = null
+        cancelledRunRef.current = null
         setProgress(null)
         // A run that outlived its account reports nothing to the new one.
         const sameAccount = scopeRef.current === scope
@@ -81,7 +87,13 @@ export function useNotesBulkRun(authorityScope?: string | null) {
     }
   }, [])
 
+  const cancel = React.useCallback(() => {
+    if (activeRunRef.current) {
+      cancelledRunRef.current = activeRunRef.current
+    }
+  }, [])
+
   const dismissFailures = React.useCallback(() => setFailures(null), [])
 
-  return { progress, failures, isRunning: progress != null, begin, dismissFailures }
+  return { progress, failures, isRunning: progress != null, begin, cancel, dismissFailures }
 }

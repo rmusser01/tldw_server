@@ -1,6 +1,7 @@
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter } from "react-router-dom"
+import { ConfigProvider } from "antd"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { beforeEach, expect, it, vi } from "vitest"
 import { ConnectionPhase } from "@/types/connection"
 import type { HistoryTurnRecovery } from "@/db/dexie/types"
@@ -52,8 +53,17 @@ vi.mock("@/hooks/chat/useWorkspaceChatCheckpoint", () => ({
   })
 }))
 vi.mock("@/components/Common/Playground/HistorySelectionReview", () => ({
-  HistorySelectionReview: ({ onReprepareRecovery }: { onReprepareRecovery?: (turn: HistoryTurnRecovery) => void }) =>
-    <button onClick={() => onReprepareRecovery?.(recovery)}>Explicit reprepare</button>
+  HistorySelectionReview: ({ onReprepareRecovery, onOpenModelSettings }: {
+    onReprepareRecovery?: (turn: HistoryTurnRecovery) => void
+    onOpenModelSettings?: () => void
+  }) => (
+    <>
+      <button onClick={() => onReprepareRecovery?.(recovery)}>Explicit reprepare</button>
+      {recovery.failure_action === "open-model-settings" && (
+        <button type="button" onClick={onOpenModelSettings}>Open model settings</button>
+      )}
+    </>
+  )
 }))
 vi.mock("@/hooks/useMessageOption", async () => {
   const { useStoreMessageOption } = await import("@/store/option")
@@ -104,6 +114,7 @@ beforeEach(() => {
   state.regenerate.mockReset()
   recovery.logical_user_message_id = uuid
   recovery.input_text = "Original recovered question"
+  delete recovery.failure_action
   useWorkspaceStore.setState({ workspaceId: "workspace-A", workspaceChatReferenceId: "reference-A", storeHydrated: true,
     sources: [], selectedSourceIds: [], selectedSourceFolderIds: [], sourceFolders: [], sourceFolderMemberships: [],
     sourceContentCache: new Map() })
@@ -113,6 +124,22 @@ beforeEach(() => {
 const submit = () => {
   fireEvent.change(screen.getByRole("textbox", { name: "Chat message" }), { target: { value: "New question" } })
   fireEvent.click(screen.getByRole("button", { name: "Send" }))
+}
+
+const renderChatPaneWithSettings = () =>
+  render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <MemoryRouter><ChatPane /></MemoryRouter>
+    </ConfigProvider>
+  )
+
+const updateResponseSettings = async (update: (settings: ReturnType<typeof within>) => void) => {
+  fireEvent.click(screen.getByRole("button", { name: "Response settings" }))
+  const dialog = await screen.findByRole("dialog", { name: "Response settings" })
+  const settings = within(dialog)
+  update(settings)
+  fireEvent.click(settings.getByRole("button", { name: "Done" }))
+  await waitFor(() => expect(dialog).not.toBeVisible())
 }
 
 it.each(["manual", "cookie-session"] as const)(
@@ -210,6 +237,24 @@ it("keeps retained recovery controls in the transcript scroller outside the comp
   expect(transcript).not.toContainElement(screen.getByRole("textbox", { name: "Chat message" }))
 })
 
+it("opens model settings from a retained research recovery", async () => {
+  recovery.failure_action = "open-model-settings"
+  useStoreMessageOption.setState({ serverChatId: "chat-A" })
+  render(
+    <MemoryRouter initialEntries={["/research-workspace"]}>
+      <Routes>
+        <Route path="/research-workspace" element={<ChatPane />} />
+        <Route path="/settings/tldw" element={<h1>Server settings</h1>} />
+      </Routes>
+    </MemoryRouter>
+  )
+
+  fireEvent.click(screen.getByRole("button", { name: "Open model settings" }))
+
+  expect(await screen.findByRole("heading", { name: "Server settings" })).toBeVisible()
+  expect(state.onSubmit).not.toHaveBeenCalled()
+})
+
 it.each(["normal", "rag"])("allocates a durable UUID for an explicit new saved %s send", async mode => {
   if (mode === "rag") useWorkspaceStore.setState({
     sources: [{ id: "source", mediaId: 1, title: "Selected source", type: "document", status: "ready", addedAt: new Date(0) }],
@@ -275,9 +320,13 @@ it.each([
   })
   useStoreMessageOption.setState({ serverChatId: "chat-A" })
   state.onSubmit.mockResolvedValueOnce({ status: "blocked" })
-  render(<MemoryRouter><ChatPane /></MemoryRouter>)
-  if (preset) fireEvent.change(screen.getByLabelText("Response style"), { target: { value: "source_first" } })
-  if (fullSource) fireEvent.click(screen.getByRole("switch", { name: "Include full source contents" }))
+  renderChatPaneWithSettings()
+  if (preset || fullSource) {
+    await updateResponseSettings(settings => {
+      if (preset) fireEvent.change(settings.getByRole("combobox", { name: "Response style" }), { target: { value: "source_first" } })
+      if (fullSource) fireEvent.click(settings.getByRole("switch", { name: "Include full source contents" }))
+    })
+  }
   submit()
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("New question"))
   const firstSend = state.onSubmit.mock.calls[0][0]
@@ -326,10 +375,17 @@ it.each(["trim", "response preset", "full source"])("CP-F2 Research %s text cons
   })
   const prior = structuredClone(recovery)
   useStoreMessageOption.setState({ serverChatId: "chat-A" })
-  render(<MemoryRouter><ChatPane /></MemoryRouter>)
+  renderChatPaneWithSettings()
   fireEvent.click(screen.getByRole("button", { name: "Explicit reprepare" }))
-  if (rewrite === "response preset") fireEvent.change(screen.getByLabelText("Response style"), { target: { value: "source_first" } })
-  if (rewrite === "full source") fireEvent.click(screen.getByRole("switch", { name: "Include full source contents" }))
+  if (rewrite === "response preset" || rewrite === "full source") {
+    await updateResponseSettings(settings => {
+      if (rewrite === "response preset") {
+        fireEvent.change(settings.getByRole("combobox", { name: "Response style" }), { target: { value: "source_first" } })
+      } else {
+        fireEvent.click(settings.getByRole("switch", { name: "Include full source contents" }))
+      }
+    })
+  }
   fireEvent.click(screen.getByRole("button", { name: "Send" }))
   await waitFor(() => expect(state.onSubmit).toHaveBeenCalledTimes(1))
   expect(state.onSubmit.mock.calls[0][0].message).not.toBe(recovery.input_text)
@@ -347,7 +403,7 @@ it.each(["typing", "model", "source selection", "source title", "mode", "answer 
   })
   useStoreMessageOption.setState({ serverChatId: "chat-A" })
   const prior = structuredClone(recovery)
-  render(<MemoryRouter><ChatPane /></MemoryRouter>)
+  renderChatPaneWithSettings()
   fireEvent.click(screen.getByRole("button", { name: "Explicit reprepare" }))
   if (change === "typing") fireEvent.change(screen.getByRole("textbox", { name: "Chat message" }), { target: { value: "Edited question" } })
   if (change === "model") await act(async () => { useStoreMessageOption.setState({ selectedModel: "other-model" }) })
@@ -357,8 +413,15 @@ it.each(["typing", "model", "source selection", "source title", "mode", "answer 
       sources: useWorkspaceStore.getState().sources.map(source => source.id === "source" ? { ...source, title: "Updated title" } : source)
     })
   })
-  if (change === "mode") fireEvent.click(screen.getByRole("button", { name: "General chat", exact: true }))
-  if (change === "answer length") fireEvent.change(screen.getByLabelText("Answer length"), { target: { value: "brief" } })
+  if (change === "mode" || change === "answer length") {
+    await updateResponseSettings(settings => {
+      if (change === "mode") {
+        fireEvent.click(settings.getByRole("button", { name: "General chat", exact: true }))
+      } else {
+        fireEvent.change(settings.getByRole("combobox", { name: "Answer length" }), { target: { value: "brief" } })
+      }
+    })
+  }
   fireEvent.click(screen.getByRole("button", { name: "Send" }))
   await waitFor(() => expect(state.onSubmit).toHaveBeenCalledTimes(1))
   expect(state.onSubmit.mock.calls[0][0].requestOverrides.tldwTurn.user_message_id).not.toBe(uuid)

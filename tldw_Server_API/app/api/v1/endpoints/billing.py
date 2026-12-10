@@ -27,7 +27,8 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 async def _require_billing_schema() -> _billing_repo.AuthnzBillingRepo:
     """The OSS AuthNZ migrations intentionally omit the hosted billing tables."""
     try:
-        repo = _billing_repo.AuthnzBillingRepo(await _database.get_db_pool())
+        pool = await _database.get_db_pool()
+        repo = _billing_repo.AuthnzBillingRepo(pool)
         has_schema = await repo.has_admin_billing_tables()
     except Exception:
         logger.error("Billing schema check failed")

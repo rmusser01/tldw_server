@@ -1466,6 +1466,49 @@ async def test_shutdown_cancels_foreign_active_task_on_owner_loop() -> None:
         background.close()
 
 
+async def _recovery_tasks_scheduled_here(module) -> list[asyncio.Task]:
+    """Run ``_schedule_override_recovery`` on the running loop; return the tasks it created there (all finished)."""
+    loop = asyncio.get_running_loop()
+    original_create_task = loop.create_task
+    created: list[asyncio.Task] = []
+
+    def spy(coro, *, name=None, **kwargs):
+        task = original_create_task(coro, name=name, **kwargs)
+        created.append(task)
+        return task
+
+    loop.create_task = spy
+    try:
+        with module._OVERRIDE_LOCK:
+            module._OVERRIDE_CACHE_HEALTHY = False
+            module._OVERRIDE_RECOVERY_IN_FLIGHT = False
+            module._OVERRIDE_RECOVERY_NEXT_RETRY_AT = 0.0
+        module._schedule_override_recovery()
+    finally:
+        loop.create_task = original_create_task
+    await asyncio.gather(*created)
+    return created
+
+
+def test_recovery_is_not_scheduled_on_an_excluded_loop(monkeypatch) -> None:
+    """The embeddings bridge's loop never refreshes the store: its AuthNZ pool would die with it (TASK-13950.222)."""
+    module = importlib.import_module("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides")
+    refreshed: list[asyncio.AbstractEventLoop] = []
+
+    async def refresh(**_kwargs) -> None:
+        refreshed.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(module, "refresh_llm_provider_overrides", refresh)
+    excluded = asyncio.new_event_loop()
+    try:
+        module.exclude_loop_from_recovery(excluded)
+        assert excluded.run_until_complete(_recovery_tasks_scheduled_here(module)) == []
+    finally:
+        excluded.close()
+    assert len(asyncio.run(_recovery_tasks_scheduled_here(module))) == 1
+    assert len(refreshed) == 1 and refreshed[0] is not excluded
+
+
 @pytest.mark.parametrize("worker", ["recovery", "periodic"])
 async def test_worker_that_loses_registration_is_retired_until_completion(
     worker: str,

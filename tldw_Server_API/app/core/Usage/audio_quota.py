@@ -19,16 +19,17 @@ import contextlib
 import os
 import uuid
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from functools import lru_cache
+from weakref import WeakKeyDictionary, WeakSet
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.config import usage_quotas_enabled
 from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
 from tldw_Server_API.app.core.Usage import concurrency_quota
-from tldw_Server_API.app.core.Usage.quota_checks import ledger_used_this_month, ledger_used_today
 from tldw_Server_API.app.core.Usage.quota_resolver import user_quota
 
 try:
@@ -66,6 +67,8 @@ _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     UnicodeDecodeError,
     configparser.Error,
+    *EXPECTED_DB_EXC,
+    AudioQuotaStoreUnavailable,
 )
 
 
@@ -226,52 +229,66 @@ def _metrics_increment(name: str, labels: dict[str, str]) -> None:
         pass
 
 
+_schema_ready: WeakSet[DatabasePool] = WeakSet()
+_schema_locks: WeakKeyDictionary[DatabasePool, asyncio.Lock] = WeakKeyDictionary()
+
+
 async def _ensure_tables(pool: DatabasePool) -> None:
-    """Ensure audio usage tables exist."""
-    try:
-        # Create tables separately to satisfy SQLite single-statement execution
-        if pool.pool:
-            await pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audio_usage_daily (
-                    user_id INTEGER NOT NULL,
-                    day DATE NOT NULL,
-                    minutes_used DOUBLE PRECISION NOT NULL DEFAULT 0,
-                    jobs_started INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (user_id, day)
-                )
-                """
+    """Provision each pool once, allowing another caller to retry after interruption."""
+    if pool in _schema_ready:
+        return
+    lock = _schema_locks.setdefault(pool, asyncio.Lock())
+    async with lock:
+        if pool in _schema_ready:
+            return
+        try:
+            await _create_audio_tables(pool)
+        except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
+            logger.debug("audio_usage_daily ensure failed")
+            return
+        _schema_ready.add(pool)
+
+
+async def _create_audio_tables(pool: DatabasePool) -> None:
+    """Create the legacy usage and tier tables on their first use."""
+    # Create tables separately to satisfy SQLite single-statement execution
+    if pool.pool:
+        if await pool.fetchval(
+            "SELECT to_regclass('public.audio_usage_daily') IS NOT NULL "
+            "AND to_regclass('public.audio_user_tiers') IS NOT NULL"
+        ):
+            return
+        await pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audio_usage_daily (
+                user_id INTEGER NOT NULL,
+                day DATE NOT NULL,
+                minutes_used DOUBLE PRECISION NOT NULL DEFAULT 0,
+                jobs_started INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
             )
-            await pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audio_user_tiers (
-                    user_id INTEGER PRIMARY KEY,
-                    tier TEXT NOT NULL
-                )
-                """
+            """
+        )
+    else:
+        await pool.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audio_usage_daily (
+                user_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                minutes_used REAL NOT NULL DEFAULT 0,
+                jobs_started INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
             )
-        else:
-            await pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audio_usage_daily (
-                    user_id INTEGER NOT NULL,
-                    day TEXT NOT NULL,
-                    minutes_used REAL NOT NULL DEFAULT 0,
-                    jobs_started INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (user_id, day)
-                )
-                """
-            )
-            await pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS audio_user_tiers (
-                    user_id INTEGER PRIMARY KEY,
-                    tier TEXT NOT NULL
-                )
-                """
-            )
-    except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
-        logger.debug("audio_usage_daily ensure failed")
+            """
+        )
+    await pool.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audio_user_tiers (
+            user_id INTEGER PRIMARY KEY,
+            tier TEXT NOT NULL
+        )
+        """
+    )
 
 
 async def get_user_tier(user_id: int) -> str:
@@ -340,13 +357,25 @@ async def get_limits_for_user(user_id: int) -> dict[str, float | None]:
     return limits
 
 
+async def _monthly_seconds(user_id: int) -> int:
+    """Read this UTC month's charges from the ledger that admits audio usage."""
+    ledger = await _require_daily_ledger()
+    today = datetime.now(timezone.utc).date()
+    totals = await ledger.peek_range(
+        "user", str(int(user_id)), "minutes", today.replace(day=1).isoformat(), today.isoformat()
+    )
+    return int(totals["total"])
+
+
 async def _monthly_minutes_exhausted(user_id: int, monthly_limit: float | None, minutes_requested: float) -> bool:
     """True when this request would take the user past their calendar-month (UTC) minutes."""
     if monthly_limit is None:
         return False
     try:
-        await _get_daily_ledger()
-        used_seconds = await ledger_used_this_month(str(int(user_id)), "minutes")
+        used_seconds = await _monthly_seconds(user_id)
+    except AudioQuotaStoreUnavailable:
+        # The counter cannot be trusted until legacy charges have been imported.
+        raise
     except Exception:  # noqa: BLE001 - a counter failure must not block requests (spec 2 §2)
         logger.opt(exception=True).warning(
             "Audio monthly-minutes counter failed for user_id={}; treating month as not exhausted", user_id
@@ -358,8 +387,8 @@ async def _monthly_minutes_exhausted(user_id: int, monthly_limit: float | None, 
 async def get_daily_minutes_used(user_id: int) -> float:
     """Audio minutes used today (UTC), from the resource ledger; 0.0 if it can't be read."""
     try:
-        await _get_daily_ledger()
-        return float(await ledger_used_today(str(int(user_id)), "minutes")) / 60.0
+        ledger = await _require_daily_ledger()
+        return float(await ledger.total_for_day("user", str(int(user_id)), "minutes")) / 60.0
     except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
         logger.debug("get_daily_minutes_used failed")
         return 0.0
@@ -368,8 +397,7 @@ async def get_daily_minutes_used(user_id: int) -> float:
 async def get_monthly_minutes_used(user_id: int) -> float:
     """Audio minutes used this calendar month (UTC), from the resource ledger; 0.0 if it can't be read."""
     try:
-        await _get_daily_ledger()
-        return float(await ledger_used_this_month(str(int(user_id)), "minutes")) / 60.0
+        return float(await _monthly_seconds(user_id)) / 60.0
     except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
         logger.debug("get_monthly_minutes_used failed")
         return 0.0
@@ -378,123 +406,88 @@ async def get_monthly_minutes_used(user_id: int) -> float:
 async def monthly_minutes_exhausted(user_id: int, minutes_requested: float) -> bool:
     """True when this request would take the user past a monthly minutes limit (False when none is set or the counter fails)."""
     limits = await get_limits_for_user(user_id)
-    return await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), minutes_requested)
+    try:
+        return await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), minutes_requested)
+    except AudioQuotaStoreUnavailable:
+        logger.debug("monthly_minutes_exhausted unavailable; treating month as not exhausted")
+        return False
 
 
 _daily_ledger: ResourceDailyLedger | None = None  # type: ignore[assignment]
-_daily_ledger_lock = asyncio.Lock()
-# Tracks whether we have attempted to backfill legacy audio_usage_daily rows
-# into the shared ResourceDailyLedger for the current process.
-_audio_minutes_legacy_backfill_done = False
+_ledger_locks: WeakKeyDictionary[DatabasePool, asyncio.Lock] = WeakKeyDictionary()
+_legacy_backfill_day: date | None = None
+_LEGACY_BATCH_SIZE = 128
 
 
 async def _get_daily_ledger() -> ResourceDailyLedger | None:
-    """
-    Lazily initialize the shared ResourceDailyLedger for audio minutes.
-
-    When available, the ledger is the canonical source of truth for daily
-    minutes caps: callers write new usage via ``add_daily_minutes`` or
-    ``consume_daily_minutes`` and read remaining quota via
-    ``_ledger_remaining_minutes``. The legacy ``audio_usage_daily`` table is
-    consulted only for a one-time backfill on first use (per process).
-    """
-    global _daily_ledger
-    # If the ledger implementation is not available, skip silently.
+    """Publish a ledger only after its pool's current UTC day has finished migrating."""
+    global _daily_ledger, _legacy_backfill_day
     if ResourceDailyLedger is None or LedgerEntry is None:
         return None
-    if _daily_ledger is not None:
-        return _daily_ledger
-    async with _daily_ledger_lock:
-        if _daily_ledger is not None:
-            return _daily_ledger
-        try:
-            ledger = ResourceDailyLedger()  # type: ignore[call-arg]
-            await ledger.initialize()
-            try:
-                # Best-effort backfill for upgrades: if legacy audio_usage_daily
-                # rows exist for the current UTC day, mirror them into the
-                # generic ResourceDailyLedger so that daily minutes caps remain
-                # accurate immediately after deploy. This runs once per process
-                # and is idempotent via LedgerEntry.op_id.
-                await _backfill_audio_usage_daily_to_ledger(ledger)
-            except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - defensive
-                logger.debug(
-                    "Audio quotas: legacy audio_usage_daily backfill failed; continuing without backfill"
-                )
-            _daily_ledger = ledger
-            return ledger
-        except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - best-effort shadow path
-            logger.debug("Audio quotas ResourceDailyLedger init failed; continuing without ledger")
-            _daily_ledger = None
-            return None
-
-
-async def _backfill_audio_usage_daily_to_ledger(ledger: ResourceDailyLedger) -> None:
-    """
-    Best-effort migration helper: mirror today's audio_usage_daily minutes
-    into ResourceDailyLedger once per process.
-
-    This preserves in-progress daily minutes caps when upgrading from older
-    versions that only wrote to audio_usage_daily.
-    """
-    global _audio_minutes_legacy_backfill_done
-    if _audio_minutes_legacy_backfill_done:
-        return
     try:
         pool = await get_db_pool()
-        if pool.pool:
-            # Reporting must not provision an optional legacy store under the serving role.
-            if not await pool.fetchval("SELECT to_regclass('public.audio_usage_daily') IS NOT NULL"):
-                _audio_minutes_legacy_backfill_done = True
-                return
-        else:
-            await _ensure_tables(pool)
-        day = datetime.now(timezone.utc).date()
-        rows = []
-        if pool.pool:
-            try:
-                rows = await pool.fetch(
-                    "SELECT user_id, minutes_used FROM public.audio_usage_daily WHERE day=$1",
-                    day,
-                )
-                iterable = [(int(r["user_id"]), float(r["minutes_used"])) for r in rows or []]
-            except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
-                logger.debug("Audio quotas: legacy backfill query (Postgres) failed")
-                iterable = []
-        else:
-            try:
-                rows = await pool.fetch(
-                    "SELECT user_id, minutes_used FROM audio_usage_daily WHERE user_id IS NOT NULL AND day=?",
-                    day.isoformat(),
-                )
-                iterable = [(int(r[0]), float(r[1])) for r in rows or []]
-            except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
-                logger.debug("Audio quotas: legacy backfill query (SQLite) failed")
-                iterable = []
-
-        for user_id, minutes_used in iterable:
-            units = int(max(0, round(float(minutes_used) * 60.0)))
-            if units <= 0:
-                continue
-            entry = LedgerEntry(  # type: ignore[call-arg]
-                entity_scope="user",
-                entity_value=str(user_id),
-                category="minutes",
-                units=units,
-                op_id=f"audio-minutes-legacy:{user_id}:{day}",
-                occurred_at=datetime.now(timezone.utc),
-            )
-            try:
-                await ledger.add(entry)
-            except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
-                logger.debug(
-                    "Audio quotas: ResourceDailyLedger legacy backfill add failed"
-                )
-        _audio_minutes_legacy_backfill_done = True
+        async with _ledger_locks.setdefault(pool, asyncio.Lock()):
+            now = datetime.now(timezone.utc)
+            ledger = _daily_ledger
+            if ledger is None or ledger.db_pool is not pool:
+                ledger = ResourceDailyLedger(db_pool=pool)
+                await ledger.initialize()
+            elif _legacy_backfill_day == now.date():
+                return ledger
+            while True:
+                await _backfill_audio_usage_daily_to_ledger(ledger, now)
+                finished = datetime.now(timezone.utc)
+                if finished.date() == now.date():
+                    _daily_ledger, _legacy_backfill_day = ledger, now.date()
+                    return ledger
+                now = finished
     except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
-        logger.debug(
-            "Audio quotas: legacy audio_usage_daily backfill to ResourceDailyLedger failed; continuing without backfill"
+        logger.debug("Audio quotas ResourceDailyLedger init or legacy migration failed")
+        return None
+
+
+async def _backfill_audio_usage_daily_to_ledger(ledger: ResourceDailyLedger, now: datetime) -> None:
+    """Copy missing legacy charges in pages; committed operation IDs survive retries."""
+    pool = ledger.db_pool
+    day = now.date()
+    if pool.pool:
+        # The legacy store is optional on PostgreSQL and serving roles may lack DDL rights.
+        if not await pool.fetchval("SELECT to_regclass('public.audio_usage_daily') IS NOT NULL"):
+            return
+    else:
+        await _ensure_tables(pool)
+
+    query = """
+        SELECT a.user_id, a.minutes_used FROM public.audio_usage_daily AS a
+        WHERE a.day = ? AND a.minutes_used > 0
+          AND (CAST(? AS BIGINT) IS NULL OR a.user_id > ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM public.resource_daily_ledger AS l
+              WHERE l.day_utc = a.day AND l.entity_scope = 'user'
+                AND l.entity_value = CAST(a.user_id AS TEXT) AND l.category = 'minutes'
+                AND l.op_id = 'audio-minutes-legacy:' || CAST(a.user_id AS TEXT) || ':' || ?
+          )
+        ORDER BY a.user_id LIMIT ?
+    """
+    if not pool.pool:
+        query = query.replace("public.", "")
+    after = None
+    while True:
+        rows = await pool.fetch(
+            query, day if pool.pool else day.isoformat(), after, after, day.isoformat(), _LEGACY_BATCH_SIZE
         )
+        for row in rows:
+            after = int(row["user_id"])
+            units = _audio_minutes_units(float(row["minutes_used"]))
+            if units:
+                await ledger.add(
+                    LedgerEntry(
+                        entity_scope="user", entity_value=str(after), category="minutes", units=units,
+                        op_id=f"audio-minutes-legacy:{after}:{day}", occurred_at=now,
+                    )
+                )
+        if len(rows) < _LEGACY_BATCH_SIZE:
+            return
 
 
 def _audio_minutes_units(minutes: float) -> int:
@@ -521,14 +514,14 @@ async def _require_daily_ledger() -> ResourceDailyLedger:
 
 def _build_audio_minutes_entry(user_id: int, units: int, operation_id: str | None = None) -> LedgerEntry:
     """Build a daily-ledger entry for audio minute consumption."""
-    day = datetime.now(timezone.utc).date().isoformat()
+    now = datetime.now(timezone.utc)
     return LedgerEntry(  # type: ignore[call-arg, return-value]
         entity_scope="user",
         entity_value=str(int(user_id)),
         category="minutes",
         units=int(units),
-        op_id=_audio_minutes_op_id(user_id=int(user_id), day=day, units=int(units), operation_id=operation_id),
-        occurred_at=datetime.now(timezone.utc),
+        op_id=_audio_minutes_op_id(user_id=int(user_id), day=now.date().isoformat(), units=int(units), operation_id=operation_id),
+        occurred_at=now,
     )
 
 

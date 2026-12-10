@@ -175,6 +175,39 @@ class TestRAGSearchAdapter:
                 await run_rag_search_adapter(config, base_context)
 
     @pytest.mark.asyncio
+    async def test_rag_search_adapter_reports_an_embeddings_refusal(self, monkeypatch, base_context):
+        """An admin-denied embedding model is the step's error code, not a raw HTTPException (TASK-13950.221)."""
+        from types import SimpleNamespace
+
+        from fastapi import HTTPException
+
+        from tldw_Server_API.app.core.DB_Management import db_path_utils
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+        from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter
+        from tldw_Server_API.app.core.Workflows.adapters.rag import search as search_module
+
+        refusal = HTTPException(
+            status_code=403,
+            detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
+        )
+        assert is_embeddings_refusal(refusal)
+        queries: list[str] = []
+
+        async def denied_pipeline(rcfg):
+            queries.append(rcfg.request.query)
+            raise refusal
+
+        monkeypatch.setattr(search_module, "run_rag_pipeline", denied_pipeline)
+        monkeypatch.setattr(
+            db_path_utils, "DatabasePaths", SimpleNamespace(get_media_db_path=lambda _user_id: "/path/to/media.db")
+        )
+
+        result = await run_rag_search_adapter({"query": "denied search"}, base_context)
+
+        assert result == {"documents": [], "metadata": {"error": "model_denied"}}
+        assert queries == ["denied search"]
+
+    @pytest.mark.asyncio
     async def test_rag_search_adapter_with_template(self, monkeypatch, mock_rag_result, base_context):
         """Test RAG search adapter with templated query."""
         from tldw_Server_API.app.core.Workflows.adapters.rag import run_rag_search_adapter

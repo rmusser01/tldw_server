@@ -22,6 +22,61 @@ from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_e
 API_V1_PREFIX = "/api/v1"
 
 
+def _workspace_router_specs() -> tuple[ImportedRouterSpec, ...]:
+    """Declare the routers mounted at the shared Workspaces prefix in order."""
+    return tuple(
+        ImportedRouterSpec(
+            import_path=f"tldw_Server_API.app.api.v1.endpoints.{name}",
+            log_name=name,
+            prefix=f"{API_V1_PREFIX}/workspaces",
+            tags=("workspaces",),
+            route_key="workspaces",
+        )
+        for name in (
+            "workspace_migrations",
+            "workspace_study_outputs",
+            "workspace_research_runs",
+            "workspace_data_tables",
+            "workspaces",
+        )
+    )
+
+
+def _append_media_and_calendar_router_specs(specs: list[RouterSpec]) -> None:
+    """Append media and optional Calendar routers in their established order."""
+    append_imported_router_spec(
+        specs,
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.media",
+            log_name="media",
+            prefix=f"{API_V1_PREFIX}/media",
+            tags=("media",),
+            route_key="media",
+        ),
+    )
+    append_imported_router_spec(
+        specs,
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs",
+            log_name="media_ingest_jobs",
+            prefix=f"{API_V1_PREFIX}/media",
+            tags=("media",),
+            route_key="media-ingest-jobs",
+        ),
+    )
+    append_imported_router_spec(
+        specs,
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.calendar",
+            log_name="calendar",
+            prefix=API_V1_PREFIX,
+            tags=("calendar",),
+            route_key="calendar",
+            default_stable=False,
+        ),
+    )
+
+
 def iter_content_router_specs() -> Iterable[RouterSpec]:
     """Yield content/media-focused router specs."""
     specs: list[RouterSpec] = []
@@ -124,27 +179,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
         ),
     )
 
-    # Media endpoints
-    append_imported_router_spec(
-        specs,
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.media",
-            log_name="media",
-            prefix=f"{API_V1_PREFIX}/media",
-            tags=("media",),
-            route_key="media",
-        ),
-    )
-    append_imported_router_spec(
-        specs,
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs",
-            log_name="media_ingest_jobs",
-            prefix=f"{API_V1_PREFIX}/media",
-            tags=("media",),
-            route_key="media-ingest-jobs",
-        ),
-    )
+    _append_media_and_calendar_router_specs(specs)
 
     # Audio endpoints can import heavyweight optional transcriber dependencies.
     if audio_imports_enabled_for_runtime():
@@ -451,20 +486,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
 
     # Workspace and character endpoints
     for character_spec in (
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.workspace_migrations",
-            log_name="workspace_migrations",
-            prefix=f"{API_V1_PREFIX}/workspaces",
-            tags=("workspaces",),
-            route_key="workspaces",
-        ),
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.workspaces",
-            log_name="workspaces",
-            prefix=f"{API_V1_PREFIX}/workspaces",
-            tags=("workspaces",),
-            route_key="workspaces",
-        ),
+        *_workspace_router_specs(),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.workspace_memberships",
             log_name="workspace_memberships",
