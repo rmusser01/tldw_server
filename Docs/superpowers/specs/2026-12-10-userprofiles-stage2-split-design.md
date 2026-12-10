@@ -1,6 +1,6 @@
 # UserProfiles Stage 2 Split Delivery
 
-- **Status:** Draft for requester approval
+- **Status:** Split approved by requester on 2026-12-10
 - **Tracking:** TASK-13001
 - **Reference:** [PR #3696](https://github.com/rmusser01/tldw_server/pull/3696), head `92bfcda5ec4191c8463b360442d599fd3f4136f7`
 - **Discovery base:** `abf356d739c46b1eb0c049a28cb9e121322d27c1`
@@ -26,6 +26,8 @@ for task boundaries and qualification scope, not as proof against current dev.
   single-update paths with different transaction behavior.
 
 ## PR 1: Evaluations Configuration Writes
+
+Tracking: TASK-16166. [PR 1 implementation plan](../plans/2026-12-10-evaluations-config-fencing-pr1.md).
 
 Port the generation-fenced configuration writer against dev's current database
 owner and limiter, using Task 12 and `60fc34981e` as references. Route active

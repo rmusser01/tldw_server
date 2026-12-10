@@ -1,0 +1,52 @@
+---
+id: TASK-16166
+title: Fence evaluations configuration writes for Stage 2
+status: In Progress
+labels:
+- evaluations
+- userprofiles
+- sqlite
+dependencies:
+- TASK-13001
+references:
+- Docs/superpowers/specs/2026-12-10-userprofiles-stage2-split-design.md
+- Docs/superpowers/plans/2026-12-10-evaluations-config-fencing-pr1.md
+- https://github.com/rmusser01/tldw_server/pull/3696
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Prepare the first successor to PR #3696 against current dev. Fence existing SQLite evaluations configuration writers and caches while preserving current entitlement and quota behavior. Profile callers, startup discovery, and usage accounting are out of scope.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Existing managed stores gain idempotent generation metadata without rewriting grants or creating missing observer stores.
+- [ ] #2 Default creation, expiry reset, and tier upgrades all use bounded workers and atomic generation-fenced apply; a committed renewal survives a competing reset.
+- [ ] #3 Independent limiter caches reject stale generations, and cancellation or timeout cannot acknowledge an unverified write.
+- [ ] #4 Affected release checks, exact-head independent review, and the proposed ADR are recorded before opening the replacement PR.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Requester approved the four-PR split on 2026-12-10. PR 1 only; leave original #3696 unchanged and do not transfer its Change summary waiver. Planning base: dev abf356d739c46b1eb0c049a28cb9e121322d27c1. The linked plan is written for requester review and execution selection before code changes.
+ADR required: yes. Existing proposed Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md in #3696 is the reference; check a free ID before publication and mirror it. Preserve accepted ADR-020, ADR-064 and ADR-120.
+Planning baseline: 29 passed, zero skips/errors, in test_evaluation_admission.py, test_user_rate_limiter_minute_exact_and_reset.py and test_no_evaluation_cost_caps.py. Isolated fsrs==6.3.3 and offline tokenizer cache preserved the test network guard; shared venv unchanged. No runtime or test source edited. Bandit not applicable to this docs-only planning commit under ADR-005; required for implementation.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
