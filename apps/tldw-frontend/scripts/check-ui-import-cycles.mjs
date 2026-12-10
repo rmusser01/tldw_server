@@ -47,6 +47,20 @@ export const BASELINE = [
   ]
 ]
 
+// Static-import boundaries (ADR-152). The transitive static imports of each entry must stay
+// clear of the listed files and directory prefixes, which are relative to packages/ui/src. The
+// API client statically imports every domain mixin, so one static import of it, of its barrel or
+// of a domain module puts the whole API surface into the chunk that loads the entry. Paths are
+// relative to packages/ui/src.
+export const BOUNDARIES = [
+  {
+    entry: 'store/connection.tsx',
+    forbidden: ['services/tldw/TldwApiClient.ts', 'services/tldw/index.ts', 'services/tldw/domains/']
+  }
+]
+const howToRespectBoundary =
+  'Keep modules that load with the shared bundle on the narrow connection-config service (services/tldw/config-service.ts), move the shared code down a layer, or make the import `import type` when only types are used. Loading the client lazily with import() respects the boundary. Widening or adding a BOUNDARIES entry is a reviewed exception: put a "// bump: <reason>" comment on it.'
+
 // Static imports and re-exports that survive compilation. `import type`, `export type` and
 // specifier lists that are all `type` are erased; import() is lazy, so it closes no cycle.
 function runtimeSpecifiers(sourceFile) {
@@ -118,7 +132,7 @@ function cycles(graph) {
 
 // Resolves every runtime import the way tsc does with packages/ui's tsconfig (so @/ and ~/
 // aliases count) and keeps the edges between non-declaration source files.
-export function findImportCycles(uiRoot = path.join(path.dirname(frontendRoot), 'packages/ui')) {
+function runtimeImportGraph(uiRoot) {
   const configPath = path.join(uiRoot, 'tsconfig.json')
   const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile)
   if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, '\n'))
@@ -142,11 +156,70 @@ export function findImportCycles(uiRoot = path.join(path.dirname(frontendRoot), 
       }
     }
   }
+  return { sourceRoot, graph, unresolved }
+}
+
+export function findImportCycles(uiRoot = path.join(path.dirname(frontendRoot), 'packages/ui')) {
+  const { sourceRoot, graph, unresolved } = runtimeImportGraph(uiRoot)
   return {
-    fileCount: files.length,
+    fileCount: graph.size,
     cycles: cycles(graph).map((members) => members.map((file) => path.relative(sourceRoot, file))),
     unresolved
   }
+}
+
+// The entry's runtime import closure by breadth-first search: the nearest files first, each
+// with the shortest static-import chain that reached it.
+function importClosure(graph, entry) {
+  const chains = new Map([[entry, [entry]]])
+  const order = [entry]
+  for (let i = 0; i < order.length; i += 1) {
+    for (const next of graph.get(order[i])) {
+      if (chains.has(next)) continue
+      chains.set(next, [...chains.get(order[i]), next])
+      order.push(next)
+    }
+  }
+  return { order, chains }
+}
+
+const forbiddenRule = (file, sourceRoot, forbidden) => {
+  const relative = path.relative(sourceRoot, file)
+  return forbidden.find((rule) => (rule.endsWith('/') ? relative.startsWith(rule) : relative === rule))
+}
+
+// One finding per forbidden module that a boundary entry reaches over static imports, carrying
+// the shortest import chain. An entry that resolves to no file is a finding too, so a rename
+// cannot silently drop a boundary.
+export function findImportBoundaryViolations(
+  uiRoot = path.join(path.dirname(frontendRoot), 'packages/ui'),
+  boundaries = BOUNDARIES
+) {
+  const { sourceRoot, graph } = runtimeImportGraph(uiRoot)
+  const violations = []
+  for (const { entry, forbidden } of boundaries) {
+    const entryFile = path.join(sourceRoot, entry)
+    if (!graph.has(entryFile)) {
+      violations.push({ entry, missing: true })
+      continue
+    }
+    const { order, chains } = importClosure(graph, entryFile)
+    for (const rule of forbidden) {
+      const reached = order.find((file) => forbiddenRule(file, sourceRoot, [rule]))
+      if (reached) {
+        violations.push({ entry, rule, chain: chains.get(reached).map((file) => path.relative(sourceRoot, file)) })
+      }
+    }
+  }
+  return violations
+}
+
+export function checkImportBoundaries(violations) {
+  return violations.map(({ entry, missing, rule, chain }) =>
+    missing
+      ? `Import boundary entry ${entry} resolves to no file in ${scriptName}: update or delete its BOUNDARIES entry in this PR.`
+      : `Import boundary violated: ${entry} statically reaches ${rule} through\n    ${chain.join(' -> ')}\n${howToRespectBoundary}`
+  )
 }
 
 export function checkImportCycles({ cycles: found, unresolved }, baseline = BASELINE) {
@@ -180,7 +253,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(
       `Shared UI import cycles: ${result.fileCount} files; ${result.cycles.length} runtime cycles against ${BASELINE.length} baselined; ${failures.length} failures.`
     )
-    process.exitCode = failures.length ? 1 : 0
+    const boundaryFailures = checkImportBoundaries(findImportBoundaryViolations())
+    for (const failure of boundaryFailures) console.error(failure)
+    console.log(
+      `Shared UI import boundaries: ${BOUNDARIES.length} entries; ${boundaryFailures.length} violations.`
+    )
+    process.exitCode = failures.length || boundaryFailures.length ? 1 : 0
   } catch (error) {
     console.error(error)
     process.exitCode = 1
