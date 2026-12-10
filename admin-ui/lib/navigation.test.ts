@@ -62,6 +62,20 @@ describe('matchesNavigationQuery', () => {
 });
 
 describe('buildBreadcrumbs', () => {
+  it('links only to existing application pages for every nested route', async () => {
+    const { readdirSync } = await import('node:fs');
+    const routes = readdirSync('app', { recursive: true, encoding: 'utf8' })
+      .filter((file) => /(^|\/)page\.tsx$/.test(file))
+      .map((file) => '/' + file.replace(/(^|\/)page\.tsx$/, '').replace(/\[[^\]]+\]/g, '42'));
+    expect(routes).toContain('/billing/analytics');
+    for (const route of routes.filter((path) => path.split('/').length > 2)) {
+      const crumbs = buildBreadcrumbs(route);
+      expect(crumbs.at(-1)?.current).toBe(true);
+      for (const crumb of crumbs) {
+        if (crumb.href) expect(routes, route).toContain(crumb.href);
+      }
+    }
+  });
   it('builds nested breadcrumbs for static nested routes', () => {
     expect(buildBreadcrumbs('/roles/matrix')).toEqual([
       { label: 'Dashboard', href: '/', current: false },

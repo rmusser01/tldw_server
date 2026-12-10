@@ -299,7 +299,7 @@ export const buildBreadcrumbs = (pathname: string): BreadcrumbItem[] => {
     const current = index === segments.length - 1;
     items.push({
       label: resolveRouteLabel(href),
-      href: current ? undefined : href,
+      href: current || href === '/billing' ? undefined : href,
       current,
     });
   });
