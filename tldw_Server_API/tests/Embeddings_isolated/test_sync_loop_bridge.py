@@ -18,6 +18,7 @@ import textwrap
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable
 from functools import cache
 from types import SimpleNamespace
@@ -101,6 +102,23 @@ def test_pools_are_per_loop(monkeypatch):
     finally:
         _stop_loop(loop_a, thread_a)
         _stop_loop(loop_b, thread_b)
+
+
+def test_a_closed_loops_pools_are_dropped_by_the_next_loop(monkeypatch):
+    # The stub client keeps its loop, as an httpx client's keep-alive transport does: the value pins its weak key.
+    monkeypatch.setattr(rt, "_create_async_client", _Client)
+    manager = rt.ConnectionPoolManager()
+
+    async def session_on_this_loop() -> weakref.ref:
+        await manager.get_session("openai")
+        return weakref.ref(asyncio.get_running_loop())
+
+    closed_loop = asyncio.run(session_on_this_loop())  # asyncio.run closes the loop, not its clients
+    asyncio.run(session_on_this_loop())
+
+    assert closed_loop() not in manager.registered_loops()
+    gc.collect()
+    assert closed_loop() is None
 
 
 def test_cleanup_on_exit_never_closes_a_client_from_another_loop(monkeypatch):
@@ -351,6 +369,8 @@ def test_a_wedged_stop_takes_one_timeout_and_releases_callers_before_the_join(st
         release.wait(10)  # blocks the bridge loop thread, so the cleanup never runs in time
         return [list(VECTOR)]
 
+    _runtime_stub(monkeypatch)
+    assert _blocking() == [VECTOR]  # warm: bridge start-up does not count against the bound
     _runtime_stub(monkeypatch, wedge)
     in_flight = _caught(_blocking)
     threading.Thread(target=in_flight, daemon=True).start()
@@ -397,6 +417,32 @@ def test_a_failed_start_leaves_no_thread_and_is_unavailable(st, monkeypatch):
     while _bridge_threads() and time.monotonic() < deadline:
         time.sleep(0.01)
     assert _bridge_threads() == []  # the half-started loop thread was stopped
+
+
+@pytest.mark.parametrize("failing", ["config", "recovery_exclusion"])
+def test_a_failed_bridge_build_is_unavailable_and_leaves_no_thread_or_open_loop(failing, st, monkeypatch):
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
+
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    def broken(*args: Any) -> None:
+        loops.extend(arg for arg in args if isinstance(arg, asyncio.AbstractEventLoop))
+        raise OSError("build failed")
+
+    if failing == "config":
+        monkeypatch.setattr(st, "load_embeddings_config", broken)
+    else:
+        monkeypatch.setattr(llm_provider_overrides, "exclude_loop_from_recovery", broken)
+    calls = _runtime_stub(monkeypatch)
+
+    with pytest.raises(st.EmbeddingsBridgeError) as exc_info:
+        _blocking()
+
+    assert (exc_info.value.code, exc_info.value.retryable) == ("unavailable", True)
+    assert isinstance(exc_info.value.__cause__, OSError)
+    assert calls == [] and st._state.bridge is None and _bridge_threads() == []
+    # A loop made before the failure is closed now, not left to the GC.
+    assert [loop.is_closed() for loop in loops] == ([True] if failing == "recovery_exclusion" else [])
 
 
 def test_a_result_that_lands_at_the_deadline_is_returned(st, monkeypatch):
@@ -754,6 +800,37 @@ def test_stop_fails_in_flight_calls_with_a_retryable_shutdown(st, monkeypatch):
     _assert_shutdown(in_flight.box.get("value"), st)
 
 
+def test_a_cleanup_that_raises_never_escapes_stop(st, monkeypatch):
+    entered = threading.Event()
+
+    async def slow(*_args, **_kwargs):
+        entered.set()
+        await asyncio.sleep(30)
+
+    async def broken_close_all() -> None:
+        raise ValueError("close-detail-not-for-logs")
+
+    _runtime_stub(monkeypatch, slow)
+    monkeypatch.setattr(rt.connection_manager, "close_all", broken_close_all)
+    in_flight = _caught(_blocking)
+    caller = threading.Thread(target=in_flight)
+    caller.start()
+    assert entered.wait(5)
+
+    records: list[str] = []
+    handler = logger.add(lambda message: records.append(str(message)), level="WARNING")
+    try:
+        st.stop()
+    finally:
+        logger.remove(handler)
+    caller.join(5)
+
+    _assert_shutdown(in_flight.box.get("value"), st)
+    assert st._state.bridge is None
+    assert any("ValueError" in record for record in records)
+    assert not any("close-detail-not-for-logs" in record for record in records)  # the type only, never the message
+
+
 def test_stop_creates_no_batcher_or_service(st, monkeypatch):
     from tldw_Server_API.app.core.Embeddings import async_embeddings as ae
     from tldw_Server_API.app.core.Embeddings import request_batching as rb
@@ -803,6 +880,7 @@ _FORK_OWN_BRIDGE = _FORK_PRELUDE + """
 rt.create_embeddings_batch_blocking(["x"], "huggingface", "m")
 parent = st._state.bridge
 read_fd, write_fd = os.pipe()
+st._thread_state.in_bridge_executor = True  # fork as a bridge executor thread would: the child must not inherit it
 pid = os.fork()
 if pid == 0:
     os.close(read_fd)
@@ -976,7 +1054,7 @@ def test_timeout_cancels_an_adapter_native_call(st, monkeypatch):
 
     async def slow_once(_request):
         attempts.append(1)
-        if len(attempts) == 1:
+        if len(attempts) == 2:  # the first is the warm-up
             try:
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
@@ -984,6 +1062,8 @@ def test_timeout_cancels_an_adapter_native_call(st, monkeypatch):
                 raise
 
     _adapter_stub(monkeypatch, slow_once)
+    # Warm: bridge start-up does not count against the bound.
+    assert rt.create_embeddings_batch_blocking([f"warm-{uuid.uuid4().hex}"], "huggingface", HF_MODEL) == [VECTOR]
     text = f"timeout-{uuid.uuid4().hex}"
     started = time.monotonic()
     with pytest.raises(st.EmbeddingsBridgeTimeout) as exc_info:
@@ -1007,10 +1087,13 @@ def test_timeout_on_the_engine_path_drops_the_result(st, monkeypatch):
         return [list(VECTOR)]
 
     async def engine(_provider, _request):
-        delay = 0.5 if not engine_runs else 0.0
+        delay = 0.5 if len(engine_runs) == 1 else 0.0  # the run after the warm-up is the slow one
         return await asyncio.get_running_loop().run_in_executor(None, engine_work, delay)
 
     monkeypatch.setattr(engine_execution, "run_engine_embeddings", engine)
+    # Warm: bridge start-up does not count against the bound.
+    assert rt.create_embeddings_batch_blocking([f"warm-{uuid.uuid4().hex}"], "huggingface", HF_MODEL) == [VECTOR]
+    finished.clear()
     text = f"engine-{uuid.uuid4().hex}"
     started = time.monotonic()
     with pytest.raises(st.EmbeddingsBridgeTimeout):
@@ -1020,7 +1103,7 @@ def test_timeout_on_the_engine_path_drops_the_result(st, monkeypatch):
 
     # The single executor slot frees once the dropped work returns, and its vector never reached the cache.
     assert rt.create_embeddings_batch_blocking([text], "huggingface", HF_MODEL, timeout=5) == [VECTOR]
-    assert len(engine_runs) == 2
+    assert len(engine_runs) == 3
 
 
 # ---- design point 9: only refusals stay HTTPException -------------------------------------------

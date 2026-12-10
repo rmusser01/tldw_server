@@ -28,7 +28,6 @@ class EmbeddingsConfig:
     sync_bridge_max_inflight: int
 
 
-
 def _env_keys_for(option: str) -> tuple[str, ...]:
     """Return canonical and legacy environment keys for an embeddings option."""
     env_key = option.upper()

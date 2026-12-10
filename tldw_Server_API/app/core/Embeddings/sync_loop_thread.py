@@ -146,23 +146,18 @@ def refuse_if_on_event_loop() -> None:
 class _Bridge:
     """One loop thread with its own default executor, and the calls in flight on it."""
 
+    # Built by ``start``, inside its guarded block.
+    loop: asyncio.AbstractEventLoop
+    timeout: int
+    _max_inflight: int
+
     def __init__(self) -> None:
-        settings = load_embeddings_config(load_comprehensive_config())
-        self.timeout = max(1, settings.sync_bridge_timeout_seconds)
-        self._max_inflight = max(1, settings.sync_bridge_max_inflight)
         self.pid = os.getpid()
         self.lock = threading.Lock()
         self.stopping = False
         self.futures: set[concurrent.futures.Future] = set()
         self.tasks: set[asyncio.Task] = set()
         self.semaphore: asyncio.Semaphore | None = None
-        self.loop = asyncio.new_event_loop()
-        self._executor = concurrent.futures.ThreadPoolExecutor(
-            max(1, settings.sync_bridge_workers),
-            thread_name_prefix="embeddings-bridge",
-            initializer=_mark_bridge_executor_thread,
-        )
-        self.loop.set_default_executor(self._executor)
         self._ready = threading.Event()
         self.thread = threading.Thread(target=self._run, name=THREAD_NAME, daemon=True)
 
@@ -175,19 +170,37 @@ class _Bridge:
             self.loop.close()
 
     def start(self) -> None:
-        from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
-
-        # The bridge never refreshes the override store: the AuthNZ pool would bind to a loop that dies with it.
-        llm_provider_overrides.exclude_loop_from_recovery(self.loop)
+        """Build and start the loop thread; any failure is a retryable ``unavailable`` that leaves nothing running."""
+        loop: asyncio.AbstractEventLoop | None = None
+        executor: concurrent.futures.ThreadPoolExecutor | None = None
         try:
+            settings = load_embeddings_config(load_comprehensive_config())
+            self.timeout = max(1, settings.sync_bridge_timeout_seconds)
+            self._max_inflight = max(1, settings.sync_bridge_max_inflight)
+            self.loop = loop = asyncio.new_event_loop()
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max(1, settings.sync_bridge_workers),
+                thread_name_prefix="embeddings-bridge",
+                initializer=_mark_bridge_executor_thread,
+            )
+            loop.set_default_executor(executor)
+            from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
+
+            # The bridge never refreshes the override store: the AuthNZ pool would bind to a loop that dies with it.
+            llm_provider_overrides.exclude_loop_from_recovery(loop)
             self.thread.start()
             if not self._ready.wait(_START_TIMEOUT_SECONDS):
                 raise TimeoutError("the embeddings loop thread did not become ready")
-            asyncio.run_coroutine_threadsafe(self._setup(), self.loop).result(_START_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001 - any start failure must leave no thread behind
-            # This bridge is never published, so nothing else would stop it: the thread closes its loop once stopped.
-            self.loop.call_soon_threadsafe(self.loop.stop)
-            self._executor.shutdown(wait=False)
+            asyncio.run_coroutine_threadsafe(self._setup(), loop).result(_START_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - any start failure must leave no thread, open loop or executor behind
+            # This bridge is never published, so nothing else would stop it.
+            if loop is not None:
+                if self.thread.is_alive():
+                    loop.call_soon_threadsafe(loop.stop)  # the thread closes its loop once stopped
+                else:
+                    loop.close()
+            if executor is not None:
+                executor.shutdown(wait=False)
             raise EmbeddingsBridgeError("unavailable", detail="the embeddings loop thread did not start") from exc
 
     async def _setup(self) -> None:
@@ -251,7 +264,8 @@ class _Bridge:
         if live:
             try:
                 asyncio.run_coroutine_threadsafe(self._close_on_loop(), self.loop).result(timeout)
-            except (TimeoutError, concurrent.futures.CancelledError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - stop never raises: pending callers are released below
+                # The type only: a message could carry a provider's error text.
                 logger.warning("Embeddings bridge cleanup did not finish: {}", type(exc).__name__)
         with self.lock:
             pending = list(self.futures)
@@ -356,8 +370,6 @@ def reset_for_tests() -> None:
         _state.bridge = None
 
 
-
-
 def _after_fork_in_child() -> None:
     """The child has none of the parent's threads: forget every loop-bound object it copied.
 
@@ -366,6 +378,8 @@ def _after_fork_in_child() -> None:
     _state.start_lock = threading.Lock()
     _state.bridge = None
     _state.closed = False
+    # A fork from a bridge executor thread must not leave the child's only thread marked as one.
+    _thread_state.in_bridge_executor = False
     provider_runtime = sys.modules.get(_RT)
     if provider_runtime is not None:
         provider_runtime.embedding_cache._lock = threading.RLock()

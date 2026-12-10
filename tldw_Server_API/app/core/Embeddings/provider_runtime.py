@@ -471,6 +471,10 @@ class ConnectionPoolManager:
     def _for_running_loop(self) -> _LoopPools:
         loop = asyncio.get_running_loop()
         with self._loops_lock:
+            # A closed loop's clients cannot be closed from here, and they pin it (a keep-alive transport holds its
+            # loop), so the weak key would never go: drop them unclosed, as close_loop_pools_threadsafe does.
+            for closed in [known for known in self._loops if known.is_closed()]:
+                del self._loops[closed]
             entry = self._loops.get(loop)
             if entry is None:
                 entry = self._loops[loop] = _LoopPools()
@@ -1331,20 +1335,18 @@ def _refuse_a_spec_the_runtime_would_not_run(
     api_key: str | None,
     api_url: str | None,
 ) -> None:
-    """Refuse a model spec whose provider, model, endpoint or key differs from what the runtime would use.
+    """Refuse a model spec whose model, endpoint or key differs from what the runtime would use.
 
     The runtime builds its config from the server's (``build_provider_config``), not from the caller's per-user copy,
-    so a differing field would run a different model or send a different key. ``trust_remote_code``, ``dimensions``
-    and storage dirs are not compared: the admin list owns remote code, and K's async path ignores the others.
+    so a differing field would run a different model or send a different key. The provider is not compared:
+    ``embedding_call_target`` takes it from this spec whenever the spec names one. ``trust_remote_code``, ``dimensions``
+    and storage dirs are not compared either: the admin list owns remote code, and K's async path ignores the others.
     """
     try:
         runtime = build_provider_config(EmbeddingProvider(provider), _split_provider_model(model or "")[1], api_key, api_url)
     except ValueError:
         return  # the runtime refuses this call by itself
     differing = []
-    spec_provider = _spec_field(spec, "provider")
-    if spec_provider and _embeddings_provider_name(str(spec_provider)) != provider:
-        differing.append("provider")
     spec_model = _spec_field(spec, "model_name_or_path")
     if spec_model and str(spec_model) != runtime.get("model_name_or_path"):
         differing.append("model_name_or_path")
