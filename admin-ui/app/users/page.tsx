@@ -119,17 +119,6 @@ const pickNumber = (...values: unknown[]): number | null => {
   return null;
 };
 
-const parseOrganizationsResponse = (value: unknown): Organization[] => {
-  if (Array.isArray(value)) {
-    return value as Organization[];
-  }
-  const payload = toRecord(value);
-  if (payload && Array.isArray(payload.items)) {
-    return payload.items as Organization[];
-  }
-  return [];
-};
-
 const parseOrgInvitesResponse = (value: unknown): OrgInviteRecord[] => {
   if (Array.isArray(value)) {
     return value.filter((item) => toRecord(item) !== null) as OrgInviteRecord[];
@@ -404,7 +393,7 @@ function UsersPageContent() {
 
       const organizations = selectedOrg
         ? [{ id: selectedOrg.id, name: selectedOrg.name || `Org #${selectedOrg.id}` }] as Array<Pick<Organization, 'id' | 'name'>>
-        : parseOrganizationsResponse(await api.getOrganizations({ limit: '200' }));
+        : await api.getOrganizations();
 
       if (organizations.length === 0) {
         setOrgInvites([]);

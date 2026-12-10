@@ -1425,9 +1425,20 @@ export const api = {
   // ============================================
   // Organizations
   // ============================================
-  getOrganizations: (params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/orgs${queryParams ? `?${queryParams}` : ''}`);
+  getOrganizationsPage: async (params?: Record<string, string>) => {
+    const query = new URLSearchParams(params).toString();
+    const response = await requestJson(`/admin/orgs${query ? `?${query}` : ''}`);
+    return normalizePagedResponse<Organization>(response, ['items']);
+  },
+  getOrganizations: async (filters?: { q?: string; org_id?: string }): Promise<Organization[]> => {
+    const organizations: Organization[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await api.getOrganizationsPage({ ...filters, limit: '100', offset: String(offset) });
+      organizations.push(...page.items);
+      offset += page.items.length;
+      if (offset >= page.total || page.items.length === 0) return organizations;
+    }
   },
   getOrganization: (orgId: string) => requestJson<Organization>(`/orgs/${orgId}`),
   createOrganization: (data: Record<string, unknown>) => requestJson('/admin/orgs', {

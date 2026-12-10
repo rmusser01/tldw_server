@@ -135,21 +135,9 @@ function OrganizationsPageContent() {
       if (searchQuery) {
         params.q = searchQuery;
       }
-      const data = await api.getOrganizations(params);
-      if (data && typeof data === 'object' && 'items' in data) {
-        const items = Array.isArray((data as { items?: Organization[] }).items)
-          ? (data as { items: Organization[] }).items
-          : [];
-        const total = (data as { total?: number }).total;
-        setOrganizations(items);
-        setTotalItems(typeof total === 'number' ? total : items.length);
-      } else if (Array.isArray(data)) {
-        setOrganizations(data);
-        setTotalItems(data.length);
-      } else {
-        setOrganizations([]);
-        setTotalItems(0);
-      }
+      const { items, total } = await api.getOrganizationsPage(params);
+      setOrganizations(items);
+      setTotalItems(total);
       if (isBillingEnabled()) {
         try {
           const subs = await api.getSubscriptions();

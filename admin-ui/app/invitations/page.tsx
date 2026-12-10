@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useResourceState } from '@/lib/use-resource-state';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,6 +17,8 @@ import { Mail, RefreshCw, Trash2, RotateCw } from 'lucide-react';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api } from '@/lib/api-client';
 import type { Organization } from '@/types';
+
+const loadDirectory = () => api.getOrganizations();
 
 interface Invite {
   id: string;
@@ -33,46 +36,43 @@ interface Invite {
 
 export default function InvitationsPage() {
   const [invites, setInvites] = useState<Invite[]>([]);
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
-  const [selectedOrgId, setSelectedOrgId] = useState<string>('');
+  const [requestedOrgId, setRequestedOrgId] = useState('');
   const [loading, setLoading] = useState(true);
-  const [orgNames, setOrgNames] = useState<Record<string, string>>({});
-  const toast = useToast();
+  const [inviteError, setInviteError] = useState('');
+  const requestSequence = useRef(0);
+  const { success, error: showError } = useToast();
   const confirm = useConfirm();
-
-  const loadOrgs = useCallback(async () => {
-    try {
-      const orgs = await api.getOrganizations();
-      const list = Array.isArray(orgs) ? orgs : [];
-      setOrganizations(list as Organization[]);
-      const names: Record<string, string> = {};
-      list.forEach((o: Organization) => { names[String(o.id)] = o.name; });
-      setOrgNames(names);
-      if (list.length > 0 && !selectedOrgId) {
-        setSelectedOrgId(String(list[0].id));
-      }
-    } catch {
-      toast.error('Failed to load organizations');
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- selectedOrgId read at call-time via guard, not reactive
-  }, [toast]);
+  const { value: organizations, loading: orgLoading, error: orgError, reload: reloadOrgs } =
+    useResourceState<Organization[]>({ load: loadDirectory, initialValue: [], defaultError: 'Failed to load organizations' });
+  const selectedOrg = organizations.find((org) => String(org.id) === requestedOrgId) ?? organizations[0];
+  const selectedOrgId = selectedOrg ? String(selectedOrg.id) : '';
 
   const loadInvites = useCallback(async () => {
-    if (!selectedOrgId) return;
+    const sequence = ++requestSequence.current;
+    setInvites([]);
+    setInviteError('');
+    if (!selectedOrgId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const data = await api.getOrgInvites(selectedOrgId, { include_expired: 'true' });
       const items = (data as { items?: Invite[] })?.items ?? (Array.isArray(data) ? data : []);
-      setInvites(items as Invite[]);
-    } catch {
-      toast.error('Failed to load invites');
+      if (sequence === requestSequence.current) setInvites(items as Invite[]);
+    } catch (error) {
+      if (sequence === requestSequence.current) {
+        setInviteError(error instanceof Error ? error.message : 'Failed to load invitations');
+      }
     } finally {
-      setLoading(false);
+      if (sequence === requestSequence.current) setLoading(false);
     }
-  }, [selectedOrgId, toast]);
+  }, [selectedOrgId]);
 
-  useEffect(() => { loadOrgs(); }, [loadOrgs]);
-  useEffect(() => { loadInvites(); }, [loadInvites]);
+  useEffect(() => {
+    void loadInvites();
+    return () => { requestSequence.current++; };
+  }, [loadInvites]);
 
   const handleRevoke = async (invite: Invite) => {
     const ok = await confirm({
@@ -85,10 +85,10 @@ export default function InvitationsPage() {
     if (!ok) return;
     try {
       await api.revokeOrgInvite(String(invite.org_id), invite.id);
-      toast.success('Invite revoked');
+      success('Invite revoked');
       loadInvites();
     } catch {
-      toast.error('Failed to revoke invite');
+      showError('Failed to revoke invite');
     }
   };
 
@@ -101,10 +101,10 @@ export default function InvitationsPage() {
         max_uses: invite.max_uses,
         description: invite.description ? `Resent: ${invite.description}` : 'Resent invite',
       });
-      toast.success('New invite created (resent)');
+      success('New invite created (resent)');
       loadInvites();
     } catch {
-      toast.error('Failed to resend invite');
+      showError('Failed to resend invite');
     }
   };
 
@@ -131,7 +131,7 @@ export default function InvitationsPage() {
               icon={RefreshCw}
               label="Refresh"
               variant="outline"
-              onClick={() => loadInvites()}
+              onClick={() => selectedOrgId ? loadInvites() : reloadOrgs()}
               className={loading ? 'animate-spin' : ''}
             />
           </div>
@@ -144,7 +144,8 @@ export default function InvitationsPage() {
             <CardContent>
               <Select
                 value={selectedOrgId}
-                onChange={(e) => setSelectedOrgId(e.target.value)}
+                aria-label="Organization"
+                onChange={(e) => setRequestedOrgId(e.target.value)}
                 className="max-w-md"
               >
                 {organizations.map((org) => (
@@ -160,11 +161,19 @@ export default function InvitationsPage() {
             <CardHeader>
               <CardTitle>Invitations</CardTitle>
               <CardDescription>
-                {invites.length} invite{invites.length !== 1 ? 's' : ''} for {orgNames[selectedOrgId] || 'selected organization'}
+                {invites.length} invite{invites.length !== 1 ? 's' : ''} for {selectedOrg?.name || 'selected organization'}
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {orgError ? (
+                <div role="alert">{orgError} <Button onClick={reloadOrgs}>Retry organizations</Button></div>
+              ) : orgLoading ? (
+                <CardSkeleton />
+              ) : !selectedOrg ? (
+                <EmptyState icon={Mail} title="No organizations available" description="Invitations require an organization." />
+              ) : inviteError ? (
+                <div role="alert">{inviteError} <Button onClick={loadInvites}>Retry invitations</Button></div>
+              ) : loading ? (
                 <CardSkeleton />
               ) : invites.length === 0 ? (
                 <EmptyState

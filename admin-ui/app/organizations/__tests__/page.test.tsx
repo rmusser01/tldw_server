@@ -57,7 +57,7 @@ vi.mock('@/lib/use-url-state', () => ({
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    getOrganizations: vi.fn(),
+    getOrganizationsPage: vi.fn(),
     getSubscriptions: vi.fn(),
     createOrganization: vi.fn(),
     updateOrganization: vi.fn(),
@@ -67,7 +67,7 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
-  getOrganizations: ReturnType<typeof vi.fn>;
+  getOrganizationsPage: ReturnType<typeof vi.fn>;
   getSubscriptions: ReturnType<typeof vi.fn>;
   createOrganization: ReturnType<typeof vi.fn>;
   updateOrganization: ReturnType<typeof vi.fn>;
@@ -83,7 +83,7 @@ beforeEach(() => {
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
-  apiMock.getOrganizations.mockResolvedValue({
+  apiMock.getOrganizationsPage.mockResolvedValue({
     items: [
       {
         id: 1,
