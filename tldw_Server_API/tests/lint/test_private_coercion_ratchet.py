@@ -158,7 +158,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Sandbox/operator_status.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/docker_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/firecracker_runner.py": 1,
-    "tldw_Server_API/app/core/Sandbox/runners/lima_enforcer.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/lima_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/seatbelt_runner.py": 1,
     "tldw_Server_API/app/core/Sandbox/runners/vz_common.py": 1,
