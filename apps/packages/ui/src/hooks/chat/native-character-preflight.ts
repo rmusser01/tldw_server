@@ -133,6 +133,21 @@ export class NativeHistoryRoleplaySendError extends Error {
   }
 }
 
+export const nativeHistoryFailureSourceGuard = (error: unknown): (() => boolean) | undefined => {
+  if (error instanceof NativeHistoryBranchRefusal || error instanceof NativeHistoryContextRefusal ||
+      error instanceof NativeHistorySettingsReadError || error instanceof NativeHistoryRoleplaySendError)
+    return () => error.isCurrent();
+};
+
+export const nativeSettingsDraftRestoreGuard = (error: unknown, composerIsCurrent?: () => boolean) => {
+  if (!(error instanceof NativeHistorySettingsReadError) || !composerIsCurrent) return undefined;
+  const isCurrent = () => error.isCurrent() && composerIsCurrent();
+  return isCurrent() ? isCurrent : undefined;
+};
+
+export const isStoppedNativeSettingsRead = (error: unknown, signal: AbortSignal): boolean =>
+  signal.aborted && error instanceof NativeHistorySettingsReadError;
+
 export const nativeCharacterPreflightMessage = (
   error: unknown,
   t: (key: string, fallback: string, options?: { setting: string }) => string

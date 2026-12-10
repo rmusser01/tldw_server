@@ -50,7 +50,7 @@ describe("DocumentProcessingTurn", () => {
     expect(screen.getByText("Ready to process")).toBeInTheDocument()
   })
 
-  it("surfaces blocked and failed file details", () => {
+  it("shows each file's state and available recovery without raw processing diagnostics", () => {
     render(
       <DocumentProcessingTurn
         metadata={makeMetadata({
@@ -61,24 +61,26 @@ describe("DocumentProcessingTurn", () => {
               filename: "too-large.pdf",
               mode: "add_to_chat",
               status: "blocked",
-              summary: "Blocked by 24k token limit"
+              summary: "GET /api/v1/media/blocked-document"
             },
             {
               id: "failed",
               filename: "archive.pdf",
               mode: "ingest_to_library",
               status: "failed",
-              error: "Ingest failed"
+              error: "POST /api/v1/media/private-document"
             }
           ],
-          recoveryActions: ["switch_to_ingest", "remove"]
+          recoveryActions: ["switch_to_ingest", "remove", "internal_recovery_code" as never]
         })}
       />
     )
 
     expect(screen.getByText("Document processing blocked")).toBeInTheDocument()
-    expect(screen.getByText("Blocked by 24k token limit")).toBeInTheDocument()
-    expect(screen.getByText("Ingest failed")).toBeInTheDocument()
+    expect(screen.getByText("Review this document before sending.")).toBeInTheDocument()
+    expect(screen.getByText("Could not prepare this document.")).toBeInTheDocument()
+    expect(screen.queryByText(/\/api\/v1\/media/)).not.toBeInTheDocument()
+    expect(screen.queryByText("internal_recovery_code")).not.toBeInTheDocument()
     expect(screen.getByText("Switch to ingest")).toBeInTheDocument()
     expect(screen.getByText("Remove file")).toBeInTheDocument()
   })

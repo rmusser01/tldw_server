@@ -9,6 +9,7 @@ vi.mock("@/utils/chat-transcript", async (original) => ({
 }))
 
 import { ChatExportTooLargeError, exportServerChat, readServerChatTranscript } from "../chat-transcript-export"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 const message = (id: string, parent: string | null, role: "user" | "assistant", content: string, second: number) => ({
   id, parent_message_id: parent, role, content, created_at: `2026-11-01T09:00:0${second}Z`
@@ -71,6 +72,43 @@ describe("server chat export (CS-09)", () => {
     client.listChatMessages.mockResolvedValue([message("u1", null, "user", "Hi", 0)])
     await exportServerChat("chat-1", "json")
     expect(download.transcript).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", title: "Trip plan" }), "json")
+  })
+
+  it("keeps the captured account on both requests and skips the download after leaving the chat", async () => {
+    let resolveMessages!: (messages: unknown[]) => void
+    let current = true
+    const requestScope = { config: { serverUrl: "https://chat.test", authMode: "multi-user" as const }, userId: "U1" }
+    client.getChat.mockResolvedValue({ id: "chat-1", title: "Trip plan" })
+    client.listChatMessages.mockImplementation(() => new Promise((resolve) => { resolveMessages = resolve }))
+
+    const pending = exportServerChat("chat-1", "json", { requestScope, isCurrent: () => current })
+    expect(client.getChat).toHaveBeenCalledWith("chat-1", expect.objectContaining({ requestScope }))
+    expect(client.listChatMessages).toHaveBeenCalledWith("chat-1", expect.any(Object), expect.objectContaining({ requestScope }))
+
+    current = false
+    resolveMessages([])
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(download.transcript).not.toHaveBeenCalled()
+  })
+
+  it("stops paging when the chat is retired during the first page", async () => {
+    let current = true
+    client.getChat.mockResolvedValue({ id: "chat-1" })
+    client.listChatMessages.mockImplementation(async (_id: string, { limit }: { limit: number }) => {
+      current = false
+      return Array.from({ length: limit }, (_unused, index) => message(`m${index}`, null, "user", "x", 0))
+    })
+    await expect(exportServerChat("chat-1", "json", { isCurrent: () => current })).rejects.toMatchObject({ name: "AbortError" })
+    expect(client.listChatMessages).toHaveBeenCalledOnce()
+    expect(download.transcript).not.toHaveBeenCalled()
+  })
+
+  it("does not mask a refused account as an optional title failure", async () => {
+    const refusal = createServicePromptScopeChangedError()
+    client.getChat.mockRejectedValue(refusal)
+    client.listChatMessages.mockResolvedValue([])
+    await expect(exportServerChat("chat-1", "json", { title: "From the list" })).rejects.toBe(refusal)
+    expect(download.transcript).not.toHaveBeenCalled()
   })
 })
 

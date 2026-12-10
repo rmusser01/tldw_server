@@ -138,12 +138,16 @@ import {
   type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
@@ -1080,8 +1084,14 @@ export const PlaygroundForm = ({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
     systemPrompt: systemPrompt ?? null,
-    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notificationApi.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t),
+    }),
+    onWarningToast: (warningType) => notificationApi.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t),
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
@@ -4155,11 +4165,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;

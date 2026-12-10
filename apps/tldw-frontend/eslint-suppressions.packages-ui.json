@@ -164,7 +164,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 17
+      "count": 15
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesEditorState.tsx": {
@@ -201,7 +201,7 @@
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 25
+      "count": 21
     }
   },
   "packages/ui/src/components/Notes/hooks/useNotesWikilinkRename.tsx": {

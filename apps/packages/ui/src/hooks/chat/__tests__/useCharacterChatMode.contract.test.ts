@@ -53,10 +53,12 @@ vi.mock("@/utils/streaming-chunks", () => ({
 }))
 
 import { decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 import {
   classifyCharacterChatFailureRecovery,
-  createCharacterChatMode
+  createCharacterChatMode,
+  formatCharacterChatFailureToast
 } from "../useCharacterChatMode"
 
 const createSetterBundle = () => ({
@@ -848,6 +850,15 @@ describe("createCharacterChatMode contract", () => {
     })
   })
 
+  it("uses the shared scope guidance for a refused character reply", () => {
+    const error = createServicePromptScopeChangedError("request_config_scope_changed")
+
+    expect(formatCharacterChatFailureToast(error, translate as unknown as Parameters<typeof formatCharacterChatFailureToast>[1])).toEqual({
+      message: "Error",
+      description: "Could not complete the chat request. The active server or account changed. Reopen the page and try again."
+    })
+  })
+
   it.each([
     "provider_authentication_failed",
     "invalid_provider_credentials",
@@ -933,8 +944,12 @@ describe("createCharacterChatMode contract", () => {
     )
   })
 
-  it.each(["legacy", "provider_authentication_failed", "provider_configuration_invalid"])(
-    "maps %s provider setup stream failures to model-settings recovery copy", async failureCode => {
+  it.each([
+    ["legacy", true],
+    ["provider_authentication_failed", true],
+    ["provider_configuration_invalid", false]
+  ] as const)(
+    "maps %s provider setup stream failures to model-settings recovery copy (saved=%s)", async (failureCode, saved) => {
     const { consumeStreamingChunk } = await vi.importActual<typeof import("@/utils/streaming-chunks")>("@/utils/streaming-chunks")
     mocks.consumeStreamingChunkMock.mockImplementation(consumeStreamingChunk)
     const setters = createSetterBundle()
@@ -959,12 +974,13 @@ describe("createCharacterChatMode contract", () => {
       if (failureCode === "legacy") throw providerSetupError
       yield { error: { code: failureCode, type: failureCode, message: "Safe provider failure" } }
     })
-    const saveMessageOnError = vi.fn(async () => "history-1")
+    const saveMessageOnError = vi.fn(async () => saved ? "history-1" : null)
+    const notification = { error: vi.fn() }
     const controller = new AbortController()
     const mode = createCharacterChatMode({
       ...setters,
       t: translate as any,
-      notification: { error: vi.fn() },
+      notification,
       selectedCharacter: {
         id: 42,
         name: "Mira",
@@ -1024,6 +1040,14 @@ describe("createCharacterChatMode contract", () => {
     })
     expect(payload?.hint).toContain("Open model settings")
     expect(payload?.detail).toContain(failureCode === "legacy" ? "provider_not_configured" : failureCode)
+    if (saved) {
+      expect(notification.error).not.toHaveBeenCalled()
+    } else {
+      expect(notification.error).toHaveBeenCalledWith({
+        message: "Character chat model setup needs attention.",
+        description: "Open model settings to review the selected model and provider."
+      })
+    }
     expect(saveMessageOnError).toHaveBeenCalledWith(
       expect.objectContaining({
         botMessage: assistantError?.message,

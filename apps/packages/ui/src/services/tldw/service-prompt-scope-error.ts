@@ -236,7 +236,7 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/notes\/tasks\/activity\/[^/]+$/.test(pathname)) return requestMethod === "PATCH"
   if (/^\/api\/v1\/chats\/[^/]+$/.test(pathname)) return ["GET", "PUT", "DELETE"].includes(requestMethod)
   if (/^\/api\/v1\/chat\/conversations\/[^/]+$/.test(pathname)) return ["GET", "PATCH"].includes(requestMethod)
-  if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links$/.test(pathname)) return requestMethod === "POST"
+  if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
   if (/^\/api\/v1\/chat\/conversations\/[^/]+\/share-links\/[^/]+$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/persona\/profiles\/[^/]+$/.test(pathname) && requestMethod === "PATCH") return true
   if (/^\/api\/v1\/persona\/profiles\/[^/]+\/(?:voice-commands|connections)$/.test(pathname) && requestMethod === "GET") return true
@@ -278,6 +278,8 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/notes\/keywords\/[0-9]+$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords$/.test(pathname)) return requestMethod === "GET"
   if (/^\/api\/v1\/notes\/(?:collections\/[0-9]+|conversations\/[^/]+)\/keywords\/[0-9]+$/.test(pathname)) return ["POST", "DELETE"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/[^/]+\/attachments$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/[^/]+\/attachments\/canonical$/.test(pathname)) return requestMethod === "GET"
   if (requestMethod === "POST" && (pathname === "/api/v1/notes/trash/empty" || /^\/api\/v1\/media\/[0-9]+\/restore$/.test(pathname) || /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/(?:provenance\/)?restore$/.test(pathname))) return true
   if (requestMethod === "DELETE" && /^\/api\/v1\/notes\/(?!tasks\/|collections\/|trash\/|purge\/|permanent\/|keywords\/|folders\/|moodboards\/|templates\/|import\/|export(?:\.csv)?\/|search\/)[^/]+\/purge$/.test(pathname)) return true
   if (pathname === "/api/v1/notes/") return ["GET", "POST"].includes(requestMethod)

@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next"
 import { Alert, type AlertVariant } from "@/components/ui/primitives"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 import { processInChunks } from "@/utils/chunk-processing"
 import {
   deleteFlashcard,
@@ -492,10 +493,11 @@ export const ImageOcclusionTransferPanel: React.FC<ImageOcclusionTransferPanelPr
             })
             assertCurrentScope()
             if (failedRollbacks > 0) {
-              throw new Error(
+              throw new UndoOutcomeError(
                 t("option:flashcards.importUndoPartialFailure", {
                   defaultValue: "Some imported cards could not be rolled back."
-                })
+                }),
+                failedRollbacks < createdItems.length
               )
             }
           }

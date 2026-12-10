@@ -7,6 +7,7 @@ import {
   buildAssistantErrorContent,
   encodeChatErrorPayload,
 } from "@/utils/chat-error-message";
+import { describeChatRequestScopeChange, formatServerRequestErrorToast } from "@/utils/server-error-message";
 import { detectCharacterMood } from "@/utils/character-mood";
 import {
   buildMessageVariant,
@@ -45,6 +46,7 @@ import {
 } from "@/hooks/chat/abort-turn-cleanup";
 import { resolveSavedDegradedCharacterPersist } from "@/hooks/chat/characterPersistOutcome";
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream";
+import { NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage } from "./native-character-preflight";
 import type { Character } from "@/types/character";
 import type { CharacterEmoteEvent } from "@/utils/character-emotes";
 import type { ChatScope } from "@/types/chat-scope";
@@ -273,6 +275,37 @@ export const classifyCharacterChatFailureRecovery = (
     ),
     detail,
   };
+};
+
+export const formatCharacterChatFailureToast = (error: unknown, t: TFunction) => {
+  if (error instanceof Error && error.name === "StreamInactivityTimeout") {
+    return {
+      message: t("playground:streamTimeout", { defaultValue: "Stream timed out" }),
+      description: t("common:error.friendlyTimeoutHint", {
+        defaultValue: "The server stopped streaming responses. Try again, or open Health & diagnostics to check server status.",
+      }),
+    };
+  }
+  const message = t("common:error.label", { defaultValue: "Error" });
+  const scopeFeedback = describeChatRequestScopeChange(error, t);
+  if (scopeFeedback) return { message, description: scopeFeedback };
+
+  const recovery = classifyCharacterChatFailureRecovery(error, t);
+  return recovery.action === "open-model-settings"
+    ? {
+        message: recovery.summary,
+        description: t("playground:characterChatFailure.reviewModelSettings", {
+          defaultValue: "Open model settings to review the selected model and provider.",
+        }),
+      }
+    : { message, description: formatServerRequestErrorToast(error, recovery.summary, t) };
+};
+
+export const formatNativeCharacterFailureToast = (error: unknown, t: TFunction, beforeAdmission = false) => {
+  const description = describeChatRequestScopeChange(error, t, beforeAdmission) ?? nativeCharacterPreflightMessage(error, t);
+  return description
+    ? { message: t("error"), description }
+    : formatCharacterChatFailureToast(error instanceof NativeHistoryRoleplaySendError ? error.cause : error, t);
 };
 
 export const buildCharacterChatAssistantErrorContent = (
@@ -1489,16 +1522,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
       });
 
       if (!errorSave) {
-        const isInactivityTimeout =
-          e instanceof Error && (e as any).name === "StreamInactivityTimeout";
-        notification.error({
-          message: isInactivityTimeout
-            ? t("playground:streamTimeout", {
-                defaultValue: "Stream timed out",
-              })
-            : t("error"),
-          description: e instanceof Error ? e.message : t("somethingWentWrong"),
-        });
+        notification.error(formatCharacterChatFailureToast(e, t));
       }
       setIsProcessing(false);
       setStreaming(false);

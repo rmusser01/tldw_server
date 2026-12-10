@@ -16,6 +16,7 @@ import { Filter, Plus, RefreshCw, Search, Star, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
+import { describeUndoRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import { useCollectionsStore } from "@/store/collections"
 import type { ReadingSavedSearch, ReadingStatus } from "@/types/collections"
 import { formatDateInputValue, parseDateInputValue } from "@/utils/date-input"
@@ -587,22 +588,33 @@ export const ReadingItemsList: React.FC = () => {
         }
       })
 
+      let restored = 0
       let failed = 0
-      for (const [status, itemIds] of grouped.entries()) {
-        const response = await api.bulkUpdateReadingItems({
-          item_ids: itemIds,
-          action: "set_status",
-          status
-        })
-        failed += response.failed
+      try {
+        for (const [status, itemIds] of grouped.entries()) {
+          const response = await api.bulkUpdateReadingItems({ item_ids: itemIds, action: "set_status", status })
+          restored += response.succeeded
+          failed += response.failed
+        }
+      } catch (error) {
+        if (restored === 0) throw error
+        await fetchItems()
+        const summary = t("common:undo.restoreItemsUnconfirmed", { defaultValue: "Some items were restored. Could not confirm the rest." })
+        throw new UndoOutcomeError(describeUndoRequestError(error, t, summary), true)
       }
 
       await fetchItems()
       if (failed > 0) {
-        throw new Error(`Failed to restore ${failed} items`)
+        throw new UndoOutcomeError(
+          t("common:undo.restoreItemsFailed", {
+            defaultValue: failed === 1 ? "Could not restore {{count}} item." : "Could not restore {{count}} items.",
+            count: failed
+          }),
+          restored > 0
+        )
       }
     },
-    [api, fetchItems]
+    [api, fetchItems, t]
   )
 
   const executeBulkDelete = useCallback(

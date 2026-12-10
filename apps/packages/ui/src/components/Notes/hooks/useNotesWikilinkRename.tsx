@@ -7,6 +7,8 @@ import type { ServicePromptTargetConfig, TldwConfig } from '@/services/tldw/Tldw
 import { deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
 import { useAntdNotification } from '@/hooks/useAntdNotification'
 import { useUndoNotification } from '@/hooks/useUndoNotification'
+import { describeUndoRequestError, describeWikilinkRewriteError, UndoOutcomeError } from '@/utils/server-error-message'
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from '@/services/tldw/service-prompt-scope-error'
 import { normalizeWikilinkTitle } from '@/components/Notes/wikilinks'
 import { createNotesGraphAuthorityScope } from './useNotesGraphAuthorityScope'
 
@@ -64,6 +66,7 @@ type SkippedNote = { id: string; title: string; reason: SkipReason }
 type RewriteBatch = {
   updated: RewrittenNote[]
   skipped: SkippedNote[]
+  unconfirmed: boolean
   linkForm: string
   newTitle: string
   newTitleShared: boolean
@@ -88,7 +91,7 @@ const SKIP_REASONS: readonly string[] = [
   'failed'
 ]
 /** Statuses with which the server refused the rewrite itself; asking again would not help. */
-const REFUSAL_STATUSES: readonly number[] = [400, 404, 422]
+const REFUSAL_STATUSES: readonly number[] = [400, 401, 403, 404, 422]
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : null
@@ -133,16 +136,23 @@ const parseRewrite = (payload: unknown, sent: LinkingNote[]): RewriteBatch => {
   const sentById = new Map(sent.map((note) => [note.id, note]))
   const updated: RewrittenNote[] = []
   const skipped: SkippedNote[] = []
+  let unconfirmed = false
   for (const item of body.results) {
     const result = asRecord(item)
     const id = typeof result?.id === 'string' ? result.id : ''
-    if (!id) continue
-    const title = typeof result?.title === 'string' ? result.title : sentById.get(id)?.title || ''
+    const sentNote = sentById.get(id)
+    if (!sentNote) continue
+    sentById.delete(id)
+    const title = typeof result?.title === 'string' ? result.title : sentNote.title
     const version = Number(result?.version)
     const replacements = parseReplacements(result?.replacements)
     // Without a version and its replacements a note could not be undone, so it is not counted as updated.
-    if (result?.status === 'updated' && Number.isInteger(version) && replacements.length > 0) {
-      updated.push({ id, title, version, replacement, replacements })
+    if (result?.status === 'updated') {
+      if (Number.isInteger(version) && version > 0 && replacements.length > 0) {
+        updated.push({ id, title, version, replacement, replacements })
+      } else {
+        unconfirmed = true
+      }
     } else {
       skipped.push({ id, title, reason: toSkipReason(result?.status) })
     }
@@ -150,6 +160,7 @@ const parseRewrite = (payload: unknown, sent: LinkingNote[]): RewriteBatch => {
   return {
     updated,
     skipped,
+    unconfirmed: unconfirmed || sentById.size > 0,
     linkForm: typeof body.link_form === 'string' ? body.link_form : 'title',
     newTitle: typeof body.new_title === 'string' ? body.new_title : '',
     newTitleShared: body.new_title_shared === true
@@ -159,7 +170,7 @@ const parseRewrite = (payload: unknown, sent: LinkingNote[]): RewriteBatch => {
 const parseUndo = (
   payload: unknown,
   sent: RewrittenNote[]
-): { restoredIds: string[]; skipped: SkippedNote[] } => {
+): { restoredIds: string[]; skipped: SkippedNote[]; unconfirmed: boolean } => {
   const body = asRecord(payload)
   if (!body || !Array.isArray(body.results)) {
     throw new Error('The server returned an unexpected response.')
@@ -167,25 +178,29 @@ const parseUndo = (
   const sentById = new Map(sent.map((note) => [note.id, note]))
   const restoredIds: string[] = []
   const skipped: SkippedNote[] = []
+  let unconfirmed = false
   for (const item of body.results) {
     const result = asRecord(item)
     const id = typeof result?.id === 'string' ? result.id : ''
-    if (!id) continue
+    const sentNote = sentById.get(id)
+    if (!sentNote) continue
+    sentById.delete(id)
     if (result?.status === 'restored') {
       restoredIds.push(id)
       continue
     }
-    const title = typeof result?.title === 'string' ? result.title : sentById.get(id)?.title || ''
+    if (typeof result?.status !== 'string' || !SKIP_REASONS.includes(result.status)) {
+      unconfirmed = true
+      continue
+    }
+    const title = typeof result?.title === 'string' ? result.title : sentNote.title
     skipped.push({ id, title, reason: toSkipReason(result?.status) })
   }
-  return { restoredIds, skipped }
+  return { restoredIds, skipped, unconfirmed: unconfirmed || sentById.size > 0 }
 }
 
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error || '')
-
 const isRefusal = (error: unknown): boolean =>
-  REFUSAL_STATUSES.includes(Number(asRecord(error)?.status))
+  isRequestConfigScopeChangedError(error) || REFUSAL_STATUSES.includes(Number(asRecord(error)?.status))
 
 /** Each rewrite request decides the link text again, so Undo sends notes back grouped by it. */
 const groupByReplacement = (notes: RewrittenNote[]): Array<[string, RewrittenNote[]]> => {
@@ -248,7 +263,7 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
       stillWanted?: () => boolean
     ): Promise<unknown> => {
       const ownerChanged = () =>
-        new Error(
+        createServicePromptScopeChangedError(
           depsRef.current.t('option:notesSearch.wikilinkRenameOwnerChanged', {
             defaultValue: 'The signed-in account changed. Reopen the note and try again.'
           })
@@ -276,7 +291,7 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
             ? deriveSingleUserApiKeyCredentialScope('single-user', config.apiKey)
             : undefined
       }
-      return bgRequest<unknown>({
+      const result = await bgRequest<unknown>({
         path,
         method: 'POST',
         headers: {
@@ -286,6 +301,8 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
         body,
         servicePromptConfig
       })
+      if (!scopeIsCurrent(scope)) throw ownerChanged()
+      return result
     },
     [scopeIsCurrent]
   )
@@ -361,7 +378,8 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
 
   const undoRewrite = React.useCallback(
     async (event: NoteRenamedEvent, rewritten: RewrittenNote[]) => {
-      const { t, message } = depsRef.current
+      const { t } = depsRef.current
+      if (!scopeIsCurrent(event.authorityScope)) throw createServicePromptScopeChangedError()
       const restoredIds: string[] = []
       const { held, rest } = splitNotesWithLocalEdits(rewritten)
       const skipped: SkippedNote[] = held.map((note) => ({
@@ -369,6 +387,10 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
         title: note.title,
         reason: 'unsaved'
       }))
+      const describeUndoSkips = () => t('option:notesSearch.wikilinkRenameUndoSkipped', {
+        defaultValue: 'Links were not restored in: {{notes}}',
+        notes: describeSkipped(skipped)
+      })
       try {
         for (const [replacement, notes] of groupByReplacement(rest)) {
           for (let offset = 0; offset < notes.length; offset += MAX_NOTES_PER_REQUEST) {
@@ -387,21 +409,27 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
             )
             restoredIds.push(...result.restoredIds)
             skipped.push(...result.skipped)
+            if (result.unconfirmed) throw new Error('The server did not confirm every link restore.')
           }
         }
+      } catch (error) {
+        if (!scopeIsCurrent(event.authorityScope)) throw createServicePromptScopeChangedError()
+        if (!restoredIds.length) throw error
+        const summary = t('option:notesSearch.wikilinkRenameUndoIncomplete', {
+          defaultValue: 'Some links were restored. Could not confirm the remaining changes.'
+        })
+        const recovery = describeUndoRequestError(error, t, summary)
+        const description = skipped.length ? `${recovery} ${describeUndoSkips()}` : recovery
+        throw new UndoOutcomeError(description, true)
       } finally {
-        if (restoredIds.length > 0) afterLinksChanged(restoredIds)
+        if (restoredIds.length > 0 && pageShownRef.current && scopeIsCurrent(event.authorityScope)) {
+          afterLinksChanged(restoredIds)
+        }
       }
       if (skipped.length === 0) return
-      const notRestored = t('option:notesSearch.wikilinkRenameUndoSkipped', {
-        defaultValue: 'Links were not restored in: {{notes}}',
-        notes: describeSkipped(skipped)
-      })
-      // Throwing makes the undo toast report a failure instead of "Restored".
-      if (restoredIds.length === 0) throw new Error(notRestored)
-      message.warning(notRestored)
+      throw new UndoOutcomeError(describeUndoSkips(), restoredIds.length > 0)
     },
-    [afterLinksChanged, describeSkipped, ownedRequest, splitNotesWithLocalEdits]
+    [afterLinksChanged, describeSkipped, ownedRequest, scopeIsCurrent, splitNotesWithLocalEdits]
   )
 
   // `offer` opens a prompt, whose confirm runs the rewrite, which may offer
@@ -417,8 +445,7 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
       const updated: RewrittenNote[] = []
       const skipped: SkippedNote[] = []
       let last: RewriteBatch | null = null
-      let failure: string | null = null
-      let refused = false
+      let failure: { error: unknown; refused: boolean } | null = null
       try {
         let page = firstPage
         for (let pageIndex = 0; pageIndex < MAX_REFERRER_PAGES; pageIndex += 1) {
@@ -435,6 +462,7 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
             )
             updated.push(...last.updated)
             skipped.push(...last.skipped)
+            if (last.unconfirmed) throw new Error('The server did not confirm every link update.')
           }
           if (!page.nextAfterNoteId) break
           page = parseReferrers(
@@ -448,9 +476,14 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
           if (page.notes.length === 0) break
         }
       } catch (error) {
-        failure = errorText(error)
-        refused = isRefusal(error)
+        failure = { error, refused: isRefusal(error) }
       }
+      if (!scopeIsCurrent(scope)) return
+
+      const formatFailure = (key: string, defaultValue: string) =>
+        failure
+          ? describeWikilinkRewriteError(failure.error, t(key, { defaultValue }), t)
+          : ''
 
       const skippedText =
         skipped.length > 0
@@ -461,12 +494,10 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
           : ''
       if (updated.length === 0 || !last) {
         if (failure) {
-          message.error(
-            t('option:notesSearch.wikilinkRenameFailed', {
-              defaultValue: 'Could not update links. {{error}}',
-              error: failure
-            })
-          )
+          const description = failure.refused
+            ? formatFailure('option:notesSearch.wikilinkRenameRequestRefused', 'Could not update links.')
+            : formatFailure('option:notesSearch.wikilinkRenameRequestUnconfirmed', 'Could not confirm the link update.')
+          message.error(description)
         } else {
           message.warning(
             [
@@ -493,13 +524,11 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
                 title: newTitle
               })
         }
-        const incompleteText = failure
-          ? t('option:notesSearch.wikilinkRenameIncomplete', {
-              defaultValue: 'The update stopped early: {{error}}',
-              error: failure
-            })
-          : ''
-        afterLinksChanged(updated.map((note) => note.id))
+        const incompleteText = formatFailure(
+          'option:notesSearch.wikilinkRenameRemainingUnconfirmed',
+          'Could not confirm the remaining link updates.'
+        )
+        if (pageShownRef.current) afterLinksChanged(updated.map((note) => note.id))
         showUndoNotificationRef.current({
           title:
             updated.length === 1
@@ -520,11 +549,11 @@ export function useNotesWikilinkRename(deps: UseNotesWikilinkRenameDeps) {
       // edit since the count, unsaved changes) get a fresh offer, so the user
       // can try them again with current versions.
       const retryable =
-        (failure !== null && !refused) ||
+        (failure !== null && !failure.refused) ||
         skipped.some((note) => note.reason === 'skipped_conflict' || note.reason === 'unsaved')
       if (retryable) void offerRef.current(event, renameKey)
     },
-    [afterLinksChanged, describeSkipped, ownedRequest, splitNotesWithLocalEdits, undoRewrite]
+    [afterLinksChanged, describeSkipped, ownedRequest, scopeIsCurrent, splitNotesWithLocalEdits, undoRewrite]
   )
 
   const openPrompt = React.useCallback(

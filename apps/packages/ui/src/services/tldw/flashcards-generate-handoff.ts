@@ -37,10 +37,11 @@ type HandoffRecord = {
   intent: PrivateIntent
 }
 
-const handoffError = (message: string) => Object.assign(new Error(message), {
-  code: "flashcards_handoff_unavailable"
-})
-const storageError = () => handoffError(
+export class FlashcardsHandoffError extends Error {
+  readonly code = "flashcards_handoff_unavailable"
+}
+
+const storageError = () => new FlashcardsHandoffError(
   "Private transfer storage is unavailable. Keep the source open, enable browser storage, and try again."
 )
 
@@ -49,7 +50,7 @@ const withHandoffStorage = async <T>(
   signal?: AbortSignal
 ): Promise<T> => {
   if (typeof navigator === "undefined" || !navigator.locks?.request) {
-    throw handoffError("This browser cannot securely transfer source text. Keep the source open and use a browser with Web Locks support.")
+    throw new FlashcardsHandoffError("This browser cannot securely transfer source text. Keep the source open and use a browser with Web Locks support.")
   }
   let webStorage: Storage | null = null
   if (!isExtensionRuntime()) {
@@ -66,14 +67,14 @@ const withHandoffStorage = async <T>(
       return work(createSafeStorage({ area: "local" }), webStorage)
     })
   } catch (error) {
-    if (error instanceof Error && (error.name === "AbortError" || "code" in error && error.code === "flashcards_handoff_unavailable")) throw error
+    if (error instanceof FlashcardsHandoffError || (error instanceof Error && error.name === "AbortError")) throw error
     throw storageError()
   }
 }
 
 const normalizeIntent = (intent: FlashcardsGenerateIntent): FlashcardsGenerateIntent => {
   if (typeof intent.text !== "string" || !intent.text.trim()) {
-    throw handoffError("Add source content before generating flashcards.")
+    throw new FlashcardsHandoffError("Add source content before generating flashcards.")
   }
   const result: FlashcardsGenerateIntent = {
     text: intent.text.slice(0, MAX_GENERATE_PREFILL_CHARS)
@@ -84,7 +85,7 @@ const normalizeIntent = (intent: FlashcardsGenerateIntent): FlashcardsGenerateIn
     const value = intent[key]
     if (value == null || value === "") continue
     if (typeof value !== "string" || value.length > 2_048) {
-      throw handoffError("Source details are too long to transfer. Keep the source open and shorten its title.")
+      throw new FlashcardsHandoffError("Source details are too long to transfer. Keep the source open and shorten its title.")
     }
     result[key] = value
   }
@@ -120,11 +121,11 @@ const createPrivateHandoff = async (
   signal: AbortSignal | undefined,
   kind: FlashcardsHandoffKind
 ): Promise<string> => {
-  if (!authority) throw handoffError("Sign in before transferring source content.")
+  if (!authority) throw new FlashcardsHandoffError("Sign in before transferring source content.")
   const normalized = kind === "study-pack"
     ? normalizeStudyPackIntent(intent)
     : normalizeIntent(intent as FlashcardsGenerateIntent)
-  if (!normalized) throw handoffError("Choose supported sources and a title before creating a study pack.")
+  if (!normalized) throw new FlashcardsHandoffError("Choose supported sources and a title before creating a study pack.")
   return withHandoffStorage(async (storage, webStorage) => {
     await pruneExpired(storage)
     signal?.throwIfAborted()
@@ -159,27 +160,27 @@ const consumePrivateHandoff = async (
   signal: AbortSignal | undefined,
   kind: FlashcardsHandoffKind
 ): Promise<PrivateIntent> => {
-  if (!authority) throw handoffError("Sign in to resolve the transfer authority before opening source content.")
+  if (!authority) throw new FlashcardsHandoffError("Sign in to resolve the transfer authority before opening source content.")
   return withHandoffStorage(async (storage) => {
     const key = `${FLASHCARDS_GENERATE_HANDOFF_PREFIX}${token}`
     const record = TOKEN_PATTERN.test(token) ? await storage.get(key) : null
     signal?.throwIfAborted()
     if (!isRecord(record, token) || record.expiresAt <= Date.now()) {
       await storage.remove(key)
-      throw handoffError("This transfer is missing, expired, or already consumed. Reopen it from the source.")
+      throw new FlashcardsHandoffError("This transfer is missing, expired, or already consumed. Reopen it from the source.")
     }
     if ((record.kind ?? "generate") !== kind) {
       await storage.remove(key)
-      throw handoffError("This transfer is for a different Flashcards action. Reopen it from its source.")
+      throw new FlashcardsHandoffError("This transfer is for a different Flashcards action. Reopen it from its source.")
     }
     if (record.authority !== authority) {
       await storage.remove(key)
-      throw handoffError("This transfer belongs to another account or server. Reopen it from the source.")
+      throw new FlashcardsHandoffError("This transfer belongs to another account or server. Reopen it from the source.")
     }
     const intent = kind === "study-pack"
       ? normalizeStudyPackIntent(record.intent)
       : normalizeIntent(record.intent as FlashcardsGenerateIntent)
-    if (!intent) throw handoffError("The transfer source is invalid. Reopen it from its source.")
+    if (!intent) throw new FlashcardsHandoffError("The transfer source is invalid. Reopen it from its source.")
     signal?.throwIfAborted()
     await storage.remove(key)
     signal?.throwIfAborted()
@@ -213,7 +214,7 @@ export const clearFlashcardsGenerateHandoffs = async (): Promise<void> => {
 
 export const buildFlashcardsGenerateRoute = (token?: string | null): string => {
   if (!token) return "/flashcards?tab=importExport"
-  if (!TOKEN_PATTERN.test(token)) throw handoffError("The source transfer could not be opened. Try again from the source.")
+  if (!TOKEN_PATTERN.test(token)) throw new FlashcardsHandoffError("The source transfer could not be opened. Try again from the source.")
   return `/flashcards?tab=importExport&generate_handoff=${token}`
 }
 

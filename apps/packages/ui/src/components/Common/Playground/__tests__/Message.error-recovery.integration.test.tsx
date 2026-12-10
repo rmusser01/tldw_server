@@ -574,6 +574,18 @@ describe("PlaygroundMessage error recovery integration", () => {
     expect(onContinue).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ["voice_chat_disconnected", "Voice chat disconnected."],
+    ["voice_chat_tts_error", "Could not play the voice reply."],
+    ["voice_chat_error", "Voice chat stopped."]
+  ])("shows readable recovery for a saved partial voice reply (%s)", (reason, description) => {
+    render(<PlaygroundMessage {...baseProps} generationInfo={{ interrupted: true, interruptionReason: reason }} />)
+
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(description)
+    expect(status).not.toHaveTextContent(reason)
+  })
+
   it("CM-03 marks a reply cut off at the output limit and offers Continue and Retry", async () => {
     const user = userEvent.setup()
     const onRegenerate = vi.fn()

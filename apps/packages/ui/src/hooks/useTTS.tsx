@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next"
 import { isChromiumTarget } from "@/config/platform"
 import { saveTtsClip } from "@/db/dexie/tts-clips"
 import type { TtsClipSegment } from "@/db/dexie/types"
+import { describeReadAloudError } from "@/utils/server-error-message"
 
 export type TtsClipMeta = {
   historyId?: string | null
@@ -49,7 +50,7 @@ export const useTTS = () => {
   // Cancelling or starting another call permanently retires that authority.
   const speechGenerationRef = useRef(0)
   const notification = useAntdNotification()
-  const { t } = useTranslation("playground")
+  const { t } = useTranslation(["playground", "common"])
 
   const speak = async ({
     utterance,
@@ -387,9 +388,7 @@ export const useTTS = () => {
         if (!canPlay) {
           URL.revokeObjectURL(url)
           currentUrlRef.current = null
-          throw new Error(
-            `Your browser cannot play ${currentAudioData.mimeType}. Try MP3 or WAV.`
-          )
+          throw new DOMException("Unsupported audio format", "NotSupportedError")
         }
 
         currentAudioRef.current = audio
@@ -509,13 +508,7 @@ export const useTTS = () => {
       console.error("[tldw][tts] Playback failed", error, debugMeta)
       notification.error({
         message: t("tts.playErrorTitle", "Error"),
-        description:
-          error instanceof Error
-            ? error.message
-            : t(
-                "tts.playErrorDescription",
-                "Something went wrong while trying to play the audio"
-              )
+        description: describeReadAloudError(error, t)
       })
     }
   }

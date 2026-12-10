@@ -6,6 +6,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useChatActions } from "../useChatActions"
+import { getChatSubmitIssueMessage, type ChatSubmitResult } from "../chat-action-utils"
 import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fixture"
 import { roleplayDetail, roleplayAppend, roleplayCompletion, captureRoleplayFixtureRows } from "./roleplay-resume-fixture"
 import { captureChatDraftSource, chatDraftAddressForReceipt } from "../chat-draft-transition"
@@ -270,7 +271,8 @@ const creationReviewIdentity = async (
 }
 
 const createHookOptions = () => ({
-  t: ((_key: string, fallback?: string) => fallback || _key) as TFunction,
+  t: ((_key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? _key) as TFunction,
   notification: {
     error: vi.fn(),
     warning: vi.fn(),
@@ -773,6 +775,30 @@ const ordinaryOptions = () => ({
     { role: "user", content: "old question" },
     { role: "assistant", content: "wrong latest" }
   ]
+})
+
+it("reports a saved Continue refusal before dispatch without starting an ordinary Continue", async () => {
+  const current = h1.controller.getCurrent()
+  current.capture.snapshot.owner_key = "mismatched-owner"
+  const options = {
+    ...ordinaryOptions(),
+    messages: [
+      { id: "u-old", isBot: false, name: "You", message: "old question", sources: [] },
+      { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
+    ]
+  }
+  messageStoreState.editRows = () => options.messages
+  const { result } = renderHook(() => useChatActions(options as Parameters<typeof useChatActions>[0]))
+  const description = "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
+  await act(async () => {
+    await expect(result.current.onSubmit({ message: "", image: "", isContinue: true })).resolves.toEqual({
+      status: "failed", errorMessage: "owner_conversation_mismatch", recoveryMessage: description
+    })
+  })
+  expect(options.notification.error).toHaveBeenCalledExactlyOnceWith({ message: "Error", description })
+  const { continueChatMode } = await import("@/hooks/chat-modes/continueChatMode")
+  expect(continueChatMode).not.toHaveBeenCalled()
+  expect(h1.wire).not.toHaveBeenCalled()
 })
 
 it.each(["unchanged", "Prompt edit", "Formatting guide", "Prompt whitespace", "guide change"])("mounted WebUI accepted unanswered recovery binds reviewed Pirate instructions (%s)", async contextCase => {
@@ -3509,6 +3535,58 @@ it.each(["current", "retired scene", "retired history", "retired account", "reti
   } finally {
     hook.unmount()
     if (operation) await actual.dismissHistoryTurnRecovery(current.bookmarkScope, current.view, operation)
+  }
+})
+
+it.each(["current", "retired", "stopped"] as const)("handles an interrupted saved roleplay settings read in its %s view", async boundary => {
+  createdNativeChat({ id: nativeChatId, character_id: 12 })
+  const current = h1.controller.getCurrent()
+  const state = h1.roleplayState.get(nativeChatId)!
+  current.capture.snapshot.fences.history = String(state.historyVersion)
+  installAcceptedSource(current, null)
+  actualDraftStore.setState({ serverChatCharacterId: "12", serverChatAssistantKind: "character" })
+  messageStoreState.value.serverChatCharacterId = "12"
+  messageStoreState.value.serverChatAssistantKind = "character"
+  const api = (await import("@/services/tldw/TldwApiClient")).tldwClient
+  let rejectRead!: (error: Error) => void
+  vi.mocked(api.getChat).mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject }))
+  const options = { ...createHookOptions(), historyId: null, serverChatCharacterId: "12",
+    selectedCharacter: { id: "12", name: "Saved" },
+    selectedAssistant: { kind: "character", id: "12", name: "Saved", metadata: { selectionMode: "tracked" } } }
+  const { result } = renderHook(() => useChatActions(options as unknown as Parameters<typeof useChatActions>[0]))
+  const controller = new AbortController()
+  let pending!: ReturnType<typeof result.current.onSubmit>
+
+  await act(async () => {
+    pending = result.current.onSubmit({ message: "Keep the original question", image: "", controller })
+    await waitFor(() => expect(rejectRead).toBeTypeOf("function"))
+  })
+  if (boundary === "retired") h1.controller.retireSameTuple()
+  let outcome!: ChatSubmitResult
+  await act(async () => {
+    if (boundary === "stopped") controller.abort()
+    rejectRead(boundary === "stopped" ? new DOMException("Stopped", "AbortError") : new Error("settings_get_failed"))
+    outcome = await pending
+  })
+
+  expect(h1.roleplayAppend).not.toHaveBeenCalled()
+  expect(h1.recover).not.toHaveBeenCalled()
+  if (boundary === "stopped") {
+    expect(outcome).toEqual({ status: "skipped", reason: "Request cancelled" })
+    expect(options.notification.error).not.toHaveBeenCalled()
+    return
+  }
+  expect(outcome).toMatchObject({ status: "failed", errorMessage: "native_history_settings_unverified" })
+  if (boundary === "current") {
+    expect(getChatSubmitIssueMessage(outcome)).toContain("Your message has not been sent")
+    expect(outcome).toMatchObject({ restoreDraft: true })
+    const sourceIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined
+    expect(sourceIsCurrent?.()).toBe(true)
+    h1.controller.retireSameTuple()
+    expect(sourceIsCurrent?.()).toBe(false)
+  } else {
+    expect(options.notification.error).not.toHaveBeenCalled()
+    expect(outcome).not.toHaveProperty("restoreDraft")
   }
 })
 

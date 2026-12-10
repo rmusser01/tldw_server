@@ -44,6 +44,7 @@ import type {
   WorldBookProcessResponse,
 } from '../TldwApiClient'
 import { isRequestConfigScopeChangedError } from '../service-prompt-scope-error'
+import { getStructuredApiErrorCode } from '../api-error'
 import { trackServerChatWrite } from '@/store/server-chat-save-status'
 import {
   chatModelOutcomeTarget,
@@ -1150,7 +1151,14 @@ export const chatRagMethods = {
           method: "DELETE"
         })
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        const code = getStructuredApiErrorCode(error)
+        if (
+          hasRetried ||
+          isRequestConfigScopeChangedError(error) ||
+          code === "sync_server_frontend_client_private_disabled" ||
+          code === "sync_server_origin_idempotency_conflict" ||
+          !this.isVersionConflictError(error)
+        ) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)
@@ -1194,7 +1202,7 @@ export const chatRagMethods = {
         })
         return this.normalizeChatSummary(res)
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        if (hasRetried || isRequestConfigScopeChangedError(error) || !this.isVersionConflictError(error)) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)
@@ -1234,11 +1242,13 @@ export const chatRagMethods = {
   async listConversationShareLinks(
     this: TldwApiClientCore,
     chat_id: string | number,
-    options?: { scope?: ChatScope }
+    options?: { scope?: ChatScope } & ScopedRequestOptions
   ): Promise<ConversationShareLinksListResponse> {
     const cid = String(chat_id)
     const query = buildQuery(toChatScopeParams(options?.scope))
     return await bgRequest<ConversationShareLinksListResponse>({
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: appendPathQuery(
         `/api/v1/chat/conversations/${encodeURIComponent(cid)}/share-links`,
         query

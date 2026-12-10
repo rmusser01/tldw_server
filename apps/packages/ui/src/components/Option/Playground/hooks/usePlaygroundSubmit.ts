@@ -20,7 +20,7 @@ import {
 import { useComposerSubmit } from "@/components/Chat/composer/hooks/useComposerSubmit"
 import { executeSlashCommand } from "@/hooks/playground/useSlashCommands"
 import type { SlashCommandItem } from "@/types/slash-command"
-import type { ComposerDraftOwnership } from "@/components/Chat/composer/hooks/useComposerText"
+import type { ComposerDraftOwnership, UseComposerTextResult } from "@/components/Chat/composer/hooks/useComposerText"
 import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult,
@@ -35,6 +35,7 @@ import {
   documentProcessingSelectionKey,
   prepareChatDocumentAttachmentsForSend
 } from "@/services/chat-document-processing"
+import { documentProcessingRecoveryHint, documentProcessingStatusLabel } from "@/components/Common/Playground/document-processing-labels"
 import type {
   DocumentProcessingTurnMetadata,
   UploadedFile
@@ -55,7 +56,7 @@ type DocumentProcessingTurnReservation = {
 export type UsePlaygroundSubmitDeps = {
   form: any
   beginPromptAssistReset: () => number
-  restorePromptAssistAttempt: (attemptId: number) => void
+  restorePromptAssistAttempt: UseComposerTextResult["restorePromptAssistAttempt"]
   markPromptAssistAttemptSaved: (attemptId: number, acknowledgedDelivery?: boolean) => void
   captureDraftOwnership: () => ComposerDraftOwnership
   captureHistorySelection: () => () => boolean
@@ -728,17 +729,12 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
             )
           }
           notificationApi.error({
-            message: t(
-              "playground:documentProcessing.sendBlockedTitle",
-              "Document processing blocked"
-            ),
-            description:
-              firstBlockedOrFailed?.processingBlockedReason ||
-              firstBlockedOrFailed?.processingError ||
-              t(
-                "playground:documentProcessing.sendBlockedBody",
-                "Resolve the document processing issue before sending."
-              )
+            message: documentProcessingStatusLabel("blocked", t),
+            description: documentProcessingRecoveryHint(
+              firstBlockedOrFailed?.processingRecoveryActions ?? preparedDocuments.recoveryActions,
+              t,
+              preparedDocuments.turnMetadata.status
+            )
           })
           return
         }
@@ -870,10 +866,7 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
         },
         afterSend: (result) => {
           const outcome = normalizeChatSubmitResult(result)
-          if (outcome.status === "failed" && outcome.restoreDraft) {
-            draftOwnership.restoreAfterReset?.(promptAssistAttemptId)
-          }
-          if (draftOwnership.isOwnerCurrent() && isChatSubmitSuccess(normalizeChatSubmitResult(result as any))) {
+          if (draftOwnership.isOwnerCurrent() && isChatSubmitSuccess(outcome)) {
             markPromptAssistAttemptSaved(promptAssistAttemptId, result !== undefined)
             if (messageForModel && pageContextRevisionRef.current.revision === pageContextRevision) {
               clearImportedSidepanelContext?.()
@@ -881,7 +874,11 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
           } else if (draftOwnership.isOwnerCurrent() && outcome.status === "skipped" && outcome.questionKept) {
             markPromptAssistAttemptSaved(promptAssistAttemptId, true)
           } else if (shouldRestoreDraftAfterSubmit(outcome)) {
-            restorePromptAssistAttempt(promptAssistAttemptId)
+            const requestIsCurrent = outcome.status === "failed" ? outcome.restoreDraftIsCurrent : undefined
+            if (outcome.status === "failed") {
+              draftOwnership.restoreAfterReset?.(promptAssistAttemptId, requestIsCurrent)
+            }
+            restorePromptAssistAttempt(promptAssistAttemptId, requestIsCurrent)
           }
         },
         onSendError: () => restorePromptAssistAttempt(promptAssistAttemptId)

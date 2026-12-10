@@ -2,13 +2,14 @@ import React from 'react'
 import type { MessageInstance } from 'antd/es/message/interface'
 import type { QueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
-import { bgRequest } from '@/services/background-proxy'
+import { bgRequest, type BgRequestInit } from '@/services/background-proxy'
 import {
   createSmartMoodboardApi,
   removeNoteFromMoodboardApi,
   updateMoodboardRulesApi
 } from '@/services/notes-workspace'
 import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
+import { describeNotesCollectionWriteError, formatServerRequestErrorToast } from '@/utils/server-error-message'
 import { getSetting, setSetting } from '@/services/settings/registry'
 import {
   NOTES_PAGE_SIZE_SETTING,
@@ -520,7 +521,9 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     return result.items.map(mapNoteListItem)
   }, [authorityOwner, fetchListPage, isCurrentAuthority, listMode, listViewMode, page, pageSize, selectedMoodboardId, setTotal, sortOption])
 
-  const listQueryKey = [
+  const keywordQueryKey = effectiveKeywordTokens.join('|')
+  const activeTrashQuery = listMode === 'trash' ? trashQuery : ''
+  const listQueryKey = React.useMemo(() => [
     'notes',
     listMode,
     listQueryViewMode,
@@ -530,13 +533,14 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     pageSize,
     effectiveSortOption,
     selectedNotebookId ?? 'none',
-    effectiveKeywordTokens.join('|'),
+    keywordQueryKey,
     tagMatch,
-    listMode === 'trash' ? trashQuery : '',
+    activeTrashQuery,
     ...(authorityScope === undefined
       ? []
       : ['authority', authorityScope, 'generation', authorityOwner.generation])
-  ]
+  ], [activeTrashQuery, authorityOwner.generation, authorityScope, effectiveSortOption, keywordQueryKey, listMode,
+    listQueryViewMode, page, pageSize, query, selectedMoodboardId, selectedNotebookId, tagMatch])
   const {
     data: queryData,
     error,
@@ -575,11 +579,16 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   const data = authorityScope === null ? undefined : queryData
   const listErrorMessage = React.useMemo(() => {
     if (!isError) return null
+    if (listMode === 'active' && listViewMode === 'moodboard') {
+      return formatServerRequestErrorToast(error, t('option:notesSearch.requestErrors.loadCollectionNotes', {
+        defaultValue: 'Could not load notes in this collection.'
+      }), t)
+    }
     const messageText = String((error as any)?.message || error || '').trim()
     return messageText || t('option:notesSearch.loadErrorDescription', {
       defaultValue: 'The notes list failed to load. Retry the request or check server health.'
     })
-  }, [error, isError, t])
+  }, [error, isError, listMode, listViewMode, t])
 
   /** Raw notes from the query - pinning is applied at the component level */
   const rawNotes = React.useMemo(() => {
@@ -733,6 +742,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
 
   const {
     data: moodboardQueryData,
+    error: moodboardQueryError,
+    isError: hasMoodboardListError,
     isFetching: isMoodboardsFetching,
     refetch: refetchMoodboardsQuery
   } = useQuery({
@@ -758,13 +769,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
   })
   const moodboardData =
     authorityScope === null ? undefined : moodboardQueryData
-  const refetchMoodboards = React.useCallback(() => {
-    const requestOwner = authorityOwner
-    if (!isCurrentAuthority(requestOwner)) {
-      return Promise.resolve(undefined)
-    }
-    return refetchMoodboardsQuery()
-  }, [authorityOwner, isCurrentAuthority, refetchMoodboardsQuery])
+  const moodboardListError = authorityScope !== null && hasMoodboardListError
+    ? formatServerRequestErrorToast(moodboardQueryError, t('option:notesSearch.requestErrors.loadCollections', {
+      defaultValue: 'Could not load collections.'
+    }), t)
+    : null
+  const refetchMoodboards = React.useCallback(
+    (options?: Parameters<typeof refetchMoodboardsQuery>[0]) => {
+      if (!isCurrentAuthority(authorityOwner)) return Promise.resolve(undefined)
+      return refetchMoodboardsQuery(options)
+    },
+    [authorityOwner, isCurrentAuthority, refetchMoodboardsQuery]
+  )
 
   React.useEffect(() => {
     const nextMoodboards = Array.isArray(moodboardData) ? moodboardData : []
@@ -784,6 +800,46 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     return moodboards.find((item) => item.id === selectedMoodboardId) || null
   }, [moodboards, selectedMoodboardId])
 
+  const requestCollectionChange = React.useCallback(async <T,>(
+    request: BgRequestInit, refused: string
+  ) => {
+    if (!isCurrentAuthority(authorityOwner)) return null
+    try {
+      const data = await bgRequest<T>(request)
+      return isCurrentAuthority(authorityOwner) ? { data } : null
+    } catch (error) {
+      if (isCurrentAuthority(authorityOwner)) {
+        message.error(describeNotesCollectionWriteError(error, refused, t))
+      }
+      return null
+    }
+  }, [authorityOwner, isCurrentAuthority, message, t])
+
+  const finishCollectionChange = React.useCallback(async (
+    confirmation: string,
+    {
+      refresh = () => refetchMoodboards({ throwOnError: true }),
+      level = 'success',
+      onRefresh
+    }: { refresh?: () => Promise<unknown>; level?: 'success' | 'info'; onRefresh?: () => void } = {}
+  ) => {
+    if (!isCurrentAuthority(authorityOwner)) return
+    try {
+      await refresh()
+    } catch {
+      if (isCurrentAuthority(authorityOwner)) {
+        message.warning(t('option:notesSearch.requestErrors.collectionRefreshFailed', {
+          defaultValue: '{{confirmation}}. Reload Collections to see the latest changes.',
+          confirmation
+        }))
+      }
+      return
+    }
+    if (!isCurrentAuthority(authorityOwner)) return
+    onRefresh?.()
+    message[level](confirmation)
+  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, t])
+
   const createMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
     if (!isCurrentAuthority(requestOwner)) return
@@ -793,28 +849,31 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       okText: 'Create',
     })
     if (!name || !isCurrentAuthority(requestOwner)) return
-    try {
-      const created = await bgRequest<any>({
-        path: "/api/v1/notes/moodboards" as any,
-        method: "POST" as any,
-        body: { name }
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      const createdId = Number(created?.id)
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      if (Number.isFinite(createdId)) {
-        setSelectedMoodboardId(Math.floor(createdId))
-      }
-      setListViewMode("moodboard")
-      setPage(1)
-      message.success(`Created collection "${name}"`)
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not create collection")
-      }
+    const refused = t('option:notesSearch.requestErrors.createCollection', {
+      defaultValue: 'Could not create the collection.'
+    })
+    const result = await requestCollectionChange<{ id: number | string }>({
+      path: "/api/v1/notes/moodboards",
+      method: "POST",
+      body: { name }
+    }, refused)
+    if (!result || !isCurrentAuthority(requestOwner)) return
+    const createdId = Number(result.data?.id)
+    if (!Number.isInteger(createdId) || createdId < 1) {
+      message.error(describeNotesCollectionWriteError(undefined, refused, t))
+      return
     }
-  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, setSelectedMoodboardId])
+    await finishCollectionChange(t('option:notesSearch.moodboardCreateSuccess', {
+      defaultValue: 'Created collection "{{name}}"',
+      name
+    }), {
+      onRefresh: () => {
+        setSelectedMoodboardId(createdId)
+        setListViewMode("moodboard")
+        setPage(1)
+      }
+    })
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, setSelectedMoodboardId, t])
 
   const renameMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
@@ -835,23 +894,20 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       !isCurrentAuthority(requestOwner)
     ) return
     const expectedVersion = selectedMoodboard.version ?? 1
-    try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
-        method: "PATCH" as any,
-        headers: { "expected-version": String(expectedVersion) } as any,
-        body: { name: nextName }
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      message.success(`Renamed collection to "${nextName}"`)
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not rename collection")
-      }
-    }
-  }, [authorityOwner, isCurrentAuthority, message, refetchMoodboards, selectedMoodboard])
+    const result = await requestCollectionChange({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}`,
+      method: "PATCH",
+      headers: { "expected-version": String(expectedVersion) },
+      body: { name: nextName }
+    }, t('option:notesSearch.requestErrors.renameCollection', {
+      defaultValue: 'Could not rename the collection.'
+    }))
+    if (!result) return
+    await finishCollectionChange(t('option:notesSearch.moodboardRenameSuccess', {
+      defaultValue: 'Renamed collection to "{{name}}"',
+      name: nextName
+    }))
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, selectedMoodboard, t])
 
   const deleteMoodboard = React.useCallback(async () => {
     const requestOwner = authorityOwner
@@ -868,23 +924,18 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     })
     if (!ok || !isCurrentAuthority(requestOwner)) return
     const expectedVersion = selectedMoodboard.version ?? 1
-    try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}` as any,
-        method: "DELETE" as any,
-        headers: { "expected-version": String(expectedVersion) } as any
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      await refetchMoodboards()
-      if (!isCurrentAuthority(requestOwner)) return
-      setPage(1)
-      message.success("Collection deleted")
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error("Could not delete collection")
-      }
-    }
-  }, [authorityOwner, confirmDanger, isCurrentAuthority, message, refetchMoodboards, selectedMoodboard])
+    const result = await requestCollectionChange({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}`,
+      method: "DELETE",
+      headers: { "expected-version": String(expectedVersion) }
+    }, t('option:notesSearch.requestErrors.deleteCollection', {
+      defaultValue: 'Could not delete the collection.'
+    }))
+    if (!result) return
+    await finishCollectionChange(t('option:notesSearch.moodboardDeleteSuccess', {
+      defaultValue: 'Collection deleted'
+    }), { onRefresh: () => setPage(1) })
+  }, [authorityOwner, confirmDanger, finishCollectionChange, isCurrentAuthority, message, requestCollectionChange, selectedMoodboard, t])
 
   /** Puts a note in the selected collection; the only add path on /notes (NL-13). */
   const addNoteToMoodboard = React.useCallback(async (noteId: string | number) => {
@@ -894,30 +945,34 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
       message.warning("Select a collection first")
       return
     }
-    try {
-      await bgRequest({
-        path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}` as any,
-        method: "POST" as any
-      })
-      if (!isCurrentAuthority(requestOwner)) return
-      await refetch()
-      if (!isCurrentAuthority(requestOwner)) return
-      message.success(
-        t('option:notesSearch.moodboardAddOpenNoteSuccess', {
+    const refused = t('option:notesSearch.moodboardAddOpenNoteError', {
+      defaultValue: 'Could not add the note to this collection.'
+    })
+    const result = await requestCollectionChange<{ success: boolean; moodboard_id: number; note_id: string }>({
+      path: `/api/v1/notes/moodboards/${selectedMoodboard.id}/notes/${encodeURIComponent(String(noteId))}`,
+      method: "POST"
+    }, refused)
+    if (!result || !isCurrentAuthority(requestOwner)) return
+    const response = result.data
+    if (typeof response?.success !== "boolean" ||
+        response.moodboard_id !== selectedMoodboard.id || response.note_id !== String(noteId)) {
+      message.error(describeNotesCollectionWriteError(undefined, refused, t))
+      return
+    }
+    const confirmation = response.success
+      ? t('option:notesSearch.moodboardAddOpenNoteSuccess', {
           defaultValue: 'Added to "{{name}}"',
           name: selectedMoodboard.name
         })
-      )
-    } catch {
-      if (isCurrentAuthority(requestOwner)) {
-        message.error(
-          t('option:notesSearch.moodboardAddOpenNoteError', {
-            defaultValue: 'Could not add the note to this collection'
-          })
-        )
-      }
-    }
-  }, [authorityOwner, isCurrentAuthority, message, refetch, selectedMoodboard, t])
+      : t('option:notesSearch.moodboardAddOpenNoteAlreadyPresent', {
+          defaultValue: 'This note is already in "{{name}}"',
+          name: selectedMoodboard.name
+        })
+    await finishCollectionChange(confirmation, {
+      refresh: () => queryClient.invalidateQueries({ queryKey: listQueryKey, exact: true }, { throwOnError: true }),
+      level: response.success ? 'success' : 'info'
+    })
+  }, [authorityOwner, finishCollectionChange, isCurrentAuthority, listQueryKey, message, queryClient, requestCollectionChange, selectedMoodboard, t])
 
   /** Removes a manually pinned note from the selected collection (ADR-040 / ADR-142). */
   const removeNoteFromMoodboard = React.useCallback(async (noteId: string | number) => {
@@ -1546,7 +1601,7 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     bulkSelectedIds: effectiveBulkSelectedIds, setBulkSelectedIds: setPageBulkSelectedIds,
     moodboards, selectedMoodboardId, setSelectedMoodboardId,
     selectedMoodboard,
-    isMoodboardsFetching,
+    isMoodboardsFetching, moodboardListError, refetchMoodboards,
     moodboardTotalPages, moodboardCanGoPrev, moodboardCanGoNext,
     moodboardRangeStart, moodboardRangeEnd,
     notebookOptions, setNotebookOptions,

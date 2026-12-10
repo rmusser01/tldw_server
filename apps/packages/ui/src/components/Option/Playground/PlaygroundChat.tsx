@@ -211,6 +211,7 @@ export const PlaygroundChat = ({
     serverChatCharacterId,
     serverChatLoadState,
     serverChatLoadError,
+    serverChatLoadRecovery,
     stopStreamingRequest,
     isEmbedding,
     compareMode,
@@ -1391,7 +1392,11 @@ export const PlaygroundChat = ({
     <>
       <div className="relative flex w-full flex-col items-center pt-1 pb-4 sm:pt-8">
         {showSelectedServerChatLoadFailure ? (
-          <ServerChatLoadFailurePanel serverChatId={serverChatId as string} technicalDetail={serverChatLoadError} />
+          <ServerChatLoadFailurePanel
+            serverChatId={serverChatId as string}
+            technicalDetail={serverChatLoadError}
+            recovery={serverChatLoadRecovery}
+          />
         ) : showEmptyStarterRegion && (
           <div className="mt-1 w-full sm:mt-4">
             {chatModelsFailed && (

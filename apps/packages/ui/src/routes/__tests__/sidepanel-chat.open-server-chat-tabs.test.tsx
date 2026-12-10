@@ -8,6 +8,7 @@
  */
 import { useStoreChatModelSettings } from "@/store/model"
 import { useStoreMessageOption } from "@/store/option"
+import * as notificationHooks from "@/hooks/useAntdNotification"
 import {
   type SidepanelChatSnapshot,
   type SidepanelChatTab,
@@ -15,21 +16,25 @@ import {
 } from "@/store/sidepanel-chat-tabs"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import React from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import SidepanelChat from "../sidepanel-chat"
 import { chatDraftOwnerKey } from "@/hooks/useChatDraftOwner"
 
 const io = vi.hoisted(() => ({
   noop: () => {},
-  t: (key: string, fallback?: string) =>
-    typeof fallback === "string" ? fallback : key,
+  t: (key: string, fallback?: string | { defaultValue?: string }) =>
+    typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key,
   sequence: 0,
   data: new Map<string, unknown>(),
   server: vi.fn(),
+  openError: vi.fn(),
   updateChat: vi.fn(),
   getChat: vi.fn(),
   updateHistory: vi.fn(),
+  renameError: vi.fn(),
+  renameWarning: vi.fn(),
+  renameResult: undefined as boolean | void,
   loadedTitle: undefined as string | null | undefined,
   failCapture: new Set<string>(),
   manifest: vi.fn(),
@@ -74,6 +79,7 @@ vi.mock("@/hooks/chat/useHistorySelection", async () => {
     capture: Capture | null
     view: Capture["view"] | null
     status: "idle" | "ready"
+    error?: string
   }
   const empty = (): Live => ({ owner: null, capture: null, view: null, status: "idle" })
   return {
@@ -119,7 +125,7 @@ vi.mock("@/hooks/chat/useHistorySelection", async () => {
             await io.load(chatId)
             if (token !== epoch || target.isCurrent?.() === false) return false
             if (!chatId || io.failCapture.has(chatId)) {
-              live = empty()
+              live = { ...empty(), error: chatId ? "server_chat_not_found" : undefined }
               return false
             }
             const capture = captureFor(chatId)
@@ -229,7 +235,7 @@ vi.mock("@/hooks/useConnectionState", () => ({
 }))
 vi.mock("@/hooks/useServerOnline", () => ({ useServerOnline: io.noop }))
 vi.mock("@/hooks/useAntdNotification", () => ({
-  useAntdNotification: () => ({ warning: io.noop, error: io.noop })
+  useAntdNotification: () => ({ warning: io.noop, error: io.openError })
 }))
 vi.mock("@/hooks/useCharacterGreeting", () => ({
   useCharacterGreeting: io.noop
@@ -266,6 +272,9 @@ vi.mock("@/db/dexie/helpers", async (importOriginal) => ({
   formatSelectedHistory: (capture: { chatId: string }) => displayFor(capture.chatId),
   updateHistory: (...args: unknown[]) => io.updateHistory(...args)
 }))
+vi.mock("@/db/dexie/chat-persistence-transaction", () => ({
+  runChatPersistenceTransaction: (_signal: unknown, operation: () => Promise<unknown>) => operation()
+}))
 vi.mock("@/services/app", () => ({ copilotResumeLastChat: async () => false }))
 vi.mock("@/services/web-clipper/enrichment", () => ({
   readPendingWebClipAnalyzeRequest: () => null,
@@ -285,7 +294,7 @@ vi.mock("@/components/Sidepanel/Chat/form", () => ({
 }))
 vi.mock("@/components/Sidepanel/Chat/SidepanelHeaderSimple", () => ({
   SidepanelHeaderSimple: (props: {
-    onRenameTitle?: (title: string) => void
+    onRenameTitle?: (title: string) => boolean | void | Promise<boolean | void>
     loadEditableTitle?: () => Promise<string | null>
   }) => {
     const [editing, setEditing] = React.useState(false)
@@ -293,7 +302,9 @@ vi.mock("@/components/Sidepanel/Chat/SidepanelHeaderSimple", () => ({
     <>
       <button onClick={() => setEditing(true)}>Edit header title</button>
       {editing && <input aria-label="Header title draft" defaultValue="Uncommitted name" />}
-      <button onClick={() => props.onRenameTitle?.("Renamed in header")}>Rename from header</button>
+      <button onClick={async () => {
+        io.renameResult = await props.onRenameTitle?.("Renamed in header")
+      }}>Rename from header</button>
       <button
         onClick={() => {
           void props.loadEditableTitle?.().then((title) => {
@@ -448,6 +459,7 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     vi.restoreAllMocks()
     io.manifest.mockReset().mockImplementation(async (owner: { conversation_id: string }) => captureFor(owner.conversation_id))
     io.server.mockReset().mockImplementation(async (chatId: string) => serverMessages(chatId))
+    io.openError.mockReset()
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
     useSidepanelChatTabsStore.getState().clear()
     useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: null })
@@ -461,6 +473,23 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     render(<SidepanelChat />)
     await screen.findByText("chat-1 answer")
     expect(useStoreMessageOption.getState().selectedQuickPrompt).toBeNull()
+  })
+
+  it("explains a failed History read and keeps the current tab available while the user retries", async () => {
+    io.server.mockRejectedValueOnce(Object.assign(new Error("GET /api/v1/chats/chat-2/messages"), { status: 429 }))
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await waitFor(() => expect(io.openError).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Could not load this chat.",
+      description: "Wait a moment and try again."
+    })))
+    expect(screen.getByText("chat-1 answer")).toBeInTheDocument()
+    expect(tabHolding("chat-2")).toEqual([])
+
+    fireEvent.click(screen.getByRole("button", { name: "Open chat-2" }))
+    expect(await screen.findByText("chat-2 answer")).toBeInTheDocument()
+    expect(io.openError).toHaveBeenCalledOnce()
   })
 
   it("keeps the current tab's conversation while the opened chat loads, then opens it in its own tab", async () => {
@@ -534,6 +563,24 @@ describe("side-panel tabs when opening a past chat (XS-01)", () => {
     await waitFor(() => expect(savedTabs().activeTabId).toBe("tab-a"))
     expect(savedTabs().tabs).toHaveLength(2)
     expect(io.server).not.toHaveBeenCalled()
+  })
+
+  it("explains why an already-open chat cannot be selected without switching tabs", async () => {
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await screen.findByText("chat-2 answer")
+    fireEvent.click(screen.getByRole("button", { name: "Title chat-1" }))
+    await screen.findByText("chat-1 answer")
+
+    io.failCapture.add("chat-2")
+    fireEvent.click(await screen.findByRole("button", { name: "Open chat-2" }))
+    await waitFor(() => expect(io.openError).toHaveBeenCalledWith({
+      message: "Could not load this chat.",
+      description: "Check whether the chat is still in History."
+    }))
+    expect(savedTabs().activeTabId).toBe("tab-a")
+    expect(tabHolding("chat-2")).toHaveLength(1)
   })
 
   it("returns to the previous tab and drops the new one when the chat cannot be opened", async () => {
@@ -660,6 +707,17 @@ describe("side-panel header rename (XS-07)", () => {
     io.server.mockReset().mockImplementation(async (chatId: string) => serverMessages(chatId))
     io.updateChat.mockReset().mockImplementation(async (_id: string, data: { title: string }) => ({ title: data.title }))
     io.updateHistory.mockReset().mockResolvedValue(undefined)
+    io.renameError.mockClear()
+    io.renameWarning.mockClear()
+    io.renameResult = undefined
+    vi.spyOn(notificationHooks, "useAntdNotification").mockReturnValue({
+      error: io.renameError,
+      warning: io.renameWarning,
+      open: io.noop,
+      success: io.noop,
+      info: io.noop,
+      destroy: io.noop
+    })
     io.getChat.mockReset()
     io.loadedTitle = undefined
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
@@ -667,6 +725,8 @@ describe("side-panel header rename (XS-07)", () => {
     useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: null })
     seedTabs()
   })
+
+  afterEach(() => vi.restoreAllMocks())
 
   it("renames the active tab's server chat and local copy, not just the tab", async () => {
     render(<SidepanelChat />)
@@ -685,15 +745,63 @@ describe("side-panel header rename (XS-07)", () => {
     expect(io.updateHistory).toHaveBeenCalledWith("local-chat-1", "Renamed in header")
   })
 
-  it("keeps the tab's name when the server rename fails", async () => {
-    io.updateChat.mockRejectedValue(new Error("HTTP 409"))
+  it("returns a recoverable outcome for a current server rename failure", async () => {
+    io.updateChat.mockRejectedValue(Object.assign(new Error("private timeout detail"), { status: 504 }))
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
+    await waitFor(() => expect(io.renameResult).toBe(false))
+    expect(io.renameError).toHaveBeenCalledWith(expect.objectContaining({
+      description: "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."
+    }))
+    expect(useSidepanelChatTabsStore.getState().tabs.find((tab) => tab.id === "tab-a")?.label).toBe("Title chat-1")
+    expect(io.updateHistory).not.toHaveBeenCalled()
+  })
+
+  it("keeps the acknowledged title and warns when the device copy cannot be changed", async () => {
+    io.updateHistory.mockRejectedValue(new Error("Device storage unavailable"))
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
+
+    await waitFor(() => expect(io.renameResult).toBe(true))
+    expect(io.renameWarning).toHaveBeenCalledWith(expect.objectContaining({
+      message: "Chat title saved. The copy on this device could not be updated."
+    }))
+    expect(useSidepanelChatTabsStore.getState().tabs.find((tab) => tab.id === "tab-a")?.label).toBe("Renamed in header")
+    expect(io.renameError).not.toHaveBeenCalled()
+  })
+
+  it("keeps a late rename failure out of the next tab", async () => {
+    let fail!: (error: Error) => void
+    io.updateChat.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
     render(<SidepanelChat />)
     await screen.findByText("chat-1 answer")
     fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
     await waitFor(() => expect(io.updateChat).toHaveBeenCalled())
-    await act(async () => {})
-    expect(useSidepanelChatTabsStore.getState().tabs.find((tab) => tab.id === "tab-a")?.label).toBe("Title chat-1")
+    fireEvent.click(screen.getByRole("button", { name: "Scratch" }))
+    await waitFor(() => expect(savedTabs().activeTabId).toBe("scratch"))
+
+    await act(async () => fail(new Error("Late source failure")))
+    expect(io.renameError).not.toHaveBeenCalled()
     expect(io.updateHistory).not.toHaveBeenCalled()
+    expect(savedTabs().activeTabId).toBe("scratch")
+  })
+
+  it("retires a pending title edit when the user leaves and returns to the same tab", async () => {
+    let fail!: (error: Error) => void
+    io.updateChat.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    render(<SidepanelChat />)
+    await screen.findByText("chat-1 answer")
+    fireEvent.click(screen.getByRole("button", { name: "Rename from header" }))
+    await waitFor(() => expect(io.updateChat).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: "Scratch" }))
+    await waitFor(() => expect(savedTabs().activeTabId).toBe("scratch"))
+    fireEvent.click(screen.getByRole("button", { name: "Title chat-1" }))
+    await waitFor(() => expect(savedTabs().activeTabId).toBe("tab-a"))
+
+    await act(async () => fail(new Error("Departed edit")))
+    expect(io.renameError).not.toHaveBeenCalled()
   })
 
   it("renames the still-visible source while another chat prepares", async () => {

@@ -77,9 +77,12 @@ import {
 } from '~/components/Sidepanel/Chat/sidepanel-sidebar-layout';
 import { sidepanelScrollToLatestBottom } from '~/components/Sidepanel/Chat/sidepanel-scroll-latest';
 import {
+  isSameTabConversation,
   readTabConversationTitle,
   renameTabConversation,
 } from '~/components/Sidepanel/Chat/tab-conversation-actions';
+import { describeChatHistoryLoadError, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError } from '@/utils/server-error-message';
+import { isExplicitRequestCancellation } from '@/services/request-events';
 import { useMessage } from '~/hooks/useMessage';
 import { useSidepanelChatTabsStore } from '@/store/sidepanel-chat-tabs';
 import {
@@ -667,6 +670,11 @@ const SidepanelChatContent = ({
   const setRagMediaIds = useStoreMessageOption((state) => state.setRagMediaIds)
   const tabs = useSidepanelChatTabsStore((state) => state.tabs)
   const activeTabId = useSidepanelChatTabsStore((state) => state.activeTabId)
+  const activeTab = tabs.find((tab) => tab.id === activeTabId)
+  const titleTargetKey = JSON.stringify([activeTabId, activeTab?.serverChatId, activeTab?.historyId])
+  const activeTitleTarget = React.useMemo(() => ({}), [titleTargetKey])
+  const activeTitleTargetRef = React.useRef(activeTitleTarget)
+  activeTitleTargetRef.current = activeTitleTarget
   const modelSettingsSnapshot = useStoreChatModelSettings((state) =>
     pickChatModelSettings(state)
   )
@@ -1546,37 +1554,42 @@ const SidepanelChatContent = ({
   ])
 
   // The header shows the truncated tab label; a rename starts from the full title.
-  const loadActiveTabTitle = React.useCallback(async () => {
+  const activeTitleTargetIsCurrent = React.useCallback((tab: SidepanelChatTab) => {
     const store = useSidepanelChatTabsStore.getState()
-    const tab = store.tabs.find((item) => item.id === store.activeTabId)
-    if (!tab || !owner.isCurrent()) return null
-    const title = await readTabConversationTitle(tab, owner.snapshot.requestScope)
-    return owner.isCurrent() && useSidepanelChatTabsStore.getState().activeTabId === tab.id ? title : null
-  }, [owner])
+    return activeTitleTargetRef.current === activeTitleTarget &&
+      owner.isCurrent() && store.activeTabId === tab.id &&
+      store.tabs.some((current) => isSameTabConversation(tab, current))
+  }, [activeTitleTarget, owner])
+
+  const loadActiveTabTitle = React.useCallback(async () => {
+    if (!activeTab || !activeTitleTargetIsCurrent(activeTab)) return null
+    const title = await readTabConversationTitle(activeTab, owner.snapshot.requestScope)
+    return activeTitleTargetIsCurrent(activeTab) ? title : null
+  }, [activeTab, activeTitleTargetIsCurrent, owner])
 
   const handleRenameActiveTab = React.useCallback(
-    (nextLabel: string) => {
+    async (nextLabel: string): Promise<boolean> => {
       const trimmed = nextLabel.trim()
-      if (!owner.isCurrent() || isRestoringChat || !activeTabId || !trimmed) return
-      const tab = useSidepanelChatTabsStore.getState().tabs.find((item) => item.id === activeTabId)
-      if (!tab) return
-      // Rename the conversation, not just its tab (XS-07).
-      void renameTabConversation(tab, trimmed, owner.snapshot.requestScope)
-        .then((title) => {
-          if (owner.isCurrent()) useSidepanelChatTabsStore.getState().renameTab(tab.id, title)
+      if (!activeTab || !trimmed) return true
+      const isCurrent = () => activeTitleTargetIsCurrent(activeTab)
+      if (!isCurrent()) return true
+      if (isRestoringChat) return false
+      try {
+        const result = await renameTabConversation(activeTab, trimmed, owner.snapshot.requestScope, isCurrent)
+        if (!result || !isCurrent()) return true
+        useSidepanelChatTabsStore.getState().renameTab(activeTab.id, result.title)
+        if (result.deviceCopyFailed) notification.warning({ message: describeChatTitleDeviceCopyFailure(t) })
+        return true
+      } catch (error) {
+        if (!isCurrent()) return true
+        notification.error({
+          message: t("common:error", "Error"),
+          description: describeChatTitleRequestError(error, t, Boolean(activeTab.serverChatId))
         })
-        .catch((error) => {
-          console.error("[sidepanel] Failed to rename chat", error)
-          notification.error({
-            message: t("common:error", "Error"),
-            description: t(
-              "sidepanel:contextMenu.renameFailed",
-              "Couldn't rename this conversation. Its name is unchanged."
-            )
-          })
-        })
+        return false
+      }
     },
-    [activeTabId, owner, isRestoringChat, notification, t]
+    [activeTab, activeTitleTargetIsCurrent, owner, isRestoringChat, notification, t]
   )
 
   React.useEffect(() => {
@@ -1684,6 +1697,10 @@ const SidepanelChatContent = ({
   };
   useChatShortcuts(handleNewTab, !sidebarOverlayOpen);
 
+  const reportOpenHistoryFailure = React.useCallback((error: unknown, source: "server" | "device") => {
+    if (!isExplicitRequestCancellation(error)) notification.error(describeChatHistoryLoadError(error, t, source))
+  }, [notification, t])
+
   const handleSelectTab = React.useCallback(
     async (tabId: string, isAdmitted: () => boolean = () => true) => {
       if (!isAdmitted() || !owner.isCurrent() || (isRestoringChat && restoreFailure !== "target") || !tabId) return false
@@ -1709,8 +1726,20 @@ const SidepanelChatContent = ({
         useStoreMessageOption.getState().chatDraftAddress === source.chatDraftAddress
       preparingTabRef.current = current
       try {
-        const prepared = snapshot ? await prepareSnapshot(snapshot, current) : null
-        if (!current() || (snapshot && !prepared)) return false
+        const sourceKind = snapshot?.serverChatId ? "server" : "device"
+        let prepared: SidepanelChatSnapshot | null
+        try {
+          prepared = snapshot ? await prepareSnapshot(snapshot, current) : null
+        } catch (error) {
+          if (current()) reportOpenHistoryFailure(error, sourceKind)
+          return false
+        }
+        if (!current()) return false
+        if (snapshot && !prepared) {
+          const error = openingHistorySelection.getCurrent().error
+          if (error) reportOpenHistoryFailure(error, sourceKind)
+          return false
+        }
         if ((snapshot && !requestSettingsNavigation("/")) || !current()) return false
         saveActiveTabSnapshot()
         if (streaming) {
@@ -1741,6 +1770,7 @@ const SidepanelChatContent = ({
       historySelection,
       openingHistorySelection,
       prepareSnapshot,
+      reportOpenHistoryFailure,
       checkShownTab,
       isRestoringChat,
       restoreFailure,
@@ -1891,31 +1921,28 @@ const SidepanelChatContent = ({
           (chatData.historyInfo.server_scope_key &&
             chatData.historyInfo.server_scope_key !== owner.ownerKey)
         ) {
-          notification.error({
-            message: t('common:error', 'Error'),
-            description: t('common:serverChatLoadError', 'Failed to load conversation.'),
-          });
+          reportOpenHistoryFailure(undefined, "device")
           return false;
         }
 
-        if (
-          !(await openingHistorySelection.loadConversation(
-            { historyId: targetHistoryId, isCurrent: current },
-            null
-          )) ||
-          !current()
+        const loaded = await openingHistorySelection.loadConversation(
+          { historyId: targetHistoryId, isCurrent: current },
+          null
         )
-          return false;
+        if (!current()) return false
         const selected = openingHistorySelection.getCurrent();
         const address =
-          selected.owner &&
+          loaded && selected.owner &&
           selected.view &&
           selected.owner.kind !== 'unavailable' &&
           selected.owner.conversation_id ===
             (chatData.historyInfo.server_chat_id || targetHistoryId)
             ? chatDraftAddressForReceipt({ owner: selected.owner, view: selected.view })
             : null;
-        if (!address) return false;
+        if (!address) {
+          if (selected.error) reportOpenHistoryFailure(selected.error, "device")
+          return false
+        }
         const display =
           selected.capture?.status === 'captured' ? formatSelectedHistory(selected.capture) : null;
         const restoredHistory = display?.history ?? formatToChatHistory(chatData.messages);
@@ -1949,13 +1976,8 @@ const SidepanelChatContent = ({
           },
           snapshot
         )
-      } catch (err: any) {
-        if (!current()) return false;
-        notification.error({
-          message: t("common:error", "Error"),
-          description:
-            err?.message || t('common:serverChatLoadError', 'Failed to load conversation.'),
-        });
+      } catch (error) {
+        if (current()) reportOpenHistoryFailure(error, "device")
         return false;
       } finally {
         if (owner.isCurrent() && generation === loadGenerationRef.current && loadingGenerationRef.current === generation) {
@@ -1973,8 +1995,8 @@ const SidepanelChatContent = ({
       isRestoringChat,
       handleSelectTab,
       modelSettingsSnapshot,
-      notification,
       openSnapshotTab,
+      reportOpenHistoryFailure,
       saveActiveTabSnapshot,
       selectedModel,
       setDropedFile,
@@ -1982,7 +2004,6 @@ const SidepanelChatContent = ({
       stopStreamingRequest,
       streaming,
       newChatLabel,
-      t,
       tabs,
       toolChoice,
       truncateTabLabel,
@@ -2055,15 +2076,18 @@ const SidepanelChatContent = ({
           { serverChatId: chatId, isCurrent: current },
           null
         );
-        if (!loaded || !current()) return false;
+        if (!current()) return false;
         const selected = openingHistorySelection.getCurrent();
         const address =
-          selected.owner?.kind === 'native' &&
+          loaded && selected.owner?.kind === 'native' &&
           selected.owner.conversation_id === chatId &&
           selected.view
             ? chatDraftAddressForReceipt({ owner: selected.owner, view: selected.view })
             : null;
-        if (!address) return false;
+        if (!address) {
+          if (selected.error) reportOpenHistoryFailure(selected.error, "server")
+          return false
+        }
         const isCurrent = openingHistorySelection.fence();
         const historyOwner = openingHistorySelection.getCurrent().owner;
         const list = await tldwClient.listChatMessages(
@@ -2126,13 +2150,8 @@ const SidepanelChatContent = ({
           },
           snapshot
         )
-      } catch (err: any) {
-        if (!current()) return false;
-        notification.error({
-          message: t("common:error", "Error"),
-          description:
-            err?.message || t('common:serverChatLoadError', 'Failed to load conversation.'),
-        });
+      } catch (error) {
+        if (current()) reportOpenHistoryFailure(error, "server")
         return false;
       } finally {
         if (owner.isCurrent() && generation === loadGenerationRef.current && loadingGenerationRef.current === generation) {
@@ -2153,8 +2172,8 @@ const SidepanelChatContent = ({
       chatMode,
       handleSelectTab,
       modelSettingsSnapshot,
-      notification,
       openSnapshotTab,
+      reportOpenHistoryFailure,
       saveActiveTabSnapshot,
       selectedModel,
         selectedSystemPrompt,
@@ -2163,7 +2182,6 @@ const SidepanelChatContent = ({
       stopStreamingRequest,
       streaming,
       newChatLabel,
-      t,
       tabs,
       toolChoice,
       truncateTabLabel,
@@ -2752,11 +2770,7 @@ const SidepanelChatContent = ({
     ? `tldw:sidepanelChatDraft:${activeTabId}`
     : "tldw:sidepanelChatDraft"
 
-  const activeTabLabel = React.useMemo(() => {
-    const active = tabs.find((tab) => tab.id === activeTabId)
-    if (active?.label) return active.label
-    return newChatLabel
-  }, [activeTabId, tabs, newChatLabel])
+  const activeTabLabel = activeTab?.label || newChatLabel
 
   const webUiOpenActionRef = React.useRef<(() => Promise<boolean>) | null>(null)
   const [webUiOpenReady, setWebUiOpenReady] = React.useState(false)
@@ -3000,6 +3014,7 @@ const SidepanelChatContent = ({
             sidebarOpen={sidebarOpen}
             setSidebarOpen={setSidebarOpen}
             activeTitle={activeTabLabel}
+            titleTargetKey={titleTargetKey}
             chatReady={!isRestoringChat && owner.isCurrent() && webUiOpenReady}
             onRenameTitle={handleRenameActiveTab}
             onOpenFullPage={openHydratedChatInWebUi} fullPageDescription={fullPageInfo.description} notReadyReason={fullPageInfo.notReadyReason}

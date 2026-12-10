@@ -1223,6 +1223,153 @@
   "notes": {
     "message": "Notes"
   },
+  "notesSearch_requestErrors_importNotes": {
+    "message": "Could not import notes."
+  },
+  "notesSearch_requestErrors_refreshAfterImport": {
+    "message": "Import finished. Reload Notes to see the latest list."
+  },
+  "notesSearch_requestErrors_loadTags": {
+    "message": "Could not load tags."
+  },
+  "notesSearch_requestErrors_deleteTag": {
+    "message": "Could not delete the tag."
+  },
+  "notesSearch_requestErrors_renameTag": {
+    "message": "Could not rename the tag."
+  },
+  "notesSearch_requestErrors_mergeTags": {
+    "message": "Could not merge the tags."
+  },
+  "notesSearch_requestErrors_createManualLink": {
+    "message": "Could not create the manual link."
+  },
+  "notesSearch_requestErrors_removeManualLink": {
+    "message": "Could not remove the manual link."
+  },
+  "notesSearch_requestErrors_verifyNoteVersion": {
+    "message": "Could not check whether the note changed."
+  },
+  "notesSearch_requestErrors_moveToTrash": {
+    "message": "Could not move the note to Trash."
+  },
+  "notesSearch_requestErrors_restoreNote": {
+    "message": "Could not restore the note."
+  },
+  "notesSearch_requestErrors_restoreNotes": {
+    "message": "Could not finish restoring the notes."
+  },
+  "notesSearch_requestErrors_moveNotesToTrash": {
+    "message": "Could not finish moving the notes to Trash."
+  },
+  "notesSearch_requestErrors_addTagsToNotes": {
+    "message": "Could not finish adding tags to the selected notes."
+  },
+  "notesSearch_requestErrors_updateTask": {
+    "message": "Could not update the task."
+  },
+  "notesSearch_requestErrors_suggestTitle": {
+    "message": "Could not suggest a title."
+  },
+  "notesSearch_requestErrors_openNote": {
+    "message": "Could not open this note."
+  },
+  "notesSearch_requestErrors_openFlashcards": {
+    "message": "Could not open Flashcards."
+  },
+  "notesSearch_requestErrors_openStudyPack": {
+    "message": "Could not open the study pack."
+  },
+  "notesSearch_requestErrors_loadCollections": {
+    "message": "Could not load collections."
+  },
+  "notesSearch_requestErrors_loadCollectionNotes": {
+    "message": "Could not load notes in this collection."
+  },
+  "notesSearch_requestErrors_createCollection": {
+    "message": "Could not create the collection."
+  },
+  "notesSearch_requestErrors_renameCollection": {
+    "message": "Could not rename the collection."
+  },
+  "notesSearch_requestErrors_deleteCollection": {
+    "message": "Could not delete the collection."
+  },
+  "notesSearch_requestErrors_collectionChangeUnconfirmed": {
+    "message": "Could not confirm the collection change."
+  },
+  "notesSearch_requestErrors_collectionRefreshFailed": {
+    "message": "{{confirmation}}. Reload Collections to see the latest changes."
+  },
+  "notesSearch_insertUploadedAttachment": {
+    "message": "Insert uploaded attachment"
+  },
+  "notesSearch_attachmentListLoading": {
+    "message": "Loading uploaded attachments…"
+  },
+  "notesSearch_attachmentListEmpty": {
+    "message": "No uploaded attachments."
+  },
+  "notesSearch_attachmentListFailed": {
+    "message": "Could not load uploaded attachments."
+  },
+  "notesSearch_attachmentListMore": {
+    "message": "Load more files"
+  },
+  "notesSearch_attachmentUploadStartFailed": {
+    "message": "Could not start the attachment upload."
+  },
+  "notesSearch_attachmentUploadComplete_one": {
+    "message": "Uploaded one attachment."
+  },
+  "notesSearch_attachmentUploadComplete_other": {
+    "message": "Uploaded {{count}} attachments."
+  },
+  "notesSearch_attachmentUploadStored_one": {
+    "message": "Uploaded one attachment to \"{{title}}\". Open that note and choose Insert uploaded attachment to add its link."
+  },
+  "notesSearch_attachmentUploadStored_other": {
+    "message": "Uploaded {{count}} attachments to \"{{title}}\". Open that note and choose Insert uploaded attachment to add their links."
+  },
+  "notesSearch_attachmentUploadRejected_one": {
+    "message": "Could not upload one attachment."
+  },
+  "notesSearch_attachmentUploadRejected_other": {
+    "message": "Could not upload {{count}} attachments."
+  },
+  "notesSearch_attachmentUploadUnconfirmed_one": {
+    "message": "Could not confirm one upload."
+  },
+  "notesSearch_attachmentUploadUnconfirmed_other": {
+    "message": "Could not confirm {{count}} uploads."
+  },
+  "notesSearch_undoTagsRestored_one": {
+    "message": "Restored tags on {{count}} note."
+  },
+  "notesSearch_undoTagsRestored_other": {
+    "message": "Restored tags on {{count}} notes."
+  },
+  "notesSearch_undoTagsSkipped": {
+    "message": "Skipped {{notes}} because they changed after the tags were added."
+  },
+  "notesSearch_undoTagsUnconfirmed": {
+    "message": "Could not confirm the tag restore for {{notes}}."
+  },
+  "notesSearch_wikilinkRenameRequestUnconfirmed": {
+    "message": "Could not confirm the link update."
+  },
+  "notesSearch_wikilinkRenameRequestRefused": {
+    "message": "Could not update links."
+  },
+  "notesSearch_wikilinkRenameRemainingUnconfirmed": {
+    "message": "Could not confirm the remaining link updates."
+  },
+  "notesSearch_wikilinkRenameUndoIncomplete": {
+    "message": "Some links were restored. Could not confirm the remaining changes."
+  },
+  "notesSearch_assistFailed": {
+    "message": "Could not finish the note suggestion. Try again."
+  },
   "notesSearch_editingManual": {
     "message": "Editing: Manual"
   },
@@ -1258,6 +1405,9 @@
   },
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
+  },
+  "notesSearch_exportRequestFailed": {
+    "message": "Could not export notes."
   },
   "notesSearch_exportSuccess": {
     "message": "Exported {{count}} notes ({{size}})"
@@ -1398,7 +1548,7 @@
     "message": "Open linked conversation"
   },
   "notesSearch_openConversationError": {
-    "message": "Failed to open linked conversation."
+    "message": "Could not open the linked chat."
   },
   "notesSearch_noLinkedConversation": {
     "message": "No linked conversation to open."
@@ -1510,6 +1660,9 @@
   },
   "notesSearch_notesStudioCreateError": {
     "message": "Failed to create Notes Studio note."
+  },
+  "notesSearch_notesStudioCreatedOpenFailed": {
+    "message": "The Notes Studio note was created. Open it from the notes list or reload Notes."
   },
   "notesSearch_notesStudioLoadError": {
     "message": "Failed to load Notes Studio state."
@@ -6638,6 +6791,18 @@
   "notesSearch_moodboardCreateAction": {
     "message": "New collection"
   },
+  "notesSearch_moodboardCreateSuccess": {
+    "message": "Created collection \"{{name}}\""
+  },
+  "notesSearch_moodboardRenameSuccess": {
+    "message": "Renamed collection to \"{{name}}\""
+  },
+  "notesSearch_moodboardDeleteSuccess": {
+    "message": "Collection deleted"
+  },
+  "notesSearch_retryCollections": {
+    "message": "Retry loading collections"
+  },
   "notesSearch_moodboardChoosePrompt": {
     "message": "Choose a collection above to see its notes."
   },
@@ -6659,8 +6824,11 @@
   "notesSearch_moodboardAddOpenNoteSuccess": {
     "message": "Added to \"{{name}}\""
   },
+  "notesSearch_moodboardAddOpenNoteAlreadyPresent": {
+    "message": "This note is already in \"{{name}}\""
+  },
   "notesSearch_moodboardAddOpenNoteError": {
-    "message": "Could not add the note to this collection"
+    "message": "Could not add the note to this collection."
   },
   "notesSearch_taskChipLabel": {
     "message": "Tasks {{done}}/{{total}}"

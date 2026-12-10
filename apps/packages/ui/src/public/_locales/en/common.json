@@ -569,6 +569,9 @@
   "serverChats": {
     "message": "Server chats"
   },
+  "chatChangedRetryFailed": {
+    "message": "This chat changed on the server. Refresh and try again."
+  },
   "serverChatLoadError": {
     "message": "Failed to load server chat. Check your connection and try again."
   },
@@ -685,6 +688,375 @@
   },
   "privateModeSaveErrorTitle": {
     "message": "tldw can't save data"
+  },
+  "requestError_signInAgain": {
+    "message": "Sign in again or check your API key in Settings."
+  },
+  "requestError_forbidden": {
+    "message": "Your account does not have permission for this action."
+  },
+  "requestError_tooLarge": {
+    "message": "Try again with less content."
+  },
+  "requestError_rateLimited": {
+    "message": "Wait a moment and try again."
+  },
+  "requestError_scopeChanged": {
+    "message": "The active server or account changed. Reopen the page and try again."
+  },
+  "requestError_chatRequestFailed": {
+    "message": "Could not complete the chat request."
+  },
+  "requestError_continueFailed": {
+    "message": "Could not confirm the continued reply."
+  },
+  "requestError_characterImportFailed": {
+    "message": "Could not confirm the character import."
+  },
+  "requestError_checkCharacterFile": {
+    "message": "Check that the file is a valid character card, or choose another file."
+  },
+  "requestError_reviewCharacterImport": {
+    "message": "Check the character list before importing again."
+  },
+  "requestError_reloadCharacterList": {
+    "message": "Reload the character list before trying again."
+  },
+  "requestError_portraitChangeFailed": {
+    "message": "Could not confirm the character portrait change."
+  },
+  "requestError_favoriteChangeFailed": {
+    "message": "Could not confirm the favorite change."
+  },
+  "requestError_portraitChangedRefresh": {
+    "message": "Portrait change saved. Reload the page to see the latest portrait."
+  },
+  "requestError_portraitImageReadFailed": {
+    "message": "Could not read this image. Choose another image and try again."
+  },
+  "requestError_personaImageSaveFailed": {
+    "message": "Could not save your image. Choose a smaller image or check your browser storage settings."
+  },
+  "requestError_personaImageRemoveFailed": {
+    "message": "Could not remove your image. Check your browser storage settings and try again."
+  },
+  "requestError_personaImageVisibilityFailed": {
+    "message": "Your image was saved. Check the large portraits setting to display it."
+  },
+  "requestError_saveReplyToNotesFailed": {
+    "message": "Could not confirm the save to Notes."
+  },
+  "requestError_saveReplyToFlashcardsFailed": {
+    "message": "Could not confirm the save to Flashcards."
+  },
+  "requestError_reviewSavedReplyNote": {
+    "message": "Check Notes before trying again."
+  },
+  "requestError_reviewSavedReplyFlashcard": {
+    "message": "Check Flashcards and Notes before trying again."
+  },
+  "requestError_chatSaveStartFailed": {
+    "message": "Could not start saving this chat."
+  },
+  "requestError_chatSaveUnconfirmed": {
+    "message": "Could not confirm the chat save."
+  },
+  "requestError_chatSaveIncomplete": {
+    "message": "Earlier messages still need to be saved."
+  },
+  "requestError_reopenChatForSave": {
+    "message": "Reopen this chat and try again."
+  },
+  "requestError_reviewChatSave": {
+    "message": "Check your chat history before trying again."
+  },
+  "requestError_chatSaveReconnect": {
+    "message": "Reconnect to the server, then retry saving this chat."
+  },
+  "requestError_chatSaveHistoryChanged": {
+    "message": "The saved chat history changed. Keep this chat and check the history on the server before trying again."
+  },
+  "requestError_followUpResearchUnconfirmed": {
+    "message": "Could not confirm the follow-up research run."
+  },
+  "requestError_reviewFollowUpResearch": {
+    "message": "Check linked research runs before starting another."
+  },
+  "requestError_undoUnconfirmed": {
+    "message": "Could not confirm the undo."
+  },
+  "requestError_reviewUndo": {
+    "message": "Check what was restored before trying again."
+  },
+  "requestError_chatRestoreUnconfirmed": {
+    "message": "Could not confirm the chat restore."
+  },
+  "requestError_chatRestoreSyncUnavailable": {
+    "message": "Chat restore is unavailable while synchronization is active on this server."
+  },
+  "requestError_reviewChatRemoval": {
+    "message": "Refresh Chat history and check Trash before trying again."
+  },
+  "requestError_chatNamedTrashUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" moved to Trash."
+  },
+  "requestError_chatTrashUnconfirmed": {
+    "message": "Could not confirm the move to Trash."
+  },
+  "requestError_chatTrashSyncUnavailable": {
+    "message": "This chat cannot be moved to Trash with its current synchronization settings."
+  },
+  "requestError_chatTrashSyncNotApplied": {
+    "message": "The server accepted the move to Trash. Chat history could not be updated. Refresh Chat history and Trash before trying again."
+  },
+  "requestError_chatNamedDeleteUnconfirmed": {
+    "message": "Could not confirm whether \"{{title}}\" was permanently deleted."
+  },
+  "requestError_chatDeleteUnconfirmed": {
+    "message": "Could not confirm permanent deletion."
+  },
+  "requestError_chatDeleteSyncUnavailable": {
+    "message": "Permanent deletion is unavailable while chat synchronization is active on this server."
+  },
+  "requestError_reviewChatMetadata": {
+    "message": "Refresh Chat history and check the saved chat before trying again."
+  },
+  "requestError_chatMetadataSyncUnavailable": {
+    "message": "This chat cannot be edited with its current synchronization settings."
+  },
+  "requestError_chatMetadataSyncNotApplied": {
+    "message": "The server accepted the chat change. Chat history could not be updated."
+  },
+  "requestError_chatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the chat title change."
+  },
+  "requestError_chatTopicChangeUnconfirmed": {
+    "message": "Could not confirm the chat topic change."
+  },
+  "requestError_chatStatusChangeUnconfirmed": {
+    "message": "Could not confirm the chat status change."
+  },
+  "requestError_localChatTitleChangeUnconfirmed": {
+    "message": "Could not confirm the title on this device. Reopen the chat and try again."
+  },
+  "requestError_chatTitleDeviceCopyFailed": {
+    "message": "Chat title saved. The copy on this device could not be updated."
+  },
+  "requestError_reviewShareLinks": {
+    "message": "Refresh the share links and check what changed before trying again."
+  },
+  "requestError_shareLinksLoadFailed": {
+    "message": "Could not load share links."
+  },
+  "requestError_chatShareCreateUnconfirmed": {
+    "message": "Could not confirm that a share link was created."
+  },
+  "requestError_chatShareRevokeUnconfirmed": {
+    "message": "Could not confirm that the share link was revoked."
+  },
+  "requestError_chatShareCreatedAddressUnavailable": {
+    "message": "Share link created. Refresh the share links to find it."
+  },
+  "requestError_chatShareCopyAddressUnavailable": {
+    "message": "Could not find the link to copy. Refresh the share links and try again."
+  },
+  "requestError_chatShareCreatedCopyFailed": {
+    "message": "Share link created. Select the link below to copy it manually."
+  },
+  "requestError_chatShareCopyFailed": {
+    "message": "Select the link below to copy it manually."
+  },
+  "requestError_chatShareManualCopyLabel": {
+    "message": "Share link to copy"
+  },
+  "requestError_reviewChatFolderCreate": {
+    "message": "Check the folder list before trying again."
+  },
+  "requestError_checkChatAvailability": {
+    "message": "Check whether the chat is still in History."
+  },
+  "requestError_checkDeviceHistory": {
+    "message": "Check device history and try again."
+  },
+  "requestError_deviceChatLoadFailed": {
+    "message": "Could not open this chat on this device."
+  },
+  "requestError_chatFolderOpenFailed": {
+    "message": "Could not open this chat."
+  },
+  "requestError_chatFoldersLoadFailed": {
+    "message": "Could not load folders."
+  },
+  "requestError_chatTagsLoadFailed": {
+    "message": "Could not load tags."
+  },
+  "requestError_contextOptionsLoadFailed": {
+    "message": "Could not load context options."
+  },
+  "requestError_contextSelectionUnconfirmed": {
+    "message": "Could not confirm the context changes."
+  },
+  "requestError_reviewContextSelection": {
+    "message": "Check the selected options before trying again."
+  },
+  "requestError_chatExportFailed": {
+    "message": "Could not export this chat."
+  },
+  "requestError_chatExportAccountUnverified": {
+    "message": "Could not verify the active account. Try exporting again."
+  },
+  "requestError_chatExportDeviceReadFailed": {
+    "message": "Could not read this chat on this device. Check device history and try again."
+  },
+  "requestError_chatExportDownloadFailed": {
+    "message": "Could not start the download. Check your browser download settings and try again."
+  },
+  "requestError_chatFolderCreateUnconfirmed": {
+    "message": "Could not confirm that the folder was created."
+  },
+  "requestError_reviewChatFolderChanges": {
+    "message": "Check the selected chats' folders before trying again."
+  },
+  "requestError_reviewChatTagChanges": {
+    "message": "Check the tags on the selected chats before trying again."
+  },
+  "requestError_chatFolderChangesPartial": {
+    "message": "Saved {{saved}} of {{total}} folder changes."
+  },
+  "requestError_chatFolderChangesUnconfirmed": {
+    "message": "Could not confirm the folder changes."
+  },
+  "requestError_chatTagChangesPartial": {
+    "message": "Applied {{saved}} of {{total}} tag changes."
+  },
+  "requestError_chatTagChangesUnconfirmed": {
+    "message": "Could not confirm the tag updates."
+  },
+  "requestError_reviewWikilinks": {
+    "message": "Check the renamed note and its links before trying again."
+  },
+  "requestError_wikilinksAlreadyResolve": {
+    "message": "The note still has this title, so links to it already resolve."
+  },
+  "requestError_chooseUniqueNoteTitle": {
+    "message": "Another note has the same title. Choose a unique title and try again."
+  },
+  "requestError_chooseLinkableNoteTitle": {
+    "message": "Choose a title that can be used in a link and try again."
+  },
+  "requestError_checkRenamedNote": {
+    "message": "Reload Notes and check whether the renamed note is still available."
+  },
+  "requestError_checkNoteAvailability": {
+    "message": "Reload Notes and check whether this note is still available."
+  },
+  "requestError_reloadNoteCollections": {
+    "message": "Reload Collections before trying again."
+  },
+  "requestError_reviewNoteCollectionChange": {
+    "message": "Reload Collections and check what changed before trying again."
+  },
+  "requestError_chooseSmallerNoteAttachment": {
+    "message": "Choose a smaller file."
+  },
+  "requestError_chooseNoteAttachment": {
+    "message": "Check the file or choose a different one."
+  },
+  "requestError_reviewNoteAttachmentUpload": {
+    "message": "Use Insert uploaded attachment to check before uploading again."
+  },
+  "requestError_allowMicrophone": {
+    "message": "Allow microphone access in your browser, then try again."
+  },
+  "requestError_chooseMicrophone": {
+    "message": "Connect a microphone or choose another input, then try again."
+  },
+  "requestError_checkMicrophone": {
+    "message": "Check the microphone in your device settings, then try again."
+  },
+  "requestError_checkVoiceSpeech": {
+    "message": "Check your speech model and voice in Settings, then try again."
+  },
+  "requestError_chooseAnotherChatModel": {
+    "message": "Choose another chat model and try again."
+  },
+  "requestError_checkVoiceProviderCredentials": {
+    "message": "Check the credentials for your chat provider in Settings."
+  },
+  "requestError_checkAudioLimits": {
+    "message": "Check the audio limits for your account before trying again."
+  },
+  "requestError_checkDictationModel": {
+    "message": "Check the transcription model in Settings, then try again."
+  },
+  "requestError_checkDictationAvailability": {
+    "message": "Check that your server supports dictation."
+  },
+  "requestError_retryDictationSpeech": {
+    "message": "Speak into the microphone and try again."
+  },
+  "requestError_dictationFailed": {
+    "message": "Could not transcribe your speech."
+  },
+  "requestError_allowClipPlayback": {
+    "message": "Allow audio playback in your browser, then try again."
+  },
+  "requestError_downloadClipForPlayback": {
+    "message": "Download it and open it in another audio player."
+  },
+  "requestError_microphoneUnavailable": {
+    "message": "Could not access the microphone."
+  },
+  "requestError_voiceChatDisconnected": {
+    "message": "Voice chat disconnected."
+  },
+  "requestError_voiceChatConnectionFailed": {
+    "message": "Could not connect to voice chat."
+  },
+  "requestError_voiceChatSpeechSetup": {
+    "message": "Voice chat needs a supported speech model and voice."
+  },
+  "requestError_voiceReplyAudioFailed": {
+    "message": "Could not play the voice reply."
+  },
+  "requestError_voiceChatStopped": {
+    "message": "Voice chat stopped."
+  },
+  "requestError_voiceChatAutoSendUnavailable": {
+    "message": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+  },
+  "requestError_voiceChatHistoryUnavailable": {
+    "message": "This voice turn may be missing from chat history. Copy anything you want to keep."
+  },
+  "requestError_voiceChatWarning": {
+    "message": "Voice chat is still running. If it stops responding, start it again."
+  },
+  "requestError_clipPlayFailed": {
+    "message": "Could not play this clip."
+  },
+  "requestError_readAloudFailed": {
+    "message": "Could not read this text aloud."
+  },
+  "requestError_chooseSpeechFormat": {
+    "message": "Try another speech provider or choose MP3 or WAV in Settings."
+  },
+  "requestError_checkReadAloudSetup": {
+    "message": "Check the speech provider, its credentials, and the voice in Settings."
+  },
+  "requestError_chatMessageNotAdded": {
+    "message": "Your message wasn't added to the chat."
+  },
+  "requestError_connection": {
+    "message": "Check the server connection and try again."
+  },
+  "requestError_retry": {
+    "message": "Try again."
+  },
+  "requestError_reattach": {
+    "message": "Remove the file and attach it again."
+  },
+  "requestError_attachmentCheckFailed": {
+    "message": "Could not check this attachment."
   },
   "error_label": {
     "message": "Error"
@@ -1016,6 +1388,15 @@
   "commandPalette_contentSearchFailed": {
     "message": "Chats and notes could not be searched."
   },
+  "commandPalette_chatSearchFailed": {
+    "message": "Could not search chats."
+  },
+  "commandPalette_noteSearchFailed": {
+    "message": "Could not search notes."
+  },
+  "commandPalette_someContentSearchFailed": {
+    "message": "Some content could not be searched."
+  },
   "commandPalette_newNote": {
     "message": "New note"
   },
@@ -1063,6 +1444,27 @@
   },
   "undo_restoredStatus": {
     "message": "Restored."
+  },
+  "undo_restored": {
+    "message": "Restored successfully"
+  },
+  "undo_restoreFailed": {
+    "message": "Failed to restore"
+  },
+  "undo_restorePartial": {
+    "message": "Undo partly complete"
+  },
+  "undo_expired": {
+    "message": "This Undo window ended. Refresh the list to see the latest changes."
+  },
+  "undo_restoreItemsUnconfirmed": {
+    "message": "Some items were restored. Could not confirm the rest."
+  },
+  "undo_restoreItemsFailed_one": {
+    "message": "Could not restore {{count}} item."
+  },
+  "undo_restoreItemsFailed_other": {
+    "message": "Could not restore {{count}} items."
   },
   "chatSidebar_historyLandmark": {
     "message": "Chat history"
@@ -2261,8 +2663,17 @@
   "chatSidebar_movedChatsToTrash_other": {
     "message": "Moved {{count}} chats to Trash."
   },
+  "chatSidebar_moveToTrashProgress": {
+    "message": "Moved {{deleted}} of {{total}} chats to Trash."
+  },
+  "chatSidebar_permanentDeleteProgress": {
+    "message": "Permanently deleted {{deleted}} of {{total}} chats."
+  },
   "chatSidebar_undoPartialRestored": {
     "message": "Restored {{restored}} of {{total}} chats."
+  },
+  "chatSidebar_undoNamedUnconfirmed": {
+    "message": "Could not confirm the restore of \"{{title}}\"."
   },
   "chatSidebar_stillInTrashNamed": {
     "message": "\"{{title}}\" is still in Trash."
@@ -2278,6 +2689,9 @@
   },
   "chatSidebar_permanentlyDeleted": {
     "message": "Chat permanently deleted."
+  },
+  "chatSidebar_chatsPermanentlyDeleted": {
+    "message": "Chats permanently deleted."
   },
   "chatSidebar_noSearchMatches": {
     "message": "No chats match “{{query}}”"
@@ -2383,9 +2797,6 @@
   },
   "chatSidebar_exportSuccess": {
     "message": "Chat exported."
-  },
-  "chatSidebar_exportFailed": {
-    "message": "Couldn't export this chat. Try again."
   },
   "chatSidebar_exporting": {
     "message": "Exporting chat…"

@@ -112,22 +112,36 @@ export const transcriptFileName = (title: string, extension: "md" | "json", time
 
 /** Save text as a file through the browser's download. */
 export const downloadTextFile = (content: string, filename: string, mimeType: string) => {
-  const url = URL.createObjectURL(new Blob([content], { type: mimeType }))
   const link = document.createElement("a")
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+  const url = URL.createObjectURL(new Blob([content], { type: mimeType }))
+  try {
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+  } finally {
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
 }
 
 export type TranscriptFormat = "markdown" | "json"
 
+export class ChatTranscriptDownloadError extends Error {
+  constructor(cause?: unknown) {
+    super("Could not start the chat transcript download", { cause })
+    this.name = "ChatTranscriptDownloadError"
+  }
+}
+
 /** Download a transcript as Markdown or JSON. */
 export const downloadTranscript = (transcript: ChatTranscript, format: TranscriptFormat) => {
-  if (format === "json")
-    downloadTextFile(formatTranscriptJson(transcript), transcriptFileName(transcript.title, "json"), "application/json")
-  else
-    downloadTextFile(formatTranscriptMarkdown(transcript), transcriptFileName(transcript.title, "md"), "text/markdown")
+  const [content, extension, mimeType] = format === "json"
+    ? [formatTranscriptJson(transcript), "json", "application/json"] as const
+    : [formatTranscriptMarkdown(transcript), "md", "text/markdown"] as const
+  try {
+    downloadTextFile(content, transcriptFileName(transcript.title, extension), mimeType)
+  } catch (cause) {
+    throw new ChatTranscriptDownloadError(cause)
+  }
 }

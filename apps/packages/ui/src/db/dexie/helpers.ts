@@ -504,9 +504,8 @@ export const restoreChat = async (data: {
   return data.historyInfo.id
 }
 
-export const updateHistory = async (id: string, title: string) => {
-  await chatDB.chatHistories.update(id, { title })
-}
+export const updateHistory = (id: string, title: string) =>
+  chatDB.chatHistories.update(id, { title })
 
 export const pinHistory = async (id: string, is_pinned: boolean) => {
   await chatDB.chatHistories.update(id, { is_pinned })
