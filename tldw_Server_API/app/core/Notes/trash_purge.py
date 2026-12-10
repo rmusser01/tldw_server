@@ -19,10 +19,12 @@ with §5.4), decided per note:
   the log): a tombstone is captured as the delete route captures one, then the
   row is purged.
 
-A purge never fails because of Sync. While an unresolved conflict blocks the
-dataset, for a note another dataset of the owner holds (Q9 of #3299), and when
-Sync itself fails, the row is purged and nothing is published. Earlier revisions
-stay in the Sync log.
+A purge a user asks for never fails because of Sync. While an unresolved
+conflict blocks the dataset, for a note another dataset of the owner holds (Q9
+of #3299), and when Sync itself fails, the row is purged and nothing is
+published. The unattended retention job passes ``defer_unpublished``: a note
+that needs a tombstone Sync cannot take now (blocked dataset, Sync failure) is
+left in Trash for its next pass instead. Earlier revisions stay in the Sync log.
 """
 
 from __future__ import annotations
@@ -44,7 +46,11 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
 from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncMaterializationPredecessorError
 from tldw_Server_API.app.core.Sync.v2.models import SyncObjectState
-from tldw_Server_API.app.core.Sync.v2.server_origin import AppliedServerOriginObject, SyncServerOriginBaseChangedError
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    AppliedServerOriginObject,
+    SyncServerOriginBaseChangedError,
+    SyncServerOriginMutationNotSupportedError,
+)
 
 NotePurgeReason = Literal["user_purged", "retention_purged"]
 
@@ -58,12 +64,16 @@ class NotePurgeResult:
     """What one purge did.
 
     Attributes:
-        purged: ``False`` when the owner has no note with the id.
+        purged: ``False`` when the owner has no note with the id, or when the
+            purge was deferred.
         tombstone_published: A Sync tombstone was published for the purge.
+        deferred: The note needs a tombstone Sync cannot take now, and the
+            caller asked to wait (``defer_unpublished``); it stays in Trash.
     """
 
     purged: bool
     tombstone_published: bool
+    deferred: bool = False
 
 
 @dataclass(slots=True)
@@ -77,12 +87,15 @@ class NotesTrashPurgeResult:
             were listed.
         failed_ids: Notes left in Trash because their purge raised. Each is
             logged with the owner and the error type, and the others go on.
+        deferred_ids: Notes left in Trash until Sync can publish their
+            tombstone (only with ``defer_unpublished``).
     """
 
     purged_ids: list[str] = field(default_factory=list)
     published_ids: list[str] = field(default_factory=list)
     skipped_ids: list[str] = field(default_factory=list)
     failed_ids: list[str] = field(default_factory=list)
+    deferred_ids: list[str] = field(default_factory=list)
 
     def extend(self, other: NotesTrashPurgeResult) -> None:
         """Add another run's note ids to this one."""
@@ -90,6 +103,7 @@ class NotesTrashPurgeResult:
         self.published_ids.extend(other.published_ids)
         self.skipped_ids.extend(other.skipped_ids)
         self.failed_ids.extend(other.failed_ids)
+        self.deferred_ids.extend(other.deferred_ids)
 
 
 class _NoteGone(Exception):
@@ -132,6 +146,7 @@ def purge_trashed_note(
     expected_version: int,
     reason: NotePurgeReason,
     sync_service: Any | None,
+    defer_unpublished: bool = False,
 ) -> NotePurgeResult:
     """Permanently delete one note in Trash and tell Sync v2 devices when they need it.
 
@@ -143,13 +158,18 @@ def purge_trashed_note(
         reason: ``"user_purged"`` or ``"retention_purged"``, recorded in a
             published tombstone.
         sync_service: The owner's active Sync v2 service, or ``None``.
+        defer_unpublished: For an unattended caller that runs again later. A
+            note that needs a tombstone Sync cannot take now (a blocked
+            dataset, a Sync failure) is left in Trash and reported
+            ``deferred`` instead of purged unpublished.
 
     Returns:
         What the purge did. ``purged`` is ``False`` when the owner has no note
-        with the id.
+        with the id, or when it was deferred.
 
     Raises:
-        ConflictError: The note is not in Trash, or ``expected_version`` is stale.
+        ConflictError: The note is not in Trash, ``expected_version`` is stale,
+            or the note changed in the Sync log while it was being purged.
         CharactersRAGDBError: The database failed. Sync failures are never raised.
     """
 
@@ -167,6 +187,7 @@ def purge_trashed_note(
             note_id=note_id,
             expected_version=expected_version,
             reason=reason,
+            defer_unpublished=defer_unpublished,
         )
     if result.purged:
         cleanup_local_note_attachments(user_id, (note_id,))
@@ -180,6 +201,7 @@ def purge_trashed_notes(
     candidates: Iterable[dict[str, Any]],
     reason: NotePurgeReason,
     sync_service: Any | None,
+    defer_unpublished: bool = False,
 ) -> NotesTrashPurgeResult:
     """Purge each listed note that is still in Trash at the listed version.
 
@@ -190,6 +212,7 @@ def purge_trashed_notes(
             ``note_store.list_trash_purge_candidates`` returns them.
         reason: Recorded in a published tombstone.
         sync_service: The owner's active Sync v2 service, or ``None``.
+        defer_unpublished: As for :func:`purge_trashed_note`.
 
     Returns:
         The purged, published, skipped and failed note ids. A note restored or
@@ -209,6 +232,7 @@ def purge_trashed_notes(
                 expected_version=int(candidate["version"]),
                 reason=reason,
                 sync_service=sync_service,
+                defer_unpublished=defer_unpublished,
             )
         except ConflictError:
             result.skipped_ids.append(note_id)
@@ -221,6 +245,9 @@ def purge_trashed_notes(
                 user_id,
                 type(exc).__name__,
             )
+            continue
+        if outcome.deferred:
+            result.deferred_ids.append(note_id)
             continue
         if not outcome.purged:
             result.skipped_ids.append(note_id)
@@ -297,11 +324,13 @@ def _purge_with_sync(
     note_id: str,
     expected_version: int,
     reason: NotePurgeReason,
+    defer_unpublished: bool,
 ) -> NotePurgeResult:
     source = _SOURCES[reason]
     payload = _tombstone_payload(sync_service, reason)
     direct = _GuardedPurge(db, note_id, expected_version)
     published: list[tuple[str, str]] = []
+    unpublishable: Exception | None = None
     try:
         enrolled = _server_origin.delete_unenrolled_server_origin_objects(
             sync_service,
@@ -318,33 +347,33 @@ def _purge_with_sync(
             ],
             source=source,
             published_out=published,
+            refuse_while_blocked=defer_unpublished,
         )
     except _NoteGone:
         return NotePurgeResult(purged=False, tombstone_published=False)
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
         if direct.called:
             raise
-        _log_unpublished(note_id, exc)
-        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
-    if not enrolled:
-        # Sync never saw the note: it is purged, and published by id unless that was not possible.
-        return NotePurgeResult(purged=True, tombstone_published=bool(published))
+        # Raised before any delete. A note the log already tombstoned needs no publishing, so
+        # read its state before deciding.
+        unpublishable = exc
+    else:
+        if not enrolled:
+            # Sync never saw the note: it is purged, and published by id unless that was not possible.
+            return NotePurgeResult(purged=True, tombstone_published=bool(published))
 
     try:
         state = _server_origin.default_dataset_object_state(
             sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
         )
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
-        _log_unpublished(note_id, exc)
-        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+        return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
     if state is not None and state.deleted:
         # The log tombstoned the note when it went to Trash; devices already deleted it.
         return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
-
-    if state is None:
-        # History was accepted but never applied: no tombstone can build on it now.
-        _log_unpublished(note_id, None)
-        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    if unpublishable is not None or state is None:
+        # Sync refused the purge, or holds history that was never applied, which no tombstone can build on.
+        return _purge_unpublished(db, note_id, expected_version, unpublishable, defer=defer_unpublished)
     return _tombstone_then_purge(
         db,
         sync_service,
@@ -354,6 +383,7 @@ def _purge_with_sync(
         state=state,
         payload=payload,
         source=source,
+        defer_unpublished=defer_unpublished,
     )
 
 
@@ -367,6 +397,7 @@ def _tombstone_then_purge(
     state: SyncObjectState,
     payload: dict[str, object],
     source: str,
+    defer_unpublished: bool,
 ) -> NotePurgeResult:
     """The log holds the note live although its row is in Trash: tell devices, as the delete route does, then purge.
 
@@ -395,8 +426,7 @@ def _tombstone_then_purge(
     except (SyncServerOriginBaseChangedError, SyncHeadConflictError) as exc:
         raise _changed_during_purge(note_id) from exc
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
-        _log_unpublished(note_id, exc)
-        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+        return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
     envelope = captured.envelope
     if envelope.base_server_cursor != state.latest_server_cursor or envelope.object_revision is None:
         raise _changed_during_purge(note_id)
@@ -405,6 +435,25 @@ def _tombstone_then_purge(
         purged=_purge_row(db, note_id, int(envelope.object_revision)),
         tombstone_published=True,
     )
+
+
+def _purge_unpublished(
+    db: CharactersRAGDB, note_id: str, expected_version: int, exc: Exception | None, *, defer: bool
+) -> NotePurgeResult:
+    """Sync cannot take the tombstone the note needs: purge without it, or leave the note for a later pass.
+
+    A dataset whose policy refuses server-origin writes will not accept one
+    later either, so waiting cannot help there: the note is purged unpublished.
+    """
+    if defer and not isinstance(exc, SyncServerOriginMutationNotSupportedError):
+        logger.info(
+            "Notes purge: Sync cannot publish the purge of note {} now ({}); it stays in Trash for the next pass.",
+            note_id,
+            "unapplied history" if exc is None else type(exc).__name__,
+        )
+        return NotePurgeResult(purged=False, tombstone_published=False, deferred=True)
+    _log_unpublished(note_id, exc)
+    return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
 
 
 def _changed_during_purge(note_id: str) -> ConflictError:

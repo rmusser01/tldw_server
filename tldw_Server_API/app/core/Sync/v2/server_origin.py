@@ -476,6 +476,7 @@ def delete_unenrolled_server_origin_objects(
     tombstones: Sequence[AppliedServerOriginObject] = (),
     source: str = "server_api",
     published_out: list[tuple[SyncDomain, str]] | None = None,
+    refuse_while_blocked: bool = False,
 ) -> list[tuple[SyncDomain, str]]:
     """Delete, outside the log, the objects the dataset has never held, publish them by id, and return the rest.
 
@@ -523,6 +524,10 @@ def delete_unenrolled_server_origin_objects(
             id-only tombstone that was published and committed. It stays
             unchanged when nothing was published (a blocked dataset, a row
             another dataset holds, or a Sync transaction that rolled back).
+        refuse_while_blocked: For a caller that can come back later (the Notes
+            Trash retention job): while an unresolved conflict blocks the
+            dataset, objects without Sync history are refused too, before
+            any delete, instead of deleted directly with nothing published.
 
     Returns:
         The objects that have Sync history, in the given order. The caller
@@ -532,7 +537,8 @@ def delete_unenrolled_server_origin_objects(
         SyncServerOriginMutationNotSupportedError: The dataset policy does not
             allow server-origin writes. Raised before any delete.
         SyncMaterializationPredecessorError: An enrolled object needs a tombstone
-            and an unresolved projection conflict blocks the dataset. Raised
+            and an unresolved projection conflict blocks the dataset, or, with
+            ``refuse_while_blocked``, any object while it is blocked. Raised
             before any delete.
         SyncStoreError: The dataset, a domain or the fence is unavailable, or a
             tombstone is not an id-only delete of one of ``objects``. Raised
@@ -571,7 +577,7 @@ def delete_unenrolled_server_origin_objects(
                     or guarded.get_object_state(dataset.dataset_id, domain, object_id) is not None
                 )
                 (enrolled if has_history else unenrolled).append((domain, object_id))
-            if enrolled and blocker is not None:
+            if blocker is not None and (enrolled or (refuse_while_blocked and unenrolled)):
                 raise SyncMaterializationPredecessorError(
                     apply_status="conflict",
                     conflict_id=blocker.conflict_id,

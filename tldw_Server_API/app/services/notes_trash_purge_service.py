@@ -44,6 +44,7 @@ class NotesTrashPurgePassResult:
     published: int
     failed_owners: int
     failed_notes: int = 0
+    deferred: int = 0
 
 
 def trash_cutoff(now: datetime, retention_days: int) -> str:
@@ -80,6 +81,8 @@ def purge_owner_trash(
                 candidates=candidates,
                 reason="retention_purged",
                 sync_service=sync_service,
+                # Unattended: a note Sync cannot publish now waits for the next pass.
+                defer_unpublished=True,
             )
         )
         if len(candidates) < batch_size:
@@ -105,7 +108,7 @@ async def run_notes_trash_purge_pass(
     could leave synced devices holding a note the server no longer has.
     """
     cutoff = trash_cutoff(now, retention_days)
-    owners = purged = published = failed = failed_notes = 0
+    owners = purged = published = failed = failed_notes = deferred = 0
     after_id: int | None = None
 
     def stop_requested() -> bool:
@@ -138,11 +141,17 @@ async def run_notes_trash_purge_pass(
             purged += len(result.purged_ids)
             published += len(result.published_ids)
             failed_notes += len(result.failed_ids)
+            deferred += len(result.deferred_ids)
         if len(page) < _OWNER_PAGE_SIZE:
             break
         after_id = page[-1]
     return NotesTrashPurgePassResult(
-        owners=owners, purged=purged, published=published, failed_owners=failed, failed_notes=failed_notes
+        owners=owners,
+        purged=purged,
+        published=published,
+        failed_owners=failed,
+        failed_notes=failed_notes,
+        deferred=deferred,
     )
 
 
@@ -172,11 +181,13 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
                 resolve_sync_service=get_active_server_origin_sync_service_for_user,
                 stop_event=stop_event,
             )
-            if result.purged or result.failed_owners or result.failed_notes:
+            if result.purged or result.failed_owners or result.failed_notes or result.deferred:
                 logger.info(
-                    "Notes Trash retention purged={} published={} owners={} failed_owners={} failed_notes={}",
+                    "Notes Trash retention purged={} published={} deferred={} owners={} failed_owners={} "
+                    "failed_notes={}",
                     result.purged,
                     result.published,
+                    result.deferred,
                     result.owners,
                     result.failed_owners,
                     result.failed_notes,

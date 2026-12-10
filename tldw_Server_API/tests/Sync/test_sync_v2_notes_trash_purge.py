@@ -438,22 +438,30 @@ def test_two_purges_of_a_note_the_log_holds_live_publish_one_tombstone(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("through_the_log", [False, True], ids=["never_seen", "tombstoned_in_the_log"])
+_TRASH_CASES = ["never_seen", "tombstoned_in_the_log", "live_in_the_log"]
+
+
+def _in_trash(client: TestClient, db: CharactersRAGDB, case: str) -> tuple[str, int]:
+    """A note in Trash, in one of decision 28's three Sync cases; returns its id and Trash version."""
+    if case == "never_seen":
+        return "legacy-note", _trashed_outside_sync(db, "legacy-note")
+    note_id = _create_through_the_log(client, "Synced note")
+    if case == "live_in_the_log":
+        return note_id, _trash_directly(db, note_id)
+    version = int(db.get_note_by_id(note_id)["version"])
+    deleted = client.delete(f"/api/v1/notes/{note_id}", headers={"expected-version": str(version)})
+    assert deleted.status_code == 204, deleted.text
+    return note_id, int(db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+
+@pytest.mark.parametrize("case", _TRASH_CASES)
 def test_a_blocked_dataset_still_takes_the_purge_and_publishes_nothing(
     notes_client: TestClient,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
-    through_the_log: bool,
+    case: str,
 ) -> None:
-    if through_the_log:
-        note_id = _create_through_the_log(notes_client, "Synced note")
-        version = int(chacha_db.get_note_by_id(note_id)["version"])
-        deleted = notes_client.delete(f"/api/v1/notes/{note_id}", headers={"expected-version": str(version)})
-        assert deleted.status_code == 204, deleted.text
-        trash_version = int(chacha_db.get_note_by_id(note_id, include_deleted=True)["version"])
-    else:
-        note_id = "legacy-note"
-        trash_version = _trashed_outside_sync(chacha_db, note_id)
+    note_id, trash_version = _in_trash(notes_client, chacha_db, case)
     _block_dataset(sync_service)
     before = _log(sync_service)
 
@@ -463,6 +471,34 @@ def test_a_blocked_dataset_still_takes_the_purge_and_publishes_nothing(
     assert purged.json()["sync_tombstone_published"] is False
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert _log(sync_service) == before
+    assert _blocker(sync_service).conflict_id == "conflict-unresolved"
+
+
+@pytest.mark.parametrize("case", _TRASH_CASES)
+def test_the_retention_job_leaves_a_note_it_cannot_publish_for_a_later_pass(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    case: str,
+) -> None:
+    """Unattended, the job waits for the dataset to unblock; only a note devices already deleted goes now."""
+    from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
+
+    note_id, _version = _in_trash(notes_client, chacha_db, case)
+    _block_dataset(sync_service)
+    before = _log(sync_service)
+
+    result = purge_owner_trash(
+        chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
+    )
+
+    assert _log(sync_service) == before
+    if case == "tombstoned_in_the_log":
+        assert (result.purged_ids, result.deferred_ids) == ([note_id], [])
+        assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    else:
+        assert (result.purged_ids, result.deferred_ids, result.failed_ids) == ([], [note_id], [])
+        assert chacha_db.get_note_by_id(note_id, include_deleted=True) is not None
     assert _blocker(sync_service).conflict_id == "conflict-unresolved"
 
 

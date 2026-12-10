@@ -223,6 +223,25 @@ async def test_a_note_whose_purge_fails_does_not_stop_the_later_ones(
     assert "secret note body" not in logged
 
 
+class _BrokenSyncService:
+    """An active Sync service whose every call fails, as an unreachable Sync database does."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError("sync store unavailable")
+
+
+@pytest.mark.asyncio
+async def test_a_note_is_left_for_the_next_pass_when_sync_fails(tmp_path: Path) -> None:
+    """A user's purge goes ahead unpublished (Q8); the unattended job waits instead."""
+    db = _db(tmp_path, 1)
+    kept = _trashed(db, "Waits for Sync", "2026-01-01T00:00:00.000Z")
+
+    result = await _pass({1: db}, resolve_sync_service=lambda _owner: _BrokenSyncService())
+
+    assert (result.purged, result.deferred, result.failed_notes, result.failed_owners) == (0, 1, 0, 0)
+    assert db.get_note_by_id(kept, include_deleted=True) is not None
+
+
 @pytest.mark.asyncio
 async def test_a_pass_pages_through_owners(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "_OWNER_PAGE_SIZE", 2)
