@@ -19,6 +19,9 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     await_bounded_sync_call,
     await_owned_worker,
 )
+from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
+    provider_credential_base_url as _credential_base_url,  # agentic_execution imports this name from here
+)
 
 
 def _hyde_instruction_prompt() -> str:
@@ -255,20 +258,6 @@ def _runtime_local_embedding_call_kwargs(
         call_kwargs["base_url_override"] = endpoint.strip()
         call_kwargs["api_key_override"] = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
     return call_kwargs
-
-
-def _credential_base_url(handle: Any) -> str | None:
-    """Read the authorized endpoint from a redacted credential handle."""
-    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_section
-
-    app_config = getattr(handle, "app_config", None) or {}
-    provider = str(getattr(handle, "provider", "") or "")
-    provider_config = app_config.get(resolve_provider_section(provider)) or {}
-    for key in ("base_url", "api_base_url", "api_url", "endpoint"):
-        value = provider_config.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
 
 
 async def _resolve_runtime_embedding_call(
