@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager, migration_foreign_keys
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
@@ -7096,6 +7097,7 @@ def ensure_authnz_tables(db_path: Path) -> None:
         logger.debug("AuthNZ tables are up to date")
 
     with sqlite3.connect(db_path) as conn:
+        conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)
 
