@@ -193,6 +193,7 @@ async def _insert_user_deactivation_audit(
     actor_id: int | None,
     target_user_id: int,
     reason: str | None,
+    source_request_id: str | None = None,
 ) -> None:
     """Insert the required account audit in the source mutation transaction."""
 
@@ -201,6 +202,7 @@ async def _insert_user_deactivation_audit(
             "actor_id": actor_id,
             "target_user_id": target_user_id,
             "reason": reason,
+            **({"request_id": source_request_id} if source_request_id else {}),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -1014,6 +1016,7 @@ async def delete_user(
                 actor_id=principal.user_id,
                 target_user_id=user_id,
                 reason=reason,
+                source_request_id=source_request_id,
             )
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,

@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError, native_storage_system_stats
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.rbac import get_effective_permissions
-from tldw_Server_API.app.core.Logging.system_log_buffer import query_system_logs
+from tldw_Server_API.app.core.Logging.system_log_buffer import LogSearchError, query_system_logs
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_data_ops_service import (
@@ -736,6 +736,8 @@ async def list_system_logs(
     level: str | None,
     service: str | None,
     query: str | None,
+    query_mode: Literal["literal", "regex"] = "literal",
+    request_id: str | None = None,
     org_id: int | None,
     user_id: int | None,
     limit: int,
@@ -759,19 +761,24 @@ async def list_system_logs(
             pagination=build_offset_pagination_meta(total=0, limit=limit, offset=offset, count=0),
         )
 
-    items, total = await asyncio.to_thread(
-        query_system_logs,
-        start=start_dt,
-        end=end_dt,
-        level=level,
-        service=service,
-        query=query,
-        org_id=org_id if org_ids is None else None,
-        org_ids=org_ids,
-        user_id=user_id,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        items, total = await asyncio.to_thread(
+            query_system_logs,
+            start=start_dt,
+            end=end_dt,
+            level=level,
+            service=service,
+            query=query,
+            query_mode=query_mode,
+            request_id=request_id,
+            org_id=org_id if org_ids is None else None,
+            org_ids=org_ids,
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+        )
+    except LogSearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # The sorted page can include legacy rows whose timestamp could not be parsed.
     entries = [
         SystemLogEntry(**item) if isinstance(item.get("timestamp"), datetime)

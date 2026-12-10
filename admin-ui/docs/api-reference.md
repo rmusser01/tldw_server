@@ -864,6 +864,8 @@ Delete a feature flag.
 ### GET /admin/backups
 List backups.
 
+The server applies an exact `request_id` and the permitted user and organization scope before counting and paging. Use `query_mode=regex` with `query` to search message, logger, module, function, and request ID. Regex patterns are case-sensitive, limited to 256 characters, and time-bounded. The default `literal` mode searches message substrings.
+
 **Response:** `BackupsResponse`
 
 ### POST /admin/backups

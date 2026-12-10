@@ -2,6 +2,7 @@
 # Description: Pydantic schemas for admin endpoints
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 
 # Imports
@@ -652,10 +653,28 @@ class AuditLogEntry(BaseModel):
     action: str
     resource: str | None = None
     details: Any | None = None
+    request_id: str | None = None
     ip_address: str | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def _read_stored_request_id(self):
+        """Expose the correlation recorded in existing JSON audit details."""
+        if self.request_id:
+            return self
+        details = self.details
+        if isinstance(details, str):
+            try:
+                details = json.loads(details)
+            except ValueError:
+                return self
+        if isinstance(details, dict):
+            request_id = details.get("request_id") or details.get("context_request_id")
+            if isinstance(request_id, str) and request_id.strip():
+                self.request_id = request_id
+        return self
 
 
 class AuditLogResponse(BaseModel):
