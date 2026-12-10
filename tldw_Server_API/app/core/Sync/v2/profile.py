@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
     ProfileConflictError,
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 
@@ -302,13 +303,15 @@ class SyncV2ProfileManager:
             raise SyncStoreError("Sync profile bootstrap mode is invalid")
         if client_family != DEFAULT_CLIENT_FAMILY:
             raise SyncStoreError("Sync v2 M1 profile bootstrap requires chatbook client_family")
-        reservation = "manual_profile_reservation_v1"
-        if client_instance and (READING_BOOKMARKS in client_instance or reservation in client_instance):
-            feature = reservation if reservation in client_instance else READING_BOOKMARKS
+        reservation_features = {"manual_profile_reservation_v1", READING_BOOKMARKS, PERSONAL_COLLECTIONS}
+        instance = client_instance or {}
+        requested_reservations = reservation_features.intersection(instance)
+        if requested_reservations:
+            feature = next(iter(requested_reservations))
             if (
-                client_instance[feature] is not True or requested_domains is None or len(requested_domains)
-                or set(client_instance) - {feature, "supported_adapter_versions"}
-                or client_instance.get("supported_adapter_versions") or not device_id or self.service is None
+                instance[feature] is not True or requested_domains is None or len(requested_domains)
+                or set(instance) - {feature, "supported_adapter_versions"}
+                or instance.get("supported_adapter_versions") or not device_id or self.service is None
             ):
                 raise SyncStoreError("reading_bookmarks_bootstrap_invalid")
             device = self.service._require_registered_device(user_id, device_id)
@@ -357,7 +360,7 @@ class SyncV2ProfileManager:
             device_id=device_id,
             client_profile_id=client_profile_id,
         )
-        canonical_client_instance = dict(client_instance or {})
+        canonical_client_instance = dict(instance)
         expected_dataset_id = canonical_client_instance.pop("manual_product_dataset_id", None)
         if expected_dataset_id is not None and (existing is None or existing.dataset_id != expected_dataset_id):
             raise SyncStoreError("sync_product_selection_home_changed")

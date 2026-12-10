@@ -157,7 +157,8 @@ def check_binding(service, db, user: str, dataset_id: str, device_id: str) -> No
         raise BookmarkSelectionError
 
 
-def _check_actor(db, conn) -> None:
+def check_collections_actor(db, conn) -> None:
+    """Require the native PostgreSQL transaction to carry the authenticated Collections owner."""
     if (
         db.backend_type == BackendType.POSTGRESQL
         and db.backend.execute("SELECT current_setting('app.current_user_id',true)", connection=conn).scalar
@@ -167,7 +168,7 @@ def _check_actor(db, conn) -> None:
 
 
 def _scope(db, conn, dataset: str, device: str, *, require_selected=True) -> dict:
-    _check_actor(db, conn)
+    check_collections_actor(db, conn)
     row = db.backend.execute(
         """SELECT generation, EXISTS (SELECT 1 FROM reading_bookmark_devices
            WHERE user_id=? AND dataset_id=? AND device_id=?) AS selected
@@ -186,7 +187,7 @@ def selection(db, dataset: str, device: str, *, enable_epoch: str | None = None)
         with db._operation_backend_pin(), db._read_snapshot() as conn:
             return _scope(db, conn, dataset, device, require_selected=False)
     with db.transaction() as conn:
-        _check_actor(db, conn)
+        check_collections_actor(db, conn)
         writer_barrier(db, conn, exclusive=True)
         if _scope(db, conn, dataset, device, require_selected=False)["owner_epoch"] != enable_epoch:
             raise BookmarkEpochError
@@ -372,7 +373,7 @@ def put(db, dataset: str, device: str, epoch: str, uid: str, mutation: str, expe
     if str(UUID(uid)) != uid:
         raise ValueError("Invalid bookmark identity")
     with db.transaction() as conn:
-        _check_actor(db, conn)
+        check_collections_actor(db, conn)
         writer_barrier(db, conn, exclusive=True)
         scope = _scope(db, conn, dataset, device)
         scope.pop("selected")
