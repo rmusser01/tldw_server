@@ -43,6 +43,11 @@ from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     SyncStoreError,
 )
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+from tldw_Server_API.tests.Sync.test_sync_v2_workspace_blobs import (
+    _attachment_blob_service,
+    _attachment_intent,
+    _create_attachment_session,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -287,7 +292,7 @@ def test_the_deadline_the_service_composes_is_exact() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store) -> None:
+def test_eight_abandoned_uploads_do_not_lock_the_user_out(tmp_path: Path) -> None:
     """The reported defect, end to end through the limit check.
 
     `max_active_blob_uploads` defaults to 8. A client that starts 8 uploads and then
@@ -297,7 +302,8 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
     expiry predicate. Recovery needed the client to have remembered all 8 upload_ids, or a
     manual DB edit.
     """
-    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
+    service = _attachment_blob_service(tmp_path)
+    enrolled = service.store
 
     for index in range(8):
         enrolled.create_blob_upload_session(
@@ -310,10 +316,6 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
         )
 
     # Before the ninth attempt, the limit check must see no live uploads.
-    service = SyncV2Service.__new__(SyncV2Service)
-    service.store = enrolled
-    service.settings = SyncV2Settings()
-
     quota = enrolled.summarize_blob_quota("user-1", dataset_id="dataset-1")
     assert quota.active_upload_count == 0, (
         f"{quota.active_upload_count} abandoned sessions still count as active, so the "
@@ -321,23 +323,18 @@ def test_eight_abandoned_uploads_do_not_lock_the_user_out(enrolled: SyncV2Store)
     )
 
     # The ninth upload's limit check passes.
-    service._validate_blob_limits(
-        user_id="user-1",
-        dataset_id="dataset-1",
-        size_bytes=2048,
-        chunk_size=1024,
-        chunk_count=2,
-    )
+    _create_attachment_session(service, b"ninth", metadata=_attachment_intent())
 
 
-def test_eight_live_uploads_still_hit_the_limit(enrolled: SyncV2Store) -> None:
+def test_eight_live_uploads_still_hit_the_limit(tmp_path: Path) -> None:
     """Control: the limit must still bite when the sessions really are live.
 
     Otherwise this change would have removed the protection rather than fixed its
     accounting.
     """
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncStoreError
-    from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
+    service = _attachment_blob_service(tmp_path)
+    enrolled = service.store
 
     for index in range(8):
         enrolled.create_blob_upload_session(
@@ -349,18 +346,8 @@ def test_eight_live_uploads_still_hit_the_limit(enrolled: SyncV2Store) -> None:
             )
         )
 
-    service = SyncV2Service.__new__(SyncV2Service)
-    service.store = enrolled
-    service.settings = SyncV2Settings()
-
     with pytest.raises(SyncStoreError, match="active upload limit"):
-        service._validate_blob_limits(
-            user_id="user-1",
-            dataset_id="dataset-1",
-            size_bytes=2048,
-            chunk_size=1024,
-            chunk_count=2,
-        )
+        _create_attachment_session(service, b"ninth", metadata=_attachment_intent())
 
 
 def test_the_service_create_path_stamps_the_deadline(enrolled: SyncV2Store) -> None:
@@ -383,7 +370,6 @@ def test_the_service_create_path_stamps_the_deadline(enrolled: SyncV2Store) -> N
     service.id_factory = lambda prefix: f"{prefix}-stamped"
     service._require_blob_transfer = lambda: None
     service._require_blob_dataset = lambda **kwargs: None
-    service._validate_blob_limits = lambda **kwargs: None
     # Stubbed so the assertion stays about expires_at, not the notes-intent contract.
     service._normalize_notes_attachment_upload_metadata = (
         lambda **kwargs: dict(kwargs.get("metadata") or {})

@@ -98,9 +98,13 @@ The primary M2 upload path is resumable:
 4. `POST /api/v1/sync/blob-uploads/{upload_id}/complete`
 5. `DELETE /api/v1/sync/blob-uploads/{upload_id}`
 
-Upload creation requires the dataset, registered device, parent domain/object,
-attachment ID, content type, size, full `sha256:<hex>` payload hash, chunk size,
-chunk count, and idempotency key.
+Upload creation requires the dataset, parent domain/object, attachment ID,
+content type, size, full `sha256:<hex>` payload hash, chunk size, and chunk count.
+Both `device_id` and `idempotency_key` are optional. A supplied device must be
+registered to the uploader. Retrying the same key for the same uploader, dataset,
+and device (including an omitted device) returns the original upload ID and
+current session state, even at full quota. Changing the content or upload
+metadata under that key returns HTTP 409.
 
 Chunk upload requires `dataset_id`, `offset_bytes`, and a per-chunk
 `sha256:<hex>` hash. Completion succeeds only after all chunks and the full
@@ -118,6 +122,13 @@ Quota accounting is DB-backed:
 - completion moves bytes from reserved to committed usage;
 - dedupe by dataset and full payload hash must not double-charge committed
   blobs.
+
+The user byte limit covers the uploader’s active reservations and available
+blobs across all datasets. Both inline attachments and resumable uploads count
+toward it and respect the maximum blob size. Reusing available content already
+charged to that uploader in the same dataset consumes no additional bytes.
+Completing a resumable upload applies to its upload ID and returns the same
+blob on retry after staged chunks have been removed.
 
 ### Canonical Notes attachment APIs
 
