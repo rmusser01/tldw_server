@@ -56,9 +56,9 @@ def client(monkeypatch):
         fake.config.embedding_dim = embedding_dim
         return fake
     monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
-    def fake_create_embeddings_batch(texts, app_config, model_id):
+    async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
-    monkeypatch.setattr(vs, 'create_embeddings_batch', fake_create_embeddings_batch)
+    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
 
     # Stub Chunker to produce desired number of chunks regardless of method
     class StubChunker:
@@ -135,7 +135,7 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         def chunk_text(self, text, method=None, max_size=None, overlap=None):
             return ["c1", "c2", "c3"]
 
-    def exploding_embeddings(_texts, _app_config, _model_id):
+    async def exploding_embeddings(_texts, _provider, _model_id, **_kwargs):
         raise RuntimeError("embedding backend exploded")
 
     fake_adapter = FakeAdapter()

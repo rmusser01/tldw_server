@@ -162,3 +162,44 @@ def test_duplicate_store(client):
     data = dup.json()
     assert data['source_id'] == src['id']
     assert data['upserted'] == 1
+
+
+# ---- embeddings go through the shared batch function (TASK-13950.222 / .221) ----
+
+_DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+
+def _upsert_content(client):
+    store = client.post('/api/v1/vector_stores', json={'name': 'Embed', 'dimensions': 4}).json()
+    return client.post(
+        f"/api/v1/vector_stores/{store['id']}/vectors",
+        json={'records': [{'id': 'v1', 'content': 'hello', 'metadata': {}}]},
+    )
+
+
+def test_upsert_with_an_unimplemented_default_provider_is_a_400(client, monkeypatch):
+    from tldw_Server_API.app.core import config as cfg
+
+    monkeypatch.setitem(cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'voyage', 'embedding_model': 'voyage-3'})
+    r = _upsert_content(client)
+    assert r.status_code == 400, r.text
+    assert r.json()['detail'] == "Provider 'voyage' not implemented"
+
+
+def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch):
+    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
+    from tldw_Server_API.app.core import config as cfg
+
+    seen = []
+
+    async def fake(texts, provider, model_id=None, **kwargs):
+        seen.append((list(texts), provider, model_id, kwargs.get('metadata')))
+        return [[0.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake)
+    monkeypatch.setitem(
+        cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'huggingface', 'embedding_model': _DENIED_MODEL}
+    )
+    r = _upsert_content(client)
+    assert r.status_code == 200, r.text
+    assert seen == [(['hello'], 'huggingface', _DENIED_MODEL, {'user_id': '1'})]

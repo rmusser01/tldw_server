@@ -113,32 +113,29 @@ def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
     return bool(permissions & _ADMIN_CLAIM_PERMISSIONS)
 
 # Embeddings batch generator hook. Tests may monkeypatch this attribute directly or
-# replace the provider resolver via _get_embeddings_fn(). We intentionally avoid
-# importing the heavy embeddings stack at module import time.
-create_embeddings_batch = None  # type: ignore[assignment]
+# replace the resolver via _get_embeddings_fn(). We intentionally avoid importing the
+# heavy embeddings stack at module import time.
+create_embeddings_batch_async = None  # type: ignore[assignment]
+
 
 def _get_embeddings_fn():
-    """Return the embeddings batch function, preferring a patched module attribute.
-
-    - If tests monkeypatched `create_embeddings_batch`, use that.
-    - Else, lazily import the production function and cache it in the module global.
-    """
-    fn = globals().get("create_embeddings_batch")
+    """Return the shared async batch function, preferring a patched module attribute."""
+    fn = globals().get("create_embeddings_batch_async")
     if callable(fn):
         return fn
-    try:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-            create_embeddings_batch as _impl,
-        )
-        globals()["create_embeddings_batch"] = _impl
-        return _impl
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        _captured_exc = exc
-        def _err(*_args, **_kwargs):
-            raise RuntimeError(
-                "Embeddings service not available; patch _get_embeddings_fn() or create_embeddings_batch"
-            ) from _captured_exc
-        return _err
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async as _impl
+
+    return _impl
+
+
+async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any) -> list[list[float]]:
+    """Embed through the runtime entry, so admin denials, the cache and the breaker apply (TASK-13950.222)."""
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
+
+    model, resolved_provider = _resolve_model_and_provider(model_id, provider)
+    uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
+    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+
 
 router = APIRouter(
     tags=["vector-stores"],
@@ -822,17 +819,15 @@ async def upsert_vectors(
         # Choose provider from allowlist for this request to avoid policy failures on short content
         if provs and len(provs) > 0:
             provider = provs[0]
-        # Build app config with provider override for embedding backend
-        app_config = {"embedding_config": {**embedding_settings, "embedding_provider": provider}}
         mods = _allowed_models()
         if mods is not None and not _model_allowed(model_id, mods):
             raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            embedded = await loop.run_in_executor(None, embed_fn, texts_to_embed, app_config, model_id)
+            embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for vectors upsert: {e}")
             raise HTTPException(500, detail="Failed to generate embeddings for provided content") from e
@@ -1333,7 +1328,6 @@ async def query_vectors(
     elif payload.query:
         # Embed the text query
         embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        app_config = {"embedding_config": embedding_settings}
         model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
         provider = embedding_settings.get("embedding_provider", "openai")
         # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
@@ -1370,9 +1364,10 @@ async def query_vectors(
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embedded = await loop.run_in_executor(None, create_embeddings_batch, [payload.query], app_config, model_id)
+            embedded = await _embed_texts([payload.query], provider, model_id, current_user)
             qvec = embedded[0]
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for query: {e}")
             raise HTTPException(500, detail="Failed to generate embedding for query") from e
@@ -1854,7 +1849,6 @@ async def create_store_from_media(
         raise HTTPException(400, detail="No textual content found to embed")
 
     # Option B: Embed in slices to avoid large calls
-    app_config = {"embedding_config": embedding_settings}
 
     upserted_total = 0
     step = 64
@@ -1881,9 +1875,10 @@ async def create_store_from_media(
                 "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
             })
         try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            vecs = await loop.run_in_executor(None, embed_fn, subtexts, app_config, model_id)
+            vecs = await _embed_texts(subtexts, provider, model_id, current_user)
+        except HTTPException as e:
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail)[:200])
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             _vector_store_batches_db.update_batch(
                 batch_id,

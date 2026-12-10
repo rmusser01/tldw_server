@@ -88,10 +88,10 @@ def client(monkeypatch):
         return fake
     monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
     # mock embeddings batch to fixed vectors
-    def fake_create_embeddings_batch(texts, app_config, model_id):
+    async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         dim = 8
         return [[0.0]*dim for _ in texts]
-    monkeypatch.setattr(vs, 'create_embeddings_batch', fake_create_embeddings_batch)
+    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
     # override user dep
     async def override_user():
         return User(id=1, username='tester', email='t@e.com', is_active=True, is_admin=True)
