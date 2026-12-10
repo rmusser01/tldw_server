@@ -49,7 +49,7 @@ The gateway catalog, config, and API baseline passed 174 tests on Python 3.12.13
   shared UI package for both WebUI and extension behavior. Run Python via the
   project virtual environment and UI tests with the Bun workspace and Node 20.
 
-**ADR check** ADR required: yes. [ADR-121](../../ADR/121-browser-tts-selection-ownership.md)
+**ADR check** ADR required: yes. [ADR-152](../../ADR/152-browser-tts-selection-ownership.md)
 records the durable account/server ownership and atomic save boundary. [ADR-011](../../ADR/011-audio-api-semantics.md) governs
 Audio API auth and routing, [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md)
 governs provider egress, and [ADR-047](../../ADR/047-per-user-audio-preset-ownership.md)
@@ -561,9 +561,22 @@ attest which internal OpenRouter endpoint generated the audio.
   Deferred one minor first-use issue: a new backend selection during
   static-only discovery may require choosing its model manually.
 
-**Upstream integration pending.** A post-review dry run against verified `dev`
-at 5dc32728de found four conflicts: the ADR index, PlaygroundChat, TldwAuth,
-and watchlists.
-Upstream also uses ADR number 121 for another decision. Refresh and test the
-branch on `dev` before claiming merge readiness; a future PR still requires
-the requester's Change summary and the normal protected merge flow.
+**Rebase verification (2026-12-10).** Replayed all 12 V2 commits onto
+`dev` at `abf356d739`. Resolved conflicts in the ADR index, PlaygroundChat,
+TldwAuth, and Watchlists without dropping upstream timeline support, logout
+cache invalidation, or typed routes. The TTS decision is now ADR-152; its
+rationale is unchanged. Fixed a cookie logout fixture that could release
+its mock before the request began.
+
+- 606 offline backend tests passed. The opt-in live request was not rerun;
+  the Stage 4 receipt records the exact pre-rebase snapshot it verified.
+- 650 WebUI tests passed and the Chromium preference flow passed. The one
+  WebUI failure, `voice-conversation.cross-surface.contract.test.ts`, also
+  fails on clean `dev` because the upstream runtime error handler moved into
+  the shared voice chat hook.
+- Scoped Ruff and ESLint passed; Bandit found no issues in changed Python
+  runtime files. Its test-only B106 findings are synthetic scope strings.
+  All 32 WebUI typecheck diagnostics also occur on clean `dev`.
+
+A future PR still requires the requester's Change summary and the normal
+protected merge flow.
