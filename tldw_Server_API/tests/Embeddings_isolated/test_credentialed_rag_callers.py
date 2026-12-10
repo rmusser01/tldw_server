@@ -284,9 +284,14 @@ async def test_an_upstream_400_is_not_a_refusal(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_resilient_retrieval_does_not_retry_a_refusal():
+async def test_resilient_retrieval_does_not_retry_a_refusal(monkeypatch):
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
     from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
+    from tldw_Server_API.app.core.RAG.rag_service.resilience import ErrorRecoveryCoordinator
+
+    # A fresh coordinator: an earlier test may have left the process-wide retrieval breaker open.
+    coordinator = ErrorRecoveryCoordinator()
+    monkeypatch.setattr(up, "get_coordinator", lambda: coordinator)
 
     rcfg = up.RagRunConfig.from_kwargs(
         query="q", enable_resilience=True, retry_attempts=3, circuit_breaker=True
@@ -301,13 +306,9 @@ async def test_resilient_retrieval_does_not_retry_a_refusal():
             detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
         )
 
-    coordinator = up.get_coordinator()
-    breaker = coordinator.circuit_breakers.get("retrieval")
-    failures_before = breaker.failure_count if breaker is not None else 0
-
     with pytest.raises(HTTPException) as exc:
         await state.resilient_call("retrieval", denied_retrieval)
 
     assert exc.value.status_code == 403
     assert attempts == [1]
-    assert coordinator.circuit_breakers["retrieval"].failure_count == failures_before
+    assert coordinator.circuit_breakers["retrieval"].failure_count == 0
