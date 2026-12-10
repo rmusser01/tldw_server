@@ -443,6 +443,9 @@ def test_voice_mix_preset_round_trips(preset_client):
         [{"id": "jf_alpha", "weight": 1}],
         [{"id": "af_bella", "weight": 0}],
         [{"id": "af_bella", "weight": 101}],
+        [{"id": "af_bella(0.5)+af_nicole", "weight": 1}],
+        [{"weight": 1}],
+        [{"id": 7, "weight": 1}],
         [{"id": "af_bella", "weight": 1}] * 2,
     ],
 )
