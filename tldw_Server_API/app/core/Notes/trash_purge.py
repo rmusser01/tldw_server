@@ -1,0 +1,405 @@
+"""Permanent delete of notes in Trash, and what Sync v2 devices are told about it.
+
+NL-06, decision 28 of #3101 (ADR-142 §5 as amended). A purge removes a trashed
+note and its dependent rows for good. ``DELETE /notes/{id}/purge``,
+``POST /notes/trash/empty``, the Trash retention job and MCP's permanent delete
+all go through :func:`purge_trashed_note`.
+
+With Sync v2 active, devices learn of a purge under the #3198 rule (D7 §5.2 Q8
+with §5.4), decided per note:
+
+* **The log already tombstoned the note** (it went to Trash through the log):
+  the row is purged and nothing is published. Devices deleted their copies when
+  the tombstone arrived; a second one would add nothing.
+* **Sync never saw the note** (no head and no object state): the row is purged
+  through ``delete_unenrolled_server_origin_objects``, which publishes an id-only
+  tombstone, so a device that kept a copy outside Sync deletes it and a device
+  that later pushes the id gets a push conflict that blocks nothing.
+* **The log holds the note live although its row is in Trash** (trashed outside
+  the log): a tombstone is captured as the delete route captures one, then the
+  row is purged.
+
+A purge never fails because of Sync. While an unresolved conflict blocks the
+dataset, for a note another dataset of the owner holds (Q9 of #3299), and when
+Sync itself fails, the row is purged and nothing is published. Earlier revisions
+stay in the Sync log.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+    legacy_attachment_base_directory,
+    legacy_attachment_note_directory,
+)
+from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationPredecessorError
+from tldw_Server_API.app.core.Sync.v2.server_origin import AppliedServerOriginObject
+
+NotePurgeReason = Literal["user_purged", "retention_purged"]
+
+_NOTE_DOMAIN = "notes.note"
+# The routing label of a published tombstone; it also keys an id-only tombstone's envelope.
+_SOURCES: dict[str, str] = {"user_purged": "server_api", "retention_purged": "notes_trash_retention"}
+
+
+@dataclass(frozen=True, slots=True)
+class NotePurgeResult:
+    """What one purge did.
+
+    Attributes:
+        purged: ``False`` when the owner has no note with the id.
+        tombstone_published: A Sync tombstone was published for the purge.
+    """
+
+    purged: bool
+    tombstone_published: bool
+
+
+@dataclass(slots=True)
+class NotesTrashPurgeResult:
+    """What a purge of several notes did.
+
+    Attributes:
+        purged_ids: Notes permanently deleted.
+        published_ids: Purged notes whose Sync tombstone was published.
+        skipped_ids: Notes left alone: gone, restored, or changed since they
+            were listed.
+    """
+
+    purged_ids: list[str] = field(default_factory=list)
+    published_ids: list[str] = field(default_factory=list)
+    skipped_ids: list[str] = field(default_factory=list)
+
+
+class _NoteGone(Exception):
+    """The note disappeared between the Sync check and the purge."""
+
+
+class _GuardedPurge:
+    """The direct delete ``delete_unenrolled_server_origin_objects`` runs inside its fence."""
+
+    def __init__(self, db: CharactersRAGDB, note_id: str, expected_version: int) -> None:
+        self._db = db
+        self._note_id = note_id
+        self._expected_version = expected_version
+        self.called = False
+
+    def __call__(self, _objects: Sequence[tuple[str, str]]) -> None:
+        self.called = True
+        if not _purge_row(self._db, self._note_id, self._expected_version):
+            raise _NoteGone(self._note_id)
+
+
+def purge_sync_service_for_user(user_id: int | str) -> Any | None:
+    """Return the owner's active Sync v2 service for a purge from a request.
+
+    A lookup failure returns ``None``, so the purge goes ahead without publishing:
+    a user's purge never fails because of Sync (decision 28, Q8).
+    """
+    try:
+        return _server_origin.get_active_server_origin_sync_service_for_user(str(user_id))
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync
+        logger.warning(f"Notes purge: Sync lookup failed; purging without publishing ({type(exc).__name__}).")
+        return None
+
+
+def purge_trashed_note(
+    db: CharactersRAGDB,
+    *,
+    user_id: str,
+    note_id: str,
+    expected_version: int,
+    reason: NotePurgeReason,
+    sync_service: Any | None,
+) -> NotePurgeResult:
+    """Permanently delete one note in Trash and tell Sync v2 devices when they need it.
+
+    Args:
+        db: The owner's ChaChaNotes database.
+        user_id: The owner.
+        note_id: The note to purge.
+        expected_version: The note's version in Trash (optimistic lock).
+        reason: ``"user_purged"`` or ``"retention_purged"``, recorded in a
+            published tombstone.
+        sync_service: The owner's active Sync v2 service, or ``None``.
+
+    Returns:
+        What the purge did. ``purged`` is ``False`` when the owner has no note
+        with the id.
+
+    Raises:
+        ConflictError: The note is not in Trash, or ``expected_version`` is stale.
+        CharactersRAGDBError: The database failed. Sync failures are never raised.
+    """
+
+    if sync_service is None:
+        result = NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    else:
+        row = db.note_store.get_note_by_id(note_id, include_deleted=True)
+        if row is None:
+            return NotePurgeResult(purged=False, tombstone_published=False)
+        _require_purgeable(row, note_id=note_id, expected_version=expected_version)
+        result = _purge_with_sync(
+            db,
+            sync_service,
+            user_id=str(user_id),
+            note_id=note_id,
+            expected_version=expected_version,
+            reason=reason,
+        )
+    if result.purged:
+        cleanup_local_note_attachments(user_id, (note_id,))
+    return result
+
+
+def purge_trashed_notes(
+    db: CharactersRAGDB,
+    *,
+    user_id: str,
+    candidates: Iterable[dict[str, Any]],
+    reason: NotePurgeReason,
+    sync_service: Any | None,
+) -> NotesTrashPurgeResult:
+    """Purge each listed note that is still in Trash at the listed version.
+
+    Args:
+        db: The owner's ChaChaNotes database.
+        user_id: The owner.
+        candidates: ``{"id", "version"}`` dicts, as
+            ``note_store.list_trash_purge_candidates`` returns them.
+        reason: Recorded in a published tombstone.
+        sync_service: The owner's active Sync v2 service, or ``None``.
+
+    Returns:
+        The purged, published and skipped note ids. A note restored or changed
+        since it was listed is skipped, not an error.
+    """
+
+    result = NotesTrashPurgeResult()
+    for candidate in candidates:
+        note_id = str(candidate["id"])
+        try:
+            outcome = purge_trashed_note(
+                db,
+                user_id=user_id,
+                note_id=note_id,
+                expected_version=int(candidate["version"]),
+                reason=reason,
+                sync_service=sync_service,
+            )
+        except ConflictError:
+            result.skipped_ids.append(note_id)
+            continue
+        if not outcome.purged:
+            result.skipped_ids.append(note_id)
+            continue
+        result.purged_ids.append(note_id)
+        if outcome.tombstone_published:
+            result.published_ids.append(note_id)
+    return result
+
+
+def empty_trash(
+    db: CharactersRAGDB,
+    *,
+    user_id: str,
+    sync_service: Any | None,
+) -> NotesTrashPurgeResult:
+    """Permanently delete every note in the owner's Trash.
+
+    Without Sync it is one transaction. With Sync each note is purged on its own,
+    so each gets the decision of :func:`purge_trashed_note`.
+    """
+
+    if sync_service is None:
+        purged_ids: list[str] = []
+        db.note_store.empty_notes_trash(purged_ids_out=purged_ids)
+        cleanup_local_note_attachments(user_id, purged_ids)
+        return NotesTrashPurgeResult(purged_ids=purged_ids)
+    return purge_trashed_notes(
+        db,
+        user_id=user_id,
+        candidates=db.note_store.list_trash_purge_candidates(),
+        reason="user_purged",
+        sync_service=sync_service,
+    )
+
+
+def cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) -> None:
+    """Remove local legacy on-disk attachment directories for purged notes.
+
+    Sync v2 content-addressed blob storage is never deleted here and remains
+    governed by Sync v2 retention and GC policy (ADR-038, ADR-142).
+    """
+    if not note_ids:
+        return
+    try:
+        user_root = DatabasePaths.get_user_base_directory(user_id)
+        base_dir = legacy_attachment_base_directory(user_id, user_root=user_root)
+        user_root_resolved = user_root.resolve()
+        base_dir_resolved = base_dir.resolve()
+        base_dir_resolved.relative_to(user_root_resolved)
+    except (OSError, ValueError):
+        return
+    if not base_dir_resolved.exists():
+        return
+    for note_id in note_ids:
+        try:
+            note_dir = legacy_attachment_note_directory(
+                user_id,
+                note_id,
+                user_root=base_dir_resolved.parent,
+            ).resolve()
+            note_dir.relative_to(base_dir_resolved)
+            if note_dir != base_dir_resolved and note_dir.is_dir():
+                shutil.rmtree(note_dir)
+        except (OSError, ValueError) as exc:
+            logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
+
+
+def _purge_with_sync(
+    db: CharactersRAGDB,
+    sync_service: Any,
+    *,
+    user_id: str,
+    note_id: str,
+    expected_version: int,
+    reason: NotePurgeReason,
+) -> NotePurgeResult:
+    source = _SOURCES[reason]
+    payload = _tombstone_payload(sync_service, reason)
+    direct = _GuardedPurge(db, note_id, expected_version)
+    published: list[tuple[str, str]] = []
+    try:
+        enrolled = _server_origin.delete_unenrolled_server_origin_objects(
+            sync_service,
+            user_id=user_id,
+            objects=[(_NOTE_DOMAIN, note_id)],
+            delete=direct,
+            tombstones=[
+                AppliedServerOriginObject(
+                    domain=_NOTE_DOMAIN,
+                    operation="tombstone",
+                    object_id=note_id,
+                    payload=payload,
+                )
+            ],
+            source=source,
+            published_out=published,
+        )
+    except _NoteGone:
+        return NotePurgeResult(purged=False, tombstone_published=False)
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        if direct.called:
+            raise
+        _log_unpublished(note_id, exc)
+        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    if not enrolled:
+        # Sync never saw the note: it is purged, and published by id unless that was not possible.
+        return NotePurgeResult(purged=True, tombstone_published=bool(published))
+
+    try:
+        state = _server_origin.default_dataset_object_state(
+            sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
+        )
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        _log_unpublished(note_id, exc)
+        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    if state is not None and state.deleted:
+        # The log tombstoned the note when it went to Trash; devices already deleted it.
+        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+
+    # The log still holds the note live: tell devices, as the delete route does, then purge.
+    tombstone_published = False
+    try:
+        _server_origin.capture_server_origin_mutation(
+            sync_service,
+            user_id=user_id,
+            domain=_NOTE_DOMAIN,
+            operation="tombstone",
+            object_id=note_id,
+            payload=payload,
+            source=source,
+        )
+        tombstone_published = True
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        _log_unpublished(note_id, exc)
+    # Projecting the tombstone restamps the row's version; the Trash version was checked above.
+    current = db.note_store.get_note_by_id(note_id, include_deleted=True)
+    if current is None:
+        return NotePurgeResult(purged=False, tombstone_published=tombstone_published)
+    return NotePurgeResult(
+        purged=_purge_row(db, note_id, int(current["version"])),
+        tombstone_published=tombstone_published,
+    )
+
+
+def _require_purgeable(row: dict[str, Any], *, note_id: str, expected_version: int) -> None:
+    """Refuse, before anything reaches Sync, a note the guarded purge would refuse."""
+    if not bool(row.get("deleted")):
+        raise ConflictError(  # noqa: TRY003
+            "Move the note to Trash before permanently deleting it.",
+            entity="notes",
+            entity_id=note_id,
+        )
+    current_version = int(row.get("version") or 0)
+    if current_version != int(expected_version):
+        raise ConflictError(  # noqa: TRY003
+            f"Permanent delete for Note ID {note_id} failed: version mismatch "
+            f"(db has {current_version}, client expected {expected_version}).",
+            entity="notes",
+            entity_id=note_id,
+        )
+
+
+def _purge_row(db: CharactersRAGDB, note_id: str, expected_version: int) -> bool:
+    return bool(db.note_store.purge_deleted_note(note_id=note_id, expected_version=int(expected_version)))
+
+
+def _tombstone_payload(sync_service: Any, reason: NotePurgeReason) -> dict[str, object]:
+    """The id-only payload: when and why, and nothing of the note's title or content."""
+    deleted_at = None
+    try:
+        deleted_at = sync_service.clock()
+    except Exception:  # noqa: BLE001 - the clock is best effort; the purge does not depend on it
+        deleted_at = None
+    return {
+        "deleted_at": deleted_at or datetime.now(timezone.utc).isoformat(),
+        "reason": reason,
+    }
+
+
+def _log_unpublished(note_id: str, exc: Exception) -> None:
+    if isinstance(exc, SyncMaterializationPredecessorError):
+        logger.info(
+            "Notes purge: an unresolved Sync conflict blocks the dataset; note {} is purged and not published.",
+            note_id,
+        )
+        return
+    logger.warning(
+        "Notes purge: Sync could not record the purge of note {}; it is purged and not published ({}).",
+        note_id,
+        type(exc).__name__,
+    )
+
+
+__all__ = [
+    "NotePurgeReason",
+    "NotePurgeResult",
+    "NotesTrashPurgeResult",
+    "cleanup_local_note_attachments",
+    "empty_trash",
+    "purge_sync_service_for_user",
+    "purge_trashed_note",
+    "purge_trashed_notes",
+]

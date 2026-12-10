@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, purge_trashed_note
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
@@ -176,6 +177,47 @@ def test_postgres_a_blocked_dataset_still_takes_a_direct_delete_and_publishes_no
     assert _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _log(sync_service) == before
     assert not _has_sync_history(sync_service, "chat.message", LEGACY_QUESTION)
+
+
+def _notes_log(sync_service: SyncV2Service) -> list[tuple[str, str, str]]:
+    envelopes = sync_service.store.list_envelopes_after(_dataset_id(sync_service), 0, domains=["notes.note"], limit=50)
+    return [(item.operation, item.object_id, item.apply_status) for item in envelopes]
+
+
+def _trash_outside_sync(chacha_db: CharactersRAGDB, note_id: str) -> int:
+    _copy_outside_sync(chacha_db, "notes.note", note_id)
+    assert chacha_db.soft_delete_note(note_id=note_id, expected_version=1) is True
+    return int(chacha_db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+
+def test_postgres_note_purge_publishes_an_id_only_tombstone_and_never_blocks(
+    stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    """NL-06, decision 28 of #3101: a purged note Sync never saw is published by id; a blocked dataset takes none."""
+    _client, chacha_db, sync_service = stack
+    version = _trash_outside_sync(chacha_db, "legacy-note")
+
+    purged = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="legacy-note", expected_version=version,
+        reason="user_purged", sync_service=sync_service,
+    )
+
+    assert purged == NotePurgeResult(purged=True, tombstone_published=True)
+    assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
+    assert _object_state(sync_service, "notes.note", "legacy-note").deleted is True
+
+    blocked_version = _trash_outside_sync(chacha_db, "blocked-note")
+    _block_dataset(sync_service)
+
+    blocked = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="blocked-note", expected_version=blocked_version,
+        reason="retention_purged", sync_service=sync_service,
+    )
+
+    assert blocked == NotePurgeResult(purged=True, tombstone_published=False)
+    assert chacha_db.get_note_by_id("blocked-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
 
 
 def test_postgres_chat_with_both_kinds_of_row_tombstones_only_the_published_ones(

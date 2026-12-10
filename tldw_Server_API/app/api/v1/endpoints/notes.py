@@ -10,8 +10,7 @@ import json
 import mimetypes
 import os
 import re
-import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +37,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -196,6 +195,11 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
 from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
+from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
+from tldw_Server_API.app.core.Notes.trash_purge import (
+    purge_sync_service_for_user as _purge_sync_service_for_user,
+)
+from tldw_Server_API.app.core.Notes.trash_purge import purge_trashed_note as _purge_trashed_note
 from tldw_Server_API.app.core.Notes.wikilink_rename import (
     SaveNoteContent,
     WikilinkRestoreTarget,
@@ -1299,38 +1303,6 @@ def _get_note_attachments_dir(user_id: int | str, note_id: str, *, create: bool 
     if create:
         note_dir.mkdir(parents=True, exist_ok=True)
     return note_dir
-
-
-def _cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) -> None:
-    """Remove local legacy on-disk attachment directories for purged notes.
-
-    Sync v2 content-addressed blob storage is never deleted here and remains
-    governed by Sync v2 retention and GC policy (ADR-038, ADR-142).
-    """
-    if not note_ids:
-        return
-    try:
-        user_root = DatabasePaths.get_user_base_directory(user_id)
-        base_dir = legacy_attachment_base_directory(user_id, user_root=user_root)
-        user_root_resolved = user_root.resolve()
-        base_dir_resolved = base_dir.resolve()
-        base_dir_resolved.relative_to(user_root_resolved)
-    except (OSError, ValueError):
-        return
-    if not base_dir_resolved.exists():
-        return
-    for note_id in note_ids:
-        try:
-            note_dir = legacy_attachment_note_directory(
-                user_id,
-                note_id,
-                user_root=base_dir_resolved.parent,
-            ).resolve()
-            note_dir.relative_to(base_dir_resolved)
-            if note_dir != base_dir_resolved and note_dir.is_dir():
-                shutil.rmtree(note_dir)
-        except (OSError, ValueError) as exc:
-            logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
 
 
 def _sanitize_attachment_file_name(raw_name: str) -> str:
@@ -2886,17 +2858,57 @@ async def list_deleted_notes(
         handle_db_errors(e, "deleted notes list")
 
 
+_SYNC_RETENTION_ACTIVE_DESCRIPTION = (
+    "Deprecated: whether Sync v2 is active for the owner. A purge no longer keeps anything "
+    "beyond the Sync log's earlier revisions; read sync_tombstone_published instead."
+)
+
+
 class NotePurgeResponse(BaseModel):
     purged: bool
     note_id: str
-    sync_retention_active: bool = False
+    sync_retention_active: bool = Field(
+        False,
+        description=_SYNC_RETENTION_ACTIVE_DESCRIPTION,
+        json_schema_extra={"deprecated": True},
+    )
+    sync_tombstone_published: bool = Field(
+        False,
+        description=(
+            "True when the purge published a Sync v2 tombstone, so synced devices delete their copies. "
+            "False without Sync, when the note was already tombstoned when it went to Trash, and when "
+            "Sync could not take it (a blocked dataset, a note another dataset holds, or a Sync failure)."
+        ),
+    )
     message: str
 
 
 class NotesTrashEmptyResponse(BaseModel):
     purged_count: int
-    sync_retention_active: bool = False
+    sync_retention_active: bool = Field(
+        False,
+        description=_SYNC_RETENTION_ACTIVE_DESCRIPTION,
+        json_schema_extra={"deprecated": True},
+    )
+    sync_tombstone_published: bool = Field(
+        False,
+        description="True when the purge published a Sync v2 tombstone for at least one note.",
+    )
     message: str
+
+
+def _purge_sync_service(current_user: User) -> SyncV2Service | None:
+    """Return the owner's active Sync service for a purge; a lookup failure purges without Sync."""
+    return _purge_sync_service_for_user(current_user.id)
+
+
+def _purge_message(purged_count: int, *, published: bool) -> str:
+    if purged_count == 0:
+        return "Trash is already empty."
+    text = f"Permanently deleted {purged_count} note(s) from Trash."
+    if published:
+        text += " Synced devices will delete their copies."
+    return text
 
 
 @router.post(
@@ -2911,10 +2923,12 @@ async def empty_notes_trash(
     current_user: User = Depends(get_request_user),
     _: None = Depends(rbac_rate_limit("notes.delete")),
 ) -> NotesTrashEmptyResponse:
-    """Permanently remove all soft-deleted notes from this device's Trash.
+    """Permanently remove all soft-deleted notes in the owner's Trash.
 
-    When Sync v2 is active, local records are purged while cloud sync history
-    remains governed by the server's Sync v2 retention window (ADR-142).
+    With Sync v2 active, each note is purged under decision 28 of #3101: a note
+    Sync never saw is published as an id-only tombstone, a note the log already
+    tombstoned publishes nothing, and Sync never makes the purge fail. Earlier
+    revisions stay in the Sync log (ADR-142 §5).
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -2924,21 +2938,15 @@ async def empty_notes_trash(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged_ids: list[str] = []
-        purged_count = db.note_store.empty_notes_trash(purged_ids_out=purged_ids)
-        if purged_ids:
-            _cleanup_local_note_attachments(current_user.id, purged_ids)
-        if purged_count == 0:
-            msg = "Trash is already empty."
-        elif sync_retention_active:
-            msg = f"Removed {purged_count} note(s) from device; cloud backup retained per sync policy."
-        else:
-            msg = f"Permanently deleted {purged_count} note(s) from Trash."
+        sync_service = _purge_sync_service(current_user)
+        result = _empty_notes_trash(db, user_id=str(current_user.id), sync_service=sync_service)
+        purged_count = len(result.purged_ids)
+        published = bool(result.published_ids)
         return NotesTrashEmptyResponse(
             purged_count=purged_count,
-            sync_retention_active=sync_retention_active,
-            message=msg,
+            sync_retention_active=sync_service is not None,
+            sync_tombstone_published=published,
+            message=_purge_message(purged_count, published=published),
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "notes trash")
@@ -7767,9 +7775,12 @@ async def purge_note(
 ) -> NotePurgeResponse:
     """Permanently purge a single soft-deleted note with optimistic concurrency.
 
-    Requires the note to already be in Trash (`deleted = 1`). When Sync v2 is
-    active, local storage is purged while cloud history remains governed by the
-    Sync v2 retention policy (ADR-142).
+    Requires the note to already be in Trash (`deleted = 1`); otherwise, and for
+    a stale `expected-version`, it answers 409. With Sync v2 active, the purge
+    follows decision 28 of #3101: a note Sync never saw, or one the log still
+    holds live, is published as a tombstone; a note the log already tombstoned
+    publishes nothing; Sync never makes the purge fail. Earlier revisions stay in
+    the Sync log (ADR-142 §5).
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -7779,20 +7790,25 @@ async def purge_note(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged = db.note_store.purge_deleted_note(note_id=note_id, expected_version=expected_version)
-        if not purged:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
-        _cleanup_local_note_attachments(current_user.id, (note_id,))
-        msg = (
-            "Removed from device; cloud backup retained per sync policy."
-            if sync_retention_active
-            else "Note permanently deleted."
+        sync_service = _purge_sync_service(current_user)
+        result = _purge_trashed_note(
+            db,
+            user_id=str(current_user.id),
+            note_id=note_id,
+            expected_version=expected_version,
+            reason="user_purged",
+            sync_service=sync_service,
         )
+        if not result.purged:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        msg = "Note permanently deleted."
+        if result.tombstone_published:
+            msg += " Synced devices will delete their copies."
         return NotePurgeResponse(
             purged=True,
             note_id=note_id,
-            sync_retention_active=sync_retention_active,
+            sync_retention_active=sync_service is not None,
+            sync_tombstone_published=result.tombstone_published,
             message=msg,
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:

@@ -1,0 +1,344 @@
+"""A permanent delete from Trash reaches Sync v2 devices as an id-only tombstone (NL-06, decision 28 of #3101).
+
+``DELETE /notes/{id}/purge`` and ``POST /notes/trash/empty`` remove a trashed
+note for good. Decision 28 applies the #3198 rule (D7 §5.2 Q8 with §5.4):
+
+* a note Sync never saw (no head, no object state) is purged and one id-only
+  tombstone is published: a first-revision ``server-origin`` envelope with no
+  base and no content, already applied, with object state ``deleted``;
+* a note the log already tombstoned (it went to Trash through the log) is purged
+  and nothing is published, so no second tombstone exists;
+* a note the log still holds live although its row is in Trash (trashed outside
+  the log) gets a tombstone the way the delete route records one, then is purged;
+* the purge never blocks: while the dataset is blocked, and for a note another
+  dataset of the owner holds, the row is purged and nothing is published.
+
+A device that never had the note applies the tombstone as a no-op, one that kept
+a copy outside Sync deletes it, and one that later pushes the same id meets a
+push conflict that blocks nothing (§5.4).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
+from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS
+from tldw_Server_API.app.core.Sync.v2.server_origin import SERVER_ORIGIN_DEVICE_ID
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
+    PUSHER,
+    THIRD,
+    USER,
+    _block_dataset,
+    _blocker,
+    _copy_outside_sync,
+    _dataset_id,
+    _deliver,
+    _envelope,
+    _is_deleted,
+    _log,
+    _pull,
+    _push,
+    _service,
+    _state,
+)
+
+pytestmark = pytest.mark.integration
+
+NOTE = "notes.note"
+
+
+class _NoopRateLimiter:
+    async def check_user_rate_limit(self, user_id: int, endpoint: str, role: str = "user"):
+        return True, {}
+
+
+@pytest.fixture()
+def chacha_db(tmp_path: Path) -> Iterator[CharactersRAGDB]:
+    database = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id=USER)
+    try:
+        yield database
+    finally:
+        database.close_all_connections()
+
+
+@pytest.fixture()
+def sync_service(tmp_path: Path, chacha_db: CharactersRAGDB) -> Iterator[SyncV2Service]:
+    projection = CharactersRAGDB(db_path=chacha_db.db_path_str, client_id=USER)
+    try:
+        service = _service(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), projection)
+        service.register_device(user_id=USER, display_name="Phone", client_type="chatbook", device_id=THIRD)
+        yield service
+    finally:
+        projection.close_all_connections()
+
+
+@pytest.fixture()
+def notes_client(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> TestClient:
+    app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
+
+    async def _db_override():
+        return chacha_db
+
+    async def _user_override():
+        return User(id=USER, username=USER, is_admin=True)
+
+    app.dependency_overrides[notes_endpoint.get_chacha_db_for_user] = _db_override
+    app.dependency_overrides[notes_endpoint.get_request_user] = _user_override
+    app.dependency_overrides[notes_endpoint.get_rate_limiter_dep] = lambda: _NoopRateLimiter()
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda user_id: sync_service,
+        raising=False,
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture()
+def replica(tmp_path: Path) -> Iterator[tuple[SyncV2Service, CharactersRAGDB]]:
+    """Another replica that runs the same projection: its own Sync store and its own database."""
+    database = CharactersRAGDB(db_path=str(tmp_path / "replica" / "ChaChaNotes.db"), client_id=USER)
+    projection = CharactersRAGDB(db_path=database.db_path_str, client_id=USER)
+    try:
+        yield _service(SyncDatabase(sqlite_path=tmp_path / "replica" / "Sync_v2.db"), projection), database
+    finally:
+        projection.close_all_connections()
+        database.close_all_connections()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _trashed_outside_sync(db: CharactersRAGDB, note_id: str) -> int:
+    """A note written and trashed by a path that publishes nothing; returns its Trash version."""
+    _copy_outside_sync(db, NOTE, note_id)
+    _trash_directly(db, note_id)
+    return int(db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+
+def _trash_directly(db: CharactersRAGDB, note_id: str) -> int:
+    """Move a live note to Trash without the log; returns its Trash version."""
+    version = int(db.get_note_by_id(note_id)["version"])
+    assert db.soft_delete_note(note_id=note_id, expected_version=version) is True
+    return int(db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+
+def _purge(client: TestClient, note_id: str, version: int):
+    return client.delete(f"/api/v1/notes/{note_id}/purge", headers={"expected-version": str(version)})
+
+
+def _create_through_the_log(client: TestClient, title: str) -> str:
+    created = client.post("/api/v1/notes/", json={"title": title, "content": f"{title} body"})
+    assert created.status_code in {200, 201}, created.text
+    return str(created.json()["id"])
+
+
+def _note_entries(service: SyncV2Service, note_id: str) -> list[tuple[str, str, str, str]]:
+    return [entry for entry in _log(service) if entry[0] == NOTE and entry[2] == note_id]
+
+
+# ---------------------------------------------------------------------------
+# A note Sync never saw
+# ---------------------------------------------------------------------------
+
+
+def test_purging_a_note_sync_never_saw_publishes_one_id_only_tombstone(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    version = _trashed_outside_sync(chacha_db, "legacy-note")
+
+    purged = _purge(notes_client, "legacy-note", version)
+
+    assert purged.status_code == 200, purged.text
+    body = purged.json()
+    assert (body["purged"], body["sync_retention_active"], body["sync_tombstone_published"]) == (True, True, True)
+    assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
+    assert _log(sync_service) == [(NOTE, "tombstone", "legacy-note", "applied")]
+    (tombstone,) = _pull(sync_service, THIRD)
+    assert (tombstone.device_id, tombstone.base_server_cursor, tombstone.object_revision, tombstone.deleted) == (
+        SERVER_ORIGIN_DEVICE_ID, None, 1, True,
+    )
+    assert set(tombstone.payload) == {"deleted_at", "reason"}
+    assert tombstone.payload["reason"] == "user_purged"
+    assert "Before the profile" not in str(tombstone.payload)
+    assert _state(sync_service, NOTE, "legacy-note").deleted is True
+    assert _blocker(sync_service) is None
+
+
+def test_a_replica_that_kept_a_copy_deletes_it_and_one_that_never_had_it_changes_nothing(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    replica: tuple[SyncV2Service, CharactersRAGDB],
+) -> None:
+    version = _trashed_outside_sync(chacha_db, "legacy-note")
+    assert _purge(notes_client, "legacy-note", version).status_code == 200
+    pulled = _pull(sync_service, THIRD)
+    replica_service, replica_db = replica
+
+    _copy_outside_sync(replica_db, NOTE, "legacy-note")
+    delivered = _deliver(replica_service, pulled)
+
+    assert delivered.conflicts == []
+    assert [item.apply_status for item in delivered.accepted] == ["applied"]
+    assert _is_deleted(replica_db, NOTE, "legacy-note")
+    assert _state(replica_service, NOTE, "legacy-note").deleted is True
+
+
+def test_a_device_that_later_pushes_the_purged_id_gets_a_conflict_that_blocks_nothing(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    version = _trashed_outside_sync(chacha_db, "legacy-note")
+    assert _purge(notes_client, "legacy-note", version).status_code == 200
+
+    pushed = _push(sync_service, _envelope(sync_service, NOTE, "upsert", "legacy-note", device=PUSHER))
+
+    assert pushed.accepted == []
+    assert [item.entity_id for item in pushed.conflicts] == ["legacy-note"]
+    assert _blocker(sync_service) is None
+    assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
+    _create_through_the_log(notes_client, "Still writable")
+
+
+# ---------------------------------------------------------------------------
+# A note the log already tombstoned, and one it still holds live
+# ---------------------------------------------------------------------------
+
+
+def test_purging_a_note_trashed_through_the_log_publishes_nothing(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    version = int(chacha_db.get_note_by_id(note_id)["version"])
+    trashed = notes_client.delete(f"/api/v1/notes/{note_id}", headers={"expected-version": str(version)})
+    assert trashed.status_code == 204, trashed.text
+    before = _log(sync_service)
+    trash_version = int(chacha_db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["sync_tombstone_published"] is False
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _log(sync_service) == before
+    assert _note_entries(sync_service, note_id) == [
+        (NOTE, "upsert", note_id, "applied"),
+        (NOTE, "tombstone", note_id, "applied"),
+    ]
+
+
+def test_purging_a_note_the_log_holds_live_records_its_tombstone_first(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    """Trashed outside the log, so devices still hold it live: the purge tells them."""
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    trash_version = _trash_directly(chacha_db, note_id)
+    assert _state(sync_service, NOTE, note_id).deleted is False
+
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["sync_tombstone_published"] is True
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _note_entries(sync_service, note_id) == [
+        (NOTE, "upsert", note_id, "applied"),
+        (NOTE, "tombstone", note_id, "applied"),
+    ]
+    head = sync_service.store.get_current_head(_dataset_id(sync_service), NOTE, note_id)
+    assert head.payload["reason"] == "user_purged"
+    assert set(head.payload) == {"deleted_at", "reason"}
+    assert _state(sync_service, NOTE, note_id).deleted is True
+    assert _blocker(sync_service) is None
+
+
+def test_empty_trash_publishes_only_for_notes_sync_never_saw(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    _trashed_outside_sync(chacha_db, "legacy-note")
+    synced = _create_through_the_log(notes_client, "Synced note")
+    version = int(chacha_db.get_note_by_id(synced)["version"])
+    assert notes_client.delete(f"/api/v1/notes/{synced}", headers={"expected-version": str(version)}).status_code == 204
+    live = _create_through_the_log(notes_client, "Keep me")
+
+    emptied = notes_client.post("/api/v1/notes/trash/empty")
+
+    assert emptied.status_code == 200, emptied.text
+    body = emptied.json()
+    assert (body["purged_count"], body["sync_tombstone_published"]) == (2, True)
+    assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
+    assert chacha_db.get_note_by_id(synced, include_deleted=True) is None
+    assert chacha_db.get_note_by_id(live) is not None
+    assert _note_entries(sync_service, "legacy-note") == [(NOTE, "tombstone", "legacy-note", "applied")]
+    assert len(_note_entries(sync_service, synced)) == 2
+
+
+# ---------------------------------------------------------------------------
+# It never blocks
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("through_the_log", [False, True], ids=["never_seen", "tombstoned_in_the_log"])
+def test_a_blocked_dataset_still_takes_the_purge_and_publishes_nothing(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    through_the_log: bool,
+) -> None:
+    if through_the_log:
+        note_id = _create_through_the_log(notes_client, "Synced note")
+        version = int(chacha_db.get_note_by_id(note_id)["version"])
+        deleted = notes_client.delete(f"/api/v1/notes/{note_id}", headers={"expected-version": str(version)})
+        assert deleted.status_code == 204, deleted.text
+        trash_version = int(chacha_db.get_note_by_id(note_id, include_deleted=True)["version"])
+    else:
+        note_id = "legacy-note"
+        trash_version = _trashed_outside_sync(chacha_db, note_id)
+    _block_dataset(sync_service)
+    before = _log(sync_service)
+
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["sync_tombstone_published"] is False
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _log(sync_service) == before
+    assert _blocker(sync_service).conflict_id == "conflict-unresolved"
+
+
+def test_a_note_another_dataset_holds_is_purged_and_not_published(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    """Q9 of #3299: the default dataset does not speak for a note another dataset holds."""
+    sync_service.enroll_dataset(user_id=USER, dataset_id="second-dataset", domains=list(M1_SYNC_DOMAINS))
+    other = _push(
+        sync_service,
+        _envelope(sync_service, NOTE, "upsert", "from-elsewhere", dataset_id="second-dataset", envelope_id="env-other"),
+    )
+    assert [item.apply_status for item in other.accepted] == ["applied"], (other.rejected, other.conflicts)
+    trash_version = _trash_directly(chacha_db, "from-elsewhere")
+
+    purged = _purge(notes_client, "from-elsewhere", trash_version)
+
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["sync_tombstone_published"] is False
+    assert chacha_db.get_note_by_id("from-elsewhere", include_deleted=True) is None
+    assert _note_entries(sync_service, "from-elsewhere") == []
+    assert _state(sync_service, NOTE, "from-elsewhere") is None
+    assert _blocker(sync_service) is None
+

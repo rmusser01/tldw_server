@@ -453,6 +453,7 @@ def delete_unenrolled_server_origin_objects(
     delete: Callable[[Sequence[tuple[SyncDomain, str]]], None],
     tombstones: Sequence[AppliedServerOriginObject] = (),
     source: str = "server_api",
+    published_out: list[tuple[SyncDomain, str]] | None = None,
 ) -> list[tuple[SyncDomain, str]]:
     """Delete, outside the log, the objects the dataset has never held, publish them by id, and return the rest.
 
@@ -496,6 +497,10 @@ def delete_unenrolled_server_origin_objects(
             ``parent_id`` and a payload with no content. An object without one,
             or that turns out to be enrolled, is not published here.
         source: Routing label for the published envelopes.
+        published_out: When given, receives the ``(domain, object_id)`` of each
+            id-only tombstone that was published and committed. It stays
+            unchanged when nothing was published (a blocked dataset, a row
+            another dataset holds, or a Sync transaction that rolled back).
 
     Returns:
         The objects that have Sync history, in the given order. The caller
@@ -621,7 +626,30 @@ def delete_unenrolled_server_origin_objects(
             dataset.dataset_id,
             published,
         )
+        if published_out is not None:
+            published_out.extend(published)
     return enrolled
+
+
+def default_dataset_object_state(
+    service: SyncV2Service,
+    *,
+    user_id: str,
+    domain: SyncDomain,
+    object_id: str,
+) -> SyncObjectState | None:
+    """Return the object state the owner's default personal dataset holds for one object.
+
+    Server-origin writes go to that dataset, so this is the state a server-origin
+    tombstone would build on. ``None`` means the dataset never applied an
+    envelope for the object.
+
+    Raises:
+        SyncStoreError: The default personal dataset is not found.
+    """
+
+    dataset = _active_default_personal_dataset(service, user_id)
+    return service.store.get_object_state(dataset.dataset_id, domain, object_id)
 
 
 def _require_publishable_tombstones(
@@ -898,6 +926,7 @@ __all__ = [
     "capture_applied_server_origin_write",
     "capture_server_origin_note_restore",
     "capture_server_origin_mutation",
+    "default_dataset_object_state",
     "delete_unenrolled_server_origin_objects",
     "get_active_server_origin_sync_service_for_user",
 ]

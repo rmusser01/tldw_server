@@ -3138,6 +3138,54 @@ class NoteStore:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
 
+    def list_trash_purge_candidates(
+        self,
+        older_than: str | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ``{"id", "version"}`` for the current owner's notes in Trash, oldest first.
+
+        Trash keeps no ``deleted_at``. A soft delete stamps ``last_modified``, and
+        a note in Trash changes again only when it is restored or a Sync tombstone
+        restamps it, so ``last_modified`` is when it went to Trash (or later).
+
+        Args:
+            older_than: ISO 8601 instant. When given, only notes trashed before it
+                are returned. On SQLite the column mixes the app's
+                ``2026-01-02T03:04:05.678Z`` with ``CURRENT_TIMESTAMP``'s
+                ``2026-01-02 03:04:05``, which do not compare as text, so both
+                sides go through ``julianday``. On PostgreSQL the column is
+                ``timestamptz``.
+            limit: Maximum number of notes; ``None`` returns them all.
+
+        Returns:
+            One dict per note with its ``id`` and current ``version``, the version
+            a guarded purge expects.
+        """
+        is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        params: list[Any] = [self._deleted_value(True)]
+        age_clause = ""
+        if older_than is not None:
+            age_clause = (
+                " AND last_modified < CAST(? AS TIMESTAMPTZ)"
+                if is_postgres
+                else " AND julianday(last_modified) < julianday(?)"
+            )
+            params.append(str(older_than))
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        params.extend(owner_params)
+        order_column = "last_modified" if is_postgres else "julianday(last_modified)"
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = " LIMIT ?"
+            params.append(max(0, int(limit)))
+        query = (
+            f"SELECT id, version FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
+            f"ORDER BY {order_column} ASC, id ASC{limit_clause}"
+        )
+        cursor = self._ctx.execute_query(query, tuple(params))
+        return [{"id": str(row["id"]), "version": int(row["version"])} for row in cursor.fetchall()]
+
     def restore_note(
         self,
         note_id: str,
