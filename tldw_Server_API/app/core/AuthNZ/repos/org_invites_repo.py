@@ -290,7 +290,7 @@ class AuthnzOrgInvitesRepo:
                     if self._is_postgres(conn):
                         conditions.append("i.is_active = TRUE")
                     else:
-                        conditions.append("is_active = 1")
+                        conditions.append("i.is_active = 1")
 
                 if not include_expired:
                     if self._is_postgres(conn):

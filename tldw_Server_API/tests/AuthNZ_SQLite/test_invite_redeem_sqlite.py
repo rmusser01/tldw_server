@@ -50,3 +50,21 @@ async def test_invite_redeem_adds_the_member_once(two_user_client) -> None:
     assert again.status_code == 200, again.text
     assert again.json()["was_already_member"] is True
     assert await stored() == ("member", 1, 1)
+
+
+async def test_active_org_invite_directory_filters_the_invite_row(two_user_client) -> None:
+    """The joined team and the invite both have their own activation state."""
+    pool = await get_db_pool()
+    org = await AuthnzOrgsTeamsRepo(pool).create_organization_with_owner_membership(
+        name="Invitation directory",
+        owner_user_id=two_user_client.alice_id,
+        context=TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP),
+    )
+    repo = AuthnzOrgInvitesRepo(pool)
+    active = await repo.create_invite(org_id=org["id"], created_by=two_user_client.alice_id)
+    inactive = await repo.create_invite(org_id=org["id"], created_by=two_user_client.alice_id)
+    await repo.deactivate_invite(inactive["id"], org["id"])
+
+    rows, total = await repo.list_org_invites(org["id"], include_expired=True)
+    assert total == 1
+    assert [row["id"] for row in rows] == [active["id"]]
