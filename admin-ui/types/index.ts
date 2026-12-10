@@ -42,6 +42,25 @@ export interface Team {
   updated_at: string;
 }
 
+export interface OrganizationInviteCreate {
+  role_to_grant: 'admin' | 'lead' | 'member';
+  team_id?: number | null;
+  max_uses: number;
+  expiry_days: number;
+  description?: string | null;
+  allowed_email_domain?: string | null;
+}
+
+export interface OrganizationInvite extends Omit<OrganizationInviteCreate, 'expiry_days'> {
+  id: number;
+  org_id: number;
+  code: string;
+  uses_count: number;
+  is_active: boolean;
+  created_at: string | null;
+  expires_at: string | null;
+}
+
 export interface RegistrationCode {
   id: number;
   code: string;

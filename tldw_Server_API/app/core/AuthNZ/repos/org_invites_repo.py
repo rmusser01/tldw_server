@@ -322,7 +322,7 @@ class AuthnzOrgInvitesRepo:
                         FROM org_invites i
                         LEFT JOIN teams t ON t.id = i.team_id
                         WHERE {where_clause}
-                        ORDER BY i.created_at DESC
+                        ORDER BY i.created_at DESC, i.id DESC
                         LIMIT {limit_placeholder} OFFSET {offset_placeholder}
                         """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608
@@ -356,7 +356,7 @@ class AuthnzOrgInvitesRepo:
                         FROM org_invites i
                         LEFT JOIN teams t ON t.id = i.team_id
                         WHERE {where_clause}
-                        ORDER BY i.created_at DESC
+                        ORDER BY i.created_at DESC, i.id DESC
                         LIMIT ? OFFSET ?
                         """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608

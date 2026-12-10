@@ -76,6 +76,7 @@ vi.mock('@/lib/billing', async (importOriginal) => {
 vi.mock('@/lib/api-client', () => ({
   api: {
     getOrganization: vi.fn(),
+    createOrgInvite: vi.fn(),
     getOrgMembers: vi.fn(),
     getTeams: vi.fn(),
     getOrgByokKeys: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock('@/lib/api-client', () => ({
 
 type ApiMock = {
   getOrganization: ReturnType<typeof vi.fn>;
+  createOrgInvite: ReturnType<typeof vi.fn>;
   getOrgMembers: ReturnType<typeof vi.fn>;
   getTeams: ReturnType<typeof vi.fn>;
   getOrgByokKeys: ReturnType<typeof vi.fn>;
@@ -204,7 +206,7 @@ describe('OrganizationDetailPage billing state', () => {
 
     await screen.findByText('alice');
 
-    await user.type(screen.getByPlaceholderText('Search members...'), 'missing-user');
+    await user.type(screen.getByRole('textbox', { name: 'Search members' }), 'missing-user');
 
     await waitFor(() => {
       expect(screen.getByText('No members match your search.')).toBeInTheDocument();
@@ -320,4 +322,17 @@ describe('OrganizationDetailPage design system Select usage', () => {
     expect(memberRoleSelect).toBeDefined();
     expect(memberRoleSelect!.tagName).toBe('SELECT');
   });
+});
+
+it('creates an organization code with the selected restrictions and displays the server credential', async () => {
+  apiMock.createOrgInvite.mockResolvedValue({ id: 11, org_id: 1, code: 'disposable-invite-code', role_to_grant: 'lead' });
+  const user = userEvent.setup();
+  render(<OrganizationDetailPage />);
+  await user.click(await screen.findByRole('button', { name: 'Invite', exact: true }));
+  await user.type(screen.getByLabelText('Allowed email domain'), 'example.test');
+  await user.selectOptions(screen.getByLabelText('Invitation role'), 'lead');
+  await user.click(screen.getByRole('button', { name: 'Create invite code' }));
+  expect(await screen.findByDisplayValue('disposable-invite-code')).toBeInTheDocument();
+  expect(apiMock.createOrgInvite).toHaveBeenCalledWith('1', expect.objectContaining({ role_to_grant: 'lead', allowed_email_domain: 'example.test' }));
+  expect(screen.queryByText(/check email|sent to/i)).toBeNull();
 });

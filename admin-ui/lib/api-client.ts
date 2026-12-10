@@ -41,6 +41,8 @@ import type {
   MaintenanceRotationRunListResponse,
   OrgMember,
   Organization,
+  OrganizationInvite,
+  OrganizationInviteCreate,
   OrgMembership,
   OrgUsageSummary,
   Plan,
@@ -1465,13 +1467,13 @@ export const api = {
     method: 'PATCH',
     body: JSON.stringify(data),
   }),
-  createOrgInvite: (orgId: string, data: Record<string, unknown>) => requestJson(`/orgs/${orgId}/invite`, {
+  createOrgInvite: (orgId: string, data: OrganizationInviteCreate) => requestJson<OrganizationInvite>(`/orgs/${encodeURIComponent(orgId)}/invites`, {
     method: 'POST',
     body: JSON.stringify(data),
   }),
   getOrgInvites: (orgId: string, params?: Record<string, string>) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/orgs/${encodeURIComponent(orgId)}/invites${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson<{ items: OrganizationInvite[]; total: number }>(`/orgs/${encodeURIComponent(orgId)}/invites${queryParams ? `?${queryParams}` : ''}`);
   },
   revokeOrgInvite: (orgId: string, inviteId: string) =>
     requestJson(`/orgs/${encodeURIComponent(orgId)}/invites/${encodeURIComponent(inviteId)}`, {

@@ -17,7 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
-  ArrowLeft, Building2, Users, UserPlus, Mail, Trash2, Key, Shield, Copy, Plus, Eye, EyeOff, ListChecks, Pencil, Search
+  ArrowLeft, Building2, Users, UserPlus, Trash2, Key, Shield, Plus, Eye, EyeOff, ListChecks, Pencil
 } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { Organization, OrgMember, Team, ProviderSecret, User, WatchlistSettings, Subscription, OrgUsageSummary, Invoice } from '@/types';
@@ -32,7 +32,7 @@ import {
   isBillingEnabled,
   resolveOrganizationBillingSnapshot,
 } from '@/lib/billing';
-import { Pagination } from '@/components/ui/pagination';
+import { CreateOrgInviteDialog } from './CreateOrgInviteDialog';
 import { logger } from '@/lib/logger';
 
 const VALID_TABS = ['members', 'teams', 'keys', 'billing'] as const;
@@ -72,7 +72,6 @@ function OrganizationDetailPageInner() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const successTimerRef = useRef<number | null>(null);
   const loadRequestRef = useRef(0);
 
   // Add member dialog
@@ -80,12 +79,6 @@ function OrganizationDetailPageInner() {
   const [newMemberUserId, setNewMemberUserId] = useState('');
   const [newMemberRole, setNewMemberRole] = useState('member');
   const [selectedMember, setSelectedMember] = useState<User | null>(null);
-
-  // Invite dialog
-  const [showInvite, setShowInvite] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState('member');
-  const [inviteLink, setInviteLink] = useState('');
 
   // BYOK dialog
   const [showAddByok, setShowAddByok] = useState(false);
@@ -220,14 +213,7 @@ function OrganizationDetailPageInner() {
     };
   }, [loadData]);
 
-  useEffect(() => {
-    return () => {
-      if (successTimerRef.current !== null) {
-        window.clearTimeout(successTimerRef.current);
-        successTimerRef.current = null;
-      }
-    };
-  }, []);
+
 
   const handleAddMember = async () => {
     if (!newMemberUserId) {
@@ -290,33 +276,6 @@ function OrganizationDetailPageInner() {
       logger.error('Failed to update member role', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
       setError(err instanceof Error && err.message ? err.message : 'Failed to update member role');
       return false;
-    }
-  };
-
-  const handleCreateInvite = async () => {
-    if (!inviteEmail) {
-      setError('Email is required');
-      return;
-    }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(inviteEmail)) {
-      setError('Please enter a valid email address');
-      return;
-    }
-
-    try {
-      setError('');
-      const result = await api.createOrgInvite(orgId, {
-        email: inviteEmail,
-        role: inviteRole,
-      }) as { invite_url?: string; link?: string };
-      setInviteLink(result.invite_url || result.link || 'Invite created - check email');
-      setSuccess('Invite created successfully');
-      setInviteEmail('');
-      setInviteRole('member');
-    } catch (err: unknown) {
-      logger.error('Failed to create invite', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to create invite');
     }
   };
 
@@ -453,22 +412,7 @@ function OrganizationDetailPageInner() {
     }
   };
 
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setSuccess('Copied to clipboard!');
-      if (successTimerRef.current !== null) {
-        window.clearTimeout(successTimerRef.current);
-      }
-      successTimerRef.current = window.setTimeout(() => {
-        setSuccess('');
-        successTimerRef.current = null;
-      }, 2000);
-    } catch (err: unknown) {
-      logger.error('Failed to copy to clipboard', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError('Failed to copy to clipboard');
-    }
-  };
+
 
   if (loading) {
     return (
@@ -659,86 +603,14 @@ function OrganizationDetailPageInner() {
                     </Label>
                     <Input
                       id="member-search"
-                      placeholder="Search members..."
+                      placeholder="Search members by name or email..."
                       value={memberSearch}
                       onChange={(e) => setMemberSearch(e.target.value)}
                       className="mt-2 max-w-xs"
                     />
                   </div>
                   <div className="flex gap-2">
-                    <Dialog
-                      open={showInvite}
-                      onOpenChange={(nextOpen) => {
-                        setShowInvite(nextOpen);
-                        if (!nextOpen) {
-                          setInviteEmail('');
-                          setInviteRole('member');
-                          setInviteLink('');
-                        }
-                      }}
-                    >
-                      <DialogTrigger asChild>
-                        <Button variant="outline" size="sm">
-                          <Mail className="mr-2 h-4 w-4" />
-                          Invite
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Invite Member</DialogTitle>
-                          <DialogDescription>
-                            Send an email invitation to join this organization
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="space-y-4 py-4">
-                          <div className="space-y-2">
-                            <Label htmlFor="inviteEmail">Email Address</Label>
-                            <Input
-                              id="inviteEmail"
-                              type="email"
-                              placeholder="user@example.com"
-                              value={inviteEmail}
-                              onChange={(e) => setInviteEmail(e.target.value)}
-                            />
-                          </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="inviteRole">Role</Label>
-                            <Select
-                              id="inviteRole"
-                              value={inviteRole}
-                              onChange={(e) => setInviteRole(e.target.value)}
-                            >
-                              <option value="member">Member</option>
-                              <option value="admin">Admin</option>
-                            </Select>
-                          </div>
-                          {inviteLink && (
-                            <div className="space-y-2">
-                              <Label>Invite Link</Label>
-                              <div className="flex gap-2">
-                                <Input value={inviteLink} readOnly className="font-mono text-sm" />
-                                <Button
-                                  variant="outline"
-                                  size="icon"
-                                  onClick={() => copyToClipboard(inviteLink)}
-                                  aria-label="Copy invite link"
-                                  title="Copy invite link"
-                                >
-                                  <Copy className="h-4 w-4" />
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setShowInvite(false)}>
-                            Close
-                          </Button>
-                          <Button onClick={handleCreateInvite}>Send Invite</Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-
+                    <CreateOrgInviteDialog key={orgId} orgId={orgId} orgName={org.name} teams={teams} />
                     <Dialog open={showAddMember} onOpenChange={setShowAddMember}>
                       <DialogTrigger asChild>
                         <Button size="sm">
