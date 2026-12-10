@@ -43,10 +43,7 @@ class QueueBackend(ABC):
             task: Task to enqueue
 
         Returns:
-            Task ID
-
-        Raises:
-            DuplicateTaskError: If idempotency_key already exists
+            Admitted task ID, including the existing ID for a duplicate owner/key pair.
         """
         pass
 
@@ -59,7 +56,7 @@ class QueueBackend(ABC):
             tasks: List of tasks to enqueue
 
         Returns:
-            List of task IDs that were successfully enqueued
+            Admitted task ID for each input in order, including repeats of existing owner/key pairs.
         """
         pass
 
@@ -146,12 +143,13 @@ class QueueBackend(ABC):
         pass
 
     @abstractmethod
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
         """
         Get a task ID by idempotency key, if it exists.
 
         Args:
             idempotency_key: Idempotency key to look up
+            owner_id: Task owner. Omit only for an unambiguous backend-level lookup.
 
         Returns:
             Task ID if found, otherwise None
