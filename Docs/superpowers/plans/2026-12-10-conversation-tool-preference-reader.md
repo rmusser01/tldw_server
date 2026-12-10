@@ -74,3 +74,16 @@ ADR required: no for test-only verification. First-slot provisioning and whole-s
 The disposable SQLite diagnostic reached the expected assertion failure: neither retained input was refused once the snapshot replayed the old preference and scope. The committed test keeps the live refusal controls and the restored equality assertion only. It neither qualifies an admission fence nor enables any consumer.
 
 Final selection: 113 passed, no skips (46 reader, 37 admission, 23 backup integrity, one existing SQLite private-receipt recovery case and six Docs/Backlog checks). PostgreSQL was used for reader coverage, not restore. Superpowers confirmed the test boundaries and that the design accounts for both C09 and legacy PostgreSQL paths. ADR required: no for characterization. A verified restore fence, first-slot provisioning and PostgreSQL privacy erasure remain prerequisites for registration.
+
+### Task 5: Rehearse an offline consumer handoff
+
+**Files:** `tldw_Server_API/tests/DB_Management/test_conversation_preference_offline_handoff.py` and the reader design. All consumers, locks, startup state and restored bytes belong to one pytest fixture. Do not wire a production restore guard or activate the schema.
+
+- [x] Reuse native `FileLock`, spawned consumers, and existing SQLite backup/restore helpers. Model only a single owned consumer slot; startup uses a separate fixture readiness marker.
+- [x] Verify a worker still holding a frozen turn blocks a restore even after releasing its database handles. Without the test harness's lifetime barrier, the diagnostic unexpectedly restored the file while the worker was alive.
+- [x] Join the old worker, exclude startup during restore/validation, and reopen only after a new committed read of the intended preference. A corrupt backup and a copied database missing the slot leave startup closed.
+- [x] Run reader, handoff, admission, backup and Docs/Backlog checks with Superpowers review. Record the bounded result in TASK-13246; the real restore gate remains unimplemented.
+
+The diagnostic with only the fixture lifetime lock removed failed at the expected restore-refusal assertion. With the lock, a still-serving worker and an in-verification contender both excluded startup or restore as appropriate. The refused restore left the main file and SQLite sidecars byte-identical. After confirmed worker exit, only a verified exact snapshot reopened the fixture. Both a missing owned slot in an intact schema and a corrupt snapshot remained closed.
+
+The combined selection passed 116 tests with no skips. After Superpowers findings were addressed, all three handoff variants passed again; the other 113 selected cases were unchanged. Ruff, bytecode-free compilation, raw Bandit and shard coverage passed. ADR required: no for a single-consumer rehearsal; a shared production restore control still needs a separate decision and deployment proof.
