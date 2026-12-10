@@ -863,7 +863,8 @@ def test_failed_owner_migration_rolls_back_marker_and_all_new_authority(engine, 
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 
     pg = engine == "postgres"
-    marker = 92 if pg else 86
+    # Start immediately before the owner migration; earlier deployed steps have their own commit boundaries.
+    marker = 95 if pg else 89
     path = tmp_path / "rollback.sqlite"
     kwargs = dict(db_path=path, client_id="alice")
     failure = CharactersRAGDBError

@@ -14,7 +14,7 @@ This baseline includes merged server PRs #2968 and #3002. Chatbook PR #2822 is a
 ADR required: yes.
 Governing decisions: [ADR-049](../ADR/049-chat-history-selection-ownership.md) and
 [ADR-050](../ADR/050-native-chat-fork-storage-lifecycle.md).
-Accepted decision: [ADR-121](../ADR/121-native-chat-asset-byte-and-quota-lifecycle.md).
+Accepted decision: [ADR-152](../ADR/152-native-chat-asset-byte-and-quota-lifecycle.md).
 Verified byte ownership, reservation reconciliation and erasure completion add durable
 cross-store lifecycle rules. The accepted rationale of ADR-050 stays unchanged.
 
