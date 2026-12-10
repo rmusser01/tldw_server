@@ -75,6 +75,8 @@ class ApiKeyInventoryRow(BaseModel):
 
 
 class ApiKeyHygieneSummary(BaseModel):
+    examined: int
+    age_known: int
     active: int
     needs_rotation: int
     expiring_soon: int

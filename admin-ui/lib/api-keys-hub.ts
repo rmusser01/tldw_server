@@ -21,7 +21,7 @@ export interface ApiKeyInventoryEntry extends ApiKeyMetadataLike {
 export interface ApiKeyInventoryPage {
   items: ApiKeyInventoryEntry[];
   total: number;
-  summary: { active: number; needs_rotation: number; expiring_soon: number; expiring_week: number; inactive: number };
+  summary: { active: number; needs_rotation: number; expiring_soon: number; expiring_week: number; inactive: number; examined: number; age_known: number };
 }
 
 export interface UnifiedApiKeyRow {

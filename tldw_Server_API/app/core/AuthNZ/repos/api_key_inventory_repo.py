@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_all, fetch
 
 _COLUMNS = ("id", "key_prefix", "status", "created_at", "expires_at", "last_used_at",
             "owner_user_id", "owner_username", "owner_email")
-_SUMMARY = ("active", "needs_rotation", "expiring_soon", "expiring_week", "inactive")
+_SUMMARY = ("active", "needs_rotation", "expiring_soon", "expiring_week", "inactive", "examined", "age_known")
 _HYGIENE = {"needs-rotation": "needs_rotation", "expiring-soon": "expiring_soon", "inactive": "inactive"}
 
 
@@ -47,7 +47,9 @@ async def inventory_page(conn: Any, *, is_postgres: bool, org_ids: list[int] | N
                         WHEN LOWER(k.status) = 'active' THEN 'active' ELSE 'unknown' END AS status
             FROM api_keys k JOIN users u ON u.id = k.user_id{scope}
         ), inventory AS (
-            SELECT scoped.*,
+            SELECT scoped.*, 1 AS examined,
+                   CASE WHEN status='unknown' OR (status='active' AND created_day IS NULL)
+                        THEN 0 ELSE 1 END AS age_known,
                    CASE WHEN status='active' THEN 1 ELSE 0 END AS active,
                    CASE WHEN status='active' AND created_day <= ? THEN 1 ELSE 0 END AS needs_rotation,
                    CASE WHEN status='active' AND expiry_day <= ? THEN 1 ELSE 0 END AS expiring_soon,

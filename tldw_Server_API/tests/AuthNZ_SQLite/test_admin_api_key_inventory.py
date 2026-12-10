@@ -62,6 +62,11 @@ async def test_inventory_pages_scope_status_and_dates(tmp_path, fresh_services, 
         assert (await read(org_id=orgs[0], status="revoked"))["items"][0]["owner_user_id"] == owners[2]
         assert (await read(hygiene="needs-rotation"))["total"] == page["summary"]["needs_rotation"] == 22
         assert page["summary"]["active"] == 22
+        assert page["summary"]["examined"] == page["summary"]["age_known"] == 25
+        with sqlite3.connect(pool.db_path) as db:
+            db.execute("UPDATE api_keys SET created_at=NULL WHERE user_id=?", (owners[0],))
+        partial = (await read())["summary"]
+        assert (partial["examined"], partial["age_known"], partial["needs_rotation"]) == (25, 24, 21)
         principal = AuthPrincipal(kind="api_key", user_id=1, subject="single_user")
         assert (await read())["total"] == 25
         principal = AuthPrincipal(kind="user", user_id=owners[0], roles=["user"])
