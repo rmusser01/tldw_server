@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.TTS.adapters import (
     openai_compatible_speech_adapter as adapter_module,
@@ -212,6 +214,35 @@ async def test_one_post_uses_server_url_fixed_auth_exact_body_and_one_attempt(
         "declared_content_type": "audio/mpeg",
         "conversion_needed": True,
     }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_speech_post_passes_outbound_url_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A public IP literal keeps the actual outbound URL checks active without DNS.
+    base_url = "https://93.184.216.34/v1/"
+    monkeypatch.setenv("EGRESS_ALLOWLIST", "93.184.216.34")
+
+    @asynccontextmanager
+    async def mock_stream_io(*, method: str, url: str, **_kwargs: Any):
+        assert (method, url) == ("POST", "https://93.184.216.34/v1/audio/speech")
+
+        async def audio() -> AsyncIterator[bytes]:
+            yield MP3
+
+        yield SimpleNamespace(
+            status=200, status_code=200, url=url, headers={"content-type": "audio/mpeg"}
+        ), audio()
+
+    # Replace only the network resources, not astream_bytes or its policy checks.
+    monkeypatch.setattr(http_client, "_get_aiohttp_session", object)
+    monkeypatch.setattr(http_client, "_get_httpx_async_client", lambda **_kwargs: object())
+    monkeypatch.setattr(http_client, "_aiohttp_stream_io", mock_stream_io)
+    monkeypatch.setattr(http_client, "_httpx_stream_io", mock_stream_io)
+
+    adapter = OpenAICompatibleSpeechAdapter(_adapter_config(config_overrides={"base_url": base_url}))
+
+    assert await _collect(await adapter.generate(_request())) == MP3
 
 
 @pytest.mark.unit
