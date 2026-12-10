@@ -13,6 +13,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -47,6 +48,27 @@ if TYPE_CHECKING:
         NativeQuotaReservation,
     )
     from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+
+
+async def _read_native_upload(upload: Any, limit: int) -> bytes:
+    """Own the bounded input without creating a named staging copy."""
+    with BytesIO() as payload:
+        try:
+            while chunk := await upload.read(min(1024 * 1024, limit - payload.tell() + 1)):
+                if len(chunk) > limit - payload.tell():
+                    raise ValueError("native_upload_validation_failed")
+                payload.write(chunk)
+            if payload.tell() == 0:
+                raise ValueError("native_upload_validation_failed")
+            return payload.getvalue()
+        except Exception:  # noqa: BLE001 - Preserve the upload boundary's fixed error for reader failures.
+            raise ValueError("native_upload_validation_failed") from None
+        finally:
+            close = getattr(upload, "close", None)
+            if asyncio.iscoroutinefunction(close):
+                await close()
+            elif callable(close):
+                close()
 
 
 class NativeChatAssetIO:
@@ -516,10 +538,6 @@ class NativeChatAssetIO:
         generation: int, candidate_id: str, *, upload: Any,
     ) -> NativeCandidate:
         """Validate through the house sink, then prepare the original reserved candidate."""
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
-            TempDirManager,
-            save_uploaded_files,
-        )
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
 
         self._require_outermost(owner)
@@ -527,39 +545,35 @@ class NativeChatAssetIO:
         filename = getattr(upload, "filename", None)
         if not isinstance(filename, str) or not filename:
             raise ValueError("native_upload_filename_required")
+        filename = Path(filename).name
         validator = get_default_file_validator()
-        media_type, limit = self._upload_policy(row, filename, validator)
-        with TempDirManager(prefix="native_chat_upload_") as directory:
-            files, errors = await save_uploaded_files(
-                [upload], directory, validator, expected_media_type_key=media_type,
-                max_upload_bytes=min(limit, row["expected_size_bytes"]),
-            )
-            self._require_outermost(owner)
-            if errors or len(files) != 1:
-                raise ValueError("native_upload_validation_failed")
-            cancelled = threading.Event()
-            work = asyncio.create_task(asyncio.to_thread(
-                self._prepare_upload, owner, kind, operation_id, request_digest,
-                generation, candidate_id, Path(files[0]["path"]), filename, validator, cancelled,
-            ))
-            try:
-                return await asyncio.shield(work)
-            except asyncio.CancelledError:
-                cancelled.set()
-                # Keep the private staging directory until even repeated cancellation drains the worker.
-                while not work.done():
-                    try:
-                        await asyncio.wait({work})
-                    except asyncio.CancelledError:
-                        continue
-                if not work.cancelled() and work.exception() is not None:
-                    from loguru import logger
-                    logger.debug("Cancelled native upload worker settled (error_type={})", type(work.exception()).__name__)
-                raise
+        self._upload_policy(row, filename, validator)
+        payload = await _read_native_upload(upload, row["expected_size_bytes"])
+        self._require_outermost(owner)
+        cancelled = threading.Event()
+        work = asyncio.create_task(asyncio.to_thread(
+            self._prepare_upload, owner, kind, operation_id, request_digest,
+            generation, candidate_id, payload, filename, row, validator, cancelled,
+        ))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            cancelled.set()
+            # Keep the writer's lifetime inside the request even under repeated cancellation.
+            while not work.done():
+                try:
+                    await asyncio.wait({work})
+                except asyncio.CancelledError:
+                    continue
+            if not work.cancelled() and work.exception() is not None:
+                from loguru import logger
+                logger.debug("Cancelled native upload worker settled (error_type={})", type(work.exception()).__name__)
+            raise
 
     def _prepare_upload(
         self, owner: AuthorizedNativeOwner, kind: str, operation_id: str, digest: str,
-        generation: int, candidate_id: str, path: Path, filename: str, validator: Any, cancelled: threading.Event,
+        generation: int, candidate_id: str, payload: bytes, filename: str, initial_row: dict[str, Any],
+        validator: Any, cancelled: threading.Event,
     ) -> NativeCandidate:
         from tldw_Server_API.app.core.Utils.image_validation import validate_uploaded_image_bytes
 
@@ -568,33 +582,45 @@ class NativeChatAssetIO:
                 raise ValueError("native_upload_cancelled")
 
         require_active()
+        media_type, limit = self._upload_policy(initial_row, filename, validator)
+        if not validator.validate_bytes(
+            payload, original_filename=filename, media_type_key=media_type, max_size_mb_override=limit / (1024 * 1024),
+        ):
+            raise ValueError("native_upload_validation_failed")
+        if (
+            len(payload) != initial_row["expected_size_bytes"]
+            or hashlib.sha256(payload).hexdigest() != initial_row["expected_hash"]
+        ):
+            raise ValueError("native_asset_content_mismatch")
+        mime_type = initial_row["mime_type"]
+        if media_type == "image":
+            if not validate_uploaded_image_bytes(payload, mime_type, max_bytes=limit)[0]:
+                raise ValueError("native_asset_image_invalid")
+        elif mime_type in {"text/plain", "text/markdown"}:
+            try:
+                payload.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise ValueError("native_asset_text_invalid") from exc
+        else:
+            config = validator.get_media_config(media_type)
+            result = validator.validate_bytes(
+                payload, original_filename=filename, media_type_key=media_type,
+                allowed_extensions_override=config["allowed_extensions"],
+                allowed_mimetypes_override={mime_type}, max_size_mb_override=limit / (1024 * 1024),
+            )
+            if result.mime_detection_source not in {"magic", "python-magic"}:
+                raise ValueError("native_asset_mime_unverified")
+            if not result or result.detected_mime_type != mime_type:
+                raise ValueError("native_asset_mime_mismatch")
+        require_active()
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, digest, generation, candidate_id)
             self._require_unerased_namespace(root, row, check())
-            media_type, limit = self._upload_policy(row, filename, validator)
-            with path.open("rb") as handle:
-                payload = handle.read(row["expected_size_bytes"] + 1)
-            if len(payload) != row["expected_size_bytes"] or hashlib.sha256(payload).hexdigest() != row["expected_hash"]:
-                raise ValueError("native_asset_content_mismatch")
-            if media_type == "image":
-                if not validate_uploaded_image_bytes(payload, row["mime_type"], max_bytes=limit)[0]:
-                    raise ValueError("native_asset_image_invalid")
-            elif row["mime_type"] in {"text/plain", "text/markdown"}:
-                try:
-                    payload.decode("utf-8", errors="strict")
-                except UnicodeDecodeError as exc:
-                    raise ValueError("native_asset_text_invalid") from exc
-            else:
-                config = validator.get_media_config(media_type)
-                result = validator.validate_file(
-                    path, original_filename=filename, media_type_key=media_type,
-                    allowed_extensions_override=config["allowed_extensions"],
-                    allowed_mimetypes_override={row["mime_type"]}, max_size_mb_override=limit / (1024 * 1024),
-                )
-                if result.mime_detection_source not in {"magic", "python-magic"}:
-                    raise ValueError("native_asset_mime_unverified")
-                if not result or result.detected_mime_type != row["mime_type"]:
-                    raise ValueError("native_asset_mime_mismatch")
+            if any(row[field] != initial_row[field] for field in (
+                "expected_hash", "expected_size_bytes", "mime_type", "representation", "storage_namespace_id", "upload_id",
+            )):
+                raise ValueError("candidate_storage_identity_conflict")
+            self._upload_policy(row, filename, validator)
             check()
             indexes = []
             for offset in range(0, len(payload), STREAM_CHUNK_SIZE):
