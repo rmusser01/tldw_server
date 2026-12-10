@@ -178,6 +178,21 @@ def test_scoped_admin_edits_round_trip(monkeypatch, tmp_path, resource, fields):
             row = client.get(url).json()["policies"][0]
         assert {field: row[field] for field in expected} == expected
 
+    # Historical PUT clients send the full replacement with required fields.
+    assert client.put(item_url, json={"description": "incomplete"}).status_code == 422
+    required = {"name": "Replacement"}
+    if resource == "agents":
+        required["type"] = "reviewer"
+    replaced = client.put(item_url, json=required)
+    assert replaced.status_code == 200, replaced.text
+    record = replaced.json()
+    assert record["org_id"] is None and record["team_id"] is None
+    if resource == "agents":
+        assert record["parameters"] == {} and record["allowed_tools"] is None
+        assert record["denied_tools"] is None and record["default_token_budget"] is None
+    else:
+        assert record["rules"] == [] and record["priority"] == 0
+
 
 class TestACPAgentMetrics:
     """Tests for the agent metrics aggregation endpoint handler."""
