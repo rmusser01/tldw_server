@@ -1,7 +1,7 @@
 # Kokoro Voice Mixer — Design
 
 Date: 2026-12-09
-Status: Draft, awaiting approval
+Status: Approved 2026-12-09
 
 ## Intent
 
