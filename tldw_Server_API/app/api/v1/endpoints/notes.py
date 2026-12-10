@@ -3271,8 +3271,9 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             bool,
             Query(
                 description=(
-                    "With a sort_by other than relevance: pinned notes first, then the rest, each in that "
-                    "order, across pages. Ignored by relevance (best match) order and by title_only searches."
+                    "Pinned notes first, then the rest, each in the result's order, across pages. Applies to "
+                    "a sort_by other than relevance and to tags alone (newest-modified first). Ignored by "
+                    "best-match order (a query without sort_by) and by title_only searches."
                 ),
             ),
         ] = False,

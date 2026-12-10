@@ -3811,6 +3811,8 @@ class NoteStore:
         order is relevance; tokens alone list the most recently modified first.
         ``sort_by``/``sort_order`` order the whole result in SQL instead, as
         in ``search_notes`` (NL-07), with ``pinned_first`` as there (NL-10).
+        Tokens alone have no best match, so their default order is a plain
+        ``last_modified`` sort and ``pinned_first`` applies to it as well.
         """
         tokens = dedupe_keywords(t for t in keyword_tokens if isinstance(t, str))
         required = dedupe_keywords(t for t in (required_tokens or []) if isinstance(t, str))
@@ -3829,19 +3831,13 @@ class NoteStore:
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
         has_query = bool(search_term and str(search_term).strip())
+        if not has_query and (sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT):
+            sort_by, sort_order = "last_modified", "desc"
         # ``n.id`` breaks ties, so pages never overlap or skip notes.
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            relevance_clause = (
-                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
+            relevance_clause = "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
         else:
-            relevance_clause = (
-                "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
+            relevance_clause = "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
         sort_select, order_clause = self._note_search_order(
             sort_by, sort_order, "n", relevance_clause, pinned_first=pinned_first
         )

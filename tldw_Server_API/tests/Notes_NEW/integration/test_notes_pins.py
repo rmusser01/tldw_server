@@ -240,6 +240,11 @@ def test_pinned_first_in_tag_and_text_searches_but_not_relevance(
 
     tag_sorted = {"tokens": "baking", "sort_by": "last_modified", "sort_order": "desc", "pinned_first": "true"}
     assert search(offset=0, **tag_sorted) + search(offset=2, **tag_sorted) == pinned_then_newest
+    # Tags alone have no best match: their default order (newest-modified first) takes pinned_first too.
+    for tag_default in ({"tokens": "baking"}, {"tokens": "baking", "sort_by": "relevance", "sort_order": "asc"}):
+        tag_default = {**tag_default, "pinned_first": "true"}
+        assert search(offset=0, **tag_default) + search(offset=2, **tag_default) == pinned_then_newest
+    assert search(offset=0, tokens="baking", limit=4) == [ids[3], ids[2], ids[1], ids[0]]
     text_sorted = {"query": "sourdough", "sort_by": "last_modified", "sort_order": "desc", "pinned_first": "true"}
     assert search(offset=0, **text_sorted) + search(offset=2, **text_sorted) == pinned_then_newest
     tag_and_text = {**text_sorted, "tokens": "baking"}

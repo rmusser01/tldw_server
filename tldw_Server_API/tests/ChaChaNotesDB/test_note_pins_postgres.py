@@ -98,6 +98,11 @@ def test_postgres_pinned_first_lists_and_distinct_tag_searches(
         for offset in (0, 2)
     ]
     assert _ids(tag_pages[0] + tag_pages[1]) == pinned_first
+    # Tags alone, unsorted: newest-modified first, which takes pinned_first too.
+    tag_default_pages = [
+        store.search_notes_with_keywords(None, ["baking"], limit=2, offset=offset, pinned_first=True) for offset in (0, 2)
+    ]
+    assert _ids(tag_default_pages[0] + tag_default_pages[1]) == pinned_first
     # The title sort adds LOWER(title), and pinned_first (pinned_at IS NULL), to the SELECT DISTINCT list.
     by_title = store.search_notes_with_keywords(
         "sourdough", ["baking"], limit=10, sort_by="title", sort_order="desc", pinned_first=True
