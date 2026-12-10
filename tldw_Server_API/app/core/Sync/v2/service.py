@@ -21,6 +21,7 @@ from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
 from tldw_profile_core.canonical import canonical_json_bytes
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import available as reading_available
+from tldw_Server_API.app.core.Collections.reading_content_exchange import enabled as reading_content_enabled
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
+from tldw_Server_API.app.core.Sync_Contracts.reading_content import FEATURE as READING_CONTENT
 
 from .adapters import (
     ATTACHMENT_REF_SERVER_AVAILABILITY,
@@ -2859,6 +2861,7 @@ class SyncV2Service:
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
             READING_BOOKMARKS: reading_available(self.settings, dataset),
+            READING_CONTENT: reading_available(self.settings, dataset) and reading_content_enabled(),
             "manual_profile_reservation_v1": reading_available(self.settings, dataset),
             "media_managed_originals_v1": media_originals_available(self, dataset),
             "notes_purge_device_proof_v1": True,

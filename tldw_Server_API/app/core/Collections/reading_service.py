@@ -17,6 +17,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.output_files import publish_output_text
+from tldw_Server_API.app.core.Collections.reading_copy_custody import describe as describe_copy
 from tldw_Server_API.app.core.Collections.reading_importers import ReadingImportItem, normalize_import_items
 from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
@@ -227,6 +228,7 @@ class ReadingArchiveService:
             "canonical_url": url,
             "source": "save_url",
             "format": "md",
+            "archive_identity": describe_copy(content_bytes, "text/markdown"),
             "title": title,
         }
         register = partial(
@@ -735,10 +737,13 @@ class ReadingService:
                 meta_patch["has_archive_copy"] = True
                 meta_patch["archive_output_id"] = archive_output_id
                 meta_patch["archive_error"] = None
+                if archive_mode == "always":
+                    meta_patch["kept_archive_output_id"] = archive_output_id
+                    meta_patch["pending_kept_archive"] = None
             elif archive_error:
                 meta_patch["archive_error"] = archive_error
             try:
-                archived_item = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                archived_item = self.collections.update_content_item(item_row.id, metadata=meta_patch, expected_item=item_row)
                 item_row = replace(archived_item, is_new=item_row.is_new, content_changed=item_row.content_changed)
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 update_error = f"archive_metadata_update_failed:{exc}"

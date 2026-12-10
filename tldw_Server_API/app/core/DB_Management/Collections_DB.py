@@ -31,13 +31,14 @@ from loguru import logger
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
-from tldw_Server_API.app.core.Collections import reading_bookmark_exchange
+from tldw_Server_API.app.core.Collections import reading_bookmark_exchange, reading_content_exchange
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
+from tldw_Server_API.app.core.DB_Management import reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -801,6 +802,9 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "reading_content_devices",
+    "reading_content_items",
+    "reading_content_receipts",
     "reading_bookmark_store",
     "reading_bookmark_devices",
     "reading_bookmark_items",
@@ -831,6 +835,14 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "reading_content_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_content_items": (
+        "scan_id user_id dataset_id portable_id kind native_key parent_id record_json native_hash pending revision",
+        "scan_id",
+    ),
+    "reading_content_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
     "reading_bookmark_store": ("singleton generation", "singleton"),
     "reading_bookmark_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
     "reading_bookmark_items": ("scan_id user_id portable_id native_id revision", "scan_id"),
@@ -985,6 +997,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "content_item_note_links": ("user_id item_id note_id created_at", "user_id item_id note_id"),
 }
 _POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
+    "reading_content_items": ["user_id dataset_id portable_id", "user_id dataset_id kind native_key"],
     "reading_bookmark_items": ["user_id portable_id", "user_id native_id"],
     "file_export_handoffs": ["user_id request_key", "file_id"],
     "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
@@ -1447,7 +1460,8 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
         schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL
-        schema += reading_bookmark_exchange.ledger_schema(postgres=True) + "\n".join(
+        schema += reading_bookmark_exchange.ledger_schema(postgres=True)
+        schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
             build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
         )
         with backend.transaction() as conn:
@@ -1457,6 +1471,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
         backend.create_tables(
             SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL
             + reading_bookmark_exchange.ledger_schema(postgres=False)
+            + reading_content_schema.ledger_schema(postgres=False)
         )
 
 
@@ -3849,6 +3864,7 @@ class CollectionsDatabase:
             connection=conn,
         )
         reading_bookmark_exchange.capture_native(self, conn, previous, row)
+        reading_content_exchange.capture_kept_edit(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -5285,11 +5301,19 @@ class CollectionsDatabase:
         notes: str | None = None,
         read_at: str | None = None,
         clear_read_at: bool = False,
+        expected_item: ContentItemRow | None = None,
+        connection: Any = None,
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
-        with self.transaction() as conn:
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
             reading_bookmark_exchange.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
+            if expected_item is not None and (
+                (existing.id, existing.user_id, existing.origin, existing.created_at, existing.canonical_url)
+                != (expected_item.id, expected_item.user_id, expected_item.origin, expected_item.created_at,
+                    expected_item.canonical_url)
+            ):
+                raise KeyError("content_item_changed")
             updates: list[str] = []
             params: list[Any] = []
             if status is not None:
@@ -5966,6 +5990,7 @@ class CollectionsDatabase:
         retention_until: str | None = None,
         idempotency_key: str | None = None,
         disambiguate_title: bool = False,
+        connection: Any = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5999,12 +6024,13 @@ class CollectionsDatabase:
                 q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
                 "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
                 params,
+                connection=connection,
             )
             if result.first is not None:
                 return CollectionsDatabase.OutputArtifactRow(**result.first)
             if normalized_idempotency_key is None:
                 raise DatabaseError("Failed to create output artifact")
-            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
+            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key, connection=connection)
 
         try:
             return insert(title)
@@ -6013,7 +6039,7 @@ class CollectionsDatabase:
                 raise
             # By-name downloads keep their original exact match. Distinct publications can coexist.
             try:
-                self.get_output_artifact_by_title(title, format_)
+                self.get_output_artifact_by_title(title, format_, connection=connection)
             except KeyError:
                 raise exc from None
             return insert(f"{title} ({uuid4().hex[:12]})")
@@ -6023,6 +6049,7 @@ class CollectionsDatabase:
         idempotency_key: str,
         *,
         include_deleted: bool = False,
+        connection: Any = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         """Return the output created for a stable logical operation key."""
         key = str(idempotency_key or "").strip()
@@ -6034,6 +6061,7 @@ class CollectionsDatabase:
             "metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
             f"FROM outputs WHERE user_id = ? AND idempotency_key = ?{deleted_clause}",  # nosec B608
             (self.user_id, key),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("output_not_found")
@@ -6127,7 +6155,9 @@ class CollectionsDatabase:
                 logger.warning("audiobook_quota: failed to decrement usage: {}", exc)
         return ok
 
-    def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def get_output_artifact_by_title(
+        self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any = None,
+    ) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
         params: list[Any] = [self.user_id, title]
         if format_:
@@ -6139,7 +6169,7 @@ class CollectionsDatabase:
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {' AND '.join(where)} ORDER BY created_at DESC LIMIT 1"
         )
-        row = self.backend.execute(q, tuple(params)).first
+        row = self.backend.execute(q, tuple(params), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)

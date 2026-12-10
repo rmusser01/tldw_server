@@ -82,7 +82,19 @@ For a first link, a registered Chatbook can request a bookmark-only personal hom
 
 Bookmark exchange preserves submitted and canonical URLs, title, summary, freeform note, reading status, favorite, tags and creation, publication and read dates. The server checks the device and owner on every request. Writes commit the native change with its receipt. A stale head or independent URL collision returns 409 and retains both authors’ work. An owner epoch mismatch returns 412. A received URL does not trigger ingestion or extraction.
 
-Highlights, cross-product links, saved searches and archive bytes have a separate delivery task. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Remaining Reading List work](../../backlog/tasks/task-16152%20-%20Sync-Reading-List-annotations-links-and-kept-copies.md)
+## Manual Reading List content sync with Chatbook
+
+After bookmark enrollment, a device can explicitly select `reading_content_v1` in Chatbook Settings. The home advertises the feature when native saved searches, Note links and archive controls are enabled. The authenticated content surface uses the same personal dataset, device and Collections owner epoch. Its independently revisioned records cover highlights and their annotations, scoped Note and Media references, saved searches and explicitly kept archive files.
+
+| Method | Endpoint under `/api/v1/sync/reading/content` | Behavior |
+| --- | --- | --- |
+| GET | `/readiness` | Check the scope and the device's content selection. |
+| POST | `/enable` | Record the content choice after bookmark enrollment. |
+| POST | `/scan` | Page through child records and return their current heads, held count and continuation. Include `dataset_id`, `device_id` and `owner_epoch`. |
+| PUT | `/items/{id}` | Submit one complete versioned record with an expected head and a mutation UUID. A stale write returns 409. |
+| PUT / GET | `/items/{id}/bytes` | Upload or download the kept file for this exact head and scope. The descriptor contains the media type, length and SHA-256. |
+
+A missing Note or Media target stays pending until the same dataset maps it. Unknown search clauses and highlight anchors remain available in their original form. Uploaded files become readable through the ordinary outputs endpoint after length and digest verification. The previous output remains readable during an interrupted replacement. Ordinary Reading List retirement preserves other devices' existing records. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Content ownership and recovery](../ADR/157-reading-list-content-sync.md)
 
 ## Highlights
 
@@ -461,6 +473,8 @@ JSONL line example:
 ```
 
 ## Archive
+
+`POST /api/v1/reading/items/{id}/archive/select` selects an existing Reading archive for the article. Supply the numeric `output_id` and the article's exact `expected_item_created_at` from the ordinary item reader. The action verifies the file and its relationship to the item and returns the existing output ID, download URL, media type, size and SHA-256. This also lets an owner deliberately select a standalone archive saved by an older server. The file and its retention period are preserved.
 
 `POST /api/v1/reading/items/{id}/archive`
 

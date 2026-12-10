@@ -87,6 +87,9 @@ def _record(row) -> dict:
 
 
 def retire_native(db, conn, native_id: int) -> None:
+    from .reading_content_exchange import retire_parent
+
+    retire_parent(db, conn, native_id)
     # Release the local INTEGER PRIMARY KEY; SQLite can reuse it for an unrelated item.
     db.backend.execute(
         "UPDATE reading_bookmark_items SET native_id=NULL, revision=revision+1 WHERE user_id=? AND native_id=?",
