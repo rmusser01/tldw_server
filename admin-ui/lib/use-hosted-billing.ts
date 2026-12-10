@@ -1,26 +1,28 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import { api } from '@/lib/api-client';
+import { getStorageNamespace } from '@/lib/scoped-storage';
+import { useResourceState } from '@/lib/use-resource-state';
 import type { HostedBillingCapabilities } from '@/types';
 
-// The sidebar and page read the same deployment capabilities on mount.
-let pending: Promise<HostedBillingCapabilities> | undefined;
+const pending = new Map<string, Promise<HostedBillingCapabilities>>();
+
+function loadCapabilities() {
+  const session = getStorageNamespace();
+  if (!session) return api.getHostedBillingCapabilities();
+  const current = pending.get(session);
+  if (current) return current;
+  const request = api.getHostedBillingCapabilities().finally(() => { pending.delete(session); });
+  pending.set(session, request);
+  return request;
+}
 
 export function useHostedBillingCapabilities(enabled: boolean) {
-  const [capabilities, setCapabilities] = useState<HostedBillingCapabilities | null | undefined>(undefined);
-  useEffect(() => {
-    if (!enabled) {
-      setCapabilities(undefined);
-      return;
-    }
-    let current = true;
-    pending ??= api.getHostedBillingCapabilities().finally(() => { pending = undefined; });
-    pending.then(
-      value => { if (current) setCapabilities(value); },
-      () => { if (current) setCapabilities(null); },
-    );
-    return () => { current = false; };
-  }, [enabled]);
-  return enabled ? capabilities : null;
+  const { value, loading, error } = useResourceState<HostedBillingCapabilities | undefined>({
+    load: loadCapabilities,
+    enabled,
+    initialValue: undefined,
+  });
+  if (!enabled || error) return null;
+  return loading ? undefined : value;
 }
