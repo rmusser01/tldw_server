@@ -1071,6 +1071,8 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py
+              tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
+              tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
@@ -1515,6 +1517,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_legacy_complete_deprecation.py
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_message_multi_image_horizon2.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
@@ -1702,6 +1705,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
+              tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -1730,6 +1734,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_runtime_config.py
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
+              tldw_Server_API/tests/Claims/test_fva_settings_contract.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -1767,6 +1772,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
+              tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_production_features_integration.py
               tldw_Server_API/tests/Evaluations/test_proposition_evaluations.py
@@ -2911,6 +2917,8 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py
+              tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
+              tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
@@ -3356,6 +3364,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_legacy_complete_deprecation.py
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_message_multi_image_horizon2.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
@@ -3545,6 +3554,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
+              tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -3573,6 +3583,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_runtime_config.py
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
+              tldw_Server_API/tests/Claims/test_fva_settings_contract.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -3610,6 +3621,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
+              tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_production_features_integration.py
               tldw_Server_API/tests/Evaluations/test_proposition_evaluations.py
@@ -4565,6 +4577,8 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py
+              tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
+              tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
@@ -5010,6 +5024,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_legacy_complete_deprecation.py
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_message_multi_image_horizon2.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
@@ -5199,6 +5214,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
+              tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -5227,6 +5243,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_runtime_config.py
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
+              tldw_Server_API/tests/Claims/test_fva_settings_contract.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -5264,6 +5281,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
+              tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_production_features_integration.py
               tldw_Server_API/tests/Evaluations/test_proposition_evaluations.py
@@ -6123,6 +6141,8 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py
+              tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
+              tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
@@ -6568,6 +6588,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_legacy_complete_deprecation.py
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_message_multi_image_horizon2.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
@@ -6757,6 +6778,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
+              tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -6785,6 +6807,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_runtime_config.py
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
+              tldw_Server_API/tests/Claims/test_fva_settings_contract.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -6822,6 +6845,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
+              tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_production_features_integration.py
               tldw_Server_API/tests/Evaluations/test_proposition_evaluations.py
@@ -7672,6 +7696,8 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_study_outputs.py
+              tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
+              tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
@@ -8117,6 +8143,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_legacy_complete_deprecation.py
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_message_multi_image_horizon2.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
@@ -8306,6 +8333,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
+              tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -8334,6 +8362,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_runtime_config.py
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
+              tldw_Server_API/tests/Claims/test_fva_settings_contract.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -8371,6 +8400,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_webhooks_*.py
               tldw_Server_API/tests/Evaluations/test_mineru_ocr_evaluator.py
               tldw_Server_API/tests/Evaluations/test_ms_g_eval.py
+              tldw_Server_API/tests/Evaluations/test_geval_judge_contract.py
               tldw_Server_API/tests/Evaluations/test_ocr_metrics.py
               tldw_Server_API/tests/Evaluations/test_production_features_integration.py
               tldw_Server_API/tests/Evaluations/test_proposition_evaluations.py
