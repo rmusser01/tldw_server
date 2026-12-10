@@ -447,7 +447,7 @@ type ConnectionStore = {
   enableOfflineBypass: () => Promise<void>
   disableOfflineBypass: () => Promise<void>
   beginOnboarding: () => Promise<void>
-  restartOnboarding: () => Promise<void>
+  restartOnboarding: () => Promise<void | "speech-preferences-not-cleared">
   setConfigPartial: (config: Partial<TldwConfig>) => Promise<void>
   testConnectionFromOnboarding: () => Promise<void>
   setDemoMode: () => void
@@ -1098,7 +1098,9 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
       await import("@/services/settings/tts-backend-preferences")
     const outgoing = await captureTtsPreferenceScope().catch(() => null)
     if (revision !== getAuthConnectionRevision()) return
-    if (outgoing) await removeCurrentTtsBackendPreferences(outgoing).catch(() => undefined)
+    const speechPreferencesCleared = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      : false
     const client = await getTldwClient()
     if (revision !== getAuthConnectionRevision()) return
     await client.clearManualSingleUserCredentials()
@@ -1125,6 +1127,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         knowledgeError: null
       }
     })
+    if (!speechPreferencesCleared) return "speech-preferences-not-cleared"
   },
 
   async setConfigPartial(config: Partial<TldwConfig>) {

@@ -1,9 +1,10 @@
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import * as simpleFormHook from "@/hooks/useSimpleForm"
+import { useTtsPlaygroundPreferences } from "@/hooks/useTtsPlaygroundPreferences"
 import {
   captureTtsPreferenceScope, loadTtsBackendPreferences, rememberTtsBackendSelection, saveTtsBackendPreferences
 } from "@/services/settings/tts-backend-preferences"
@@ -718,6 +719,25 @@ describe("TTSModeSettings explicit backend discovery", () => {
       backend: "openrouter", model: "Vendor/Exact", voice: "Guide", format: "wav", allowFallback: false
     }))
     expect(setTTSSettingsMock).toHaveBeenCalledWith(expect.not.objectContaining({ tldwTtsBackend: expect.anything() }))
+  })
+
+  it("uses newly saved Settings defaults when returning to an untouched Playground", async () => {
+    const { client } = await renderSettings()
+    const scope = await captureTtsPreferenceScope()
+    const openPlayground = () => renderHook(
+      () => useTtsPlaygroundPreferences({ key: scope, ready: true, revision: scope[0] }),
+      { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+    )
+    const firstVisit = openPlayground()
+    await waitFor(() => expect(firstVisit.result.current.selection.model).toBe("legacy-model"))
+    firstVisit.unmount()
+
+    await selectAntOption("tldw TTS backend", "Company Speech")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({ backend: "gateway:company" }))
+
+    const secondVisit = openPlayground()
+    await waitFor(() => expect(secondVisit.result.current.selection.backend).toBe("gateway:company"))
   })
 
   it("keeps legacy automatic mode when the server lacks explicit backend support", async () => {

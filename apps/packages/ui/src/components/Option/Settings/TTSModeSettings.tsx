@@ -49,7 +49,7 @@ import { describeTtsPrice, useTtsPricingClock } from "@/utils/tts-pricing"
 import {
   chooseTtsBackendSelection, isCanonicalTtsGateway, LEGACY_TTS_SELECTION,
   loadTtsBackendPreferences, rememberTtsBackendSelection, resolveTtsSelectionFormat,
-  restoreTtsBackendSelection, saveTtsBackendPreferences, ttsSelectionFields, ttsSelectionFromFields,
+  restoreTtsBackendSelection, saveTtsBackendPreferences, ttsPlaygroundPreferencesKey, ttsSelectionFields, ttsSelectionFromFields,
   type TtsBackendPreferences, type TtsPreferenceSnapshot
 } from "@/services/settings/tts-backend-preferences"
 
@@ -683,6 +683,7 @@ const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
         const next = rememberTtsBackendSelection(history.current, ttsSelectionFromFields(values))
         preferenceSnapshot.current = await saveTtsBackendPreferences(snapshot, next)
         if (getFormRevision() === revision) history.current = preferenceSnapshot.current.record
+        void queryClient.invalidateQueries({ queryKey: ttsPlaygroundPreferencesKey(snapshot.scope), exact: true })
       }
       const {
         tldwTtsBackend: _backend, tldwTtsModel: _model, tldwTtsVoice: _voice,

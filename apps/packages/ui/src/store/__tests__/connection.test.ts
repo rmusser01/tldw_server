@@ -946,6 +946,17 @@ describe("connection store stability", () => {
       .toBeLessThan(mockedClient.clearManualSingleUserCredentials.mock.invocationCallOrder[0])
   })
 
+  it("restarts onboarding without claiming that blocked speech storage was cleared", async () => {
+    preferences.captureTtsPreferenceScope.mockResolvedValueOnce([0, "opaque-owner", "auth-revision"])
+    preferences.removeCurrentTtsBackendPreferences.mockRejectedValueOnce(new Error("Storage full"))
+
+    const outcome = await useConnectionStore.getState().restartOnboarding()
+
+    expect(mockedClient.clearManualSingleUserCredentials).toHaveBeenCalledOnce()
+    expect(useConnectionStore.getState().state.phase).toBe(ConnectionPhase.UNCONFIGURED)
+    expect(outcome).toBe("speech-preferences-not-cleared")
+  })
+
   it("revokes readiness immediately on onboarding restart and discards its pending health check", async () => {
     setConnectionState({
       phase: ConnectionPhase.CONNECTED, isConnected: true, isChecking: false,

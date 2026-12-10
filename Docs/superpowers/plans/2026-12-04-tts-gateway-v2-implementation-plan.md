@@ -545,11 +545,24 @@ attest which internal OpenRouter endpoint generated the audio.
 
 ## Final verification
 
-- [ ] Verify the four stage success criteria. Run the touched-unit and API
-  tests, shared WebUI settings/voice/compare tests, the preference browser flow,
-  and legacy TTS request-routing tests.
-- [ ] Run `git diff --check`, the canonical Backlog format check, clean
-  typecheck/lint on the touched scope, and touched Python Bandit. Record the
-  live result separately in the certification task.
-- [ ] Record review evidence and commit stage results. A future PR follows
-  the repository's human-written Change summary and normal protected merge flow.
+- [x] Verify the four stage success criteria on the V2 branch: 605 backend
+  tests including legacy routing, 597 WebUI tests on rerun, and the Chromium
+  preference flow. The four sign-out and Settings suites also passed in
+  isolation. One concurrent WebUI run had two failures, including a
+  logged-in rendering assertion in the Settings fixture.
+- [x] Check whitespace, canonical Backlog format, scoped Ruff and ESLint,
+  and Bandit. The 12 pre-existing UI typecheck diagnostics were unchanged.
+  Bandit reported no findings in changed runtime code; its low-severity
+  test-only matches are fake credential-scope strings.
+- [x] Record the independent final review and Stage 4 receipt separately.
+  Added red/green coverage for the three important review findings: stale
+  Playground defaults after Settings Save, hidden storage cleanup failures
+  on explicit removal, and dropped options on explicit gateway synthesis.
+  Deferred one minor first-use issue: a new backend selection during
+  static-only discovery may require choosing its model manually.
+
+**Upstream integration pending.** A dry run against verified `dev` at
+5dc32728de found conflicts in the ADR index, PlaygroundChat, and watchlists.
+Upstream also uses ADR number 121 for another decision. Refresh and test the
+branch on `dev` before claiming merge readiness; a future PR still requires
+the requester's Change summary and the normal protected merge flow.
