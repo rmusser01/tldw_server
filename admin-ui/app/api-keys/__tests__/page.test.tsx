@@ -277,3 +277,26 @@ describe('ApiKeysPage', () => {
     });
   });
 });
+
+it.each([[0, '$0.00'], [47, '$0.12']])('renders ranked usage at the legal limit and labels unranked rows', async (tokens, cost) => {
+  apiMock.getTopApiKeyUsage.mockImplementation(async limit => {
+    if (limit > 100) throw new Error('Limit exceeded');
+    return { items: [{ key_id: '101', total_tokens: tokens, estimated_cost_usd: tokens === 0 ? 0 : 0.12 }] };
+  });
+  render(<ApiKeysPage />);
+  const alice = (await screen.findByText('sk-alice')).closest('tr')!;
+  expect(apiMock.getTopApiKeyUsage).toHaveBeenCalledWith(100);
+  expect(within(alice).getByText(String(tokens))).toBeInTheDocument();
+  expect(within(alice).getByText(String(cost))).toBeInTheDocument();
+  const bob = screen.getByText('sk-bob').closest('tr')!;
+  expect(within(bob).getByText('Outside top 100')).toBeInTheDocument();
+  expect(within(bob).queryByText('$0.00')).toBeNull();
+});
+
+it('retains inventory with an explicit unavailable usage status after a usage rejection', async () => {
+  apiMock.getTopApiKeyUsage.mockRejectedValue(new Error('Usage service unavailable'));
+  render(<ApiKeysPage />);
+  expect(await screen.findByText('sk-alice')).toBeInTheDocument();
+  expect(screen.getByText(/usage attribution unavailable/i)).toBeInTheDocument();
+  expect(screen.queryByText('$0.00')).toBeNull();
+});

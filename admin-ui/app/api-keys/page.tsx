@@ -48,6 +48,7 @@ function ApiKeysPageContent() {
   const [rows, setRows] = useState<ReturnType<typeof buildUnifiedApiKeyRows>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [usageAvailable, setUsageAvailable] = useState(false);
   const [partialLoadWarning, setPartialLoadWarning] = useState('');
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [bulkRotating, setBulkRotating] = useState(false);
@@ -139,15 +140,12 @@ function ApiKeysPageContent() {
       // Fetch per-key usage attribution (best-effort; does not block key listing)
       let usageByKeyId: Record<string, ApiKeyUsageLike> | undefined;
       try {
-        const topUsage = await api.getTopApiKeyUsage(200);
-        if (topUsage?.items?.length) {
-          usageByKeyId = {};
-          for (const item of topUsage.items) {
-            usageByKeyId[String(item.key_id)] = item;
-          }
-        }
+        const topUsage = await api.getTopApiKeyUsage(100);
+        if (!Array.isArray(topUsage?.items)) throw new Error('Incomplete usage ranking');
+        usageByKeyId = Object.fromEntries(topUsage.items.map(item => [String(item.key_id), item]));
+        setUsageAvailable(true);
       } catch {
-        // Usage data is non-critical; proceed without it
+        setUsageAvailable(false);
       }
 
       setAvailableUsers(loadedUsers);
@@ -453,7 +451,7 @@ function ApiKeysPageContent() {
                 <div>
                   <h3 className="font-semibold">Unified Key Management</h3>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Per-key token consumption and estimated cost appear automatically when usage data is available.
+                    {loading ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost are available for the top 100 ranked keys.' : 'Usage attribution unavailable.'}
                   </p>
                 </div>
               </div>
@@ -637,6 +635,7 @@ function ApiKeysPageContent() {
               ) : (
                 <>
                   <UnifiedApiKeysTable
+                    usageAvailable={usageAvailable}
                     rows={paginatedRows}
                     selectedRowIds={selectedRowIds}
                     onToggleRowSelection={handleToggleRowSelection}
