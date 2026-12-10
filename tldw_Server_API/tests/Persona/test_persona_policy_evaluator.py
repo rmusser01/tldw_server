@@ -236,6 +236,21 @@ def test_workspace_persona_policy_only_narrows_hub_allow(rules: list[dict[str, A
     assert decision.disposition == expected
 
 
+@pytest.mark.parametrize("selector", [" \u212anowledge.get ", "\u212anowledge.g*"])
+@pytest.mark.parametrize(("tool_name", "expected"), [("knowledge.get", "deny"), ("knowledge.search", "allow")])
+def test_workspace_saved_deny_selector_uses_existing_name_normalization(
+    selector: str,
+    tool_name: str,
+    expected: str,
+) -> None:
+    decision = _workspace_decision(
+        tool_names=(tool_name,),
+        persona_policy_rules=[_saved_rule(selector, allowed=False)],
+    )
+
+    assert decision.disposition == expected
+
+
 @pytest.mark.parametrize(("count", "expected"), [(0, "ask"), (2, "deny"), (None, "conditional")])
 def test_workspace_persona_policy_preserves_tightest_cap_and_confirmation(
     count: int | None,

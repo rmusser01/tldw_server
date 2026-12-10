@@ -37,3 +37,7 @@
 - [x] Ruff, formatting, focused MyPy, and bytecode-free compilation passed. Raw Bandit on both touched Python files reported 37 test-only B101 assertions, no production findings, and no scan errors.
 - [x] Docs/Backlog passed 229 checks on the reviewed update. Configured pre-commit hooks passed.
 - [x] Independent review and re-review covered fallback, malformed input, alias and cap precedence, and side effects. Results are recorded in TASK-13246. Owner-aware lookup, preview, activation, provisioning, and Research adoption remain open.
+
+### Saved Selector Compatibility (2026-12-10)
+
+Normalize saved MCP selectors before validating their grammar, matching the existing Persona rule lookup. The exact and prefix regressions reproduced overbroad denial before the fix; the named tool still denied in both cases. The verification run on dev `dce61a70cb` recorded 123 passes, including all 59 evaluator cases and four Persona Live cases. Two Docs refresh failures reproduced against the same Researcher and Evaluations mirrors on untouched dev. Ruff and bytecode-free compilation passed, and raw Bandit reported only 38 test assertions. Independent re-review found no blocking issue. Nothing in this slice enables preview, binding writes, or dispatch.

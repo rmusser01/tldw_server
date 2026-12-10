@@ -202,7 +202,7 @@ def evaluate_workspace_tool_constraints(
             return denied
         if kind == "skill":
             continue
-        pattern = pattern.strip()
+        pattern = pattern.strip().lower()
         if pattern != "*" and not _is_exact_tool_name(pattern.removesuffix("*")):
             return denied
 
