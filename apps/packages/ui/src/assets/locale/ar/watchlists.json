@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "البدء من هدف التقرير",
         "description": "حدد هدف الموجز أولاً، ثم صِل الخلاصات والقوالب."
-      }
+      },
+      "custom": "قائمة مراقبة مخصصة",
+      "starterPack": "البدء من حزمة مبدئية"
     },
     "boundaries": {
       "alerts": "تأتي تنبيهات مطابقة المحتوى لاحقاً. يحدد هذا الإعداد قائمة المراقبة ونطاق الجمع الأولي لها."
@@ -1041,7 +1043,9 @@
       "openOverview": "فتح «نظرة عامة»",
       "openAlerts": "فتح «التنبيهات»",
       "exportRuns": "تصدير النشاط بصيغة CSV",
-      "exportSources": "تصدير الخلاصات بصيغة OPML"
+      "exportSources": "تصدير الخلاصات بصيغة OPML",
+      "discoverFeeds": "اكتشاف الخلاصات بالذكاء الاصطناعي",
+      "browseStarterLists": "تصفح قوائم الخلاصات المبدئية"
     },
     "keyHint": "اضغط . في هذه الصفحة لفتح الأوامر.",
     "categories": {
@@ -1120,7 +1124,8 @@
     "totalItems": "التنبيهات: {{total}}",
     "validation": {
       "required": "الاسم والنمط مطلوبان",
-      "saveFailed": "تعذر حفظ قاعدة تنبيه المحتوى"
+      "saveFailed": "تعذر حفظ قاعدة تنبيه المحتوى",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "اسم القاعدة",
@@ -1129,7 +1134,13 @@
       "severity": "الخطورة",
       "pattern": "النمط",
       "sourceTags": "وسوم الخلاصات",
-      "sourceTagsPlaceholder": "مثال: advisory, cti"
+      "sourceTagsPlaceholder": "مثال: advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "حالة التنبيه",
@@ -1139,12 +1150,23 @@
       "allRules": "كل القواعد",
       "allSeverity": "كل مستويات الخطورة",
       "feed": "الخلاصة",
-      "allFeeds": "كل الخلاصات"
+      "allFeeds": "كل الخلاصات",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "تعليم كمقروء",
       "markUnread": "تعليم كغير مقروء",
-      "dismiss": "تجاهل"
+      "dismiss": "تجاهل",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "العنصر #{{id}}",
@@ -1157,7 +1179,74 @@
     "totalItems_few": "التنبيهات: {{total}}",
     "totalItems_many": "التنبيهات: {{total}}",
     "totalItems_one": "التنبيهات: {{total}}",
-    "totalItems_other": "التنبيهات: {{total}}"
+    "totalItems_other": "التنبيهات: {{total}}",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "تبديل شريط الحالة",
@@ -1260,6 +1349,9 @@
         "label": "تتبع الادعاءات",
         "title": "تتبّع الادعاءات المتكررة عبر المصادر",
         "description": "اشترك في مجموعات الادعاءات لمتابعة تطور الادعاء نفسه عبر الخلاصات دون وسم يدوي."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2422,13 +2514,17 @@
       "filtered": "مستبعد بالتصفية",
       "error": "الملخص فقط",
       "label": "النص المجمّع",
-      "summary": "الملخص"
+      "summary": "الملخص",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "الترتيب",
       "newest": "الأحدث أولاً",
       "oldest": "الأقدم أولاً",
-      "unreadFirst": "غير المقروء أولاً"
+      "unreadFirst": "غير المقروء أولاً",
+      "alertSeverity": "Alert severity"
     },
     "empty": "لم يُعثر على تحديثات",
     "unknownSource": "خلاصة غير معروفة",
@@ -2525,7 +2621,15 @@
       "confirmDescriptionScoped_many": "النطاق: {{scope}}. سيُميَّز {{count}} تحديثاً كمقروء.",
       "confirmDescriptionScoped_one": "النطاق: {{scope}}. سيُميَّز تحديث واحد كمقروء.",
       "chatSelected": "الدردشة حول المحدد ({{count}})",
-      "watchlistRequired": "اختر قائمة مراقبة أولاً."
+      "watchlistRequired": "اختر قائمة مراقبة أولاً.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "العروض المحفوظة",
@@ -2580,7 +2684,14 @@
       "openOriginal": "فتح التحديث المحدد في علامة تبويب جديدة.",
       "refresh": "تحديث الخلاصات والتحديثات والأعداد الذكية.",
       "newFlow": "بدء إضافة خلاصة جديدة بفتح نافذة الإضافة.",
-      "help": "فتح لوحة مساعدة الاختصارات هذه."
+      "help": "فتح لوحة مساعدة الاختصارات هذه.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "حُدِّد {{title}} من {{source}} ({{state}}).",
@@ -2614,7 +2725,9 @@
       "group": "تجميع حسب الخبر",
       "error": "تعذر تجميع الأخبار. تُعرض كل التحديثات.",
       "none": "لا يوجد خبر في هذه الصفحة يظهر في أكثر من خلاصة.",
-      "heading": "الخبر نفسه في {{count}} من الخلاصات"
+      "heading": "الخبر نفسه في {{count}} من الخلاصات",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "قائمة التحديثات",
     "articleListRegionAria": "قائمة التحديثات وأدوات الفرز",
@@ -2629,7 +2742,24 @@
     "feedFiltersRegionAria": "مرشحات الخلاصات",
     "feedListAria": "قائمة الخلاصات",
     "readerRegionAria": "قارئ التحديثات",
-    "sourceCapHint": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة."
+    "sourceCapHint": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2676,7 +2806,13 @@
       "excludedCount_two": "تحديثان خارج قائمة الانتظار",
       "excludedCount_few": "{{count}} تحديثات خارج قائمة الانتظار",
       "excludedCount_many": "{{count}} تحديثاً خارج قائمة الانتظار",
-      "excludedCount_other": "{{count}} تحديث خارج قائمة الانتظار"
+      "excludedCount_other": "{{count}} تحديث خارج قائمة الانتظار",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "استخبارات التهديدات / OSINT",
@@ -2732,7 +2868,9 @@
         "alerts": "أدلة التنبيه",
         "state": "القراءة وقائمة الانتظار",
         "link": "الرابط"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2776,7 +2914,8 @@
       "partial": "جزئي",
       "pending": "معلّق",
       "sent": "أُرسل",
-      "stored": "مخزّن"
+      "stored": "مخزّن",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "مكتمل",
@@ -2860,7 +2999,19 @@
     "deliveryIssuesBannerTitle_few": "اكتُشفت مشكلات تسليم في {{count}} تقارير.",
     "deliveryIssuesBannerTitle_many": "اكتُشفت مشكلات تسليم في {{count}} تقريراً.",
     "deliveryIssuesBannerTitle_other": "اكتُشفت مشكلات تسليم في {{count}} تقرير.",
-    "chatAbout": "الدردشة حول هذا"
+    "chatAbout": "الدردشة حول هذا",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "القوالب",
@@ -2930,7 +3081,8 @@
       "description": "الوصف",
       "format": "التنسيق",
       "updated": "آخر تحديث",
-      "actions": "الإجراءات"
+      "actions": "الإجراءات",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "اسم القالب",
@@ -2963,7 +3115,10 @@
       "renderWarningsTitle": "تحذيرات التصيير",
       "renderErrorTitle": "فشلت المعاينة المباشرة",
       "renderErrorHint": "تحقق من صياغة القالب أو اختر تشغيلاً آخر، ثم جرّب المعاينة المباشرة مجدداً.",
-      "liveEmpty": "لا يوجد محتوى للمعاينة بعد. سيُصيَّر القالب بعد مهلة قصيرة."
+      "liveEmpty": "لا يوجد محتوى للمعاينة بعد. سيُصيَّر القالب بعد مهلة قصيرة.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "المتغيرات",
@@ -3045,8 +3200,66 @@
     "versionLoaded": "حُمِّل إصدار القالب {{version}}",
     "versionTools": "أدوات الإصدارات",
     "visual": {
-      "tab": "مرئي"
-    }
+      "tab": "مرئي",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "الإعدادات",
@@ -3085,9 +3298,12 @@
         "cluster": "الموضوع",
         "members": "العبارات",
         "updated": "آخر تحديث",
-        "subscribed": "مضمّن"
-      }
-    }
+        "subscribed": "مضمّن",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | قوائم المراقبة",
   "subViews": {
@@ -3150,5 +3366,138 @@
     "pageOf": "الصفحة {{page}} من {{pages}}",
     "workspacePages": "صفحات قوائم المراقبة",
     "rulePages": "صفحات القواعد"
+  },
+  "discoveryChat": {
+    "title": "اكتشاف الخلاصات",
+    "findFeedsButton": "البحث عن خلاصات",
+    "discoverWithAi": "الاكتشاف بالذكاء الاصطناعي",
+    "targetWatchlistLabel": "قائمة المراقبة المستهدفة",
+    "defaultWatchlistBadge": "قائمة المراقبة الافتراضية",
+    "watchlistFallbackName": "قائمة المراقبة #{{id}}",
+    "clearChat": "مسح المحادثة",
+    "openInChat": "فتح في المحادثة",
+    "offlineTitle": "الخادم غير متصل",
+    "offlineDescription": "اتصل بخادم tldw في الإعدادات قبل اكتشاف الخلاصات.",
+    "noModelTitle": "لم يتم تكوين نموذج ذكاء اصطناعي",
+    "noModelDescription": "قم بتكوين أو اختيار نموذج ذكاء اصطناعي في الإعدادات -> المزودون لبدء اكتشاف الخلاصات.",
+    "unreachableModelTitle": "تعذر الوصول إلى النموذج المحدد",
+    "unreachableModelDescription": "تحقق من اتصال مزود النموذج في الإعدادات -> المزودون أو اختر نموذجاً آخر.",
+    "openProviderSettings": "الإعدادات -> المزودون",
+    "noToolsTitle": "النموذج المحدد لا يدعم استدعاء الأدوات المباشر",
+    "noToolsDescription": "لا يزال بإمكانك طلب اقتراحات الخلاصات واستخدام شرائح اختبار الرابط للتحقق منها مباشرة.",
+    "capabilityWebSearchOff": "بحث الويب متوقف",
+    "capabilityWebSearchOffHint": "بحث الويب متوقف. الصق روابط أو اطلب توصيات للتحقق منها مباشرة.",
+    "capabilityPreviewOff": "المعاينة المباشرة للخلاصة معطلة",
+    "capabilityPreviewOffHint": "تم تعطيل المعاينة المباشرة للخلاصات بموجب سياسة الخادم.",
+    "emptyTitle": "اعثر على خلاصات موثوقة لقائمة المراقبة",
+    "emptyDescription": "اطلب خلاصات RSS أو مدونات أو نشرات إخبارية أو مواقع مراقبة. يتم التحقق من الخلاصات المكتشفة مباشرة قبل إضافتها.",
+    "starterAiTech": "ابحث عن أفضل خلاصات RSS لأخبار الذكاء الاصطناعي والتقنية",
+    "starterReliableNews": "اقترح خلاصات إخبارية موثوقة لقائمة المراقبة هذه",
+    "starterCybersecurity": "اكتشف مدونات ونشرات حول الأمن السيبراني",
+    "starterReleaseNotes": "ابحث عن ملاحظات الإصدار الرسمية والمدونات الهندسية",
+    "thinking": "جارٍ البحث عن الخلاصات والتحقق منها...",
+    "toolActivity": {
+      "webSearch": "بحث الويب",
+      "verifyFeed": "التحقق من الخلاصة",
+      "addFeed": "إضافة خلاصة",
+      "readWatchlists": "فحص قوائم المراقبة"
+    },
+    "untestedUrlsLabel": "روابط مذكورة لم يتم اختبارها",
+    "testUrl": "اختبار الرابط",
+    "inputLabel": "طلب الاكتشاف",
+    "inputPlaceholder": "اطلب البحث عن خلاصات RSS أو مدونات أو الصق رابط موقع...",
+    "send": "إرسال",
+    "stop": "إيقاف",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "موقع",
+      "forum": "منتدى"
+    },
+    "added": "تمت الإضافة",
+    "alreadyInWatchlist": "موجودة بالفعل في قائمة المراقبة",
+    "itemCount_zero": "{{count}} تحديثات حديثة",
+    "itemCount_one": "تحديث حديث واحد ({{count}})",
+    "itemCount_two": "تحديثان حديثان ({{count}})",
+    "itemCount_few": "{{count}} تحديثات حديثة",
+    "itemCount_many": "{{count}} تحديثاً حديثاً",
+    "itemCount_other": "{{count}} تحديث حديث",
+    "feedNameLabel": "اسم الخلاصة",
+    "openFeedUrl": "فتح رابط الخلاصة: {{url}}",
+    "headlinesHeading": "نماذج من التحديثات",
+    "addToWatchlist": "إضافة إلى قائمة المراقبة",
+    "addedToWatchlist": "تمت الإضافة إلى قائمة المراقبة",
+    "addAllVerified": "إضافة كل الخلاصات المتحقق منها ({{count}})",
+    "discoveredFeedsLabel": "الخلاصات المكتشفة للاختبار",
+    "testAndAdd": "اختبار وإضافة"
+  },
+  "starterLists": {
+    "toolbarButton": "القوائم المبدئية",
+    "emptyStateButton": "تصفح القوائم المبدئية",
+    "modalTitle": "قوائم الخلاصات المبدئية",
+    "loading": "جارٍ تحميل قوائم الخلاصات المبدئية...",
+    "errorContext": "قوائم الخلاصات المبدئية",
+    "emptyCatalog": "لا تتوفر قوائم خلاصات مبدئية.",
+    "noMatchingPacks": "لا توجد قوائم مبدئية تطابق عامل التصفية.",
+    "resetFilters": "إعادة تعيين عوامل التصفية",
+    "searchPlaceholder": "ابحث في القوائم المبدئية أو الخلاصات...",
+    "searchLabel": "البحث في القوائم المبدئية",
+    "domains": {
+      "filterLabel": "تصفية حسب المجال",
+      "all": "الكل",
+      "news": "الأخبار",
+      "general": "عام",
+      "ctiOsint": "استخبارات التهديدات / OSINT"
+    },
+    "feedCount_zero": "{{count}} خلاصات",
+    "feedCount_one": "خلاصة واحدة ({{count}})",
+    "feedCount_two": "خلاصتان ({{count}})",
+    "feedCount_few": "{{count}} خلاصات",
+    "feedCount_many": "{{count}} خلاصة",
+    "feedCount_other": "{{count}} خلاصة",
+    "alreadyAddedCount": "{{count}} مضافة بالفعل",
+    "backToLists": "العودة إلى القوائم المبدئية",
+    "targetMode": {
+      "label": "الوجهة المستهدفة",
+      "createNew": "إنشاء قائمة مراقبة جديدة",
+      "addToCurrent": "الإضافة إلى قائمة المراقبة الحالية ({{name}})"
+    },
+    "watchlistNameLabel": "اسم قائمة المراقبة",
+    "watchlistNamePlaceholder": "أدخل اسم قائمة المراقبة",
+    "scheduleStarterMonitor": "جدولة مراقب مبدئي",
+    "schedulePresetLabel": "جدول المراقب",
+    "schedule": {
+      "daily": "يومياً (08:00)",
+      "weekdays": "أيام العمل (الإثنين-الجمعة 08:00)",
+      "hourly": "كل ساعة",
+      "none": "يدوي فقط (بدون جدول)"
+    },
+    "timezoneLabel": "المنطقة الزمنية",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "الخلاصات في هذه الحزمة",
+    "selectAll": "تحديد الكل",
+    "deselectAll": "إلغاء تحديد الكل",
+    "selectedCount": "تم تحديد {{selected}} من أصل {{total}}",
+    "inThisWatchlist": "في قائمة المراقبة هذه",
+    "inAnotherWatchlist": "في قائمة مراقبة أخرى",
+    "paywallFree": "مجانية بدون اشتراك مدفوع",
+    "allFeedsAlreadyAdded": "جميع الخلاصات في هذه الحزمة مضافة بالفعل إلى قائمة المراقبة هذه",
+    "applyCreate": "إنشاء قائمة مراقبة وإضافة الخلاصات",
+    "applyAddToCurrent": "الإضافة إلى قائمة المراقبة الحالية",
+    "applyOperation": "تطبيق القائمة المبدئية",
+    "appliedCreatedTitle": "تم إنشاء {{name}}",
+    "appliedUpdatedTitle": "تم تحديث {{name}}",
+    "appliedSummary_zero": "لم تُضف أي خلاصة ({{count}}) إلى {{name}}.",
+    "appliedSummary_one": "تمت إضافة خلاصة واحدة ({{count}}) إلى {{name}}.",
+    "appliedSummary_two": "تمت إضافة خلاصتين ({{count}}) إلى {{name}}.",
+    "appliedSummary_few": "تمت إضافة {{count}} خلاصات إلى {{name}}.",
+    "appliedSummary_many": "تمت إضافة {{count}} خلاصة إلى {{name}}.",
+    "appliedSummary_other": "تمت إضافة {{count}} خلاصة إلى {{name}}.",
+    "appliedSummaryWithExisting_zero": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_one": "تمت إضافة خلاصة واحدة جديدة ({{count}}) ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_two": "تمت إضافة خلاصتين جديدتين ({{count}}) ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_few": "تمت إضافة {{count}} خلاصات جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_many": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "appliedSummaryWithExisting_other": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
+    "discoverMoreWithAi": "اكتشف المزيد بالذكاء الاصطناعي"
   }
 }

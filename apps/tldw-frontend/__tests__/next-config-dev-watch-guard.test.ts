@@ -146,4 +146,16 @@ describe("Next dev watch guard", () => {
     expect(ignored).toEqual(["**/.next/**", ...backendPatterns])
     expect(() => webpack.validate({ watchOptions: { ignored } })).not.toThrow()
   })
+
+  it("deduplicates antd across apps/tldw-frontend and packages/ui in webpack and turbopack", async () => {
+    const nextConfig = await loadNextConfig()
+    const expectedAntdPath = path.resolve(__dirname, "../node_modules/antd")
+    expect(nextConfig.turbopack?.resolveAlias?.antd).toBe("./node_modules/antd")
+
+    const webpackConfig = nextConfig.webpack({
+      resolve: { alias: {} },
+      watchOptions: {},
+    })
+    expect(webpackConfig.resolve.alias.antd).toBe(expectedAntdPath)
+  })
 })

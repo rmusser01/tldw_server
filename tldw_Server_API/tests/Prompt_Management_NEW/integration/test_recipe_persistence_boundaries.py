@@ -381,6 +381,46 @@ def test_malformed_root_shapes_are_content_free_before_request_models(boundary_c
 
 
 @pytest.mark.parametrize(
+    "invalid_item",
+    [
+        {"name": "Missing details"},
+        {"name": "Null details", "content": None, "details": None},
+        {"name": " \t ", "content": "Has content"},
+    ],
+)
+def test_invalid_legacy_import_leaves_prompts_and_sync_log_intact(boundary_client, invalid_item):
+    client, db = boundary_client
+    db.add_prompt("Existing", None, "Keep its details")
+    original = db_state(db)
+    batch = {"prompts": [{"name": "Earlier", "content": "Valid", "keywords": ["tag"]}, invalid_item]}
+
+    for _ in range(2):
+        response = client.post("/api/v1/prompts/import", json=batch)
+        assert response.status_code == 400, response.text
+        assert db_state(db) == original
+
+
+def test_legacy_import_preserves_empty_details_and_duplicate_results(boundary_client):
+    client, _ = boundary_client
+    url = "/api/v1/prompts/import"
+    row = {"name": "  Repeated  ", "details": "", "content": "Fallback"}
+    batch = {"prompts": [row, row]}
+
+    imported = client.post(url, json=batch)
+    assert imported.status_code == 200, imported.text
+    ids = imported.json()["prompt_ids"]
+    assert len(ids) == 2
+    assert imported.json() == {"imported": 2, "failed": 0, "skipped": 0, "prompt_ids": ids}
+    prompts = [client.get(f"/api/v1/prompts/{prompt_id}").json() for prompt_id in ids]
+    assert [(prompt["name"], prompt["details"]) for prompt in prompts] == [
+        ("Repeated", ""), ("duplicate 1 - Repeated", ""),
+    ]
+    skipped = client.post(url, json={**batch, "skip_duplicates": True})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json() == {"imported": 0, "failed": 0, "skipped": 2, "prompt_ids": []}
+
+
+@pytest.mark.parametrize(
     "identity",
     ["v2", "future", "mistagged", "kind_only", "version_only", "json_definition", "config_only", "format_only"],
 )
@@ -410,6 +450,27 @@ def test_legacy_import_rejects_entire_structured_batch_before_mutation(boundary_
     assert response.json() == {"detail": "structured_prompt_not_supported_on_legacy_route"}
     assert db_state(db) == before
     assert body == original
+
+
+def test_legacy_import_rejects_an_exported_multiblock_prompt(boundary_client):
+    client, db = boundary_client
+    payload = {**recipe(), "details": "Structured example"}
+    blocks = payload["prompt_definition"]["blocks"]
+    blocks.append({**blocks[0], "id": "context", "order": 1, "section_key": "context", "content": "Context"})
+    saved = client.post("/api/v1/prompts", json=payload)
+    assert saved.status_code == 201, saved.text
+    detail = client.get(f"/api/v1/prompts/{saved.json()['id']}").json()
+    assert detail["prompt_definition"]["blocks"] == saved.json()["prompt_definition"]["blocks"]
+    assert len(detail["prompt_definition"]["blocks"]) == 2
+    before = db_state(db)
+
+    response = client.post("/api/v1/prompts/import", json={"prompts": [
+        {"name": "Valid legacy item", "content": "Earlier"},
+        {**detail, "name": "Imported copy"},
+    ]})
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": "structured_prompt_not_supported_on_legacy_route"}
+    assert db_state(db) == before
 
 
 @pytest.mark.parametrize(

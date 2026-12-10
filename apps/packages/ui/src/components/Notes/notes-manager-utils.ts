@@ -677,7 +677,7 @@ export const continueMarkdownList = (
 export const notesEditorMaxHeight = (
   viewportHeight: number,
   split: boolean
-): number => Math.max(280, Math.floor(viewportHeight * (split ? 0.42 : 0.62)))
+): number => Math.max(280, Math.floor(viewportHeight * (split ? 0.58 : 0.68)))
 
 /** Measure visual wrapping with the textarea's actual computed layout. */
 export const revealTextareaOffset = (
@@ -1260,7 +1260,7 @@ export type ExportProgressState = {
   /** Matching notes the server reported, once the first page has arrived. */
   totalNotes?: number | null
 }
-export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph'
+export type NotesListViewMode = 'list' | 'timeline' | 'inbox' | 'moodboard' | 'graph' | 'tasks'
 export const resolveNotesGraphFocusNoteId = <
   TRecent extends { id: string | number },
   TVisible extends { id: string | number; deleted?: boolean | null }

@@ -22,9 +22,11 @@ import { useTranslation } from "react-i18next"
 import {
   getOptimization,
   getOptimizationIterations,
+  getOptimizationHistory,
   type Optimization,
   type OptimizationIteration
 } from "@/services/prompt-studio"
+import { getOptimizationStrategyLabel } from "./strategyMetadata"
 import {
   Alert as DsAlert,
   Badge,
@@ -126,27 +128,28 @@ export const OptimizationProgressPanel: React.FC<
     }
   }
 
+  const [showHistoryTimeline, setShowHistoryTimeline] = React.useState(false)
+  const { data: historyResponse, isLoading: isLoadingHistory } = useQuery({
+    queryKey: ["prompt-studio", "optimization-history", optimizationId],
+    queryFn: () => getOptimizationHistory(optimizationId!),
+    enabled: open && optimizationId !== null && showHistoryTimeline
+  })
+  const historyTimeline: Array<{
+    iteration?: number
+    score?: number
+    timestamp?: string
+    summary?: string
+  }> = (historyResponse as any)?.data?.data?.timeline ?? []
+
   const strategyBadgeVariant = (strategy?: string): BadgeVariant => {
     if (!strategy) return "secondary"
-    if (strategy === "mipro" || strategy === "genetic") return "primary"
+    if (strategy === "mipro" || strategy === "mcts") return "primary"
     if (strategy === "bootstrap") return "success"
     return "secondary"
   }
 
-  const getStrategyLabel = (strategy?: string) => {
-    if (!strategy) return "-"
-    const labels: Record<string, string> = {
-      iterative: "Iterative",
-      mipro: "MIPRO",
-      bootstrap: "Bootstrap",
-      genetic: "Genetic Algorithm",
-      beam_search: "Beam Search",
-      random_search: "Random Search",
-      hill_climbing: "Hill Climbing",
-      simulated_annealing: "Simulated Annealing"
-    }
-    return labels[strategy] || strategy
-  }
+  const getStrategyLabel = (strategy?: string) =>
+    strategy ? getOptimizationStrategyLabel(strategy) : "-"
 
   const formatDate = (dateStr?: string | null) => {
     if (!dateStr) return "-"
@@ -405,6 +408,56 @@ export const OptimizationProgressPanel: React.FC<
               </div>
             </div>
           )}
+
+          {/* Optional History Timeline (from /optimizations/{id}/history) */}
+          <div className="border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={() => setShowHistoryTimeline((prev) => !prev)}
+              data-testid="optimization-history-toggle"
+              className="text-xs font-medium text-primary-text hover:underline"
+            >
+              {showHistoryTimeline
+                ? t("managePrompts.studio.optimizations.hideHistory", {
+                    defaultValue: "Hide detailed history timeline"
+                  })
+                : t("managePrompts.studio.optimizations.showHistory", {
+                    defaultValue: "Load detailed history timeline"
+                  })}
+            </button>
+            {showHistoryTimeline && (
+              <div className="mt-2 space-y-2" data-testid="optimization-history-timeline">
+                {isLoadingHistory ? (
+                  <Skeleton paragraph={{ rows: 2 }} active />
+                ) : historyTimeline.length === 0 ? (
+                  <p className="text-xs text-text-muted">
+                    {t("managePrompts.studio.optimizations.noHistoryEntries", {
+                      defaultValue: "No additional history timeline entries recorded."
+                    })}
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs">
+                    {historyTimeline.slice(0, 20).map((entry, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-center justify-between rounded border border-border bg-surface2/50 px-2.5 py-1.5"
+                      >
+                        <span className="text-text">
+                          {entry.summary ||
+                            `Step ${entry.iteration ?? idx + 1}`}
+                        </span>
+                        {typeof entry.score === "number" && (
+                          <span className="font-mono text-text-muted">
+                            {(entry.score * 100).toFixed(1)}%
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </Drawer>

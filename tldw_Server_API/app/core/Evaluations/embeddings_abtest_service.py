@@ -1,21 +1,34 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import hashlib
 import json
+import math
 import os
+import sys
 import time
-from typing import Any
+import uuid
+from collections import Counter
+from itertools import combinations, groupby
+from operator import itemgetter
+from sqlite3 import Error as SQLiteError
+from typing import Any, get_args
 
 import numpy as np
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
+    SignificanceMetric,
 )
 from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
@@ -49,6 +62,12 @@ _ABTEST_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
 )
+_ABTEST_CLEANUP_EXCEPTIONS = (
+    *_ABTEST_NONCRITICAL_EXCEPTIONS,
+    SQLiteError,
+    DatabaseError,
+    *_PG_ERRORS,
+)
 
 
 class EmbeddingsABTestRunError(RuntimeError):
@@ -72,6 +91,27 @@ class EmbeddingsABTestPolicyError(EmbeddingsABTestRunError):
         self.policy_type = policy_type
         self.status_code = status_code
         self.details = details or {}
+
+
+def _raise_if_embeddings_refusal(exc: HTTPException) -> None:
+    """Fail the run once with the refusal's code: a retry cannot change admin policy or the configuration.
+
+    An unreadable override store is the exception: that run is retried, as every queued embeddings job retries it.
+    """
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    if not is_embeddings_refusal(exc):
+        return
+    detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+    code = str(detail.get("error_code") or "provider_request_invalid")
+    if code == "credential_store_unavailable":
+        raise EmbeddingsABTestRunError(f"{code}: {detail.get('message') or ''}".rstrip(), retryable=True) from None
+    raise EmbeddingsABTestPolicyError(
+        f"{code}: {detail.get('message') or ''}".rstrip(),
+        policy_type="embeddings_runtime",
+        status_code=exc.status_code,
+        details={"error_code": code},
+    ) from None
 
 
 def _parse_abtest_quota(raw: object) -> int | None:
@@ -234,12 +274,16 @@ async def _embed_texts(
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
-    vectors = await create_embeddings_batch_async(
-        texts=texts,
-        provider=provider,
-        model_id=model,
-        metadata=metadata,
-    )
+    try:
+        vectors = await create_embeddings_batch_async(
+            texts=texts,
+            provider=provider,
+            model_id=model,
+            metadata=metadata,
+        )
+    except HTTPException as exc:  # the arm build and the vector queries (TASK-13950.221)
+        _raise_if_embeddings_refusal(exc)
+        raise
     out: list[list[float]] = []
     for v in vectors:
         arr = np.array(v, dtype=np.float32)
@@ -293,6 +337,17 @@ def _delete_collection_if_present(manager: ChromaDBManager, name: str) -> bool:
     return True
 
 
+def _abtest_reuse_candidates(db: EvaluationsDatabase, existing, test_id: str, collection_hash: str, owner):
+    """Prefer the current arm, then look for a matching arm from the same actor."""
+    if existing and existing.get("collection_hash") == collection_hash and existing.get("status") == "ready":
+        if existing.get("collection_name"):
+            yield existing
+    if owner:
+        donor = db.find_reusable_abtest_arm(test_id=test_id, collection_hash=collection_hash, created_by=owner)
+        if donor:
+            yield donor
+
+
 def get_collection_manager(
     *,
     user_id: str,
@@ -332,6 +387,9 @@ async def build_collections_vector_only(
         embedding_config=embedding_config,
         manager_factory=manager_factory,
     )
+
+    def remove_collection(name: str) -> bool:
+        return _delete_collection_if_present(manager, name)
 
     results: list[dict[str, str]] = []
     pipeline_hash = _compute_pipeline_hash(config)
@@ -391,103 +449,19 @@ async def build_collections_vector_only(
         )
         arm_start = time.monotonic()
         arm_logger.info("Embeddings A/B collection build starting")
-        existing = existing_arms.get(i)
-        reuse_arm = None
-        reuse_collection_name = collection_name
-        shared_origin_test_id = None
-
-        if (
-            config.reuse_existing
-            and existing
-            and existing.get("collection_hash") == collection_hash
-            and existing.get("collection_name") == collection_name
-            and existing.get("status") == "ready"
-            and _collection_exists(manager, collection_name)
-        ):
-            # Reuse only within the same test lifecycle (collection name is test-scoped).
-            reuse_arm = existing
-        elif config.reuse_existing and created_by:
-            reuse_candidate = db.find_reusable_abtest_arm(
-                test_id=test_id,
-                collection_hash=collection_hash,
-                created_by=created_by,
-            )
-            if (
-                reuse_candidate
-                and reuse_candidate.get("collection_hash") == collection_hash
-                and reuse_candidate.get("status") == "ready"
-            ):
-                candidate_name = reuse_candidate.get("collection_name")
-                if candidate_name and _collection_exists(manager, candidate_name):
-                    reuse_arm = reuse_candidate
-                    reuse_collection_name = candidate_name
-                    shared_origin_test_id = reuse_candidate.get("test_id")
-
-        if reuse_arm:
-            stats_payload = None
-            meta_payload = None
-            try:
-                if reuse_arm.get("stats_json"):
-                    stats_payload = json.loads(reuse_arm.get("stats_json") or "{}")
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                stats_payload = None
-            try:
-                if reuse_arm.get("metadata_json"):
-                    meta_payload = json.loads(reuse_arm.get("metadata_json") or "{}")
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                meta_payload = None
-            if shared_origin_test_id:
-                if meta_payload is None:
-                    meta_payload = {}
-                meta_payload["shared_collection"] = True
-                meta_payload["shared_origin_test_id"] = shared_origin_test_id
-                try:
-                    origin_meta = meta_payload if shared_origin_test_id == test_id else None
-                    if shared_origin_test_id != test_id:
-                        origin_meta = {}
-                        if reuse_arm.get("metadata_json"):
-                            origin_meta = json.loads(reuse_arm.get("metadata_json") or "{}")
-                        shared_with = set(origin_meta.get("shared_with") or [])
-                        shared_with.add(test_id)
-                        origin_meta["shared_collection"] = True
-                        origin_meta["shared_with"] = sorted(shared_with)
-                        origin_stats = None
-                        try:
-                            if reuse_arm.get("stats_json"):
-                                origin_stats = json.loads(reuse_arm.get("stats_json") or "{}")
-                        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                            origin_stats = None
-                        db.upsert_abtest_arm(
-                            test_id=reuse_arm.get("test_id"),
-                            arm_index=int(reuse_arm.get("arm_index") or 0),
-                            provider=reuse_arm.get("provider") or arm.provider,
-                            model_id=reuse_arm.get("model_id") or arm.model,
-                            dimensions=reuse_arm.get("dimensions"),
-                            collection_hash=reuse_arm.get("collection_hash"),
-                            pipeline_hash=reuse_arm.get("pipeline_hash"),
-                            collection_name=reuse_arm.get("collection_name"),
-                            status=reuse_arm.get("status") or "ready",
-                            stats_json=origin_stats,
-                            metadata_json=origin_meta,
-                        )
-                except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                    pass
-
-            arm_id = db.upsert_abtest_arm(
-                test_id=test_id,
-                arm_index=i,
-                provider=arm.provider,
-                model_id=arm.model,
-                dimensions=reuse_arm.get("dimensions") or arm.dimensions,
-                collection_hash=collection_hash,
-                pipeline_hash=pipeline_hash,
-                collection_name=reuse_collection_name,
-                status='ready',
-                stats_json=stats_payload,
-                metadata_json=meta_payload,
-            )
+        arm_id = None
+        if config.reuse_existing:
+            for candidate in _abtest_reuse_candidates(db, existing_arms.get(i), test_id, collection_hash, created_by):
+                arm_id = await asyncio.to_thread(
+                    db.claim_reusable_abtest_arm, test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
+                    collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
+                    collection_exists=functools.partial(_collection_exists, manager), remove_collection=remove_collection,
+                )
+                if arm_id:
+                    break
+        if arm_id:
             arm_logger = arm_logger.bind(arm_id=arm_id)
-            results.append({"arm_id": arm_id, "collection_name": reuse_collection_name})
+            results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
@@ -498,25 +472,15 @@ async def build_collections_vector_only(
             arm_logger.info("Embeddings A/B collection reused")
             continue
 
-        arm_id = db.upsert_abtest_arm(
-            test_id=test_id,
-            arm_index=i,
-            provider=arm.provider,
-            model_id=arm.model,
-            dimensions=arm.dimensions,
-            collection_hash=collection_hash,
-            pipeline_hash=pipeline_hash,
-            status='building',
+        arm_id, collection_name = await asyncio.to_thread(
+            db.start_abtest_arm_build, test_id=test_id, arm_index=i, owner=created_by,
+            collection_name=collection_name, provider=arm.provider, model_id=arm.model,
+            dimensions=arm.dimensions, collection_hash=collection_hash, pipeline_hash=pipeline_hash,
+            remove_collection=remove_collection,
         )
         arm_logger = arm_logger.bind(arm_id=arm_id)
 
         try:
-            try:
-                if _collection_exists(manager, collection_name):
-                    manager.delete_collection(collection_name)
-            except _ABTEST_NONCRITICAL_EXCEPTIONS:
-                pass
-
             # Chunk entire corpus
             all_texts: list[str] = []
             metadatas: list[dict[str, str]] = []
@@ -547,35 +511,19 @@ async def build_collections_vector_only(
             vectors = await _embed_texts(arm.provider, arm.model, all_texts, metadata=user_metadata) if all_texts else []
             emb_dim = len(vectors[0]) if vectors else (arm.dimensions or 0)
 
-            # store in chroma
+            publish = None
             if vectors:
-                manager.store_in_chroma(
-                    texts=all_texts,
-                    embeddings=vectors,
-                    ids=ids,
-                    metadatas=metadatas,
-                    collection_name=collection_name,
+                publish = functools.partial(
+                    manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
+                    metadatas=metadatas, collection_name=collection_name,
                 )
-
-            # Update DB with collection info and metadata
-            db.upsert_abtest_arm(
-                test_id=test_id,
-                arm_index=i,
-                provider=arm.provider,
-                model_id=arm.model,
-                dimensions=emb_dim or arm.dimensions,
-                collection_hash=collection_hash,
-                pipeline_hash=pipeline_hash,
-                collection_name=collection_name,
-                status='ready',
-                stats_json={
-                    "chunk_count": len(all_texts),
-                    "embedding_dim": emb_dim,
-                    "doc_count": len(corpus_texts)
-                },
-                metadata_json={"hf_revision": _get_model_revision(arm.provider, arm.model).get("hf_revision"),
-                               "onnx_sha": _get_model_revision(arm.provider, arm.model).get("onnx_sha")},
-            )
+            if not await asyncio.to_thread(
+                db.finish_abtest_arm_build, arm_id=arm_id, owner=created_by, collection_name=collection_name,
+                status="ready", dimensions=emb_dim or arm.dimensions, publish=publish,
+                stats={"chunk_count": len(all_texts), "embedding_dim": emb_dim, "doc_count": len(corpus_texts)},
+                metadata=_get_model_revision(arm.provider, arm.model),
+            ):
+                raise EmbeddingsABTestRunError("A/B collection build was released before publication", retryable=False)
 
             results.append({"arm_id": arm_id, "collection_name": collection_name})
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
@@ -587,18 +535,15 @@ async def build_collections_vector_only(
                 )
             arm_logger.info("Embeddings A/B collection build completed")
         except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                db.upsert_abtest_arm(
-                    test_id=test_id,
-                    arm_index=i,
-                    provider=arm.provider,
-                    model_id=arm.model,
-                    dimensions=arm.dimensions,
-                    collection_hash=collection_hash,
-                    pipeline_hash=pipeline_hash,
+            with contextlib.suppress(*_ABTEST_CLEANUP_EXCEPTIONS):
+                await asyncio.to_thread(
+                    db.finish_abtest_arm_build,
+                    arm_id=arm_id,
+                    owner=created_by,
                     collection_name=collection_name,
-                    status='failed',
-                    stats_json={"error": str(exc)},
+                    status="failed",
+                    dimensions=arm.dimensions,
+                    stats={"error": str(exc)},
                 )
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
@@ -608,12 +553,47 @@ async def build_collections_vector_only(
                     model=arm.model,
                 )
             arm_logger.warning(f"Embeddings A/B collection build failed: {exc}")
+            if isinstance(exc, EmbeddingsABTestRunError):
+                raise
             raise EmbeddingsABTestRunError(
                 f"Failed to build collection for arm {arm.provider}/{arm.model}: {exc}",
                 retryable=True,
             ) from exc
 
     return results
+
+
+def abtest_result_prefix(execution_id: str) -> str:
+    """Namespace this execution's pair IDs within the existing result primary key."""
+    digest = hashlib.sha256(execution_id.encode()).hexdigest()[:28]
+    return f"res_{digest}_"
+
+
+def _summarize_run(scores: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Aggregate the persisted winning observations, including concurrent deliveries."""
+    measurements: dict[str, dict[str, list[float]]] = {}
+    for row in scores:
+        arm = measurements.setdefault(row["arm_id"], {})
+        metrics = row["metrics_json"]
+        if isinstance(metrics, str):
+            metrics = json.loads(metrics) if metrics else {}
+        if isinstance(metrics, dict):
+            for key, value in metrics.items():
+                if value is not None:
+                    arm.setdefault(key, []).append(float(value))
+        arm.setdefault("latency_ms", []).append(float(row["latency_ms"]))
+    aggregates = {}
+    for arm_id, values in measurements.items():
+        latencies = values.pop("latency_ms", [])
+        aggregates[arm_id] = {
+            **{key: float(np.mean(series)) for key, series in values.items() if series},
+            "judged_query_count": len(values.get("ndcg", [])),
+            "query_count": len(latencies),
+            "latency_ms_p50": float(np.percentile(latencies, 50)) if latencies else 0.0,
+            "latency_ms_p95": float(np.percentile(latencies, 95)) if latencies else 0.0,
+            "latency_ms_mean": float(np.mean(latencies)) if latencies else 0.0,
+        }
+    return aggregates
 
 
 async def run_vector_search_and_score(
@@ -624,6 +604,7 @@ async def run_vector_search_and_score(
     arm_collections: list[dict[str, str]],
     *,
     manager_factory: Any | None = None,
+    execution_id: str | None = None,
 ) -> dict[str, dict[str, float]]:
     """Run vector-only search across arms and compute metrics, storing results in DB.
 
@@ -636,13 +617,7 @@ async def run_vector_search_and_score(
             retryable=False,
         )
 
-    from tldw_Server_API.app.core.config import settings as app_settings
-    embedding_config = _resolve_abtest_embedding_config(app_settings)
-    manager = get_collection_manager(
-        user_id=str(user_id),
-        embedding_config=embedding_config,
-        manager_factory=manager_factory,
-    )
+    manager = None
 
     # Embed queries per arm
     # Ensure DB has queries and align IDs
@@ -651,40 +626,45 @@ async def run_vector_search_and_score(
         # fallback to config-only
         texts = [q.text for q in config.queries]
         qids = [f"q_{i}" for i in range(len(texts))]
-        gt_lookup = {qids[i]: [str(x) for x in (config.queries[i].expected_ids or [])] for i in range(len(texts))}
+        gt_lookup = {qids[i]: [str(x) for x in (config.queries[i].expected_chunk_ids or config.queries[i].expected_ids or [])] for i in range(len(texts))}
     else:
         texts = [r.get('text','') for r in qrows]
         qids = [r.get('query_id') for r in qrows]
-        def _parse_ids(s: str | None) -> list[str]:
-            if not s:
+        def _parse_ids(raw: str | list[Any] | None) -> list[str]:
+            if not raw:
                 return []
             try:
-                v = json.loads(s)
-                return [str(x) for x in (v or [])]
+                ids = json.loads(raw) if isinstance(raw, str) else raw
+                return [str(value) for value in ids] if isinstance(ids, list) else []
             except _ABTEST_NONCRITICAL_EXCEPTIONS:
                 return []
         gt_lookup = {r.get('query_id'): _parse_ids(r.get('ground_truth_ids')) for r in qrows}
-    query_vecs_per_arm: dict[str, list[list[float]]] = {}
-    # Use sequential arm order
-    query_metadata = {"user_id": str(user_id)}
-    for i, arm in enumerate(config.arms):
-        key = f"arm_{test_id}_{i}"
-        query_vecs_per_arm[key] = await _embed_texts(arm.provider, arm.model, texts, metadata=query_metadata)
-
-    # Run searches and score
-    aggregates: dict[str, dict[str, float]] = {}
+    prefix = abtest_result_prefix(execution_id or uuid.uuid4().hex)
+    completed = {(row["arm_id"], row["query_id"]) for row in db.get_abtest_run_scores(test_id, prefix)}
     metric_level = config.metric_level or "media"
     include_media_ids = config.media_ids or None
     for i, mapping in enumerate(arm_collections):
         arm_id = mapping["arm_id"]
         collection_name = mapping["collection_name"]
         k = config.retrieval.k
-        qvecs = query_vecs_per_arm.get(arm_id) or query_vecs_per_arm.get(f"arm_{test_id}_{i}")
-        if not qvecs:
+        pending = [(idx, qid) for idx, qid in enumerate(qids) if (arm_id, qid) not in completed]
+        if not pending:
             continue
-
-        per_query_scores = {"recall": [], "mrr": [], "ndcg": [], "hit": [], "latency_ms": []}
-        for q_idx, qid in enumerate(qids):
+        vectors = []
+        if search_mode == "vector":
+            if manager is None:
+                from tldw_Server_API.app.core.config import settings as app_settings
+                manager = get_collection_manager(
+                    user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
+                    manager_factory=manager_factory,
+                )
+            arm = config.arms[i]
+            vectors = await _embed_texts(
+                arm.provider, arm.model, [texts[idx] for idx, _ in pending], metadata={"user_id": str(user_id)}
+            )
+            if len(vectors) != len(pending) or any(not len(vector) for vector in vectors):
+                raise EmbeddingsABTestRunError(f"Incomplete query embeddings for arm {arm_id}")
+        for position, (q_idx, qid) in enumerate(pending):
             start = time.time()
             ranked: list[str] = []
             distances: list[list[float]] = [[]]
@@ -704,6 +684,11 @@ async def run_vector_search_and_score(
                         include_media_ids=include_media_ids,
                     ))
                     docs = result.documents or []
+                    if any(
+                        error in ("document_retrieval_failed", "media_db_fallback_failed", "pipeline_failed")
+                        for error in (getattr(result, "errors", None) or [])
+                    ):
+                        raise RuntimeError("Hybrid pipeline reported a retrieval failure")
                     for d in docs:
                         md = d.metadata if isinstance(getattr(d, "metadata", None), dict) else {}
                         doc_id = getattr(d, "id", None)
@@ -712,14 +697,15 @@ async def run_vector_search_and_score(
                         documents[0].append(str(getattr(d, "content", "")))
                         score = getattr(d, "score", None)
                         distances[0].append(1.0 - float(score) if score is not None else 0.0)
+                except HTTPException as exc:  # the hybrid query's Media DB vector search (TASK-13950.221)
+                    _raise_if_embeddings_refusal(exc)
+                    raise
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Hybrid pipeline failed for {collection_name}: {e}")
-                    continue
+                    raise EmbeddingsABTestRunError(f"Hybrid retrieval failed for arm {arm_id}, query {qid}") from e
             else:
-                qvec = qvecs[q_idx]
-                collection = manager.get_or_create_collection(collection_name)
-                ranked: list[str] = []
+                qvec = vectors[position]
                 try:
+                    collection = manager.get_or_create_collection(collection_name)
                     # Chroma include: valid keys are documents, embeddings, metadatas, distances, uris, data
                     # 'ids' are returned by default and not a valid include key on some versions.
                     res = collection.query(
@@ -727,14 +713,15 @@ async def run_vector_search_and_score(
                         n_results=k,
                         include=["documents", "metadatas", "distances"]
                     )
-                    ids = res.get("ids") or [[]]
+                    ids = res["ids"]
+                    if not isinstance(ids, (list, tuple)) or (ids and not isinstance(ids[0], (list, tuple))):
+                        raise ValueError("Invalid ranked IDs from the vector collection")
                     metadatas = res.get("metadatas") or [[]]
                     documents = res.get("documents") or [[]]
                     distances = res.get("distances") or [[]]
                     ranked = [str(x) for x in (ids[0] if ids else [])]
                 except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
-                    # Fallback: no results but still proceed, so toggle-on rerank can persist baseline scores
-                    logger.warning(f"Vector search failed for {collection_name}; proceeding with empty results: {e}")
+                    raise EmbeddingsABTestRunError(f"Vector retrieval failed for arm {arm_id}, query {qid}") from e
                 # Optional rerank controlled by toggle
                 if getattr(config.retrieval, 're_ranker', None) and bool(getattr(config.retrieval, 'apply_reranker', False)):
                     from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import (
@@ -790,22 +777,14 @@ async def run_vector_search_and_score(
                         rr = config.retrieval.re_ranker
                         strat = _map_strategy(getattr(rr, 'provider', None), getattr(rr, 'model', None)) if rr else RerankingStrategy.FLASHRANK
                         rconf = RerankingConfig(strategy=strat, top_k=k, model_name=(getattr(rr, 'model', None) if rr else None))
-                        reranker = create_reranker(strat, rconf)
+                        reranker = await asyncio.to_thread(create_reranker, strat, rconf)
                         scored = await reranker.rerank(query=texts[q_idx], documents=docs, original_scores=orig_scores)
-                        new_ranked: list[str] = []
-                        new_scores: list[float] = []
-                        for sd in scored:
-                            mid = None
-                            md = sd.document.metadata if hasattr(sd.document, 'metadata') else None
-                            if isinstance(md, dict):
-                                mid = md.get('media_id')
-                            new_ranked.append(str(mid) if mid is not None else str(sd.document.id))
-                            new_scores.append(float(getattr(sd, 'rerank_score', 0.0)))
-                        ranked = new_ranked
-                        # overwrite distances with normalized 1 - score ordering surrogate
-                        if new_scores:
-                            distances = [[1.0 - s for s in new_scores]]
-                            rerank_scores_out = list(new_scores)
+                        new_scores = [float(item.rerank_score) for item in scored]
+                        ranked = [str(item.document.id) for item in scored]
+                        metadatas = [[item.document.metadata or {} for item in scored]]
+                        documents = [[item.document.content for item in scored]]
+                        rerank_scores_out = new_scores
+                        distances = [[1.0 - score for score in new_scores]]
                     except _ABTEST_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Reranking failed; using original ordering: {e}")
             elapsed = (time.time() - start) * 1000.0
@@ -833,26 +812,27 @@ async def run_vector_search_and_score(
             ranked_for_metrics = ranked_media_ids if metric_level == "media" else ranked
 
             # Ground truth
-            gt_ids = gt_lookup.get(qid, [])
-            per_query_scores["recall"].append(recall_at_k(ranked_for_metrics, gt_ids, k))
-            per_query_scores["mrr"].append(mrr(ranked_for_metrics, gt_ids, k))
-            per_query_scores["ndcg"].append(ndcg(ranked_for_metrics, gt_ids, k))
-            per_query_scores["hit"].append(hit_at_k(ranked_for_metrics, gt_ids, k))
-            per_query_scores["latency_ms"].append(elapsed)
-
-            # Store individual result row
+            gt_ids = [
+                identity for identity in gt_lookup.get(qid, [])
+                if identity.startswith("mid") == (metric_level == "chunk")
+            ]
+            metrics: dict[str, float] = {}
+            if gt_ids:
+                metrics = {
+                    "recall_at_k": recall_at_k(ranked_for_metrics, gt_ids, k),
+                    "mrr": mrr(ranked_for_metrics, gt_ids, k),
+                    "ndcg": ndcg(ranked_for_metrics, gt_ids, k),
+                    "hit_at_k": hit_at_k(ranked_for_metrics, gt_ids, k),
+                }
+            pair = json.dumps([test_id, arm_id, qid], separators=(",", ":")).encode()
             db.insert_abtest_result(
+                result_id=prefix + hashlib.sha256(pair).hexdigest()[:28],
                 test_id=test_id,
                 arm_id=arm_id,
                 query_id=qid,
                 ranked_ids=ranked,
                 scores=None,
-                metrics={
-                    "recall_at_k": per_query_scores["recall"][-1],
-                    "mrr": per_query_scores["mrr"][-1],
-                    "ndcg": per_query_scores["ndcg"][-1],
-                    "hit_at_k": per_query_scores["hit"][-1],
-                },
+                metrics=metrics,
                 latency_ms=elapsed,
                 ranked_distances=(distances[0] if distances and distances[0] else None),
                 ranked_metadatas=(metadatas[0] if metadatas and metadatas[0] else None),
@@ -860,21 +840,7 @@ async def run_vector_search_and_score(
                 rerank_scores=rerank_scores_out,
             )
 
-        # Aggregate
-        def _avg(xs: list[float]) -> float:
-            return float(sum(xs) / len(xs)) if xs else 0.0
-
-        aggregates[arm_id] = {
-            "recall_at_k": _avg(per_query_scores["recall"]),
-            "mrr": _avg(per_query_scores["mrr"]),
-            "ndcg": _avg(per_query_scores["ndcg"]),
-            "hit_at_k": _avg(per_query_scores["hit"]),
-            "latency_ms_p50": float(np.percentile(per_query_scores["latency_ms"], 50)) if per_query_scores["latency_ms"] else 0.0,
-            "latency_ms_p95": float(np.percentile(per_query_scores["latency_ms"], 95)) if per_query_scores["latency_ms"] else 0.0,
-            "latency_ms_mean": _avg(per_query_scores["latency_ms"]),
-        }
-
-    return aggregates
+    return _summarize_run(db.get_abtest_run_scores(test_id, prefix))
 
 
 async def run_abtest_full(
@@ -883,34 +849,58 @@ async def run_abtest_full(
     test_id: str,
     user_id: str,
     media_db: MediaDbLike,
+    *,
+    execution_id: str | None = None,
 ) -> None:
     """Background job that builds collections and executes evaluation, updating DB progress."""
     run_start = time.monotonic()
+
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
     try:
+        execution_id = execution_id or uuid.uuid4().hex
+        prefix = abtest_result_prefix(execution_id)
+        started = db.set_abtest_status(
+            test_id, "running", stats_json={"progress": {"phase": 0.05}}, score_run=prefix, admit_run=True,
+        )
+        if started is False:
+            if db.get_abtest(test_id) is None:
+                raise EmbeddingsABTestRunError(f"A/B test not found: {test_id}", retryable=False)
+            return
         validate_abtest_policy(config)
-        db.set_abtest_status(test_id, 'running', stats_json={"progress": {"phase": 0.05}})
         arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db)
-        db.set_abtest_status(test_id, 'running', stats_json={"progress": {"phase": 0.5}})
-        aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info)
-        sig = compute_significance(db, test_id, metric='ndcg')
-        db.set_abtest_status(test_id, 'completed', stats_json={"aggregates": aggregates, "significance": sig, "progress": {"phase": 1.0}})
+        db.set_abtest_status(
+            test_id, "running", stats_json={"progress": {"phase": 0.5}}, score_run=prefix,
+        )
+        aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info, execution_id=execution_id)
+        sig = compute_significance(db, test_id, metric="ndcg", result_prefix=prefix)
+        published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
+            "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}
+        })
         with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="completed")
         run_logger.info("Embeddings A/B test run completed")
+        if published is False:
+            return
         cleanup = getattr(config, "cleanup_policy", None)
-        if cleanup and bool(getattr(cleanup, "on_complete", False)):
-            try:
-                cleanup_abtest_resources(db, user_id, test_id, delete_db=True, delete_idempotency=True)
-            except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Failed to cleanup A/B test {test_id} after completion: {exc}")
-        elif cleanup and getattr(cleanup, "ttl_hours", None):
-            try:
+        if cleanup:
+            ttl_hours = cleanup.ttl_hours
+            if cleanup.on_complete:
+                try:
+                    await asyncio.to_thread(
+                        cleanup_abtest_resources, db, user_id, test_id, delete_db=False, delete_idempotency=False,
+                        created_by=user_id or None,
+                    )
+                except _ABTEST_CLEANUP_EXCEPTIONS as exc:
+                    # The run succeeded. Retain its results and retry only the vector cleanup.
+                    logger.warning("A/B test {} needs a cleanup retry ({})", test_id, type(exc).__name__)
+                    ttl_hours = 0
+                else:
+                    return
+            if ttl_hours is not None:
                 from datetime import datetime, timedelta, timezone
 
-                ttl_hours = int(cleanup.ttl_hours)
-                if ttl_hours > 0:
+                try:
                     abtest_jobs_manager().create_job(
                         domain=ABTEST_JOBS_DOMAIN,
                         queue=abtest_jobs_queue(),
@@ -922,8 +912,8 @@ async def run_abtest_full(
                         available_at=datetime.now(timezone.utc) + timedelta(hours=ttl_hours),
                         idempotency_key=abtest_jobs_idempotency_key(test_id, "cleanup"),
                     )
-            except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Failed to enqueue cleanup job for A/B test {test_id}: {exc}")
+                except _ABTEST_CLEANUP_EXCEPTIONS as exc:
+                    logger.warning("Failed to enqueue cleanup for A/B test {} ({})", test_id, type(exc).__name__)
     except EmbeddingsABTestRunError as exc:
         with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
@@ -966,62 +956,89 @@ def cleanup_abtest_resources(
     )
 
 
+_SIGNIFICANCE_BATCH_SIZE = 512
+
+
 def _sign_test_pvalue(wins: int, losses: int) -> float:
-    """Compute two-sided sign test p-value using exact binomial tail (no SciPy)."""
-    import math
+    """Return the two-sided exact fair-binomial tail, excluding ties."""
     n = wins + losses
-    if n == 0:
+    if abs(wins - losses) <= 1:
         return 1.0
     k = min(wins, losses)
-    # P = 2 * sum_{i=0..k} C(n, i) * (0.5)^n
-    def comb(n, r):
-        return math.comb(n, r)
-    tail = sum(comb(n, i) for i in range(0, k + 1)) / (2 ** n)
-    p = min(1.0, 2.0 * tail)
-    return p
+    if k == 0:
+        return math.ldexp(1.0, 1 - n)
+
+    from scipy.special import betainc
+
+    probability = 2 * float(betainc(n - k, k + 1, 0.5))
+    if probability >= sys.float_info.min:
+        return min(1.0, probability)
+    # Hoeffding's two-sided bound 2 exp(-(n-2k)^2/(2n)) is below half the
+    # smallest float at this threshold. Avoid large integers for certain zeros.
+    if (n - 2 * k) ** 2 >= 1500 * n:
+        return 0.0
+    # Round the combined tail once. A one-sided CDF can already be zero here.
+    denominator = 1 << (n - 1)
+    term = total = math.comb(n, k)
+    while k:
+        # Subsequent ratios decrease; their geometric sum bounds the remainder.
+        upper = total + term * k // (n - 2 * k + 1)
+        if total / denominator == upper / denominator:
+            break
+        term = term * k // (n - k + 1)
+        total += term
+        k -= 1
+    return total / denominator
 
 
-def compute_significance(db: EvaluationsDatabase, test_id: str, metric: str = 'ndcg') -> dict[str, dict[str, float]]:
-    """Compute pairwise significance (sign test) over per-query metrics by arm.
+def _observed_metric(raw: Any, metric: SignificanceMetric) -> float | None:
+    """Read a finite observation from stored JSON text or native PostgreSQL JSONB."""
+    try:
+        metrics = json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(metrics, dict) or metric not in metrics:
+            return None
+        value = float(metrics[metric])
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return value if math.isfinite(value) else None
 
-    Returns nested dict {arm_i: {arm_j: p_value}}.
-    """
-    arms = db.get_abtest_arms(test_id)
-    queries = db.get_abtest_queries(test_id)
-    qids = [r['query_id'] for r in queries]
-    # Build per-arm metrics per query
-    per_arm: dict[str, dict[str, float]] = {a['arm_id']: {} for a in arms}
-    # Fetch all results (could paginate if large)
-    rows, _total = db.list_abtest_results(test_id, limit=100000, offset=0)
-    for r in rows:
-        arm_id = r['arm_id']
-        qid = r['query_id']
-        try:
-            m = json.loads(r.get('metrics_json') or '{}')
-            val = float(m.get(metric, 0.0))
-            per_arm.setdefault(arm_id, {})[qid] = val
-        except _ABTEST_NONCRITICAL_EXCEPTIONS:
-            pass
 
-    # Pairwise p-values
-    pvals: dict[str, dict[str, float]] = {}
-    for _i, ai in enumerate(arms):
-        a_id = ai['arm_id']
-        pvals[a_id] = {}
-        for _j, aj in enumerate(arms):
-            b_id = aj['arm_id']
-            if a_id == b_id:
-                pvals[a_id][b_id] = 1.0
-                continue
-            wins = losses = 0
-            for q in qids:
-                va = per_arm.get(a_id, {}).get(q)
-                vb = per_arm.get(b_id, {}).get(q)
-                if va is None or vb is None:
-                    continue
-                if va > vb:
-                    wins += 1
-                elif vb > va:
-                    losses += 1
-            pvals[a_id][b_id] = _sign_test_pvalue(wins, losses)
-    return pvals
+def compute_significance(
+    db: EvaluationsDatabase,
+    test_id: str,
+    metric: SignificanceMetric = "ndcg",
+    *,
+    result_prefix: str | None = None,
+) -> dict[str, dict[str, float]]:
+    """Compare only paired observations and mirror each exact p-value across the matrix."""
+    if metric not in get_args(SignificanceMetric):
+        raise ValueError(f"Unsupported significance metric: {metric}")
+
+    arms = [arm["arm_id"] for arm in db.get_abtest_arms(test_id)]
+    matrix = {arm: dict.fromkeys(arms, 1.0) for arm in arms}
+    if len(arms) < 2:
+        return matrix
+    if result_prefix is None:
+        stats = (db.get_abtest(test_id) or {}).get("stats_json") or {}
+        if isinstance(stats, str):
+            try:
+                stats = json.loads(stats)
+            except ValueError:
+                stats = {}
+        result_prefix = stats.get("score_run") if isinstance(stats, dict) else None
+    wins: Counter[tuple[str, str]] = Counter()
+    rows = db.iter_abtest_result_metrics(test_id, _SIGNIFICANCE_BATCH_SIZE, result_prefix=result_prefix)
+    for _, observations in groupby(rows, key=itemgetter(0)):
+        values = {}
+        for _, arm, raw in observations:
+            if arm in matrix and (value := _observed_metric(raw, metric)) is not None:
+                values[arm] = value
+        for (a, left), (b, right) in combinations(values.items(), 2):
+            if left > right:
+                wins[a, b] += 1
+            elif right > left:
+                wins[b, a] += 1
+
+    for a, b in combinations(arms, 2):
+        matrix[a][b] = matrix[b][a] = _sign_test_pvalue(wins[a, b], wins[b, a])
+    return matrix

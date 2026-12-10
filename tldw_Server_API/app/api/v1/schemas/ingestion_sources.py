@@ -98,6 +98,20 @@ class IngestionSourceItemResponse(BaseModel):
     updated_at: str | None = None
 
 
+class IngestionSourcePage(BaseModel):
+    """One page of source definitions ordered by ascending ID."""
+
+    sources: list[IngestionSourceResponse]
+    next_cursor: int | None
+
+
+class IngestionSourceItemPage(BaseModel):
+    """One page of tracked paths, including the exclusive continuation cursor."""
+
+    items: list[IngestionSourceItemResponse]
+    next_cursor: str | None
+
+
 class IngestionSourceSyncTriggerResponse(BaseModel):
     """Acknowledgement returned when a sync-related job is queued."""
 

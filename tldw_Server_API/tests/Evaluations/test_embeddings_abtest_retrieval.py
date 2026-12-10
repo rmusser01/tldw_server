@@ -137,7 +137,8 @@ async def test_abtest_hybrid_results_are_recorded(tmp_path, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("stored_labels", "recall"), [("[1]", 1.0), ([1], 1.0), ({"1": "invalid"}, None)])
+async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch, stored_labels, recall):
     config = EmbeddingsABTestConfig(
         arms=[ABTestArm(provider="openai", model="text-embedding-3-small")],
         media_ids=[1],
@@ -150,6 +151,9 @@ async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
     db = EvaluationsDatabase(str(tmp_path / "evals.db"))
     test_id = db.create_abtest(name="vector", config=config.model_dump(), created_by="tester")
     db.insert_abtest_queries(test_id, [q.model_dump() for q in config.queries])
+    query_rows = db.get_abtest_queries(test_id)
+    query_rows[0]["ground_truth_ids"] = stored_labels
+    monkeypatch.setattr(db, "get_abtest_queries", lambda test_id: query_rows)
     arm_id = db.upsert_abtest_arm(
         test_id=test_id,
         arm_index=0,
@@ -179,7 +183,7 @@ async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch):
     rows, total = db.list_abtest_results(test_id, limit=10, offset=0)
     assert total == 1
     metrics = json.loads(rows[0].get("metrics_json") or "{}")
-    assert metrics.get("recall_at_k") == 1.0
+    assert metrics.get("recall_at_k") == recall
 
 
 @pytest.mark.unit
@@ -273,3 +277,148 @@ async def test_abtest_rejects_fts_search_mode(tmp_path) -> None:
         )
 
     assert exc.value.retryable is False
+
+
+@pytest.mark.parametrize(
+    "level,query,expected",
+    [
+        ("chunk", {"expected_chunk_ids": ["mid1_ch0"]}, 1.0),
+        ("media", {}, None),
+        ("media", {"expected_ids": [77]}, 0.0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_persisted_judgments_follow_public_metric_level(tmp_path, monkeypatch, level, query, expected):
+    from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import EmbeddingsABTestCreateRequest
+    from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
+
+    payload = EmbeddingsABTestCreateRequest.model_validate(
+        {
+            "name": "judgment",
+            "config": {
+                "arms": [{"provider": "test", "model": "local"}],
+                "retrieval": {"k": 1},
+                "queries": [{"text": "query", **query}],
+                "metric_level": level,
+            },
+        }
+    )
+    config = payload.config
+    db = EvaluationsDatabase(str(tmp_path / "eval.db"))
+    tid = db.create_abtest(name="test", config=config.model_dump(), created_by="tester")
+    db.insert_abtest_queries(tid, [q.model_dump() for q in config.queries])
+    arm = db.upsert_abtest_arm(
+        test_id=tid,
+        arm_index=0,
+        provider="test",
+        model_id="local",
+        dimensions=None,
+        collection_name="test",
+        status="ready",
+    )
+
+    async def embed(*args, **kwargs):
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(service, "_embed_texts", embed)
+    monkeypatch.setattr(service, "ChromaDBManager", _DummyChroma)
+    metrics = await run_vector_search_and_score(db, config, tid, "1", [{"arm_id": arm, "collection_name": "test"}])
+    rows, total = db.list_abtest_results(tid, limit=5, offset=0)
+    assert total == 1 and rows[0]["latency_ms"] is not None  # nosec B101
+    scores = json.loads(rows[0]["metrics_json"] or "{}")
+    assert scores.get("ndcg") == expected  # nosec B101
+    assert metrics[arm].get("ndcg") == expected  # nosec B101
+    assert metrics[arm]["judged_query_count"] == int(expected is not None)  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "level,labels",
+    [
+        ("chunk", {"expected_ids": [1]}),
+        ("media", {"expected_chunk_ids": ["mid1_ch0"]}),
+        ("chunk", {"expected_chunk_ids": ["1"]}),
+    ],
+)
+def test_public_request_rejects_incompatible_label_identity(level, labels):
+    from pydantic import ValidationError
+
+    from tldw_Server_API.app.api.v1.schemas.embeddings_abtest_schemas import EmbeddingsABTestCreateRequest
+
+    with pytest.raises(ValidationError):
+        EmbeddingsABTestCreateRequest.model_validate(
+            {
+                "name": "labels",
+                "config": {
+                    "arms": [{"provider": "test", "model": "local"}],
+                    "retrieval": {"k": 1},
+                    "metric_level": level,
+                    "queries": [{"text": "q", **labels}],
+                },
+            }
+        )
+
+
+def test_unique_rank_cutoffs_agree_between_online_and_evaluation():
+    from tldw_Server_API.app.core.Evaluations import metrics_retrieval as ab
+    from tldw_Server_API.app.core.RAG.rag_service import retrieval_metrics as online
+
+    ranked = ["a", "a", "b"]
+    for calc in (ab.ndcg, online.ndcg_at_k):
+        assert calc(ranked, ["a"], 2) == 1.0  # nosec B101
+        assert calc(ranked, ["a", "b", "b"], 2) == 1.0  # nosec B101
+        assert calc(ranked, ["z"], 2) == 0.0  # nosec B101
+    assert ab.recall_at_k(ranked, ["a", "b", "b"], 2) == 1.0  # nosec B101
+    assert online.mrr(ranked, ["b"]) == 0.5  # nosec B101
+    assert ab.mrr(ranked, ["b"], 1) == 0.0  # nosec B101
+    assert ab.mrr(ranked, ["b"], 2) == 0.5  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "level,labels", [("media", {"expected_ids": [2]}), ("chunk", {"expected_chunk_ids": ["mid2_ch0"]})]
+)
+async def test_reranked_chunk_results_keep_id_content_metadata_and_score(tmp_path, monkeypatch, level, labels):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
+    from tldw_Server_API.app.core.RAG.rag_service import advanced_reranking
+
+    response = {
+        "ids": [["mid1_ch0", "mid1_ch1", "mid2_ch0"]],
+        "metadatas": [[{"media_id": 1}, {"media_id": 1}, {"media_id": 2}]],
+        "documents": [["a", "b", "c"]],
+        "distances": [[0.1, 0.4, 0.7]],
+    }
+    monkeypatch.setattr(_DummyCollection, "query", lambda *args, **kwargs: response)
+    monkeypatch.setattr(service, "ChromaDBManager", _DummyChroma)
+
+    async def embed(*args, **kwargs):
+        return [[1.0, 0.0]]
+
+    async def rerank(*, query, documents, original_scores):
+        return [
+            SimpleNamespace(document=documents[i], rerank_score=score) for i, score in ((2, 0.8), (1, 0.5), (0, 0.2))
+        ]
+
+    monkeypatch.setattr(service, "_embed_texts", embed)
+    monkeypatch.setattr(advanced_reranking, "create_reranker", lambda *args: SimpleNamespace(rerank=rerank))
+    config = EmbeddingsABTestConfig.model_validate(
+        {
+            "arms": [{"provider": "test", "model": "local"}],
+            "queries": [{"text": "q", **labels}],
+            "metric_level": level,
+            "retrieval": {"k": 3, "apply_reranker": True, "re_ranker": {"provider": "flashrank", "model": "test"}},
+        }
+    )
+    db = EvaluationsDatabase(str(tmp_path / "rerank.db"))
+    tid = db.create_abtest(name="rerank", config=config.model_dump(), created_by="tester")
+    arm = db.upsert_abtest_arm(tid, 0, "test", "local")
+    db.insert_abtest_queries(tid, [q.model_dump() for q in config.queries])
+    stats = await run_vector_search_and_score(db, config, tid, "1", [{"arm_id": arm, "collection_name": "test"}])
+    (row,) = db.list_abtest_results(tid, 10, 0)[0]
+    assert json.loads(row["ranked_ids"]) == ["mid2_ch0", "mid1_ch1", "mid1_ch0"]  # nosec B101
+    assert json.loads(row["ranked_documents"]) == ["c", "b", "a"]  # nosec B101
+    assert [m["media_id"] for m in json.loads(row["ranked_metadatas"])] == [2, 1, 1]  # nosec B101
+    assert json.loads(row["rerank_scores"]) == [0.8, 0.5, 0.2]  # nosec B101
+    assert json.loads(row["ranked_distances"]) == pytest.approx([0.2, 0.5, 0.8])  # nosec B101
+    assert stats[arm]["ndcg"] == stats[arm]["mrr"] == 1.0  # nosec B101

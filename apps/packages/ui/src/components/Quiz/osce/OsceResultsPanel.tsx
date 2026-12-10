@@ -1,8 +1,9 @@
 import React from "react"
-import { Button, Empty, List, Modal, Skeleton, Tag, Typography } from "antd"
+import { Button, List, Modal, Skeleton, Tag, Typography } from "antd"
 import { ClockCircleOutlined, EyeOutlined } from "@ant-design/icons"
 import { useTranslation } from "react-i18next"
 
+import { EmptyState } from "@/components/ui/feedback"
 import { Badge as DesignSystemBadge } from "@/components/ui/primitives"
 import type { OsceCitation, OsceRevealedAttempt } from "@/services/osce"
 import type { SourceCitation } from "@/services/quizzes"
@@ -161,7 +162,7 @@ export const OsceResultsPanel: React.FC<OsceResultsPanelProps> = ({ quizId = nul
           </section>
         </div>
       ) : (
-        <Empty description="Practice details are unavailable." />
+        <EmptyState variant="inline" size="sm" title="Practice details are unavailable." />
       )}
     </Modal>
   )

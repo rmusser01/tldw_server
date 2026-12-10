@@ -285,16 +285,17 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 - `JobManager` keeps its SQL inline and connects directly via sqlite3/psycopg. This retains the tuned acquisition logic, counters, and quarantine flows without an intermediate adapter.
 - Schema includes supporting tables alongside `jobs`: `job_events` (outbox), `job_counters`, `job_queue_controls`, `job_sla_policies`, `job_attachments`, and optional `jobs_archive`. Dedicated tests cover each (`tests/Jobs/test_jobs_events_outbox_sqlite.py`, `test_jobs_admin_counters_sqlite.py`, `test_jobs_queue_controls_and_admin_sqlite.py`, `test_jobs_sla_gauges_sqlite.py`, `test_jobs_events_outbox_postgres.py`).
-- Schema creation lives in `migrations.py` / `pg_migrations.py`; `_connect()` applies the migrations and pragmas on demand.
+- During schema initialization, `JobManager` upgrades existing SQLite and PostgreSQL Jobs tables. It adds the nullable `batch_group` column to active and archived jobs before creating their batch lookup indexes. Jobs created before batch grouping retain their IDs and have a null group.
 - When we add a dedicated storage wrapper it will reside at `app/core/Jobs/storage.py` and wrap the shared database adapters (`app/core/DB_Management/backends/`). Until then, the inline approach is the supported path.
 - Both backends are exercised in the Jobs test suite (`tests/Jobs/test_jobs_manager_sqlite.py`, `tests/Jobs/test_jobs_manager_postgres.py`, `tests/Jobs/test_jobs_pg_concurrency_stress.py`), so direct SQL remains coverage-protected.
 
 ## Idempotency Scoping
 
-- Idempotency is enforced per (domain, queue, job_type, idempotency_key).
-  - Submitting a duplicate job with the same idempotency key and the same group returns the original row.
-  - Reusing the same key in a different queue, job type, or domain creates a distinct job.
-  - Postgres uses a composite unique index; SQLite mirrors this with a partial unique index (idempotency_key IS NOT NULL).
+An idempotency key identifies one job for a given owner, domain, queue and job type. Two owners can use the same key for the same work independently. System jobs submitted without an owner have their own scope.
+
+Retrying an accepted submission in the same scope returns the original job ID, request ID and trace ID, even when the owner has since reached an admission limit. A new key creates new work and is subject to the configured limits. SQLite and PostgreSQL enforce the same uniqueness rules.
+
+When upgrading a deployment with multiple Jobs writers, stop the old writers, run schema initialization with the new version, then start the updated writers. Older versions look up the key across owners and expect the previous global index. Sites using `JOBS_PG_SKIP_SCHEMA_INIT=true` must apply the migration with their schema-owner login before restarting the runtime processes.
 
 ## Status Guardrails
 
@@ -475,7 +476,8 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 - Forward migrations (Postgres):
   - On startup, `ensure_jobs_tables_pg()` creates tables and performs safe, idempotent forward migrations for missing columns used by the Jobs module (e.g., `completion_token`, `failure_streak_code/count`, `quarantined_at`, `progress_percent/message`, `error_code/class/stack`).
   - It also creates hot-path indexes concurrently, including the acquisition-order index: `(priority, COALESCE(available_at, created_at), id) WHERE status='queued'`.
-  - This behavior is intended for dev/test and simple upgrades. For production change control, consider gating with an environment flag and running DDL as part of a managed migration process.
+  - Application-managed startup serializes installers on one PostgreSQL session per worker. The lock covers transactional DDL and concurrent indexes. Workers wait up to the configured migration lock or statement timeout, whichever expires first.
+  - For transaction-pooling deployments or externally managed schema changes, run `ensure_jobs_tables_pg()` over a direct or session-pooled connection before starting workers with `JOBS_PG_SKIP_SCHEMA_INIT=true`.
 ### Integrity Sweep (optional)
 
 - Admin endpoint (admin-only): `POST /api/v1/jobs/integrity/sweep`
@@ -567,6 +569,9 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - `JOBS_WEBHOOKS_SECRET_KEYS=primary,oldkey` (rotating; first key used to sign)
   - `JOBS_WEBHOOKS_INTERVAL_SEC` (default 1.0), `JOBS_WEBHOOKS_TIMEOUT_SEC` (default 5)
   - `JOBS_WEBHOOKS_CURSOR_PATH` (optional): path to persist the last delivered outbox id across restarts
+- Each worker sends events in ID order and atomically writes its cursor after each 2xx response. An interrupted handoff or checkpoint can replay the same event, so receivers should deduplicate by `X-Jobs-Event-Id`.
+- A transport failure, HTTP 408, 425, 429, or a 5xx response gets up to four total attempts. The delay starts at the polling interval (at least 0.01 seconds), doubles on each retry, and caps at 30 seconds. Redirects and other non-2xx responses stop the worker immediately.
+- An exhausted delivery or a cursor write failure stops the worker before the next event. The log identifies the blocked event. Resolve the receiver or cursor storage problem and restart with the same cursor path. A nonzero `JOBS_WEBHOOKS_AFTER_ID` overrides the saved cursor at startup. The JSON body stays the same on replay, and each attempt signs its current UTC timestamp.
 - Headers sent:
   - `X-Jobs-Event`: `job.completed` | `job.failed`
   - `X-Jobs-Event-Id`: outbox id (monotonic cursor)

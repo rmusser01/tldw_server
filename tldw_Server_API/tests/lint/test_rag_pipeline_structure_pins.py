@@ -618,6 +618,8 @@ UNIFIED_DOTTED = UNIFIED_MODULE
 # Tests that still patch ``unified_pipeline.unified_rag_pipeline``: each one intercepts a path that
 # keeps calling the kwargs shim (R17), not a migrated caller. Keyed (test file, enclosing function).
 PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "clustering"): "batch",
+    ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "test_rag_batch_refusal_fails_the_batch"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_checkpoint_records_errors"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_creates_checkpoint"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_ownerless_checkpoint_persists_no_credential_scope"): "batch",
@@ -627,6 +629,8 @@ PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_respects_query_indices"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_with_generation_refuses_an_over_quota_owner"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py", "test_simple_search_does_not_generate_an_answer"): "simple_search",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_cloud_claims_stream_harness"): "streaming",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_local_claims_stream_harness"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_agentic_path_uses_bundle_contracts_without_re_resolving"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_explicit_clean_empty_completion"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_research_progress_before_generation"): "streaming",

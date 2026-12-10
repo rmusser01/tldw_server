@@ -168,6 +168,30 @@ describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
 })
 
 describe("Chat turn keyboard navigation", () => {
+  it("keeps a rendered reply navigable when search maps it to a later Compare group", () => {
+    const blocks = ["Earlier Compare reply", "Compare group"]
+    render(
+      <VirtualChatTimeline
+        blocks={blocks}
+        getKey={(index) => blocks[index]}
+        messageBlocks={new Map([[0, 1], [1, 1]])}
+        log={{
+          label: "Chat messages",
+          busy: false,
+          formatTurnLabel: (position, total) => `Chat turn ${position} of ${total}`
+        }}
+        renderBlock={(block) => <article tabIndex={-1}>{block}</article>}
+      />
+    )
+
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    const reply = within(log).getByText("Earlier Compare reply")
+    log.focus()
+    fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })
+    expect(reply).toHaveFocus()
+    expect(within(log).getByRole("group", { name: "Chat turn 1 of 2" })).toContainElement(reply)
+  })
+
   it("moves in order from the transcript and stops at each boundary", () => {
     renderTimeline(3)
     const log = screen.getByRole("log", { name: "Chat messages" })

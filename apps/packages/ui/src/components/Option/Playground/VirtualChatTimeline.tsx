@@ -41,7 +41,8 @@ export function VirtualChatTimeline<T>({
   log?: {
     label: string
     busy: boolean
-    formatTurnLabel: (position: number) => string
+    formatTurnLabel: (position: number, total: number) => string
+    isTurn?: (block: T) => boolean
     onNavigate?: () => void
   }
 }) {
@@ -52,6 +53,19 @@ export function VirtualChatTimeline<T>({
     resolve: (mounted: boolean) => void
   } | null>(null)
   const [scrollMargin, setScrollMargin] = React.useState(0)
+  const isTurn = log?.isTurn
+  const { turnIndices, turnPositions } = React.useMemo(() => {
+    // Navigation follows visible turns. A message may also appear in a
+    // later Compare group, which is where its search result leads.
+    const turnIndices: number[] = []
+    const turnPositions = new Map<number, number>()
+    blocks.forEach((block, index) => {
+      if (isTurn && !isTurn(block)) return
+      turnPositions.set(index, turnIndices.length)
+      turnIndices.push(index)
+    })
+    return { turnIndices, turnPositions }
+  }, [blocks, isTurn])
   const enabled = Boolean(scrollParentRef) && blocks.length > 100
   const virtualizer = useVirtualizer({
     count: blocks.length,
@@ -171,10 +185,12 @@ export function VirtualChatTimeline<T>({
     event.preventDefault()
     event.stopPropagation()
     const direction = event.key === "ArrowUp" ? -1 : 1
-    const index = turn
-      ? Number(turn.dataset.timelineBlock) + direction
-      : direction === 1 ? 0 : blocks.length - 1
-    if (index < 0 || index >= blocks.length) return
+    const position = turn
+      ? turnPositions.get(Number(turn.dataset.timelineBlock))
+      : direction === 1 ? -1 : turnIndices.length
+    if (position === undefined) return
+    const index = turnIndices[position + direction]
+    if (index === undefined) return
 
     log?.onNavigate?.()
     const target = transcript.querySelector<HTMLElement>(blockSelector(index))
@@ -210,7 +226,7 @@ export function VirtualChatTimeline<T>({
             "aria-live": "polite" as const,
             "aria-relevant": "additions" as const,
             "aria-busy": log.busy || undefined,
-            tabIndex: blocks.length > 0 ? 0 : undefined,
+            tabIndex: turnIndices.length > 0 ? 0 : undefined,
             onKeyDown: handleTurnKeyDown
           }
         : {})}
@@ -218,33 +234,37 @@ export function VirtualChatTimeline<T>({
       {(enabled
         ? rows.map((row) => ({ index: row.index, row }))
         : blocks.map((_, index) => ({ index, row: null }))
-      ).map(({ index, row }) => (
-        <div
-          key={getKey(index)}
-          data-index={index}
-          data-timeline-block={index}
-          data-timeline-key={getKey(index)}
-          ref={enabled ? virtualizer.measureElement : undefined}
-          role={log ? "group" : undefined}
-          aria-label={log?.formatTurnLabel(index + 1)}
-          tabIndex={log ? -1 : undefined}
-          className={log
-            ? "flex w-full flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
-            : "flex w-full flex-col items-center"}
-          style={
-            row
-              ? {
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  transform: `translateY(${row.start - scrollMargin}px)`
-                }
-              : undefined
-          }
-        >
-          {renderBlock(blocks[index], index)}
-        </div>
-      ))}
+      ).map(({ index, row }) => {
+        const turnPosition = turnPositions.get(index)
+        const navigable = log !== undefined && turnPosition !== undefined
+        return (
+          <div
+            key={getKey(index)}
+            data-index={index}
+            data-timeline-block={index}
+            data-timeline-key={getKey(index)}
+            ref={enabled ? virtualizer.measureElement : undefined}
+            role={navigable ? "group" : undefined}
+            aria-label={navigable ? log.formatTurnLabel(turnPosition + 1, turnIndices.length) : undefined}
+            tabIndex={navigable ? -1 : undefined}
+            className={navigable
+              ? "flex w-full flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+              : "flex w-full flex-col items-center"}
+            style={
+              row
+                ? {
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    transform: `translateY(${row.start - scrollMargin}px)`
+                  }
+                : undefined
+            }
+          >
+            {renderBlock(blocks[index], index)}
+          </div>
+        )
+      })}
     </div>
   )
 }

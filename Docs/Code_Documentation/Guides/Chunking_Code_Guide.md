@@ -76,7 +76,7 @@ for r in chunks:
 
 Whole‑text generator vs. file streaming
 - Prefer `chunk_text_generator` when you already have the full text in memory and only need strings (no metadata) in a streaming fashion.
-- Prefer `chunk_file_stream` for very large files where you don’t want to load the entire file; it reads buffers from disk and carries overlap forward between buffers.
+- Prefer `chunk_file_stream` for very large files where you don’t want to load the entire file; ordinary words, paragraphs, and fixed-size characters emit complete windows while reading.
 
 End‑to‑end normalized rows (recommended for app code)
 ```python
@@ -147,13 +147,9 @@ When to use: long documents with headings/lists/code blocks where preserving str
 
 ## Streaming
 
-- chunk_file_stream (sync) and AsyncChunker.chunk_stream (async) support large inputs.
-- Overlap behavior is carry‑forward, not withholding:
-  - For overlap > 0, the chunker computes an overlap buffer from the tail of the previous processed segment (method‑aware: words, sentences, paragraphs, tokens) and prefixes it to the next segment before chunking. Previously emitted chunks are not dropped; duplicates around buffer boundaries are expected by design when using overlap.
-  - For overlap = 0, no carry is used. The next segment starts at a split point; the prior segment’s last chunk is not withheld.
-- Streaming chooses split points near the flush threshold and avoids breaking tokens for words/sentences. Joining uses a space for words when needed.
-- If you have the whole text but want low‑memory iteration, use chunk_text_generator.
-- For exact offset fidelity, prefer chunk_text_with_metadata or process_text (streaming/generator yield strings).
+- `Chunker.chunk_file_stream` and `AsyncChunker.chunk_stream` carry unfinished source units between reads. Fixed-size windows preserve every decoded character. Ordinary word and paragraph windows retain the configured overlap.
+- Sentence tokenizers, language-specific word tokenizers and document-dependent methods process the complete input at EOF, up to `ChunkerConfig.max_text_size` UTF-8 bytes. Incremental methods can read larger documents when each unfinished unit and window fits that limit.
+- `chunk_text_with_metadata` and `process_text` provide source offsets. The streaming APIs yield strings.
 
 ## Options & Defaults
 

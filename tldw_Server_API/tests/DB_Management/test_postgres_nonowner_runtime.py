@@ -141,6 +141,16 @@ def test_migrated_media_supports_nonowner_runtime_reads_search_and_writes(migrat
         db.close_connection()
 
 
+def test_nonowner_login_can_tombstone_its_owned_source(migrated_runtime):
+    db = MediaDatabase(":memory:", client_id="101", backend=migrated_runtime.backend)
+    try:
+        assert db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+        assert get_media_by_id(db, migrated_runtime.source_id, include_deleted=True) is None  # nosec B101
+        assert not db.soft_delete_media(migrated_runtime.source_id)  # nosec B101
+    finally:
+        db.close_connection()
+
+
 @pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
 def test_media_type_facets_follow_each_ordinary_readers_library(migrated_runtime):
     with scoped_context(user_id=202, org_ids=[], team_ids=[], is_admin=False):
@@ -252,6 +262,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "CREATE POLICY media_open ON media USING (true) WITH CHECK (true)",
         "ALTER POLICY media_visibility_access ON media USING (true)",
         "ALTER POLICY media_visibility_access ON media WITH CHECK (true)",
+        "DROP POLICY media_tombstone_update ON media",
+        "ALTER POLICY media_tombstone_update ON media USING (true)",
+        "ALTER POLICY media_tombstone_update ON media WITH CHECK (true)",
         "GRANT UPDATE(version) ON schema_version TO {runtime}",
         "ALTER TABLE document_reading_progress DROP COLUMN cfi",
         "ALTER TABLE document_annotations DROP COLUMN client_id CASCADE",
@@ -301,6 +314,9 @@ def test_nonowner_chacha_reopen_rejects_catalog_drift(migrated_runtime, drift):
         "extra-policy",
         "weakened-read",
         "weakened-write",
+        "missing-tombstone-policy",
+        "tombstone-old-row-scope",
+        "tombstone-new-row-scope",
         "version-column-grant",
         "document-column",
         "annotation-client-column",
@@ -886,3 +902,99 @@ def test_media_identity_owner_refusal_rolls_back_entire_schema_change(migrated_r
         and "ux_media_owner_url" not in names
         and "ux_media_clone_url" not in names
     )  # nosec B101 -- rejected migration commits neither new indexes nor removal of old guarantees.
+
+
+def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime):
+    """An owner installs the schema once. A new unprivileged pool can generate, read and delete."""
+    from tldw_Server_API.app.core.Chat.document_generator import DocumentGeneratorService
+    from tldw_Server_API.app.core.DB_Management.backends.base import AuthorizationDeniedError
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+
+    runtime = migrated_runtime.backend
+    flags = runtime.execute(
+        "SELECT has_schema_privilege(current_user,'public','CREATE') AS ddl, has_table_privilege(current_user,'db_schema_version','UPDATE') AS can_migrate"
+    ).first
+    assert flags == {"ddl": False, "can_migrate": False}  # nosec B101
+    policies = runtime.execute("""SELECT relname FROM pg_class WHERE relrowsecurity AND relforcerowsecurity
+        AND relname IN ('generated_documents','generation_jobs','user_prompt_configs','user_prompts')""").rows
+    assert {r["relname"] for r in policies} == {
+        "generated_documents",
+        "generation_jobs",
+        "user_prompt_configs",
+        "user_prompts",
+    }  # nosec B101
+    with chacha_operation(independent=True):
+        a = CharactersRAGDB(":memory:", client_id="101", backend=runtime)
+        b = CharactersRAGDB(":memory:", client_id="202", backend=runtime)
+        try:
+            first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
+            doc_id = first.create_manual_document(title="DML only", content="stored")
+            assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
+            assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
+            assert other.delete_generated_document(doc_id) is False  # nosec B101
+            # A plain table read exercises the database policy independently of the store's owner predicates.
+            assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+            # Empty app.current_user_id must fail closed under NULLIF RLS for both reads and forged empty-owner writes.
+            with runtime.transaction() as conn:
+                runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
+            with pytest.raises(AuthorizationDeniedError):
+                with runtime.transaction() as conn:
+                    runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+                    runtime.execute(
+                        "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
+                        "VALUES ('','summary','forged','body','ollama','m')",
+                        connection=conn,
+                    )
+            assert first.delete_generated_document(doc_id)  # nosec B101
+        finally:
+            a.close_all_connections()
+            b.close_all_connections()
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("ALTER TABLE generated_documents NO FORCE ROW LEVEL SECURITY",),
+        ("ALTER TABLE generation_jobs DISABLE ROW LEVEL SECURITY",),
+        ("ALTER TABLE user_prompts ALTER COLUMN client_id DROP DEFAULT",),
+        ("ALTER TABLE user_prompt_configs ALTER COLUMN client_id DROP NOT NULL",),
+        ("ALTER POLICY document_owner ON generated_documents USING (client_id = current_setting('app.current_user_id', true))",),
+        ("ALTER POLICY document_owner ON generated_documents WITH CHECK (true)",),
+        ("CREATE POLICY document_open ON generated_documents USING (true) WITH CHECK (true)",),
+        ("DROP INDEX idx_user_prompts_active_document_type",),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(document_type) WHERE is_active = TRUE",
+        ),
+        (
+            "DROP INDEX idx_user_prompts_active_document_type",
+            "CREATE UNIQUE INDEX idx_user_prompts_active_document_type ON user_prompts(client_id, document_type)",
+        ),
+        ("DROP TABLE user_prompt_configs",),
+    ],
+    ids=[
+        "no-force-rls",
+        "disabled-rls",
+        "dropped-owner-default",
+        "nullable-owner-column",
+        "policy-omits-nullif",
+        "weakened-with-check",
+        "extra-permissive-policy",
+        "missing-active-prompt-index",
+        "global-active-prompt-index",
+        "unfiltered-active-prompt-index",
+        "missing-table",
+    ],
+)
+def test_nonowner_document_schema_reopen_rejects_catalog_drift(migrated_runtime, drift):
+    """Warm/non-owner ChaCha reopen must fail closed on document storage catalog drift without DDL."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        for statement in drift:
+            conn.execute(statement)
+    with pytest.raises(CharactersRAGDBError, match="Document generator PostgreSQL") as exc:
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert isinstance(exc.value.__cause__, SchemaError)  # nosec B101

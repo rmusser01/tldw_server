@@ -9,6 +9,7 @@ import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useDiscoSkills } from "@/hooks/useDiscoSkills"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import { useStoreChatModelSettings } from "@/store/model"
 import { useStoreMessage } from "@/store"
@@ -265,7 +266,9 @@ export function useMessageState(props: MessageStateProps) {
   // ── Server / UI mode ─────────────────────────────────────────────────────
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = (props as { messageView?: string }).messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
 
   // ── Store selectors ───────────────────────────────────────────────────────
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
@@ -852,7 +855,7 @@ export function useMessageState(props: MessageStateProps) {
   // ── Derived: reply ────────────────────────────────────────────────────────
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode &&
+    (isWebChat || isProMode) &&
     Boolean(replyId) &&
     !props.compareSelectable &&
     !props.message_type?.startsWith("compare")

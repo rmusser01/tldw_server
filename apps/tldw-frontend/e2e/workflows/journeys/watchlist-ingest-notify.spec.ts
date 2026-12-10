@@ -343,9 +343,8 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
       await waitForConnection(page)
 
       await expect(page.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
-      // Repeated guidance and commands now live in the Help disclosure.
-      await page.getByTestId("watchlists-help-icon").click()
-      await expect(page.getByTestId("watchlists-help-panel")).toBeVisible()
+      // Workspace commands live in the More actions menu.
+      await page.getByTestId("watchlists-more-actions").click()
       await page.getByTestId("watchlists-open-command-palette").click()
       await expect(page.getByTestId("watchlists-command-palette-input")).toBeVisible()
       await page.getByTestId("watchlists-command-nav-monitors").click()
@@ -367,7 +366,7 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
     })
 
     await test.step("Verify the completed run appears in Activity", async () => {
-      await page.getByTestId("watchlists-help-icon").click()
+      await page.getByTestId("watchlists-more-actions").click()
       await page.getByTestId("watchlists-open-command-palette").click()
       await page.getByTestId("watchlists-command-nav-activity").click()
 
@@ -378,7 +377,7 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
     })
 
     await test.step("Verify the ingested article appears in Updates", async () => {
-      await page.getByTestId("watchlists-sub-view-items").click()
+      await page.getByRole("tab", { name: /Updates/i }).click()
 
       const row = page.getByTestId("watchlists-item-row-9001")
       await expect(row).toBeVisible()

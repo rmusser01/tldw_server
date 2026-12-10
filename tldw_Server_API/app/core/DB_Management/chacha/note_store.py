@@ -905,6 +905,7 @@ class NoteStore:
         note_id: str,
         *,
         conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+        for_update: bool = False,
     ) -> dict[str, Any] | None:
         params: tuple[Any, ...] = (note_id,)
         query = "SELECT * FROM note_studio_documents WHERE note_id = ?"
@@ -916,6 +917,8 @@ class NoteStore:
             )
             query += " AND owner_user_id=? AND dataset_id=?"
             params = (note_id, owner, dataset)
+        if for_update and self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         if conn is None:
             cursor = self._ctx.execute_query(query, params)
         else:
@@ -928,6 +931,45 @@ class NoteStore:
 
     def get_note_studio_document(self, note_id: str) -> dict[str, Any] | None:
         return self._fetch_note_studio_document_row(note_id)
+
+    def lock_note_studio_document(
+        self,
+        note_id: str,
+        *,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        expected_note_version: int | None,
+        expected_content_hash: str | None,
+    ) -> dict[str, Any]:
+        """Lock the companion, then its sidecar, for publication against a live note."""
+        query = "SELECT content, version, deleted FROM notes WHERE id=?"
+        if self._ctx.db.supports_notes_moodboard_studio_v61():
+            owner_clause, owner_params = " AND client_id=?", (str(self._ctx.client_id),)
+        else:
+            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        query += owner_clause
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        note = conn.execute(query, (note_id, *owner_params)).fetchone()
+        if (
+            note is None
+            or note["deleted"]
+            or (expected_note_version is not None and int(note["version"]) != expected_note_version)
+            or (
+                expected_content_hash is not None
+                and self._normalized_text_hash(note["content"]) != expected_content_hash
+            )
+        ):
+            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)  # noqa: TRY003
+        document = self._fetch_note_studio_document_row(note_id, conn=conn, for_update=True)
+        if document is None or document.get("deleted"):
+            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)  # noqa: TRY003
+        if document.get("source_diagnostic_code") is not None:
+            raise ConflictError(
+                "Studio legacy data needs repair before generation.",
+                entity="note_studio_documents",
+                entity_id=note_id,
+            )  # noqa: TRY003
+        return document
 
     @staticmethod
     def _notes_note_head(note: dict[str, Any]) -> tuple[int, str]:
@@ -1890,6 +1932,8 @@ class NoteStore:
         diagram_manifest_json: dict[str, Any] | None,
         expected_companion_content_hash: str | None,
         expected_render_version: int | None = None,
+        expected_note_version: int | None = None,
+        expected_sidecar: dict[str, Any] | None = None,
         expected_last_modified: Any | None = None,
         provenance_kind: str = "manual",
         provenance_provider: str | None = None,
@@ -1908,81 +1952,38 @@ class NoteStore:
         )
         now = self._ctx.utc_now_iso()
 
-        query = (
-            "UPDATE note_studio_documents "
-            "SET diagram_manifest_json = ?, last_modified = ? "
-            "WHERE note_id = ? "
-            "AND ((? IS NULL AND companion_content_hash IS NULL) OR companion_content_hash = ?) "
-            "AND (? IS NULL OR render_version = ?) "
-            "AND (? IS NULL OR last_modified = ?)"
-        )
-        params: list[Any] = [
-            diagram_manifest_json_str,
-            now,
-            normalized_note_id,
-            expected_companion_content_hash,
-            expected_companion_content_hash,
-            expected_render_version,
-            expected_render_version,
-            expected_last_modified,
-            expected_last_modified,
-        ]
-
         def _execute(inner_conn: sqlite3.Connection | BackendConnectionWrapper) -> dict[str, Any]:
-            if self._ctx.db.supports_notes_moodboard_studio_v61():
-                owner = str(self._ctx.client_id)
-                dataset = self._ctx.db.resolve_studio_compatibility_dataset_id(
-                    owner_user_id=owner,
-                    conn=inner_conn,
+            current_document = self.lock_note_studio_document(
+                normalized_note_id,
+                conn=inner_conn,
+                expected_note_version=expected_note_version,
+                expected_content_hash=expected_companion_content_hash if expected_note_version is not None else None,
+            )
+            # Versionless historical rows use the exact prior payload and diagram as well.
+            if (
+                current_document.get("companion_content_hash") != expected_companion_content_hash
+                or (
+                    expected_render_version is not None
+                    and current_document["render_version"] != expected_render_version
                 )
-                guard_query = (
-                    "SELECT 1 FROM note_studio_documents "
-                    "WHERE note_id=? AND owner_user_id=? AND dataset_id=?"
+                or (
+                    expected_last_modified is not None
+                    and not self._timestamps_equal(current_document["last_modified"], str(expected_last_modified))
                 )
-                guard_params: list[Any] = [normalized_note_id, owner, dataset]
-                if expected_companion_content_hash is None:
-                    guard_query += " AND companion_content_hash IS NULL"
-                else:
-                    guard_query += " AND companion_content_hash=?"
-                    guard_params.append(expected_companion_content_hash)
-                if expected_render_version is not None:
-                    guard_query += " AND render_version=?"
-                    guard_params.append(expected_render_version)
-                if expected_last_modified is not None:
-                    guard_query += " AND last_modified=?"
-                    guard_params.append(expected_last_modified)
-                if self._ctx.backend_type == BackendType.POSTGRESQL:
-                    guard_query += " FOR UPDATE"
-                prepared_guard, prepared_guard_params = self._ctx.prepare_statement(
-                    guard_query,
-                    tuple(guard_params),
-                )
-                if inner_conn.execute(prepared_guard, prepared_guard_params or ()).fetchone() is None:
-                    current_document = self._fetch_note_studio_document_row(
-                        normalized_note_id,
-                        conn=inner_conn,
+                or (
+                    expected_sidecar is not None
+                    and any(
+                        current_document.get(field) != expected_sidecar.get(field)
+                        for field in ("version", "payload_json", "diagram_manifest_json")
                     )
-                    if not current_document:
-                        raise ConflictError(
-                            "Note studio document not found.",
-                            entity="note_studio_documents",
-                            entity_id=normalized_note_id,
-                        )  # noqa: TRY003
-                    raise ConflictError(
-                        f"Note studio document for note ID '{normalized_note_id}' changed concurrently.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
-                current_document = self._fetch_note_studio_document_row(
-                    normalized_note_id,
-                    conn=inner_conn,
                 )
-                if not current_document:
-                    raise ConflictError(
-                        "Note studio document not found.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
+            ):
+                raise ConflictError(
+                    "Studio document changed concurrently.",
+                    entity="note_studio_documents",
+                    entity_id=normalized_note_id,
+                )  # noqa: TRY003
+            if self._ctx.db.supports_notes_moodboard_studio_v61():
                 return self._write_note_studio_document(
                     note_id=normalized_note_id,
                     payload_json=current_document["payload_json"],
@@ -2001,22 +2002,16 @@ class NoteStore:
                     upsert=True,
                 )
 
-            prepared_query, prepared_params = self._ctx.prepare_statement(query, tuple(params))
-            cursor = inner_conn.execute(prepared_query, prepared_params or ())
-            if cursor.rowcount == 0:
-                current_document = self._fetch_note_studio_document_row(normalized_note_id, conn=inner_conn)
-                if not current_document:
-                    raise ConflictError(
-                        "Note studio document not found.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
+            cursor = inner_conn.execute(
+                "UPDATE note_studio_documents SET diagram_manifest_json=?, last_modified=? WHERE note_id=?",
+                (diagram_manifest_json_str, now, normalized_note_id),
+            )
+            if cursor.rowcount != 1:
                 raise ConflictError(
-                    f"Note studio document for note ID '{normalized_note_id}' changed concurrently.",
+                    "Studio diagram was not updated.",
                     entity="note_studio_documents",
                     entity_id=normalized_note_id,
                 )  # noqa: TRY003
-
             updated_document = self._fetch_note_studio_document_row(normalized_note_id, conn=inner_conn)
             if not updated_document:
                 raise CharactersRAGDBError(
@@ -2875,6 +2870,273 @@ class NoteStore:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
+
+    def _table_exists(self, conn: Any, table_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
+                (table_name,),
+            ).fetchone()
+            return row is not None
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+        return row is not None
+
+    def _column_exists(self, conn: Any, table_name: str, column_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
+                (table_name, column_name),
+            ).fetchone()
+            return row is not None
+        sqlite_pragmas = {
+            "task_events": "PRAGMA table_info(task_events)",
+            "note_tasks": "PRAGMA table_info(note_tasks)",
+            "note_studio_documents": "PRAGMA table_info(note_studio_documents)",
+        }
+        pragma = sqlite_pragmas.get(table_name)
+        if pragma is None:
+            return False
+        rows = conn.execute(pragma).fetchall()
+        return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
+
+    def _resolve_purge_dependent_schema(self, conn: Any) -> dict[str, bool]:
+        """Inspect optional dependent tables/columns once per purge transaction."""
+        has_task_events = self._table_exists(conn, "task_events")
+        has_note_tasks = self._table_exists(conn, "note_tasks")
+        has_note_studio_documents = self._table_exists(conn, "note_studio_documents")
+        return {
+            "has_task_events": has_task_events,
+            "task_events_has_owner_user_id": (
+                has_task_events and self._column_exists(conn, "task_events", "owner_user_id")
+            ),
+            "task_events_has_corrects_activity_id": (
+                has_task_events and self._column_exists(conn, "task_events", "corrects_activity_id")
+            ),
+            "has_note_tasks": has_note_tasks,
+            "note_tasks_has_owner_user_id": (
+                has_note_tasks and self._column_exists(conn, "note_tasks", "owner_user_id")
+            ),
+            "has_note_attachments": self._table_exists(conn, "note_attachments"),
+            "has_note_graph_suggestions": self._table_exists(conn, "note_graph_suggestions"),
+            "has_note_graph_suggestion_runs": self._table_exists(conn, "note_graph_suggestion_runs"),
+            "has_note_studio_documents": has_note_studio_documents,
+            "note_studio_documents_has_owner_user_id": (
+                has_note_studio_documents and self._column_exists(conn, "note_studio_documents", "owner_user_id")
+            ),
+        }
+
+    def _purge_note_restricted_dependents(
+        self,
+        note_id: str,
+        *,
+        conn: Any,
+        schema_info: dict[str, bool] | None = None,
+    ) -> None:
+        """Delete tenant-scoped ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
+        info = schema_info if schema_info is not None else self._resolve_purge_dependent_schema(conn)
+        tenant_id = str(self._ctx.client_id)
+        if info["has_task_events"]:
+            if info["task_events_has_owner_user_id"]:
+                if info["task_events_has_corrects_activity_id"]:
+                    if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE owner_user_id = ? AND ("
+                            "      note_id = ? OR task_id IN ("
+                            "        SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                            "      )"
+                            "    )"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, tenant_id, note_id, note_id, tenant_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE note_id = ? AND owner_user_id = ?"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, note_id, tenant_id),
+                        )
+                if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE owner_user_id = ? AND ("
+                        "  note_id = ? OR task_id IN ("
+                        "    SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE note_id = ? AND owner_user_id = ?",
+                        (note_id, tenant_id),
+                    )
+            else:
+                if info["task_events_has_corrects_activity_id"]:
+                    conn.execute(
+                        "UPDATE task_events SET corrects_activity_id = NULL "
+                        "WHERE client_id = ? AND ("
+                        "  note_id = ? "
+                        "  OR corrects_activity_id IN ("
+                        "    SELECT id FROM task_events WHERE note_id = ? AND client_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
+                conn.execute(
+                    "DELETE FROM task_events WHERE note_id = ? AND client_id = ?",
+                    (note_id, tenant_id),
+                )
+        if info["has_note_attachments"]:
+            conn.execute(
+                "DELETE FROM note_attachments WHERE note_id = ? AND client_id = ?",
+                (note_id, tenant_id),
+            )
+        if info["has_note_graph_suggestions"]:
+            conn.execute(
+                "DELETE FROM note_graph_suggestions WHERE owner_user_id = ? AND (source_note_id = ? OR target_note_id = ?)",
+                (tenant_id, note_id, note_id),
+            )
+        if info["has_note_graph_suggestion_runs"]:
+            conn.execute(
+                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ? AND owner_user_id = ?",
+                (note_id, tenant_id),
+            )
+        if info["has_note_studio_documents"]:
+            if info["note_studio_documents_has_owner_user_id"]:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND owner_user_id = ?",
+                    (note_id, tenant_id),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND EXISTS ("
+                    "  SELECT 1 FROM notes WHERE id = ? AND client_id = ?"
+                    ")",
+                    (note_id, note_id, tenant_id),
+                )
+
+    def purge_deleted_note(
+        self,
+        note_id: str,
+        expected_version: int,
+        semantic_dataset_id: str | None = None,
+    ) -> bool:
+        """Permanently purge a single soft-deleted note with optimistic concurrency."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        try:
+            with self._ctx.transaction() as conn:
+                lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                row = conn.execute(
+                    f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}",  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
+                    (note_id,) + owner_params,
+                ).fetchone()
+                if not row:
+                    return False
+                self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
+                cur_ver = int(row["version"])
+                if not bool(row["deleted"]):
+                    raise ConflictError(  # noqa: TRY003, TRY301
+                        "Move the note to Trash before permanently deleting it.",
+                        entity="notes",
+                        entity_id=note_id,
+                    )
+                if cur_ver != int(expected_version):
+                    raise ConflictError(  # noqa: TRY003, TRY301
+                        f"Permanent delete for Note ID {note_id} failed: version mismatch (db has {cur_ver}, client expected {expected_version}).",
+                        entity="notes",
+                        entity_id=note_id,
+                    )
+                schema_info = self._resolve_purge_dependent_schema(conn)
+                projection_store = self._ctx.db.note_graph_projection_store
+                deleted_title = projection_store.get_note_title(note_id, conn=conn)
+                self._mark_note_semantic_tombstone(
+                    conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(row["title"]),
+                    content=str(row["content"]),
+                    content_version=cur_ver + 1,
+                    hard_delete=True,
+                )
+                self._delete_note_clipper_sidecars(note_id, conn=conn)
+                self._purge_note_restricted_dependents(note_id, conn=conn, schema_info=schema_info)
+                conn.execute(
+                    f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    (note_id,) + owner_params,
+                )
+                projection_store.refresh_title_referrers((deleted_title,), conn=conn)
+                return True
+        except ConflictError:
+            raise
+        except BackendDatabaseError as e:
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+        except sqlite3.Error as e:
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+
+    def empty_notes_trash(
+        self,
+        semantic_dataset_id: str | None = None,
+        *,
+        purged_ids_out: list[str] | None = None,
+    ) -> int:
+        """Permanently purge all soft-deleted notes owned by the current client."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        deleted_val = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
+        try:
+            with self._ctx.transaction() as conn:
+                lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                rows = conn.execute(
+                    f"SELECT id, version, title, content FROM notes WHERE deleted = ?{owner_clause}{lock_clause}",  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
+                    (deleted_val,) + owner_params,
+                ).fetchall()
+                if not rows:
+                    return 0
+                schema_info = self._resolve_purge_dependent_schema(conn)
+                projection_store = self._ctx.db.note_graph_projection_store
+                deleted_titles: list[str] = []
+                purged_ids: list[str] = []
+                for row in rows:
+                    nid = str(row["id"])
+                    cur_ver = int(row["version"])
+                    deleted_title = projection_store.get_note_title(nid, conn=conn)
+                    if deleted_title:
+                        deleted_titles.append(deleted_title)
+                    self._mark_note_semantic_tombstone(
+                        conn,
+                        dataset_id=semantic_dataset_id,
+                        note_id=nid,
+                        title=str(row["title"]),
+                        content=str(row["content"]),
+                        content_version=cur_ver + 1,
+                        hard_delete=True,
+                    )
+                    self._delete_note_clipper_sidecars(nid, conn=conn)
+                    self._purge_note_restricted_dependents(nid, conn=conn, schema_info=schema_info)
+                    conn.execute(
+                        f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                        (nid,) + owner_params,
+                    )
+                    purged_ids.append(nid)
+                if deleted_titles:
+                    projection_store.refresh_title_referrers(tuple(deleted_titles), conn=conn)
+                if purged_ids_out is not None:
+                    purged_ids_out.extend(purged_ids)
+                return len(rows)
+        except BackendDatabaseError as e:
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+        except sqlite3.Error as e:
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
 
     def restore_note(
         self,

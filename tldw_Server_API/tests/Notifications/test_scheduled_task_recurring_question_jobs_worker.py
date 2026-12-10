@@ -173,6 +173,37 @@ async def test_worker_reraises_retryable_failure_after_recording_retry_state(tmp
     assert stored_run.run_summary["retrying"] is True  # nosec B101
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "code", "message", "retried"),
+    [
+        (403, "model_denied", "The selected model is disabled by administrator policy.", False),
+        (503, "credential_store_unavailable", "Provider credential storage is temporarily unavailable.", True),
+    ],
+    ids=["policy_refusal", "store_outage"],
+)
+async def test_worker_retries_an_embeddings_store_outage_but_not_a_refusal(tmp_path, status_code, code, message, retried):
+    from fastapi import HTTPException
+
+    repo, definition, run = _create_definition_and_run(tmp_path)
+
+    async def _rag_executor(_request):
+        # What the RAG pipeline raises when the embeddings runtime refuses the query (TASK-13950.221).
+        raise HTTPException(status_code=status_code, detail={"error_code": code, "message": message})
+
+    if retried:
+        with pytest.raises(RecurringQuestionWorkerRetryableError, match=code):
+            await handle_recurring_question_run_job(_job(definition.id, run.id), repository=repo, rag_executor=_rag_executor)
+    else:
+        await handle_recurring_question_run_job(_job(definition.id, run.id), repository=repo, rag_executor=_rag_executor)
+
+    stored_run = repo.get_run(owner_id=OWNER_ID, run_id=run.id)
+    assert (stored_run.status, stored_run.failure_reason["code"]) == (  # nosec B101
+        ("queued" if retried else "failed"), code
+    )
+    assert stored_run.failure_reason["retryable"] is retried  # nosec B101
+
 @pytest.mark.asyncio
 async def test_retryable_failure_does_not_surface_failure_result_and_success_clears_stale_failure(
     tmp_path,

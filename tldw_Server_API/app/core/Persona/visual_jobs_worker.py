@@ -11,26 +11,34 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.PersonaVisualConversion_DB import PersonaVideoStore
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
+from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
+    build_persona_visual_candidate_provenance,
+)
+from tldw_Server_API.app.core.Persona.visual_conversion_worker import (
+    VIDEO_EXPIRY_JOB_TYPE,
+    VIDEO_JOB_TYPES,
+    clean_video_source,
+    execute_video_job,
+)
 from tldw_Server_API.app.core.Persona.visual_jobs import (
-    PERSONA_VISUALS_DOMAIN,
     PERSONA_VISUAL_GENERATE_CANDIDATE_JOB_TYPE,
     PERSONA_VISUAL_PACK_EXPORT_JOB_TYPE,
     PERSONA_VISUAL_PACK_IMPORT_COMMIT_JOB_TYPE,
     PERSONA_VISUAL_PACK_IMPORT_PREVIEW_JOB_TYPE,
+    PERSONA_VISUALS_DOMAIN,
     persona_visual_generation_queue,
     persona_visual_portability_queue,
-)
-from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
-    build_persona_visual_candidate_provenance,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.exporter import (
     PersonaVisualPackExporter,
@@ -304,7 +312,14 @@ class PersonaVisualPortabilityWorker:
                 "archive_sha256": result.archive_sha256,
                 "canonical_payload_fingerprint": result.canonical_payload_fingerprint,
                 "warnings": result.warnings,
-                "progress": {"file_size_bytes": result.file_size_bytes},
+                "progress": {
+                    "file_size_bytes": result.file_size_bytes,
+                    **({
+                        "source_pack_fingerprint": result.source_pack_fingerprint,
+                        "omitted_states": list(result.omitted_states),
+                        "omitted_actions": list(result.omitted_actions),
+                    } if result.source_pack_fingerprint is not None else {}),
+                },
                 "expires_at": expires_at,
             },
             owner_user_id=user_id,
@@ -649,7 +664,8 @@ async def run_persona_visual_portability_worker(stop_event: asyncio.Event | None
         renew_jitter_seconds=renew_jitter,
         renew_threshold_seconds=renew_threshold,
     )
-    sdk = WorkerSDK(_jobs_manager(), cfg)
+    manager = _jobs_manager()
+    sdk = WorkerSDK(manager, cfg)
     stop_watcher: asyncio.Task[None] | None = None
 
     if stop_event is not None:
@@ -660,7 +676,36 @@ async def run_persona_visual_portability_worker(stop_event: asyncio.Event | None
         stop_watcher = asyncio.create_task(_watch_stop())
 
     @owns_chacha_checkouts
+    def _video_unit(job: dict[str, Any], *, completed: bool = False) -> dict[str, Any]:
+        payload = job["payload"]
+        owner = str(job["owner_user_id"])
+        if owner != payload.get("user_id"):
+            raise ValueError("invalid_persona_video_job_owner")
+        with scoped_context(user_id=int(owner), is_admin=False):
+            db = CharactersRAGDB(DatabasePaths.get_chacha_db_path(owner), client_id=owner, owner_user_id=owner)
+            try:
+                if completed:
+                    store = PersonaVideoStore(db)
+                    source = store.get_source(
+                        payload["source_id"], persona_id=payload["persona_id"], user_id=owner, include_inactive=True,
+                    )
+                    if source is not None:
+                        clean_video_source(
+                            store, source, expired_only=False, preview_key=payload["settings"].get("preview_key"),
+                        )
+                    return {}
+                return execute_video_job(db, manager, job)
+            finally:
+                db.close_connection()
+
+    async def _after_completion(job: dict[str, Any], result: dict[str, Any]) -> None:
+        if job.get("job_type") == VIDEO_JOB_TYPES["publish"] and result.get("pack_id"):
+            await asyncio.to_thread(_video_unit, job, completed=True)
+
+    @owns_chacha_checkouts
     async def _handler(job: dict[str, Any]) -> dict[str, Any]:
+        if job.get("job_type") in (*VIDEO_JOB_TYPES.values(), VIDEO_EXPIRY_JOB_TYPE):
+            return await asyncio.to_thread(_video_unit, job)
         payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
         user_id = str(payload.get("user_id") or "").strip()
         if not user_id:
@@ -676,7 +721,7 @@ async def run_persona_visual_portability_worker(stop_event: asyncio.Event | None
 
     logger.info("Persona visual portability worker starting: queue={} worker_id={}", queue, worker_id)
     try:
-        await sdk.run(handler=_handler)
+        await sdk.run(handler=_handler, on_completed=_after_completion)
     finally:
         if stop_watcher is not None and not stop_watcher.done():
             stop_watcher.cancel()
@@ -697,6 +742,7 @@ def _export_options(value: Any) -> PersonaVisualPackExportOptions:
         strict=_bool_option(options.get("strict"), default=False),
         include_full_provenance=_bool_option(options.get("include_full_provenance"), default=False),
         warn_for_sharing=_bool_option(options.get("warn_for_sharing"), default=True),
+        chatbook_fallback=_bool_option(options.get("chatbook_fallback"), default=False),
     )
 
 

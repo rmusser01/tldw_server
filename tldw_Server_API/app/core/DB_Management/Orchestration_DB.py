@@ -34,7 +34,11 @@ from tldw_Server_API.app.core.Agent_Orchestration.models import (
     is_valid_transition,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
+    execute_sqlite_schema,
+    open_versioned_sqlite_connection,
+    sqlite_schema_upgrade,
+)
 
 # ---------------------------------------------------------------------------
 # Custom exceptions
@@ -53,7 +57,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -175,6 +179,121 @@ ON runs(task_id)
 WHERE status = 'running';
 """
 
+_SCHEMA_V5_SQL = """\
+CREATE TABLE IF NOT EXISTS scratch_workspaces (
+    scratch_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    session_key TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    promoted_workspace_id TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scratch_ws_user_session
+    ON scratch_workspaces(user_id, session_key, status);
+
+CREATE TABLE IF NOT EXISTS turn_diff_snapshots (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    files_json TEXT NOT NULL DEFAULT '[]',
+    reverted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_turn_diff_ws_attempt
+    ON turn_diff_snapshots(user_id, workspace_id, attempt_id);
+
+CREATE TABLE IF NOT EXISTS turn_diff_feedback (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    hunk_index INTEGER NOT NULL DEFAULT 0,
+    line_number INTEGER,
+    comment TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_diff_fb_attempt
+    ON turn_diff_feedback(user_id, workspace_id, attempt_id);
+
+CREATE TABLE IF NOT EXISTS subagent_worktrees (
+    worktree_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    workspace_id TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    branch_name TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    base_commit TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subagent_wt_ws
+    ON subagent_worktrees(user_id, workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS fleet_children (
+    child_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_session_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    consent_scope TEXT NOT NULL DEFAULT 'child_isolated',
+    worktree_id TEXT,
+    parent_child_id TEXT,
+    budget_tokens INTEGER,
+    used_tokens INTEGER NOT NULL DEFAULT 0,
+    result_summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fleet_children_parent
+    ON fleet_children(user_id, parent_session_id, status);
+
+CREATE TABLE IF NOT EXISTS supervisor_mailbox (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    parent_session_id TEXT NOT NULL,
+    child_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    delivered INTEGER NOT NULL DEFAULT 0,
+    acked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    acked_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_supervisor_mailbox_once
+    ON supervisor_mailbox(parent_session_id, child_id, event_type);
+
+CREATE TABLE IF NOT EXISTS agent_lesson_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    actor_role TEXT NOT NULL DEFAULT 'supervisor',
+    source_session_id TEXT,
+    source_attempt_id TEXT,
+    target_note_id TEXT,
+    expected_note_version INTEGER,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending_review',
+    idempotency_key TEXT,
+    committed_note_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_lessons_user_status
+    ON agent_lesson_proposals(user_id, status, created_at DESC);
+"""
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -266,9 +385,7 @@ class OrchestrationDB:
         if conn is None:
             if self._managed_db_dir:
                 self._db_dir.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self._db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            conn = open_versioned_sqlite_connection(self._db_path, "Orchestration", _SCHEMA_VERSION)
             self._conn_local.conn = conn
         return conn
 
@@ -279,11 +396,15 @@ class OrchestrationDB:
             if self._initialized:
                 return
             conn = self._get_conn()
-            current_version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self._upgrade_schema(conn)
+            self._initialized = True
 
+    def _upgrade_schema(self, conn: sqlite3.Connection) -> None:
+        """Apply supported migrations and publish the resulting version together."""
+        with sqlite_schema_upgrade(conn, "Orchestration", _SCHEMA_VERSION) as current_version:
             if current_version < 1:
                 # Fresh database — apply v1 base schema
-                conn.executescript(_SCHEMA_V1_SQL)
+                execute_sqlite_schema(conn, _SCHEMA_V1_SQL)
                 current_version = 1
 
             if current_version < 2:
@@ -301,22 +422,21 @@ class OrchestrationDB:
                 self._migrate_v3_to_v4(conn)
                 current_version = 4
 
-            conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
-            conn.commit()
-            self._initialized = True
+            if current_version < 5:
+                execute_sqlite_schema(conn, _SCHEMA_V5_SQL)
+                current_version = 5
 
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
         logger.info("Orchestration DB: migrating schema v1 → v2")
         # Create new tables
-        conn.executescript(_SCHEMA_V2_SQL)
+        execute_sqlite_schema(conn, _SCHEMA_V2_SQL)
         # Add workspace_id column to projects if not already present
         if not _col_exists(conn, "projects", "workspace_id"):
             conn.execute(
                 "ALTER TABLE projects ADD COLUMN workspace_id INTEGER "
                 "REFERENCES acp_workspaces(id) ON DELETE SET NULL"
             )
-        conn.commit()
 
     def _migrate_v2_to_v3(self, conn: sqlite3.Connection) -> None:
         """Apply v3 canonical workspace link column and uniqueness index."""
@@ -355,8 +475,7 @@ class OrchestrationDB:
             "UPDATE acp_workspaces SET canonical_workspace_id = ? WHERE id = ?",
             updates,
         )
-        conn.executescript(_SCHEMA_V3_SQL)
-        conn.commit()
+        execute_sqlite_schema(conn, _SCHEMA_V3_SQL)
 
     def _migrate_v3_to_v4(self, conn: sqlite3.Connection) -> None:
         """Apply v4 run uniqueness invariant for active dispatches."""
@@ -364,7 +483,7 @@ class OrchestrationDB:
         # Some legacy test/dev databases were stamped with a version after
         # creating only a subset of the base tables. The base schema is
         # idempotent and guarantees the runs table exists before indexing it.
-        conn.executescript(_SCHEMA_V1_SQL)
+        execute_sqlite_schema(conn, _SCHEMA_V1_SQL)
         duplicates = conn.execute(
             "SELECT task_id, COUNT(*) AS count "
             "FROM runs "
@@ -381,8 +500,7 @@ class OrchestrationDB:
                 "Duplicate running orchestration runs detected during schema migration; "
                 f"resolve duplicate active runs before retrying: {details}"
             )
-        conn.executescript(_SCHEMA_V4_SQL)
-        conn.commit()
+        execute_sqlite_schema(conn, _SCHEMA_V4_SQL)
 
     # ------------------------------------------------------------------
     # Row -> dataclass helpers

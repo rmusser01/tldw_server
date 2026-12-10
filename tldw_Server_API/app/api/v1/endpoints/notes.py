@@ -8,16 +8,20 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
-from collections.abc import Mapping
+import shutil
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
 #
 # 3rd-party Libraries
+from anyio import CancelScope, to_thread
 from fastapi import (
     APIRouter,
     Body,
@@ -34,6 +38,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
+from pydantic import BaseModel
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -164,9 +169,11 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Notes.attachment_policy import (
+    NOTE_ATTACHMENT_DEFAULT_MAX_BYTES as _NOTES_ATTACHMENT_MAX_BYTES,
     NOTE_ATTACHMENT_MAX_FILENAME_LEN as _NOTES_ATTACHMENT_MAX_FILENAME_LEN,
 )
 from tldw_Server_API.app.core.Notes.attachment_policy import (
+    note_attachment_max_bytes,
     sanitize_note_attachment_file_name,
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
@@ -177,6 +184,8 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
 )
 from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
     legacy_attachment_base_directory,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
     legacy_attachment_metadata_path,
     legacy_attachment_note_directory,
     safe_legacy_note_attachment_dirname,
@@ -299,7 +308,6 @@ router = APIRouter()
 
 _NOTES_TITLE_SERVICE_PROMPT_ID = "notes.title.generate"
 
-_NOTES_ATTACHMENT_DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 _NOTES_ATTACHMENT_COMPATIBILITY_LIST_LIMIT = 1000
 _NOTES_ATTACHMENT_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)\Z")
 
@@ -345,18 +353,6 @@ def _generate_note_title_with_service_prompt(
         service_prompt=service_prompt,
     )
 
-
-def _resolve_notes_attachment_max_bytes() -> int:
-    try:
-        value = int(_config.settings.get("NOTES_ATTACHMENT_MAX_BYTES", _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES))
-        if value <= 0:
-            return _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES
-        return value
-    except _NOTES_NONCRITICAL_EXCEPTIONS:
-        return _NOTES_ATTACHMENT_DEFAULT_MAX_BYTES
-
-
-_NOTES_ATTACHMENT_MAX_BYTES = _resolve_notes_attachment_max_bytes()
 
 NoteStudioStateResponse.model_rebuild(_types_namespace={"NoteResponse": NoteResponse})
 NoteStudioDiagramResponse.model_rebuild(_types_namespace={"NoteResponse": NoteResponse})
@@ -1305,6 +1301,38 @@ def _get_note_attachments_dir(user_id: int | str, note_id: str, *, create: bool 
     return note_dir
 
 
+def _cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) -> None:
+    """Remove local legacy on-disk attachment directories for purged notes.
+
+    Sync v2 content-addressed blob storage is never deleted here and remains
+    governed by Sync v2 retention and GC policy (ADR-038, ADR-142).
+    """
+    if not note_ids:
+        return
+    try:
+        user_root = DatabasePaths.get_user_base_directory(user_id)
+        base_dir = legacy_attachment_base_directory(user_id, user_root=user_root)
+        user_root_resolved = user_root.resolve()
+        base_dir_resolved = base_dir.resolve()
+        base_dir_resolved.relative_to(user_root_resolved)
+    except (OSError, ValueError):
+        return
+    if not base_dir_resolved.exists():
+        return
+    for note_id in note_ids:
+        try:
+            note_dir = legacy_attachment_note_directory(
+                user_id,
+                note_id,
+                user_root=base_dir_resolved.parent,
+            ).resolve()
+            note_dir.relative_to(base_dir_resolved)
+            if note_dir != base_dir_resolved and note_dir.is_dir():
+                shutil.rmtree(note_dir)
+        except (OSError, ValueError) as exc:
+            logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
+
+
 def _sanitize_attachment_file_name(raw_name: str) -> str:
     try:
         return sanitize_note_attachment_file_name(raw_name)
@@ -1315,31 +1343,75 @@ def _sanitize_attachment_file_name(raw_name: str) -> str:
         ) from exc
 
 
-def _resolve_unique_attachment_path(note_dir: Path, file_name: str) -> Path:
-    candidate = (note_dir / file_name).resolve()
-    try:
-        candidate.relative_to(note_dir)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment filename") from exc
-    if not candidate.exists():
-        return candidate
-
-    suffixes = Path(file_name).suffixes
-    extension = "".join(suffixes) if suffixes else ""
-    stem = file_name[:-len(extension)] if extension else file_name
-    for idx in range(1, 1000):
-        suffix = f"-{idx}"
-        max_stem_len = max(1, _NOTES_ATTACHMENT_MAX_FILENAME_LEN - len(extension) - len(suffix))
-        trimmed_stem = stem[:max_stem_len]
-        next_name = f"{trimmed_stem}{suffix}{extension}"
-        next_candidate = (note_dir / next_name).resolve()
+def _publish_legacy_attachment(staged: Path, note_dir: Path, file_name: str, metadata_json: str) -> Path:
+    """Link a completed sidecar first, then expose its data without replacing any other upload."""
+    # Uploads whose names resemble internal sidecars must still get listable filenames.
+    reserved_name = file_name.casefold().endswith(_NOTES_ATTACHMENT_META_SUFFIX)
+    extension = Path(file_name).suffix if reserved_name else "".join(Path(file_name).suffixes)
+    stem = file_name[: -len(extension)] if extension else file_name
+    staged_metadata = _attachment_metadata_path(staged)
+    for index in range(1 if reserved_name else 0, 1000):
+        suffix = f"-{index}" if index else ""
+        stem_limit = max(1, _NOTES_ATTACHMENT_MAX_FILENAME_LEN - len(extension) - len(suffix))
+        target = note_dir / f"{stem[:stem_limit]}{suffix}{extension}"
+        if target.exists() or legacy_attachment_has_ambiguous_sidecar(target):
+            continue  # Preserve historical files and any ambiguous sidecars.
+        metadata = _attachment_metadata_path(target)
+        _write_attachment_metadata(staged, serialized=metadata_json)
         try:
-            next_candidate.relative_to(note_dir)
-        except ValueError:
+            os.link(staged_metadata, metadata)
+        except FileExistsError:
             continue
-        if not next_candidate.exists():
-            return next_candidate
+        try:
+            # A Web Clipper slot can update its sidecar in place. A new attempt
+            # must rebuild our metadata on a private inode.
+            staged_metadata.unlink()
+            os.link(staged, target)
+        except FileExistsError:
+            # A named-slot writer won the data path and owns its adjacent sidecar.
+            continue
+        except BaseException:
+            metadata.unlink()
+            raise
+        return target
     raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Unable to allocate unique attachment filename")
+
+
+async def _store_legacy_attachment(
+    file: UploadFile,
+    note_dir: Path,
+    file_name: str,
+    original_name: str,
+    max_bytes: int,
+    dataset_id: str | None,
+) -> Path:
+    """Keep bounded writes private until both the data and its metadata are complete."""
+    with TemporaryDirectory(dir=note_dir, prefix=".upload-") as staging:
+        staged = Path(staging) / "payload"
+        size = 0
+        with staged.open("wb") as stream:
+            while chunk := await file.read(min(64 * 1024, max_bytes - size + 1)):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"Attachment exceeds maximum size of {max_bytes} bytes",
+                    )
+                if await to_thread.run_sync(stream.write, chunk) != len(chunk):
+                    raise OSError("Incomplete attachment write")
+        if not size:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment file is empty")
+        _reject_inactive_attachment_dataset(dataset_id)
+        metadata_json = json.dumps(
+            {
+                "original_file_name": original_name,
+                "content_type": file.content_type or mimetypes.guess_type(file_name)[0],
+                "size_bytes": size,
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            },
+            ensure_ascii=False,
+        )
+        return _publish_legacy_attachment(staged, note_dir, file_name, metadata_json)
 
 
 def _attachment_metadata_path(file_path: Path) -> Path:
@@ -1368,7 +1440,7 @@ def _parse_uploaded_at(value: Any, fallback: datetime) -> datetime:
 
 def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
     metadata_path = _attachment_metadata_path(file_path)
-    if not metadata_path.exists():
+    if not metadata_path.exists() or legacy_attachment_has_ambiguous_sidecar(file_path):
         return {}
     try:
         payload = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -1379,22 +1451,10 @@ def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
     return {}
 
 
-def _write_attachment_metadata(
-    file_path: Path,
-    *,
-    original_file_name: str,
-    content_type: Optional[str],
-    size_bytes: int,
-    uploaded_at: datetime,
-) -> None:
-    metadata_payload = {
-        "original_file_name": original_file_name,
-        "content_type": content_type,
-        "size_bytes": int(size_bytes),
-        "uploaded_at": uploaded_at.astimezone(timezone.utc).isoformat(),
-    }
+def _write_attachment_metadata(file_path: Path, *, serialized: str) -> None:
     metadata_path = _attachment_metadata_path(file_path)
-    metadata_path.write_text(json.dumps(metadata_payload, ensure_ascii=False), encoding="utf-8")
+    if metadata_path.write_text(serialized, encoding="utf-8") != len(serialized):
+        raise OSError("Incomplete attachment metadata write")
 
 
 def _to_attachment_response(note_id: str, file_path: Path) -> dict[str, Any]:
@@ -1643,14 +1703,15 @@ def _fallback_title_from_filename(file_name: str | None) -> str | None:
     return stem[:255] if stem else None
 
 
-def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
+def _extract_json_note_rows(payload: Any) -> list[Any]:
+    """Keep every source row so the importer can report failures by position."""
     if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
+        return payload
     if isinstance(payload, dict):
         for key in ("notes", "data", "items", "results"):
             candidate = payload.get(key)
             if isinstance(candidate, list):
-                return [item for item in candidate if isinstance(item, dict)]
+                return candidate
         if any(key in payload for key in ("title", "content", "id", "metadata", "keywords")):
             return [payload]
     raise InputError(  # noqa: TRY003
@@ -1659,6 +1720,12 @@ def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
+    """Normalize one JSON row while preserving the intent of its keyword fields.
+
+    Default exports leave membership unspecified. A missing or null top-level
+    value falls back to historical `metadata.keywords`. An empty list requests
+    removal of existing links.
+    """
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -1668,10 +1735,10 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
     raw_content = row.get("content")
     content = "" if raw_content is None else str(raw_content)
 
+    raw_keywords = row.get("keywords")
     metadata = row.get("metadata")
-    metadata_keywords = metadata.get("keywords") if isinstance(metadata, dict) else None
-    keywords_provided = ("keywords" in row) or (metadata_keywords is not None)
-    keywords = _normalize_import_keywords(row.get("keywords", metadata_keywords))
+    if raw_keywords is None and isinstance(metadata, dict):
+        raw_keywords = metadata.get("keywords")
 
     if not title:
         title = _normalize_keyword_text(fallback_title)
@@ -1699,8 +1766,8 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         "id": note_id,
         "title": title[:255],
         "content": content,
-        "keywords": keywords,
-        "keywords_provided": keywords_provided,
+        "keywords": _normalize_import_keywords(raw_keywords),
+        "keywords_provided": raw_keywords is not None,
     }
 
 
@@ -2245,11 +2312,29 @@ async def _run_db_call(func: Callable[..., _T], /, *args: Any, **kwargs: Any) ->
     return await asyncio.to_thread(func, *args, **kwargs)
 
 
-def _normalize_moodboard_payload(moodboard_row: dict[str, Any]) -> dict[str, Any]:
-    """Ensure moodboard payloads expose stable optional fields for API responses."""
-    payload = dict(moodboard_row)
-    payload.setdefault("smart_rule", None)
-    return payload
+async def _moodboard_payloads(db: CharactersRAGDB, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expose persisted rule references using the same local IDs accepted by create and update."""
+    sync_ids = {
+        sync_id for row in rows for sync_id in ((row.get("smart_rule") or {}).get("collection_sync_ids") or [])
+    }
+    local_ids = (
+        await _run_db_call(db.moodboard_sync_store.moodboard_local_collection_ids, sync_ids) if sync_ids else {}
+    )
+    responses = []
+    for row in rows:
+        rule = row.get("smart_rule")
+        if rule:
+            collection_ids = [
+                *(rule.get("notebook_collection_ids") or []),
+                *(rule.get("collection_ids") or []),
+                *(local_ids[key] for key in (rule.get("collection_sync_ids") or []) if key in local_ids),
+            ]
+            rule = {**rule, "notebook_collection_ids": collection_ids}
+            if rule.get("updated_after") or rule.get("updated_before"):
+                updated = rule.get("updated") or {}
+                rule["updated"] = {key: updated.get(key) or rule.get(f"updated_{key}") for key in ("after", "before")}
+        responses.append({**row, "smart_rule": rule})
+    return responses
 
 
 def _build_moodboard_update_data(moodboard_in: MoodboardUpdate) -> dict[str, Any]:
@@ -2799,6 +2884,64 @@ async def list_deleted_notes(
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "deleted notes list")
+
+
+class NotePurgeResponse(BaseModel):
+    purged: bool
+    note_id: str
+    sync_retention_active: bool = False
+    message: str
+
+
+class NotesTrashEmptyResponse(BaseModel):
+    purged_count: int
+    sync_retention_active: bool = False
+    message: str
+
+
+@router.post(
+    "/trash/empty",
+    response_model=NotesTrashEmptyResponse,
+    summary="Permanently delete all soft-deleted notes in Trash",
+    tags=["notes"],
+)
+async def empty_notes_trash(
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+    current_user: User = Depends(get_request_user),
+    _: None = Depends(rbac_rate_limit("notes.delete")),
+) -> NotesTrashEmptyResponse:
+    """Permanently remove all soft-deleted notes from this device's Trash.
+
+    When Sync v2 is active, local records are purged while cloud sync history
+    remains governed by the server's Sync v2 retention window (ADR-142).
+    """
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.delete",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        sync_retention_active = _active_notes_sync_service(current_user) is not None
+        purged_ids: list[str] = []
+        purged_count = db.note_store.empty_notes_trash(purged_ids_out=purged_ids)
+        if purged_ids:
+            _cleanup_local_note_attachments(current_user.id, purged_ids)
+        if purged_count == 0:
+            msg = "Trash is already empty."
+        elif sync_retention_active:
+            msg = f"Removed {purged_count} note(s) from device; cloud backup retained per sync policy."
+        else:
+            msg = f"Permanently deleted {purged_count} note(s) from Trash."
+        return NotesTrashEmptyResponse(
+            purged_count=purged_count,
+            sync_retention_active=sync_retention_active,
+            message=msg,
+        )
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "notes trash")
 
 
 async def _check_note_rate_limit(
@@ -3756,6 +3899,7 @@ async def export_notes_post_csv(
     "/import",
     response_model=NotesImportResponse,
     summary="Import notes from JSON or Markdown",
+    description="JSON row counts include invalid entries. Per-file validation errors use one-based row positions, and valid siblings can still be imported.",
     tags=["notes"],
 )
 async def import_notes(
@@ -3817,6 +3961,8 @@ async def import_notes(
                     file_result.detected_notes = len(raw_rows)
                     for row_index, row in enumerate(raw_rows, start=1):
                         try:
+                            if not isinstance(row, dict):
+                                raise InputError("A note row must be a JSON object.")  # noqa: TRY003
                             parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
                         except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
                             file_result.failed_count += 1
@@ -5144,7 +5290,7 @@ async def create_moodboard(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Moodboard created but could not be retrieved.",
             )
-        moodboard_payload = _normalize_moodboard_payload(moodboard_row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [moodboard_row])
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "moodboard")
     return MoodboardResponse.model_validate(moodboard_payload)
@@ -5189,7 +5335,7 @@ async def list_moodboards_endpoint(
             total = await _run_db_call(db.count_moodboards, include_deleted=include_deleted)
         except _NOTES_NONCRITICAL_EXCEPTIONS as count_exc:
             logger.warning("Counting moodboards failed: {}", count_exc)
-        payload = [MoodboardResponse.model_validate(_normalize_moodboard_payload(row)) for row in rows]
+        payload = [MoodboardResponse.model_validate(row) for row in await _moodboard_payloads(db, rows)]
         return MoodboardListResponse(
             items=payload,
             moodboards=payload,
@@ -5236,7 +5382,7 @@ async def get_moodboard_endpoint(
         row = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
-        moodboard_payload = _normalize_moodboard_payload(row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [row])
     except HTTPException:
         raise
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -5287,7 +5433,7 @@ async def update_moodboard_endpoint(
         row = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
-        moodboard_payload = _normalize_moodboard_payload(row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [row])
     except HTTPException:
         raise
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -5706,7 +5852,10 @@ async def upload_note_attachment(
         ready: ReadyAttachmentDataset | None = None
         original_file_name = safe_file_name
         active_content_type: str | None = None
-        attachment_max_bytes = _NOTES_ATTACHMENT_MAX_BYTES
+        attachment_max_bytes = note_attachment_max_bytes(
+            coordinator.service.settings if coordinator is not None else None,
+            default=_NOTES_ATTACHMENT_MAX_BYTES,
+        )
         if coordinator is not None:
             _context_coordinator, ready = _require_attachment_context(
                 db,
@@ -5726,10 +5875,13 @@ async def upload_note_attachment(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=str(exc),
                 ) from exc
-            attachment_max_bytes = min(
-                attachment_max_bytes,
-                coordinator.service.settings.max_blob_bytes or coordinator.service.settings.max_attachment_bytes,
+        else:
+            attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
+            target = await _store_legacy_attachment(
+                file, attachment_dir, safe_file_name, file_name, attachment_max_bytes, dataset_id,
             )
+            logger.info("User {} uploaded attachment '{}' for note '{}'", current_user.id, target.name, note_id)
+            return _to_attachment_response(note_id, target)
         payload = await file.read(attachment_max_bytes + 1)
         if len(payload) == 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment file is empty")
@@ -5895,31 +6047,12 @@ async def upload_note_attachment(
                 raise _notes_attachment_http_error(exc) from exc
             return _canonical_to_legacy_attachment_response(result.attachment)
 
-        _reject_inactive_attachment_dataset(dataset_id)
-        attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
-        target_path = _resolve_unique_attachment_path(attachment_dir, safe_file_name)
-        await asyncio.to_thread(target_path.write_bytes, payload)
-        legacy_content_type = file.content_type or mimetypes.guess_type(target_path.name)[0]
-        uploaded_at = datetime.now(timezone.utc)
-        _write_attachment_metadata(
-            target_path,
-            original_file_name=file_name,
-            content_type=legacy_content_type,
-            size_bytes=len(payload),
-            uploaded_at=uploaded_at,
-        )
-        logger.info(
-            "User {} uploaded attachment '{}' for note '{}'",
-            current_user.id,
-            target_path.name,
-            note_id,
-        )
-        return _to_attachment_response(note_id, target_path)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note attachment")
     finally:
         try:
-            await file.close()
+            with CancelScope(shield=True):
+                await file.close()
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -5994,9 +6127,7 @@ async def list_note_attachments(
             return {"note_id": note_id, "attachments": [], "count": 0}
         attachments: list[dict[str, Any]] = []
         for item in sorted(attachment_dir.iterdir(), key=lambda p: p.name.lower()):
-            if not item.is_file():
-                continue
-            if item.name.endswith(_NOTES_ATTACHMENT_META_SUFFIX):
+            if not item.is_file() or not legacy_attachment_is_payload_name(item):
                 continue
             attachments.append(_to_attachment_response(note_id, item))
         return {
@@ -6735,7 +6866,7 @@ async def download_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not file_path.exists() or not file_path.is_file():
+        if not file_path.is_file() or not legacy_attachment_is_payload_name(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata = _read_attachment_metadata(file_path)
@@ -6839,7 +6970,7 @@ async def delete_note_attachment(
             file_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path") from exc
-        if not file_path.exists() or not file_path.is_file():
+        if not file_path.is_file() or not legacy_attachment_is_payload_name(file_path):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
 
         metadata_path = _attachment_metadata_path(file_path).resolve(strict=False)
@@ -6847,6 +6978,11 @@ async def delete_note_attachment(
             metadata_path.relative_to(attachment_dir)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment metadata path") from exc
+        if metadata_path.exists() and legacy_attachment_has_ambiguous_sidecar(file_path):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ambiguous historical attachment metadata prevents deletion",
+            )
         file_path.unlink(missing_ok=False)
         if metadata_path.exists():
             metadata_path.unlink(missing_ok=True)
@@ -7607,6 +7743,58 @@ async def delete_note(
         logger.info(
             f"Note '{note_id}' soft-deleted successfully (or was already deleted) for user (DB client_id: {db.client_id}).")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note")
+
+
+@router.delete(
+    "/{note_id}/purge",
+    response_model=NotePurgeResponse,
+    summary="Permanently delete a soft-deleted note from Trash",
+    tags=["notes"],
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": DetailResponse},
+        status.HTTP_409_CONFLICT: {"model": DetailResponse},
+    },
+)
+async def purge_note(
+    note_id: str,
+    expected_version: int = Header(..., description="The expected version of the trashed note for optimistic locking"),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+    current_user: User = Depends(get_request_user),
+    _: None = Depends(rbac_rate_limit("notes.delete")),
+) -> NotePurgeResponse:
+    """Permanently purge a single soft-deleted note with optimistic concurrency.
+
+    Requires the note to already be in Trash (`deleted = 1`). When Sync v2 is
+    active, local storage is purged while cloud history remains governed by the
+    Sync v2 retention policy (ADR-142).
+    """
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.delete",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        sync_retention_active = _active_notes_sync_service(current_user) is not None
+        purged = db.note_store.purge_deleted_note(note_id=note_id, expected_version=expected_version)
+        if not purged:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        _cleanup_local_note_attachments(current_user.id, (note_id,))
+        msg = (
+            "Removed from device; cloud backup retained per sync policy."
+            if sync_retention_active
+            else "Note permanently deleted."
+        )
+        return NotePurgeResponse(
+            purged=True,
+            note_id=note_id,
+            sync_retention_active=sync_retention_active,
+            message=msg,
+        )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
 

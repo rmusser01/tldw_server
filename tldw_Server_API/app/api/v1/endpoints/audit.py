@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
@@ -9,9 +9,11 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, RequirePermission, User
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
     AuditEventType,
+    BufferedAuditExport,
     UnifiedAuditService,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
@@ -180,7 +182,7 @@ def _sanitize_filename(name: str, default_name: str) -> str:
     - Allow only alphanumerics, dash, underscore, and dot
     - Fallback to default if empty
     """
-    base = Path(name).name
+    base = PureWindowsPath(name).name
     safe = []
     for ch in base:
         if ch.isalnum() or ch in {"-", "_", "."}:
@@ -281,6 +283,7 @@ async def export_audit_events(
         format=fmt,
         file_path=None,
         stream=do_stream,
+        include_total=not do_stream and max_rows is None,
         max_rows=max_rows,
         allow_cross_tenant=allow_cross_tenant,
     )
@@ -319,31 +322,14 @@ async def export_audit_events(
         fname = _normalize_ext(fname, "jsonl")
     else:
         fname = _normalize_ext(fname, "csv")
-    headers = {"Content-Disposition": f"attachment; filename={fname}"}
+    headers = {"Content-Disposition": content_disposition("attachment", fname, unicode_fallback=default_name)}
 
-    if not do_stream and max_rows is None:
-        default_limit = getattr(audit_service, "non_stream_max_rows", None)
-        count_events_fn = getattr(audit_service, "count_events", None)
-        if isinstance(default_limit, int) and default_limit > 0 and callable(count_events_fn):
-            total_count = await count_events_fn(
-                start_time=st,
-                end_time=et,
-                event_types=ets,
-                categories=cats,
-                user_id=user_id_filter,
-                request_id=request_id,
-                correlation_id=correlation_id,
-                ip_address=ip_address,
-                session_id=session_id,
-                endpoint=endpoint,
-                method=method,
-                min_risk_score=min_risk_score,
-                allow_cross_tenant=allow_cross_tenant,
-            )
-            if int(total_count) > default_limit:
-                headers["X-Audit-Export-Truncated"] = "true"
-                headers["X-Audit-Export-Row-Limit"] = str(default_limit)
-                headers["X-Audit-Export-Total-Count"] = str(int(total_count))
+    if isinstance(content, BufferedAuditExport):
+        if content.total_count > content.row_limit:
+            headers["X-Audit-Export-Truncated"] = "true"
+            headers["X-Audit-Export-Row-Limit"] = str(content.row_limit)
+            headers["X-Audit-Export-Total-Count"] = str(content.total_count)
+        content = content.content
 
     if do_stream:
         # content is an async generator from export_events

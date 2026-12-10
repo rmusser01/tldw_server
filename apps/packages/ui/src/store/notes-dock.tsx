@@ -1,6 +1,10 @@
 import { createWithEqualityFn } from "zustand/traditional"
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import type { TldwConfig } from "@/services/tldw/TldwApiClient"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import { safeStorageSerde } from "@/utils/safe-storage"
 
 export type NotesDockPosition = { x: number; y: number }
 export type NotesDockSize = { width: number; height: number }
@@ -23,6 +27,8 @@ export type NotesDockNote = {
   isDirty: boolean
   /** In-memory owner of the accepted server response; never persisted. */
   requestScope?: ServicePromptRequestScope
+  /** In-memory server note record for preserving ADR-065 provenance on PUT; never persisted. */
+  originalNote?: unknown
 }
 
 type NotesDockState = {
@@ -39,7 +45,15 @@ type NotesDockState = {
   openNote: (note: Omit<NotesDockNote, "localId" | "snapshot" | "isDirty">) => NotesDockNote
   setActiveNote: (localId: string | null) => void
   updateNote: (localId: string, patch: Partial<Omit<NotesDockNote, "localId" | "snapshot" | "isDirty">>) => void
-  markSaved: (localId: string, saved: NoteSnapshot & { id?: number; version?: number | null; requestScope?: ServicePromptRequestScope }) => NotesDockNote | null
+  markSaved: (
+    localId: string,
+    saved: NoteSnapshot & {
+      id?: number
+      version?: number | null
+      requestScope?: ServicePromptRequestScope
+      originalNote?: unknown
+    }
+  ) => NotesDockNote | null
   discardNoteChanges: (localId: string) => void
   removeNote: (localId: string) => void
   discardAll: () => void
@@ -47,6 +61,20 @@ type NotesDockState = {
 
 const DEFAULT_POSITION: NotesDockPosition = { x: 24, y: 80 }
 const DEFAULT_SIZE: NotesDockSize = { width: 640, height: 520 }
+
+const readCurrentDraftScope = (): string | null => {
+  if (typeof window === "undefined") return null
+  try {
+    const raw =
+      window.localStorage.getItem("tldwConfig") ??
+      window.localStorage.getItem("tldwCookieSessionConfig")
+    if (!raw) return null
+    const parsed = safeStorageSerde.deserializer(raw) as Partial<TldwConfig> | null
+    return parsed ? deriveConnectionAuthorityId(parsed) : null
+  } catch {
+    return null
+  }
+}
 
 const createMemoryStorage = (): StateStorage => ({
   getItem: () => null,
@@ -146,7 +174,8 @@ export const useNotesDockStore = createWithEqualityFn<NotesDockState>()(
             version: noteInput.version ?? null,
             snapshot,
             isDirty: false,
-            requestScope: noteInput.requestScope
+            requestScope: noteInput.requestScope,
+            originalNote: noteInput.originalNote
           }
           accepted = newNote
           return {
@@ -190,7 +219,8 @@ export const useNotesDockStore = createWithEqualityFn<NotesDockState>()(
               version: saved.version ?? note.version,
               snapshot,
               isDirty: false,
-              requestScope: saved.requestScope ?? note.requestScope
+              requestScope: saved.requestScope ?? note.requestScope,
+              originalNote: saved.originalNote !== undefined ? saved.originalNote : note.originalNote
             }
             accepted = updated
             return updated
@@ -245,15 +275,69 @@ export const useNotesDockStore = createWithEqualityFn<NotesDockState>()(
       name: "tldw-notes-dock",
       // Baseline version so future shape changes can migrate instead of discarding
       // persisted state (see apps/FRONTEND_AUDIT.md §6 / TASK-12102).
-      version: 1,
+      version: 3,
       migrate: (persisted) => persisted as any,
       storage: createJSONStorage(() =>
         typeof window !== "undefined" ? localStorage : createMemoryStorage()
       ),
-      partialize: (state) => ({
-        position: state.position,
-        size: state.size
-      })
+      partialize: (state) => {
+        // Persist unsaved local drafts across refreshes while excluding in-memory auth scopes
+        // and any server-bound note records so drafts never leak across account changes.
+        const persistedNotes = state.notes
+          .filter((note) => note.id == null && (note.isDirty || Boolean(note.title.trim() || note.content.trim())))
+          .map(({ requestScope: _scope, originalNote: _orig, ...serializable }) => serializable)
+        const activeStillPresent = persistedNotes.some((note) => note.localId === state.activeNoteId)
+        return {
+          position: state.position,
+          size: state.size,
+          draftScope: readCurrentDraftScope(),
+          activeNoteId: activeStillPresent
+            ? state.activeNoteId
+            : persistedNotes[0]?.localId ?? null,
+          notes: persistedNotes
+        }
+      },
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Partial<NotesDockState> & {
+          draftScope?: string | null
+        }
+        const currentScope = readCurrentDraftScope()
+        const scopeMatches =
+          "draftScope" in persisted && persisted.draftScope === currentScope
+        const hydratedNotes = scopeMatches && Array.isArray(persisted.notes)
+          ? persisted.notes.filter((note) => note && note.id == null)
+          : []
+        const activeNoteId =
+          hydratedNotes.some((note) => note.localId === persisted.activeNoteId)
+            ? (persisted.activeNoteId ?? null)
+            : hydratedNotes[0]?.localId ?? null
+        return {
+          ...currentState,
+          position: persisted.position ?? currentState.position,
+          size: persisted.size ?? currentState.size,
+          notes: hydratedNotes,
+          activeNoteId
+        }
+      }
     }
   )
 )
+
+const stopWatchingNotesDockAccount = watchChatAccountChanges((invalidated, _config, source) => {
+  if (!invalidated) return
+  const state = useNotesDockStore.getState()
+  if (source?.type === "tldw:auth-principal-changed") {
+    if (state.notes.length > 0 || state.activeNoteId !== null) {
+      useNotesDockStore.setState({ notes: [], activeNoteId: null })
+    }
+    return
+  }
+  const remaining = state.notes.filter((note) => note.id != null)
+  if (remaining.length === state.notes.length) return
+  const nextActive = remaining.some((note) => note.localId === state.activeNoteId)
+    ? state.activeNoteId
+    : remaining[remaining.length - 1]?.localId ?? null
+  useNotesDockStore.setState({ notes: remaining, activeNoteId: nextActive })
+})
+const hot = (import.meta as { hot?: { dispose: (callback: () => void) => void } }).hot
+hot?.dispose(stopWatchingNotesDockAccount)

@@ -2,7 +2,7 @@
 
 import sqlite3
 import types
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, _postgres_predicate_matches
+from tldw_Server_API.app.core.DB_Management.presentation_render_removals import ensure_render_removals
 
 pytestmark = pytest.mark.unit
 
@@ -70,9 +71,10 @@ def test_schema_memo_verifier_accepts_sqlite_mapping_rows(
     CollectionsDatabase.from_backend(user_id="1", backend=backend).close()
 
     ensure_calls: list[int] = []
+    ensure_render_removals(backend)
     monkeypatch.setattr(
         CollectionsDatabase,
-        "ensure_schema",
+        "_create_schema_tables",
         lambda self: ensure_calls.append(1),
     )
     monkeypatch.setattr(
@@ -99,13 +101,15 @@ def test_cached_postgres_adapter_does_not_write_sqlite_fts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cached PostgreSQL bootstrap must still disable SQLite-only FTS writes."""
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.render_removals_ready", lambda _db: True)
     executed_sql: list[str] = []
     backend = types.SimpleNamespace(
         backend_type=BackendType.POSTGRESQL,
         execute=lambda query, *_args: executed_sql.append(query),
     )
+    monkeypatch.setattr(CollectionsDatabase, "_initialize_owner_data", lambda self: None)
     key = "cached-postgres-fts-probe"
-    monkeypatch.setattr(CollectionsDatabase, "_postgres_can_migrate", staticmethod(lambda _backend: True))
+    monkeypatch.setattr(CollectionsDatabase, "_postgres_schema_state", staticmethod(lambda _backend: (True, True)))
     monkeypatch.setattr(CollectionsDatabase, "_backend_target_key", lambda self, _backend: key)
     CollectionsDatabase._bootstrapped_backend_targets.add(key)
     try:
@@ -203,3 +207,83 @@ def test_restored_historical_collections_upgrade_on_cached_sqlite_path(tmp_path,
         assert restored.execute("SELECT name FROM sqlite_master WHERE type='index' AND name=?", (index,)).first  # nosec B101
     finally:
         restored.get_pool().close_all()
+
+
+def test_postgres_partial_migration_failure_evicts_memo_and_retries_until_final_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial PG migration failure on a restored snapshot must evict the cached key and defer the revision index."""
+    steps: list[str] = []
+    key = "restored-pg-snapshot-target"
+    attempts = 0
+    state = {"audiobook_revision": False}
+
+    class _FakePgBackend:
+        backend_type = BackendType.POSTGRESQL
+
+        def connect(self) -> object:
+            return object()
+
+        def disconnect(self, _conn: object) -> None:
+            return None
+
+        def transaction(self, connection: object = None):
+            del connection
+            return nullcontext(object())
+
+        def execute(self, query: str, *_args: object, **_kwargs: object) -> QueryResult:
+            if "idx_audiobook_projects_pending_id" in query:
+                steps.append("pending_index")
+                state["audiobook_revision"] = True
+            return QueryResult(rows=[], rowcount=0)
+
+    backend = _FakePgBackend()
+
+    def fake_create_tables(self: CollectionsDatabase) -> None:
+        del self
+        steps.append("create_tables")
+
+    def fake_tag_identity(_backend: object, _spec: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        steps.append(f"tag_identity:{attempts}")
+        if attempts == 1:
+            raise RuntimeError("interrupted tag identity")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.render_removals_ready", lambda _db: True)
+    monkeypatch.setattr(CollectionsDatabase, "_backend_target_key", staticmethod(lambda _backend: key))
+    monkeypatch.setattr(
+        CollectionsDatabase,
+        "_postgres_schema_state",
+        staticmethod(lambda _backend: (True, state["audiobook_revision"])),
+    )
+    monkeypatch.setattr(CollectionsDatabase, "_create_schema_tables", fake_create_tables)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.Collections_DB.ensure_tag_identity",
+        fake_tag_identity,
+    )
+    monkeypatch.setattr(CollectionsDatabase, "_initialize_owner_data", lambda self: None)
+
+    CollectionsDatabase._bootstrapped_backend_targets.add(key)
+    try:
+        with pytest.raises(RuntimeError, match="interrupted tag identity"):
+            CollectionsDatabase.from_backend(user_id="1", backend=backend)
+
+        assert key not in CollectionsDatabase._bootstrapped_backend_targets  # nosec B101
+        assert state["audiobook_revision"] is False  # nosec B101
+        assert steps == ["create_tables", "tag_identity:1"]  # nosec B101
+
+        # Even if a subsequent probe saw audiobook_revision=True, the evicted key still forces a retry.
+        state["audiobook_revision"] = True
+        db = CollectionsDatabase.from_backend(user_id="1", backend=backend)
+        assert db._backend is backend  # nosec B101
+        assert key in CollectionsDatabase._bootstrapped_backend_targets  # nosec B101
+        assert steps == [  # nosec B101
+            "create_tables",
+            "tag_identity:1",
+            "create_tables",
+            "tag_identity:2",
+            "pending_index",
+        ]
+    finally:
+        CollectionsDatabase._bootstrapped_backend_targets.discard(key)
