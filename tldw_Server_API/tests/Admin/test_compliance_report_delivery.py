@@ -1,7 +1,10 @@
 """Exercise the real schedule store, runtime registration, and report delivery boundary."""
 
 import asyncio
+import smtplib
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,8 +31,8 @@ def delivery(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_restarted_scheduler_processes_each_due_interval_once(delivery, monkeypatch):
-    from tldw_Server_API.app.services.authnz_scheduler import AuthNZScheduler
     from tldw_Server_API.app.core.AuthNZ import retention_policies
+    from tldw_Server_API.app.services.authnz_scheduler import AuthNZScheduler
 
     clock, mail = delivery
     monkeypatch.setattr(retention_policies, "apply_retention_overrides", AsyncMock())
@@ -159,3 +162,82 @@ def test_mounted_manual_send_uses_persisted_results_and_requires_platform_admin(
             kind="user", user_id=2, subject="user:2", roles=["member"],
         )
         assert client.post(path).status_code == 403
+
+@pytest.fixture
+def smtp_handoffs(delivery, monkeypatch):
+    """Use the real SMTP adapter with deterministic replies at submission and QUIT."""
+    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
+    mail = email_service.EmailService()
+    mail.smtp_use_tls = False
+    mail.smtp_username = ""
+    calls = []
+
+    @contextmanager
+    def connect(*args, **kwargs):
+        recipient = None
+
+        def submit(message):
+            nonlocal recipient
+            recipient = message["To"]
+            calls.append(recipient)
+            if recipient.startswith("refused"):
+                raise smtplib.SMTPRecipientsRefused({recipient: (550, b"rejected")})
+            if recipient.startswith("uncertain"):
+                raise smtplib.SMTPServerDisconnected("connection lost awaiting acknowledgement")
+            return {}
+
+        yield SimpleNamespace(send_message=submit)
+        if recipient and recipient.startswith("accepted"):
+            raise smtplib.SMTPResponseException(421, b"QUIT unavailable")
+
+    monkeypatch.setattr(smtplib, "SMTP", connect)
+    monkeypatch.setattr(email_service, "get_email_service", lambda: mail)
+    return mail, calls
+
+
+@pytest.mark.asyncio
+async def test_report_retry_uses_confirmed_smtp_rejections_only(smtp_handoffs):
+    _, calls = smtp_handoffs
+    recipients = ["accepted@example.test", "refused@example.test", "uncertain@example.test"]
+    schedule = store.create_report_schedule(frequency="daily", recipients=recipients)
+    first = await reports.send_compliance_report(schedule["id"])
+    assert first["sent_count"] == 1
+    assert store.list_report_schedules()[0]["last_delivery"]["recipients"] == dict(
+        zip(recipients, ["sent", "failed", "unconfirmed"], strict=True)
+    )
+    await reports.send_compliance_report(schedule["id"], retry_failed=True)
+    assert calls == recipients + ["refused@example.test"]
+
+
+@pytest.mark.asyncio
+async def test_incident_replay_and_retry_respect_smtp_handoff(smtp_handoffs):
+    _, calls = smtp_handoffs
+    incident = await store.create_incident(
+        title="Fixture", severity="high", status="investigating", summary="Fixture incident", tags=[], actor="operator",
+    )
+    recipients = ["accepted@example.test", "refused@example.test", "uncertain@example.test"]
+    command = {
+        "incident_id": incident["id"], "actor_id": 7, "recipients": recipients,
+        "idempotency_key": "smtp-handoff-fixture-original",
+    }
+    initial = await store.notify_incident_stakeholders(**command)
+    assert [item["status"] for item in initial["notifications"]] == ["sent", "failed", "unknown"]
+    replay = await store.notify_incident_stakeholders(**command)
+    assert replay["notifications"] == initial["notifications"]
+    retry_recipients = [item["email"] for item in replay["notifications"] if item["status"] == "failed"]
+    retry = {**command, "recipients": retry_recipients, "idempotency_key": "smtp-handoff-fixture-retry"}
+    await store.notify_incident_stakeholders(**retry)
+    assert calls == recipients + ["refused@example.test"]
+    timeline = store.get_incident(incident_id=incident["id"])["timeline"]
+    assert [event["message"] for event in timeline if "1 unknown" in event["message"]] == [
+        "Stakeholder delivery: 1 sent, 1 failed, 1 unknown"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("recipient", "accepted"), [
+    ("refused@example.test", False), ("accepted@example.test", True), ("uncertain@example.test", False),
+])
+async def test_ordinary_email_call_retains_boolean_result(smtp_handoffs, recipient, accepted):
+    mail, _ = smtp_handoffs
+    assert await mail.send_email(to_email=recipient, subject="Fixture", html_body="<p>Test</p>") is accepted

@@ -59,7 +59,8 @@ _INCIDENT_ACTION_ITEM_TEXT_MAX_LENGTH = 500
 _STAKEHOLDER_NOTIFICATION_COMMAND_LIMIT = 1_000
 _STAKEHOLDER_NOTIFICATION_RETENTION_DAYS = 30
 _STAKEHOLDER_NOTIFICATION_RECIPIENT_LIMIT = 100
-_STAKEHOLDER_NOTIFICATION_STATUSES = frozenset({"pending", "sending", "sent", "failed"})
+_STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES = frozenset({"sent", "failed", "unknown"})
+_STAKEHOLDER_NOTIFICATION_STATUSES = _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES | {"pending", "sending"}
 _UNSET = object()
 
 def _default_store_path() -> Path:
@@ -1825,7 +1826,7 @@ def _stakeholder_notification_commands(store: dict[str, Any]) -> list[dict[str, 
                     error is not None
                     and (not isinstance(error, str) or len(error) > 200)
                 )
-                or (status != "failed" and error is not None)
+                or (status not in {"failed", "unknown"} and error is not None)
             ):
                 raise ValueError("stakeholder notification recipient is invalid")
             recipient_emails.add(email_addr)
@@ -1865,6 +1866,7 @@ def _prune_expired_stakeholder_notification_commands(
         if not (
             _incident_timestamp(command["created_at"]) < cutoff
             and all(
+                # Keep uncertain handoffs protected against replay after the regular retention window.
                 recipient["status"] in {"sent", "failed"}
                 for recipient in command["recipients"]
             )
@@ -1960,7 +1962,7 @@ def _complete_stakeholder_notification_recipient(
     status: str,
     error: str | None,
 ) -> None:
-    if status not in {"sent", "failed"}:
+    if status not in _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES:
         raise ValueError("stakeholder notification terminal status is invalid")
     with _locked_store(write=True, strict=True) as store:
         command = _find_stakeholder_notification_command(
@@ -2147,7 +2149,7 @@ async def _record_stakeholder_delivery_outcome(
 ) -> None:
     """Publish a terminal summary once, including a replay after interrupted publication."""
     statuses = [recipient["status"] for recipient in command["recipients"]]
-    if any(status not in {"sent", "failed"} for status in statuses):
+    if any(status not in _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES for status in statuses):
         return
     incident_id = command["incident_id"]
     event_id = f"evt_delivery_{command['command_id'].removeprefix('sha256:')}"
@@ -2158,9 +2160,12 @@ async def _record_stakeholder_delivery_outcome(
         producer, preparation = await _prepare_incident_capture(
             webhook_event_producer=webhook_event_producer, source_request_id=source_request_id,
         )
+        note = f"Stakeholder delivery: {statuses.count('sent')} sent, {statuses.count('failed')} failed"
+        if "unknown" in statuses:
+            note += f", {statuses.count('unknown')} unknown"
         await _add_incident_event_prepared(
             incident_id=incident_id, event_id=event_id, actor=actor or "system",
-            note=f"Stakeholder delivery: {statuses.count('sent')} sent, {statuses.count('failed')} failed",
+            note=note,
             producer=producer, preparation=preparation,
         )
     except ValueError as error:
@@ -2181,7 +2186,7 @@ async def notify_incident_stakeholders(
     source_request_id: str | None = None,
 ) -> dict[str, Any]:
     """Durably claim and deliver one at-most-once stakeholder email command."""
-    from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
+    from tldw_Server_API.app.core.AuthNZ.email_service import EmailDeliveryUnconfirmed, get_email_service
 
     recipients_norm, message_norm = _normalize_stakeholder_notification_request(
         recipients,
@@ -2228,40 +2233,31 @@ async def notify_incident_stakeholders(
             break
         if email_service is None:
             raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
+        status = "failed"
+        error: str | None = "Delivery failed"
         try:
             accepted = await email_service.send_email(
                 to_email=email_addr,
                 subject=str(command["subject"]),
                 html_body=f"<pre>{html.escape(str(command['text_body']))}</pre>",
                 text_body=str(command["text_body"]),
+                raise_on_uncertain_delivery=True,
                 _template="incident_notification",
             )
-        except Exception as exc:  # noqa: BLE001 - provider failure is terminal for at-most-once delivery.
-            logger.warning(
-                "Incident stakeholder notification failed for recipient: {}",
-                type(exc).__name__,
-            )
-            await asyncio.to_thread(
-                _complete_stakeholder_notification_recipient,
-                command_id=command_id,
-                request_fingerprint=request_fingerprint,
-                email_addr=email_addr,
-                status="failed",
-                error="Delivery failed",
-            )
-        else:
-            if accepted is not True:
-                logger.warning(
-                    "Incident stakeholder notification provider rejected delivery"
-                )
-            await asyncio.to_thread(
-                _complete_stakeholder_notification_recipient,
-                command_id=command_id,
-                request_fingerprint=request_fingerprint,
-                email_addr=email_addr,
-                status="sent" if accepted is True else "failed",
-                error=None if accepted is True else "Delivery failed",
-            )
+            if accepted is True:
+                status, error = "sent", None
+        except EmailDeliveryUnconfirmed:
+            status, error = "unknown", "Provider acceptance could not be confirmed"
+        except Exception as exc:  # noqa: BLE001 - isolate a failed recipient from subsequent deliveries.
+            logger.warning("Incident stakeholder notification failed ({})", type(exc).__name__)
+        await asyncio.to_thread(
+            _complete_stakeholder_notification_recipient,
+            command_id=command_id,
+            request_fingerprint=request_fingerprint,
+            email_addr=email_addr,
+            status=status,
+            error=error,
+        )
 
     final_command = await asyncio.to_thread(
         _read_stakeholder_notification_command,

@@ -640,10 +640,12 @@ class TestIncidentNotifications:
             )
         assert mock_email_svc.send_email.await_count == 1
 
+    @pytest.mark.parametrize("uncertain_status", ["sending", "unknown"])
     async def test_notify_prunes_only_expired_terminal_commands_at_capacity(
         self,
         monkeypatch,
         tmp_path,
+        uncertain_status,
     ):
         """A completed command older than the replay window must not exhaust capacity."""
         service, store_path = _configure_store(monkeypatch, tmp_path)
@@ -668,7 +670,7 @@ class TestIncidentNotifications:
         expired = completed_command(1, fixed_now - timedelta(days=31))
         retained = completed_command(2, fixed_now - timedelta(days=1))
         unknown = completed_command(3, fixed_now - timedelta(days=31))
-        unknown["recipients"][0]["status"] = "sending"
+        unknown["recipients"][0]["status"] = uncertain_status
         stored = json.loads(store_path.read_text(encoding="utf-8"))
         stored["incident_stakeholder_notification_commands"] = [
             expired,

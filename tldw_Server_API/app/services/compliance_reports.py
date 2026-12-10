@@ -77,6 +77,7 @@ async def _deliver_report(schedule_id: str, attempt: dict[str, Any]) -> dict[str
                     subject="Compliance Report",
                     html_body=body if report_format == "html" else f"<pre>{html.escape(body)}</pre>",
                     text_body=body if report_format == "json" else None,
+                    raise_on_uncertain_delivery=True,
                     _template="compliance_report",
                 )
                 if accepted:

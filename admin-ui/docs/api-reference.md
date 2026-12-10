@@ -688,7 +688,7 @@ Add an event to an incident timeline.
 Delete an incident.
 
 ### POST /admin/incidents/{incidentId}/notify
-Notify stakeholders about an incident.
+Notify stakeholders about an incident. Each recipient has a durable outcome. An interrupted SMTP submission with no acknowledgement returns `unknown`. Targeted retry includes only recipients with a confirmed failure.
 
 **Body:** `{ recipients: string[], message?: string }`
 
@@ -1118,7 +1118,7 @@ MFA and key rotation are measured independently. An unavailable source has null 
 ### GET /admin/compliance/report-schedules
 List compliance report schedules. Enabled schedules have a UTC `next_run_at`. The AuthNZ scheduler checks each minute. Daily, weekly and calendar-month schedules keep their original time. An overdue schedule runs once when the worker resumes. `DISABLE_AUTHNZ_SCHEDULER` pauses automatic dispatch.
 
-`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. A transport interruption can leave an unconfirmed handoff. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged.
+`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. SMTP acceptance of the message counts as sent even if the later QUIT exchange fails. A disconnect while awaiting acceptance leaves the recipient unconfirmed. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged.
 
 **Response:** `{ items: ComplianceReportSchedule[], total: number }`
 
