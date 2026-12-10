@@ -21,7 +21,6 @@ import { UnifiedApiKeysTable } from '@/components/api-keys/UnifiedApiKeysTable';
 import {
   inventoryRows,
   type ApiKeyInventoryPage,
-  type ApiKeyUsageLike,
   type HygieneFilter,
   type UnifiedApiKeyStatus,
 } from '@/lib/api-keys-hub';
@@ -43,7 +42,6 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   const { success: toastSuccess, error: toastError } = useToast();
 
   const [directory, setDirectory] = useState<ApiKeyInventoryPage>();
-  const [usage, setUsage] = useState<Record<string, ApiKeyUsageLike>>();
   const [filterOwner, setFilterOwner] = useState<User | null>(null);
   const request = useRef(0);
   const mounted = useRef(false);
@@ -56,7 +54,6 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [usageAvailable, setUsageAvailable] = useState<boolean>();
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
   const [bulkAction, setBulkAction] = useState<'rotate' | 'revoke' | null>(null);
 
@@ -90,7 +87,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
     const version = ++request.current;
     setLoading(true);
     setError('');
-    const query: Record<string, string> = { page: String(currentPage), limit: String(pageSize) };
+    const query: Record<string, string> = { page: String(currentPage), limit: String(pageSize), include_usage: 'true' };
     if (orgId) query.org_id = String(orgId);
     if (ownerFilter) query.owner_id = ownerFilter;
     if (searchQuery) query.q = searchQuery;
@@ -117,19 +114,8 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
     void loadUnifiedApiKeys();
     return () => { request.current += 1; };
   }, [loadUnifiedApiKeys]);
-  useEffect(() => {
-    let current = true;
-    api.getTopApiKeyUsage(100).then(result => {
-      if (!Array.isArray(result?.items)) throw new Error('Incomplete usage ranking');
-      if (current) {
-        setUsage(Object.fromEntries(result.items.map(item => [String(item.key_id), item])));
-        setUsageAvailable(true);
-      }
-    }).catch(() => { if (current) setUsageAvailable(false); });
-    return () => { current = false; };
-  }, []);
-
-  const rows = useMemo(() => inventoryRows(directory?.items ?? [], usage), [directory, usage]);
+  const usageAvailable = !directory && loading ? undefined : directory?.usage != null;
+  const rows = useMemo(() => inventoryRows(directory?.items ?? [], directory?.usage), [directory]);
   const summary = directory?.summary;
   const hygieneScore = summary ? (summary.active ? Math.max(0, Math.round(100 * (1 -
     (summary.needs_rotation + summary.expiring_soon + summary.inactive) / summary.active))) : 100) : null;
@@ -353,7 +339,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                 <div>
                   <h3 className="font-semibold">Unified Key Management</h3>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    {usageAvailable === undefined ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost are available for the top 100 ranked keys.' : 'Usage attribution unavailable.'}
+                    {usageAvailable === undefined ? 'Loading usage attribution…' : usageAvailable ? 'Token consumption and estimated cost cover recorded usage for keys on this page.' : 'Usage attribution unavailable.'}
                   </p>
                 </div>
               </div>

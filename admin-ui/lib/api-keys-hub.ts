@@ -21,6 +21,7 @@ export interface ApiKeyInventoryEntry extends ApiKeyMetadataLike {
 
 export interface ApiKeyInventoryPage {
   items: ApiKeyInventoryEntry[];
+  usage?: Record<string, ApiKeyUsageAmounts> | null;
   total: number;
   summary: { active: number; needs_rotation: number; expiring_soon: number; expiring_week: number; inactive: number; examined: number; age_known: number };
 }
@@ -94,14 +95,17 @@ export const resolveUnifiedApiKeyStatus = (
   return normalized === 'active' ? 'active' : 'unknown';
 };
 
-export interface ApiKeyUsageLike {
-  key_id: string;
+interface ApiKeyUsageAmounts {
   total_tokens?: number;
   estimated_cost_usd?: number;
 }
 
+export interface ApiKeyUsageLike extends ApiKeyUsageAmounts {
+  key_id: string;
+}
+
 function keyRow(user: Pick<UserWithKeyCount, 'id' | 'username' | 'email'>, key: ApiKeyMetadataLike,
-                usageByKeyId: Record<string, ApiKeyUsageLike> | undefined, status: UnifiedApiKeyStatus): UnifiedApiKeyRow {
+                usageByKeyId: Record<string, ApiKeyUsageAmounts> | undefined, status: UnifiedApiKeyStatus): UnifiedApiKeyRow {
   const keyId = String(key.id);
   const keyPrefix = (key.key_prefix || '').trim();
   const usage = usageByKeyId?.[keyId];
@@ -122,9 +126,9 @@ function keyRow(user: Pick<UserWithKeyCount, 'id' | 'username' | 'email'>, key: 
   };
 }
 
-export function inventoryRows(items: ApiKeyInventoryEntry[], usage?: Record<string, ApiKeyUsageLike>) {
+export function inventoryRows(items: ApiKeyInventoryEntry[], usage?: Record<string, ApiKeyUsageAmounts> | null) {
   return items.map(key => keyRow({ id: key.owner_user_id, username: key.owner_username, email: key.owner_email },
-    key, usage, key.status));
+    key, usage ?? undefined, key.status));
 }
 
 export const buildUnifiedApiKeyRows = (

@@ -94,6 +94,14 @@ type ApiMock = {
 
 const apiMock = api as unknown as ApiMock;
 
+const inventoryPage = () => ({
+  items: [
+    { id: 101, key_prefix: 'sk-alice', status: 'active', created_at: '2026-02-15T00:00:00Z', owner_user_id: 1, owner_username: 'alice', owner_email: 'alice@example.com' },
+    { id: 202, key_prefix: 'sk-bob', status: 'active', created_at: '2026-02-14T00:00:00Z', owner_user_id: 2, owner_username: 'bob', owner_email: 'bob@example.com' },
+  ],
+  total: 2, summary: { active: 2, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
+});
+
 beforeEach(() => {
   org = null;
   confirmMock.mockResolvedValue(true);
@@ -115,13 +123,7 @@ beforeEach(() => {
   apiMock.getUsers.mockImplementation(async ({ search }) => {
     return [{ id: 3, username: 'charlie', email: 'charlie@example.com' }].filter(user => user.username.includes(search));
   });
-  apiMock.getApiKeyInventory.mockResolvedValue({
-    items: [
-      { id: 101, key_prefix: 'sk-alice', status: 'active', created_at: '2026-02-15T00:00:00Z', owner_user_id: 1, owner_username: 'alice', owner_email: 'alice@example.com' },
-      { id: 202, key_prefix: 'sk-bob', status: 'active', created_at: '2026-02-14T00:00:00Z', owner_user_id: 2, owner_username: 'bob', owner_email: 'bob@example.com' },
-    ],
-    total: 2, summary: { active: 2, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
-  });
+  apiMock.getApiKeyInventory.mockResolvedValue(inventoryPage());
   apiMock.rotateApiKey.mockImplementation(async (owner, id) => ({ key: 'fixture-replacement-' + owner + '-' + id }));
   apiMock.createApiKey.mockResolvedValue({ key: 'sk-new-test-key-123' });
   apiMock.getTopApiKeyUsage.mockResolvedValue({ items: [] });
@@ -302,27 +304,46 @@ describe('ApiKeysPage', () => {
   });
 });
 
-it.each([[0, '$0.00'], [47, '$0.12']])('renders ranked usage at the legal limit and labels unranked rows', async (tokens, cost) => {
-  apiMock.getTopApiKeyUsage.mockImplementation(async limit => {
-    if (limit > 100) throw new Error('Limit exceeded');
-    return { items: [{ key_id: '101', total_tokens: tokens, estimated_cost_usd: tokens === 0 ? 0 : 0.12 }] };
-  });
+it.each([[0, '$0.00'], [47, '$0.12']])('renders recorded page usage and labels keys with no record', async (tokens, cost) => {
+  org = { id: 7 };
+  apiMock.getApiKeyInventory.mockResolvedValue({ ...inventoryPage(),
+    usage: { '101': { total_tokens: tokens, estimated_cost_usd: tokens === 0 ? 0 : 0.12 } } });
   render(<ApiKeysPage />);
   const alice = (await screen.findByText('sk-alice')).closest('tr')!;
-  expect(apiMock.getTopApiKeyUsage).toHaveBeenCalledWith(100);
+  expect(apiMock.getApiKeyInventory).toHaveBeenCalledWith(expect.objectContaining({ org_id: '7', include_usage: 'true' }));
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
   expect(within(alice).getByText(String(tokens))).toBeInTheDocument();
   expect(within(alice).getByText(String(cost))).toBeInTheDocument();
   const bob = screen.getByText('sk-bob').closest('tr')!;
-  expect(within(bob).getByText('Outside top 100')).toBeInTheDocument();
+  expect(within(bob).getByText('No recorded usage')).toBeInTheDocument();
   expect(within(bob).queryByText('$0.00')).toBeNull();
 });
 
-it('retains inventory with an explicit unavailable usage status after a usage rejection', async () => {
-  apiMock.getTopApiKeyUsage.mockRejectedValue(new Error('Usage service unavailable'));
+it('retains inventory with an explicit unavailable usage status', async () => {
+  apiMock.getApiKeyInventory.mockResolvedValue({ ...inventoryPage(), usage: null });
   render(<ApiKeysPage />);
   expect(await screen.findByText('sk-alice')).toBeInTheDocument();
   expect(screen.getByText(/usage attribution unavailable/i)).toBeInTheDocument();
   expect(screen.queryByText('$0.00')).toBeNull();
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
+});
+
+it('refreshes page attribution when the selected organization changes', async () => {
+  org = { id: 7 };
+  apiMock.getApiKeyInventory.mockImplementation(async ({ org_id }) => {
+    const row = inventoryPage().items[org_id === '7' ? 0 : 1];
+    return { ...inventoryPage(), items: [row], total: 1,
+      usage: { [String(row.id)]: { total_tokens: org_id === '7' ? 777 : 888, estimated_cost_usd: 0.01 } } };
+  });
+  const { rerender } = render(<ApiKeysPage />);
+  expect(await screen.findByText('777')).toBeInTheDocument();
+  org = { id: 8 };
+  rerender(<ApiKeysPage />);
+  expect(await screen.findByText('888')).toBeInTheDocument();
+  expect(screen.queryByText('777')).toBeNull();
+  expect(screen.queryByText('sk-alice')).toBeNull();
+  expect(apiMock.getApiKeyInventory).toHaveBeenCalledTimes(2);
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
 });
 
 it('labels one-time rotation results and retries only the rejected owner', async () => {

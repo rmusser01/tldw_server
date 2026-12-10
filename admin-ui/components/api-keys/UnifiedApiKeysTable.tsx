@@ -196,7 +196,7 @@ export const UnifiedApiKeysTable = ({
                 )}
               </TableCell>
               {hasUsage && (row.totalTokens == null && row.estimatedCostUsd == null && usageAvailable
-                ? <TableCell colSpan={2}>Outside top 100</TableCell>
+                ? <TableCell colSpan={2}>No recorded usage</TableCell>
                 : <><TableCell>{formatTokenCount(row.totalTokens)}</TableCell><TableCell>{formatCostUsd(row.estimatedCostUsd)}</TableCell></>)}
               {hasTelemetry && <TableCell>{formatRequestCount24h(row.requestCount24h)}</TableCell>}
               {hasTelemetry && <TableCell>{formatErrorRate24h(row.errorRate24h)}</TableCell>}

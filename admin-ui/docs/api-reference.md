@@ -164,6 +164,14 @@ Delete a registration code.
 
 ## 4. API Key Management
 
+### GET /admin/api-keys/inventory
+
+Returns a page of authorized key metadata, the filtered total, and scope-wide hygiene counts.
+The page accepts `org_id`, `owner_id`, `status`, `q`, `created_before`, `hygiene`, `page` and `limit` (1–100).
+Set `include_usage=true` to include cumulative token and estimated USD cost counters for keys on this page.
+A missing key in the usage map has no recorded usage. A null map means attribution was unavailable or omitted.
+Scoped operators can read owners in organizations where both have active memberships.
+
 ### GET /admin/users/{userId}/api-keys
 List API keys for a user.
 
@@ -193,7 +201,7 @@ Usage summary for a specific key.
 **Response:** `ApiKeyUsageSummary`
 
 ### GET /admin/api-keys/usage/top
-Top API keys by usage.
+Platform administrators can read the global ranking by token consumption.
 
 **Query:** `limit` (int, default 10)
 

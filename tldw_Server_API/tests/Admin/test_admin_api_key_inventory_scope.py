@@ -1,0 +1,147 @@
+"""Exercise the mounted inventory, its role guard and per-page attribution on both stores."""
+
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.endpoints import admin
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
+from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import add_org_member, create_organization_with_owner_membership
+from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_api_keys_tables_pg
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _execute_membership_scope_sql
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_value
+from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+from tldw_Server_API.app.services import admin_system_ops_service as ops
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+INVENTORY = "/api/v1/admin/api-keys/inventory"
+RANKING = "/api/v1/admin/api-keys/usage/top"
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+async def directory(request, tmp_path, monkeypatch, fresh_services):
+    """Provide two organizations and an operator active in one and suspended in the other."""
+    postgres = request.param == "postgres"
+    url = request.getfixturevalue("pg_temp_db")["dsn"] if postgres else f"sqlite:///{tmp_path / 'auth.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setattr(ops, "_STORE_PATH", tmp_path / "usage.json")
+    reset_settings()
+    pool = await get_db_pool()
+    if postgres:
+        assert await ensure_api_keys_tables_pg(pool)
+    else:
+        ensure_authnz_tables(Path(pool.db_path))
+
+    owner_a, owner_b, actor = [
+        await create_authnz_test_user(pool, username=name, email=f"{name}@example.test")
+        for name in ("owner-a", "owner-b", "operator")
+    ]
+    bootstrap = TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP)
+    org_a, org_b = [
+        (await create_organization_with_owner_membership(name=name, owner_user_id=owner, context=bootstrap))["id"]
+        for name, owner in (("org-a", owner_a), ("org-b", owner_b))
+    ]
+    await add_org_member(org_id=org_a, user_id=actor, context=bootstrap)
+    await add_org_member(org_id=org_b, user_id=actor, context=bootstrap)
+    await add_org_member(org_id=org_a, user_id=owner_b, context=bootstrap)
+    async with pool.transaction() as conn:
+        # Simulate suspended historic memberships for both the operator and an otherwise active owner.
+        for org, user in [(org_b, actor), (org_a, owner_b)]:
+            if postgres:
+                await _execute_membership_scope_sql(
+                    conn, "UPDATE public.org_members SET status='suspended' WHERE org_id=$1 AND user_id=$2",
+                    org, user, backend="postgres",
+                )
+            else:
+                await _execute_membership_scope_sql(
+                    conn, "UPDATE main.org_members SET status='suspended' WHERE org_id=? AND user_id=?",
+                    (org, user), backend="sqlite",
+                )
+        keys = [
+            await fetch_value(conn, postgres, """INSERT INTO api_keys(user_id,key_hash,key_prefix,scope,status)
+                VALUES (?, ?, ?, 'read', 'active') RETURNING id""", [owner, f"fixture-hash-{i}", f"prefix-{i}"])
+            for i, owner in enumerate([owner_a, owner_a, owner_a, owner_b])
+        ]
+    for key, tokens, cost in [(keys[0], 7, 0.12), (keys[1], 0, 0.0), (keys[3], 999, 9.99)]:
+        ops.record_api_key_usage(str(key), prompt_tokens=tokens, cost_usd=cost)
+    app = FastAPI()
+    app.include_router(admin.router, prefix="/api/v1")
+    principal = AuthPrincipal(kind="user", user_id=actor, roles=["admin"])
+    app.dependency_overrides[get_auth_principal] = lambda: principal
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client, principal, (org_a, org_b), list(map(str, keys)), ops._STORE_PATH
+
+
+async def test_selected_organization_usage_covers_only_authorized_page_keys(directory):
+    client, principal, (org_a, org_b), keys, _ = directory
+    for auth in ("jwt", "single_user"):
+        if auth == "single_user":
+            principal.kind, principal.subject = "api_key", "single_user"
+        response = await client.get(INVENTORY, params={"org_id": org_a, "include_usage": True, "limit": 2})
+        assert response.status_code == 200, response.text
+        first = response.json()
+        assert first["total"] == first["summary"]["active"] == 3
+        assert [str(row["id"]) for row in first["items"]] == [keys[2], keys[1]]
+        assert first["usage"] == {keys[1]: {"total_tokens": 0, "estimated_cost_usd": 0.0}}
+        second = await client.get(INVENTORY, params={"org_id": org_a, "include_usage": True, "limit": 2, "page": 2})
+        assert second.json()["usage"] == {keys[0]: {"total_tokens": 7, "estimated_cost_usd": 0.12}}
+        other = await client.get(INVENTORY, params={"org_id": org_b, "include_usage": True})
+        assert other.json()["usage"] == {keys[3]: {"total_tokens": 999, "estimated_cost_usd": 9.99}}
+
+
+async def test_inventory_filters_use_the_real_authorized_scope_on_both_stores(directory):
+    client, _, (org_a, org_b), keys, _ = directory
+    for filters in ({"org_id": org_a, "q": "prefix-0", "status": "active"}, {"org_id": org_a, "q": keys[0]}):
+        page = (await client.get(INVENTORY, params={"include_usage": True, **filters})).json()
+        assert set(page["usage"]).issubset({str(row["id"]) for row in page["items"]})
+        assert keys[0] in page["usage"]
+    for filters in ({"q": "prefix-3"}, {"created_before": "2000-01-01"}, {"status": "revoked"}):
+        page = (await client.get(INVENTORY, params={"org_id": org_a, "include_usage": True, **filters})).json()
+        assert page["total"] == 0 and page["items"] == [] and page["usage"] == {}
+        assert page["summary"]["active"] == 3
+    assert (await client.get(INVENTORY, params={"org_id": org_b})).json()["usage"] is None
+    global_ranking = await client.get(RANKING, params={"limit": 1})
+    assert global_ranking.status_code == 200
+    assert [row["key_id"] for row in global_ranking.json()["items"]] == [keys[3]]
+
+
+async def test_mounted_admin_guard_denies_inventory_and_global_usage_to_unprivileged_user(directory):
+    client, principal, (org_a, _), _, _ = directory
+    principal.roles = ["user"]
+    for url in (INVENTORY, RANKING):
+        response = await client.get(url, params={"org_id": org_a, "include_usage": True})
+        assert response.status_code == 403
+        assert set(response.json()) == {"detail"}
+
+
+async def test_scope_limited_actor_needs_active_membership_for_inventory_and_usage(directory):
+    client, principal, (org_a, org_b), keys, _ = directory
+    # A permission-bearing principal passes the mounted admin role guard but has no platform role.
+    principal.roles, principal.permissions = ["user"], ["*"]
+    denied = await client.get(INVENTORY, params={"org_id": org_b, "include_usage": True})
+    assert denied.status_code == 200
+    assert denied.json()["total"] == denied.json()["summary"]["examined"] == 0
+    assert denied.json()["items"] == [] and denied.json()["usage"] == {}
+    for params in ({"org_id": org_a}, {}):
+        allowed = await client.get(INVENTORY, params={"include_usage": True, **params})
+        assert allowed.status_code == 200
+        assert set(allowed.json()["usage"]) == set(keys[:2])
+        assert allowed.json()["total"] == 3
+    assert (await client.get(RANKING)).status_code == 403
+
+
+async def test_incomplete_attribution_keeps_the_authorized_inventory_usable(directory):
+    client, _, (org_a, _), _, store = directory
+    store.write_text("invalid JSON")
+    response = await client.get(INVENTORY, params={"org_id": org_a, "include_usage": True})
+    assert response.status_code == 200
+    assert response.json()["total"] == len(response.json()["items"]) == 3
+    assert response.json()["usage"] is None

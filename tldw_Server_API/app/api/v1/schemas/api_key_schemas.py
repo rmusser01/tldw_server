@@ -84,10 +84,19 @@ class ApiKeyHygieneSummary(BaseModel):
     inactive: int
 
 
+class ApiKeyInventoryUsage(BaseModel):
+    """Cumulative attributed counters exposed on the visible inventory page."""
+    total_tokens: int = Field(ge=0)
+    estimated_cost_usd: float = Field(ge=0, allow_inf_nan=False)
+
+
 class ApiKeyInventoryPage(BaseModel):
     items: list[ApiKeyInventoryRow]
     total: int
     summary: ApiKeyHygieneSummary
+    usage: dict[str, ApiKeyInventoryUsage] | None = Field(
+        None, description="Recorded usage for page keys. Null when omitted or unavailable.",
+    )
 
 
 class APIKeyCreateResponse(APIKeyMetadata):

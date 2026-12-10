@@ -48,16 +48,21 @@ async def admin_api_key_inventory(
     org_id: int | None = Query(None, ge=1), owner_id: int | None = Query(None, ge=1),
     status: ApiKeyInventoryStatus | None = None, q: str | None = Query(None, max_length=256),
     created_before: date | None = None, hygiene: ApiKeyHygieneFilter | None = None,
+    include_usage: bool = False,
     principal: AuthPrincipal = Depends(get_auth_principal), db: Any = Depends(get_db_transaction),
 ) -> ApiKeyInventoryPage:
     """Page visible owners' keys and count hygiene across the authorized organization scope."""
-    org_ids = await admin_scope_service.get_admin_org_ids(principal)
+    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True)
     if org_id is not None:
         org_ids = [org_id] if org_ids is None or org_id in org_ids else []
     result = await api_key_inventory_repo.inventory_page(
         db, is_postgres=await _get_is_pg_fn()(), org_ids=org_ids, owner_id=owner_id,
         status=status, search=q, created_before=created_before, hygiene=hygiene, page=page, limit=limit,
     )
+    if include_usage:
+        result["usage"] = await asyncio.to_thread(
+            _admin_system_ops_service.get_api_key_page_usage, [row["id"] for row in result["items"]],
+        )
     return ApiKeyInventoryPage(**result)
 
 
@@ -192,6 +197,7 @@ async def admin_get_top_api_key_usage(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> ApiKeyUsageTopResponse:
     """Return top API keys ranked by total token consumption (admin)."""
+    admin_scope_service.require_platform_admin(principal)
     items_raw = await asyncio.to_thread(_admin_system_ops_service.list_api_key_usage, limit=limit)
     items = [
         ApiKeyUsageTopItem(
