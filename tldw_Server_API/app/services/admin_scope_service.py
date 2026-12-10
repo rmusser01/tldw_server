@@ -122,7 +122,8 @@ async def enforce_admin_user_scope(
     )
 
 
-async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
+async def get_admin_org_ids(principal: AuthPrincipal, *, active_only: bool = False) -> list[int] | None:
+    """Return readable organizations, optionally requiring an active caller membership."""
     if is_platform_admin(principal):
         return None
     if principal.user_id is None:
@@ -131,7 +132,10 @@ async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
             detail="Not authorized to access organization data",
         )
     memberships = await list_org_memberships_for_user(principal.user_id)
-    return [int(m.get("org_id")) for m in memberships if m.get("org_id") is not None]
+    return [
+        int(m["org_id"]) for m in memberships
+        if m.get("org_id") is not None and (not active_only or m.get("status") == "active")
+    ]
 
 
 async def enforce_admin_org_access(

@@ -18,7 +18,7 @@ async def visible_users(db, postgres: bool, org_ids: list[int] | None):
     if org_ids is None:
         return await _rows(db, postgres, "SELECT id, LOWER(role) FROM users")
     query = """SELECT u.id, LOWER(u.role) FROM users u WHERE EXISTS
-        (SELECT 1 FROM org_members m WHERE m.user_id=u.id AND m.org_id IN ({values}))"""
+        (SELECT 1 FROM org_members m WHERE m.user_id=u.id AND m.status='active' AND m.org_id IN ({values}))"""
     if postgres:
         query = query.replace("IN ({values})", "= ANY($1::bigint[])")
     return await _rows(db, postgres, query, org_ids)
@@ -26,7 +26,7 @@ async def visible_users(db, postgres: bool, org_ids: list[int] | None):
 
 async def organization_members(db, postgres: bool, requested: list[int]):
     """Fetch all memberships for the requested admitted organization IDs at once."""
-    query = "SELECT user_id, org_id FROM org_members WHERE org_id IN ({values})"
+    query = "SELECT user_id, org_id FROM org_members WHERE status='active' AND org_id IN ({values})"
     if postgres:
         query = query.replace("IN ({values})", "= ANY($1::bigint[])")
     return await _rows(db, postgres, query, requested)

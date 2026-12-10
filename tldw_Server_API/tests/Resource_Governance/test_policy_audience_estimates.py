@@ -22,7 +22,7 @@ async def test_audience_estimates_group_ten_thousand_requests_and_share_members_
             CREATE TABLE users (id INTEGER, role TEXT);
             CREATE TABLE roles (id INTEGER, name TEXT);
             CREATE TABLE user_roles (user_id INTEGER,role_id INTEGER,expires_at TEXT);
-            CREATE TABLE org_members (user_id INTEGER,org_id INTEGER);
+            CREATE TABLE org_members (user_id INTEGER,org_id INTEGER,status TEXT DEFAULT 'active');
             CREATE TABLE llm_usage_log (user_id INTEGER, ts TEXT, provider TEXT, status INTEGER, estimated INTEGER DEFAULT 0,
                 cached_input_tokens INTEGER, cache_write_input_tokens INTEGER, cache_read_input_tokens INTEGER,
                 billable_input_tokens INTEGER, estimate_source TEXT,
@@ -31,7 +31,7 @@ async def test_audience_estimates_group_ten_thousand_requests_and_share_members_
             INSERT INTO user_roles VALUES (1, 1, NULL);
         """)
         await db.executemany("INSERT INTO users VALUES (?, 'member')", [(i,) for i in range(1, 1001)])
-        await db.executemany("INSERT INTO org_members VALUES (?, ?)",
+        await db.executemany("INSERT INTO org_members(user_id, org_id) VALUES (?, ?)",
                              [(i, 10 if i <= 500 else 20) for i in range(1, 1000)] + [(1, 20), (1000, 99)])
         now = datetime.now(timezone.utc).isoformat()
         await db.executemany("INSERT INTO llm_usage_log(user_id, ts) VALUES (?, ?)",
@@ -40,6 +40,10 @@ async def test_audience_estimates_group_ten_thousand_requests_and_share_members_
         by_scope = {(row["scope"], row["scope_id"]): (row["users"], row["requests_24h"]) for row in result}
         assert by_scope == {("global", ""): (999, 9990), ("org", "10"): (500, 5000), ("org", "20"): (500, 5000),
                             ("org", "99"): (None, None), ("user", "1"): (1, 10), ("role", "owner"): (1, 10)}
+        await db.execute("UPDATE org_members SET status='suspended' WHERE user_id=2 AND org_id=10")
+        after_suspension = await estimate_audiences(db, principal, [("org", "10"), ("user", "2")])
+        assert [(row["users"], row["requests_24h"]) for row in after_suspension] == [(499, 4990), (0, 0)]
+        admin_scope_service.get_admin_org_ids.assert_awaited_with(principal, active_only=True)
         await db.execute("DROP TABLE user_roles")
         missing_roles = await estimate_audiences(db, principal, [("role", "owner"), ("user", "9999")])
         assert missing_roles[0]["users"] is None

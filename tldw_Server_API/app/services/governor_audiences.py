@@ -1,14 +1,19 @@
 """Estimate explicit Governor audience metadata using authoritative admin scope and grouped usage."""
 
+import sqlite3
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management import governor_audience_repository as repository
 from tldw_Server_API.app.services import admin_scope_service, admin_usage_service
+
+_READ_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError, RuntimeError, ValueError)
 
 
 async def estimate_audiences(
@@ -17,7 +22,7 @@ async def estimate_audiences(
     """Count each user once per audience and retain unavailable sources as null."""
     if not scopes:
         return []
-    org_ids = await admin_scope_service.get_admin_org_ids(principal)
+    org_ids = await admin_scope_service.get_admin_org_ids(principal, active_only=True)
     if user_id is not None:
         await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     postgres = admin_usage_service._is_postgres_connection(db)
@@ -37,7 +42,7 @@ async def estimate_audiences(
             for uid, role in await repository.assigned_roles(db, postgres, sorted(roles)):
                 if uid in users:
                     role_members[role].add(int(uid))
-        except Exception as exc:
+        except _READ_ERRORS as exc:
             logger.warning("Governor audience roles unavailable ({})", type(exc).__name__)
             roles.clear()
     if orgs:
@@ -45,7 +50,7 @@ async def estimate_audiences(
             for uid, org in await repository.organization_members(db, postgres, sorted(orgs)):
                 if uid in users:
                     org_members[int(org)].add(int(uid))
-        except Exception as exc:
+        except _READ_ERRORS as exc:
             logger.warning("Governor audience memberships unavailable ({})", type(exc).__name__)
             orgs.clear()
 
@@ -62,7 +67,7 @@ async def estimate_audiences(
                 start=start, end=end,
             )
             usage = {int(row["group_value"]): int(row["requests"]) for row in rows if str(row["group_value"]).isdecimal()}
-        except Exception as exc:
+        except _READ_ERRORS as exc:
             logger.warning("Governor audience usage unavailable ({})", type(exc).__name__)
 
     result = []

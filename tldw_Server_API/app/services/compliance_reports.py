@@ -59,7 +59,7 @@ async def _deliver_report(schedule_id: str, attempt: dict[str, Any]) -> dict[str
             if not await asyncio.to_thread(store.save_report_body, schedule_id, claim, body):
                 raise ValueError("delivery_claim_expired")
         mail = email_service.get_email_service()
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Compliance report preparation failed ({})", type(exc).__name__)
 
     sent = 0
@@ -81,7 +81,7 @@ async def _deliver_report(schedule_id: str, attempt: dict[str, Any]) -> dict[str
                 )
                 if accepted:
                     status = "simulated" if mail.provider == "mock" else "sent"
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - transport plugins raise provider-specific errors after handoff
                 # A transport exception can occur after the provider accepted the message.
                 status = "unconfirmed"
                 logger.warning("Compliance report transport outcome unconfirmed ({})", type(exc).__name__)
@@ -110,5 +110,5 @@ async def dispatch_due_reports() -> None:
             attempt = await asyncio.to_thread(store.claim_report_delivery, schedule_id, "scheduled")
             if attempt:
                 await _deliver_report(schedule_id, attempt)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("Compliance report schedule {} could not run ({})", schedule_id, type(exc).__name__)

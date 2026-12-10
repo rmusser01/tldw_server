@@ -1000,7 +1000,9 @@ class TestCompliancePosture:
         assert result["overall_score"] is None
         assert result["mfa_adoption_pct"] == (None if failed == "mfa_adoption" else 0.0)
         assert result["key_rotation_compliance_pct"] == (None if failed == "api_key_rotation" else 0.0)
-        report = admin_ops._build_compliance_html_report(result)
+        from tldw_Server_API.app.services.compliance_reports import build_compliance_html_report
+
+        report = build_compliance_html_report(result)
         assert "Incomplete" in report and "Unavailable" in report and "0%" in report
         assert "assumed" in report.lower()
 

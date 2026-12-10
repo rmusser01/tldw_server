@@ -5,12 +5,17 @@ Moved out of the admin endpoint. Each function returns ``(total, count)``.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import database
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+
+_POSTURE_READ_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError, RuntimeError, ValueError)
 
 
 def _pair(row: Any, first: str, second: str) -> tuple[int, int]:
@@ -72,7 +77,7 @@ async def read_posture() -> dict[str, Any]:
     }
     try:
         pool = await database.get_db_pool()
-    except Exception:
+    except _POSTURE_READ_ERRORS:
         logger.warning("compliance/posture: database unavailable")
         return posture
 
@@ -80,14 +85,14 @@ async def read_posture() -> dict[str, Any]:
         users, enabled = await mfa_adoption(pool)
         mfa_pct = round(100 * enabled / users, 1) if users else 0.0
         posture.update(total_users=users, mfa_enabled_count=enabled, mfa_adoption_pct=mfa_pct)
-    except Exception:
+    except _POSTURE_READ_ERRORS:
         logger.warning("compliance/posture: MFA query failed")
 
     try:
         keys, compliant = await api_key_rotation(pool, threshold)
         key_pct = round(100 * compliant / keys, 1) if keys else 0.0
         posture.update(keys_total=keys, keys_needing_rotation=keys - compliant, key_rotation_compliance_pct=key_pct)
-    except Exception:
+    except _POSTURE_READ_ERRORS:
         logger.warning("compliance/posture: API key rotation query failed")
 
     if posture["mfa_adoption_pct"] is not None and posture["key_rotation_compliance_pct"] is not None:
