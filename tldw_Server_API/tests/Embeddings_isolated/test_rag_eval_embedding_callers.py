@@ -578,6 +578,19 @@ async def test_ephemeral_index_503_fails_the_run_unscored(recorders, eval_harnes
         "failed", "embedding_index_failed: The evaluation index could not be built."
     )
     eval_harness.pipeline.assert_not_called()
+    assert eval_harness.vectors.collections == {}  # the failed build's collection is deleted
+
+
+@pytest.mark.asyncio
+async def test_sample_denial_still_deletes_the_built_index(rt_calls, eval_harness, monkeypatch):
+    async def denied_pipeline(_rcfg):
+        raise HTTPException(status_code=403, detail=DENIED)
+
+    monkeypatch.setattr(eval_runner, "run_rag_pipeline", denied_pipeline)
+    run = await eval_harness.run({"index_namespace": "built-index", "cleanup_collections": True}, [CORPUS_SAMPLE])
+    assert (run["status"], run["error_message"]) == ("failed", DENIED_RUN)
+    assert len(rt_calls) == 1  # the index was built before the sample was refused
+    assert eval_harness.vectors.collections == {}
 
 
 @pytest.mark.asyncio
