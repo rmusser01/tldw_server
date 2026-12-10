@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import derive_trusted_credential_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.TTS.adapter_registry import canonicalize_tts_backend
 from tldw_Server_API.app.core.TTS.gateway_preflight import (
     gateway_route_provenance,
@@ -59,6 +60,7 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSTimeoutError,
     TTSValidationError,
 )
+from tldw_Server_API.app.core.TTS.kokoro_starter_mixes import mix_catalog_entries
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2, get_tts_service_v2
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -229,6 +231,21 @@ def _tts_catalog_user_id(principal: AuthPrincipal | None) -> int | None:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user identity is invalid",
         ) from exc
+
+
+async def _with_kokoro_mixes(
+    voices: dict[str, list[dict[str, Any]]], user_id: int | None
+) -> dict[str, list[dict[str, Any]]]:
+    """Return ``voices`` with starter and the caller's saved Kokoro mixes appended (input not mutated)."""
+    if "kokoro" not in voices:
+        return voices
+    ids = {v["id"] for v in voices["kokoro"]}
+    try:
+        mixes = await asyncio.to_thread(mix_catalog_entries, user_id, ids)
+    except DatabaseError:
+        logger.warning("Saved voice mix lookup failed; listing starter mixes only")
+        mixes = await asyncio.to_thread(mix_catalog_entries, None, ids)
+    return {**voices, "kokoro": [*voices["kokoro"], *mixes]}
 
 
 _AUDIO_CONTENT_TYPE_MAP = {
@@ -1529,7 +1546,9 @@ async def list_tts_providers(
 
     try:
         capabilities = await tts_service.get_capabilities()
-        voices = await tts_service.list_voices()
+        voices = await _with_kokoro_mixes(
+            await tts_service.list_voices(), _tts_catalog_user_id(principal)
+        )
         gateway_catalog = getattr(tts_service, "get_gateway_provider_catalog", None)
         if callable(gateway_catalog):
             dynamic = await gateway_catalog(user_id=_tts_catalog_user_id(principal))
@@ -1711,7 +1730,9 @@ async def list_tts_voices(
                     if (catalog_format or "").strip().lower() == "openai":
                         return _build_openai_voice_catalog(result)
                     return result
-        all_voices = await tts_service.list_voices()
+        all_voices = await _with_kokoro_mixes(
+            await tts_service.list_voices(), _tts_catalog_user_id(principal)
+        )
         if provider:
             key = provider.lower()
             if key in all_voices:
