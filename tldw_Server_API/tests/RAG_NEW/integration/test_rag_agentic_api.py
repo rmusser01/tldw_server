@@ -117,15 +117,6 @@ def test_rag_agentic_streaming_plan_spans_then_delta(client_with_agentic_overrid
         return context
 
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
-    # Patch the pipeline's MultiDatabaseRetriever to avoid DB access
-    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
-
-    class FakeEndpointRetriever:
-        def __init__(self, *args, **kwargs):
-            self.retrievers = {}
-        async def retrieve(self, *args, **kwargs):
-            return [Document(id="e1", content="Doc body", metadata={"title": "T"}, source=DataSource.MEDIA_DB, score=0.5)]
-    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", FakeEndpointRetriever)
 
     client = client_with_agentic_overrides
     payload = {

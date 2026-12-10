@@ -875,25 +875,9 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
     from types import SimpleNamespace
 
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
-    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
     captured: dict[str, Any] = {"agentic_kwargs": None}
-
-    class StubRetriever:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            self.retrievers = {}
-
-        async def retrieve(self, query: str, **kwargs: Any) -> list[Document]:
-            return [
-                Document(
-                    id="doc-1",
-                    content="Context content",
-                    metadata={"title": "Doc"},
-                    source=DataSource.MEDIA_DB,
-                    score=0.9,
-                )
-            ]
 
     async def fake_agentic_rag_pipeline(**kwargs: Any) -> Any:
         captured["agentic_kwargs"] = kwargs
@@ -918,7 +902,6 @@ def test_rag_streaming_agentic_path_uses_profile_resolved_defaults(
         context.metadata = {"streaming": True}
         return context
 
-    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", StubRetriever)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", fake_agentic_rag_pipeline)
     monkeypatch.setattr(rag_ep, "generate_streaming_response", fake_generate_streaming_response)
 
