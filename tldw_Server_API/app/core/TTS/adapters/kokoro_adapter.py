@@ -25,7 +25,7 @@ from ...Utils.torch_import_guard import safe_import_torch
 
 #
 # Local Imports
-from ..kokoro_voice_mix import KOKORO_ENGLISH_VOICES, describe_kokoro_voice, is_recipe
+from ..kokoro_voice_mix import KOKORO_ENGLISH_VOICES, blend_styles, describe_kokoro_voice, is_recipe, parse_recipe
 from ..phoneme_overrides import (
     PhonemeOverrideEntry,
     apply_overrides_to_text,
@@ -36,6 +36,7 @@ from ..phoneme_overrides import (
 )
 from ..tts_exceptions import (
     TTSGenerationError,
+    TTSInvalidInputError,
     TTSModelLoadError,
     TTSModelNotFoundError,
     TTSProviderNotConfiguredError,
@@ -881,7 +882,7 @@ class KokoroAdapter(TTSAdapter):
             if self.use_onnx:
                 base_iter = self.kokoro_instance.create_stream(
                     text,
-                    voice=voice,
+                    voice=self._resolve_onnx_voice(voice),
                     speed=request.speed,
                     lang=lang
                 )
@@ -926,6 +927,8 @@ class KokoroAdapter(TTSAdapter):
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     pass
                 # Pick pipeline by Kokoro language code (e.g., 'a' for American, 'b' for British)
+                if is_recipe(voice_id):
+                    voice_id = parse_recipe(voice_id)[0].voice_id  # base voice decides language
                 lang_code = self._get_kpipeline_lang_code(voice_id if isinstance(voice_id, str) else "", lang)
                 key = lang_code
                 if key not in self.kokoro_pt_pipelines:
@@ -938,6 +941,13 @@ class KokoroAdapter(TTSAdapter):
                             device=str(self.device)
                         )
                 pipeline = self.kokoro_pt_pipelines[key]
+
+                def _load_pt_style(vid: str) -> Any:
+                    pt_file = os.path.join(self.voice_dir or "", f"{vid}.pt")
+                    return pipeline.load_voice(pt_file if self.voice_dir and os.path.exists(pt_file) else vid)
+
+                if is_recipe(voice):
+                    voice_path = self._resolve_voice_style(voice, _load_pt_style)
 
                 sync_iterator = iter(
                     pipeline(text, voice=voice_path, speed=request.speed, model=self.kokoro_pt_model)
@@ -1032,6 +1042,7 @@ class KokoroAdapter(TTSAdapter):
     ) -> bytes:
         """Generate complete audio from Kokoro"""
         if self.use_onnx:
+            onnx_voice = self._resolve_onnx_voice(voice)
             # Use synchronous Kokoro.create in a worker thread and post-process
             import asyncio as _asyncio
             loop = _asyncio.get_event_loop()
@@ -1039,7 +1050,7 @@ class KokoroAdapter(TTSAdapter):
                 None,
                 self.kokoro_instance.create,  # type: ignore[arg-type]
                 text,
-                voice,
+                onnx_voice,
                 float(request.speed),
                 lang,
             )
@@ -1365,6 +1376,27 @@ class KokoroAdapter(TTSAdapter):
             for vid in KOKORO_ENGLISH_VOICES:
                 _add(vid)
         self._dynamic_voices = dyn
+
+    def _resolve_voice_style(self, voice: str, load_style: Callable[[str], Any]) -> Any:
+        """Return ``voice`` unchanged, or the blended style when it is a recipe."""
+        if not is_recipe(voice):
+            return voice
+        terms = parse_recipe(voice, self.known_voice_ids())
+
+        def _load(vid: str) -> Any:
+            try:
+                return load_style(vid)
+            except KeyError:
+                raise TTSInvalidInputError(
+                    f"Voice '{vid}' is not available in the loaded Kokoro voice bundle",
+                    provider=self.provider_name,
+                ) from None
+
+        return blend_styles(terms, _load)
+
+    def _resolve_onnx_voice(self, voice: str) -> Any:
+        style = self._resolve_voice_style(voice, lambda vid: self.kokoro_instance.voices[vid])
+        return np.asarray(style, dtype=np.float32) if is_recipe(voice) else style
 
     def known_voice_ids(self) -> set[str]:
         """IDs of the static voices plus discovered installed voices."""

@@ -22,6 +22,7 @@ from .chatterbox_catalog import (
 
 #
 # Local Imports
+from .kokoro_voice_mix import is_recipe
 from .tts_exceptions import (
     TTSInvalidInputError,
     TTSInvalidVoiceReferenceError,
@@ -873,6 +874,10 @@ class TTSInputValidator:
                     "Custom voice name too long",
                     provider=provider
                 )
+            return
+
+        # Kokoro blend recipes ("a(2)+b") are parsed and validated by the adapter.
+        if normalized_provider == "kokoro" and is_recipe(str(voice)):
             return
 
         # For unknown/third-party providers, avoid over-constraining opaque
