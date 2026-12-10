@@ -3,7 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-12-10
 **Decision owner:** Prompt Studio maintainers, pending review
-**Related task:** [TASK-16153](<../../backlog/tasks/task-16153 - Score-Prompt-Studio-bootstrap-candidates-on-held-out-cases.md>)
+**Related task:** [TASK-16160](<../../backlog/tasks/task-16160 - Score-Prompt-Studio-bootstrap-candidates-on-held-out-cases.md>)
 **Related work:** [spec](../Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md) and [implementation plan](../superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md)
 
 ## Decision

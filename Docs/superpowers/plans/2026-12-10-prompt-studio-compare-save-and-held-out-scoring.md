@@ -14,11 +14,11 @@
 
 Use saved Studio identities and resolve the project on the server for every action. Use the existing provider path and explicitly captured provider/model. Keep raw inputs/outputs out of events and logs. New client fields must survive validation in Chatbook’s typed client, and old records must still open. Start each stage with a failing behavioral test, run checks from each repo’s activated virtual environment, and commit each green reviewable change. Use mocked model calls in automated tests.
 
-**ADR assessment.** Proposed [ADR-153](../../ADR/153-prompt-studio-reviewed-case-provenance.md) governs family identity and reviewed case storage. Proposed [ADR-154](../../ADR/154-prompt-studio-held-out-bootstrap-scoring.md) governs split and report semantics. Review these decisions with the spec before migrating storage. Use [ADR-055](../../ADR/055-prompt-studio-db-single-implementation.md) for both database backends. The four-variant experiment is tracked in TASK-16155 and has no implementation stage here.
+**ADR assessment.** Proposed [ADR-153](../../ADR/153-prompt-studio-reviewed-case-provenance.md) governs family identity and reviewed case storage. Proposed [ADR-154](../../ADR/154-prompt-studio-held-out-bootstrap-scoring.md) governs split and report semantics. Review these decisions with the spec before migrating storage. Use [ADR-055](../../ADR/055-prompt-studio-db-single-implementation.md) for both database backends. The four-variant experiment is tracked in TASK-16162 and has no implementation stage here.
 
 ## Stage 1 · Run the two saved versions and open the case draft
 
-**TASK-16152 · Complete.** A reviewer in Library → Prompts can open a server-backed Studio project, choose a candidate and its parent, try both and open a draft with evidence from one side.
+**TASK-16159 · Complete.** A reviewer in Library → Prompts can open a server-backed Studio project, choose a candidate and its parent, try both and open a draft with evidence from one side.
 
 - [x] **Red, server.** In new `tldw_Server_API/tests/prompt_studio/test_reviewed_case_lineage.py`, seed A → B → C, a renamed sibling, an unrelated same-name root and a second project. Exercise a soft-deleted B and separate hard deletions of A and B. Assert survivors retain their original `family_uuid`, new descendants inherit it, and the picker lists only live project members with stable pagination. Verify SQLite and PostgreSQL migration parity, a second backfill pass, already-separated historical components and visibly unavailable malformed or cross-project chains.
 - [x] **Green, server.** Add immutable `family_uuid` to prompt versions in the Studio repository and both schema migrations. Backfill from each recoverable component as specified in the design. Route root creation and every derived-version insert through a repository write that assigns or inherits the value atomically. Check `prompt_versions.py`, `prompts.py` and direct inserts in `bootstrap_manager.py`, `optimization_engine.py`, `optimization_strategies.py` and `mcts_optimizer.py`. Cover a version created by each writer. Expose the indexed family read via `PromptStudioDatabase.py` and `GET /prompts/{prompt_id}/lineage` in `prompt_studio_prompts.py`. Keep name-based history available and advertise reviewed-save support only once Stage 2 is complete.
@@ -37,7 +37,7 @@ assert all((call["provider"], call["model"]) == target for call in calls)
 
 ## Stage 2 · Save reviewed evidence once and rerun it on a descendant
 
-**TASK-16154 · Complete.** Confirm in the comparison draft, reopen the family’s cases from a renamed descendant, and rerun the saved input through Studio.
+**TASK-16161 · Complete.** Confirm in the comparison draft, reopen the family’s cases from a renamed descendant, and rerun the saved input through Studio.
 
 - [x] **Red.** Add `tldw_Server_API/tests/prompt_studio/test_reviewed_case_capture.py`. Cover an existing pre-migration case, save with an edited input, concurrent duplicate confirmation, conflicting content under the same capture UUID, access from another project, and a lost response replay at quota. Check both SQLite and PostgreSQL using the existing parity fixtures.
 - [x] **Persist.** In `tldw_Server_API/app/core/DB_Management/PromptStudioDatabase.py` and `prompt_studio_db/repositories/test_cases.py`, extend the existing case row with nullable source version identifiers and immutable `family_uuid` copied from the source, private capture evidence, creator, capture UUID and digest. Register the additive migration for existing and fresh SQLite/PostgreSQL installs. Enforce uniqueness on project, creator and capture UUID, and index the family lookup. Use a historical source UUID that survives prompt hard deletion. Exercise case and project deletion under existing retention rules. Ordinary case creation, export and import keep their current behavior. Restrict source evidence to authorized detail reads. Exports must opt in separately before they can carry original observed content.
@@ -57,7 +57,7 @@ assert captured["expected_outputs"]["response"] == "Unassigned"
 
 ## Stage 3 · Preview the split and freeze it at admission
 
-**TASK-16153 · Complete.** The Chatbook preview control mounts in the Stage 1 Studio view once that view exists. Identical eligible inputs and settings produce the same preview. Launch can detect a stale preview before provider work.
+**TASK-16160 · Complete.** The Chatbook preview control mounts in the Stage 1 Studio view once that view exists. Identical eligible inputs and settings produce the same preview. Launch can detect a stale preview before provider work.
 
 - [x] **Red.** In new `tldw_Server_API/tests/prompt_studio/unit/test_bootstrap_holdout.py`, render three copies of `Review {{q}}` with the same `q` and different unused `row_id`. Expect one group and launch disabled. With six distinct effective groups, reorder case IDs and object keys, keep role order significant, and check identical membership across both backends. Exercise duplicates, conflicting expectations/graders, manual cases, render failure and revoked access in legacy and structured prompts.
 - [x] **Build the split.** In the Studio core, use `PromptExecutor` to assemble the baseline request from authorized prompt contents, signature and case inputs, before bootstrap examples. Give the pure `build_bootstrap_preview` in new `bootstrap_holdout.py` those rendered task messages, effective system content and case grading contracts. Use the design’s canonical encoding, grouping and hash order. Pick the lowest case ID for equal contracts, expose aliases, exclude conflicting groups and retain one vote per representative. The digest also binds render inputs/version, raw selected case contents, graders, model and scope.
@@ -78,7 +78,7 @@ assert provider_calls == []
 
 ## Stage 4 · Execute one fixed candidate and report paired results
 
-**TASK-16153 · Complete.** The queued job scores exactly what the reviewer previewed; redelivery or edited source cases cannot silently change the evidence.
+**TASK-16160 · Complete.** The queued job scores exactly what the reviewer previewed; redelivery or edited source cases cannot silently change the evidence.
 
 - [x] **Red.** In `integration/test_optimization_job_engine_wiring.py`, run the job processor, real runner, grader and renderer, mocking only the provider. Use the admission tests for pre-launch signature and answer edits (stale preview). In the worker test, edit both after acceptance and expect the frozen values. Capture the actual baseline and candidate messages for a legacy and a structured prompt. Assert the baseline uses the frozen signature, the candidate adds the approved training example, and no held-out example enters training. Change the signature again on retry. Exercise worker lease loss, permission revocation and no usable examples.
 - [x] **Run the snapshot.** In `job_processor.py`, `optimization_engine.py`, `prompt_executor.py` and `test_runner.py`, assemble both prompts from the frozen rendering inputs. Use frozen expectations/runner specs throughout grading. Keep live access and resource checks. Guard creation of one candidate per optimization with the transaction/lease. Persist its demonstration contents and IDs, reuse it on retry, and preserve parent family identity. Use Stage 1’s family-aware repository write when integrating Stage 4. Preview and worker development can proceed alongside the compare UI.
@@ -99,7 +99,7 @@ assert report.recommended_prompt_id == candidate_id
 
 ## Stage 5 · Verify both journeys together
 
-**TASK-16152, TASK-16154, TASK-16153 · Complete.**
+**TASK-16159, TASK-16161, TASK-16160 · Complete.**
 
 - [x] Drive a Textual Pilot test from Library → Prompts through a real server-backed Studio adapter and a fixture server with a fake model. Compare “Unassigned” and “Sam”, explicitly save the failure, rerun from a renamed descendant after deleting its ancestor and assert one persisted case. Verify Chatbook’s rerun grade against the stored run ID and score, including the manual-only path. Open the same flow at 80×24 and a wider size. Verify keyboard focus can reach both results and return to the source version.
 - [x] Use the captured case in an eligible dataset. Inspect both partitions before launch, verify that the IDs and content used by the worker match the preview, reopen the report, then repeat the stale-preview and manual-only scenarios. Use a second account to exercise denied lineage, capture replay and report detail.

@@ -1,5 +1,5 @@
 ---
-id: TASK-16154
+id: TASK-16161
 title: Capture a reviewed Studio output as a prompt-family regression case
 status: Done
 labels:
@@ -7,7 +7,7 @@ labels:
 - chatbook
 - regression
 dependencies:
-- TASK-16152
+- TASK-16159
 references:
 - https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/API/app/api/v1/endpoints/sessions.py
 - tldw_Server_API/app/api/v1/schemas/prompt_studio_test.py

@@ -1,5 +1,5 @@
 ---
-id: TASK-16155
+id: TASK-16162
 title: Measure the contribution of rewrites and few-shot examples in Studio
 status: To Do
 labels:
@@ -7,9 +7,9 @@ labels:
 - evaluation
 - follow-up
 dependencies:
-- TASK-16152
-- TASK-16153
-- TASK-16154
+- TASK-16159
+- TASK-16160
+- TASK-16161
 references:
 - https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/Web/components/eval-results-card.tsx
 - https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/API/app/services/embedding_service.py
