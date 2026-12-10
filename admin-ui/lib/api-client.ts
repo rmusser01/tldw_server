@@ -1541,7 +1541,7 @@ export const api = {
     method: 'PUT',
     body: JSON.stringify(data),
   }),
-  deletePermission: (permId: string) => requestJson(`/admin/permissions/${permId}`, {
+  deleteToolPermission: (name: string) => requestJson(`/admin/permissions/tools/${encodeURIComponent(name)}`, {
     method: 'DELETE',
   }),
   // Tool permissions
