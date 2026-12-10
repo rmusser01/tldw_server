@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -18,6 +19,22 @@ PRIVATE_FIELDS = (
     "launch_digest",
     "dispatch_job_id",
 )
+
+
+@dataclass(frozen=True)
+class BootstrapLease:
+    """Live worker authority for dispatch checks and short cross-store commits."""
+
+    check: Callable[[], bool]
+    guard: Callable[[], AbstractContextManager[None]]
+
+    def __call__(self) -> bool:
+        return self.check()
+
+
+def lease_guard(validate: Callable[[], bool] | None) -> AbstractContextManager:
+    """Keep Jobs locked through the Studio commit when processing a real delivery."""
+    return validate.guard() if isinstance(validate, BootstrapLease) else nullcontext()
 
 
 class AdmissionConflict(ValueError):
@@ -164,7 +181,7 @@ class BootstrapRepository:
         self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None
     ) -> bool:
         """Fence stale claims and coordinate lease replacement under the Studio row lock."""
-        with self.db._write_lock, self.db.transaction():
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
             state = self.state(optimization_id, lock=True)
             if not state or state["status"] not in ("pending", "running") or not lease or attempt < state["attempt"]:
                 return False
@@ -179,7 +196,7 @@ class BootstrapRepository:
     @contextmanager
     def worker_transition(self, optimization_id: int, validate_lease: Callable[[], bool]) -> Iterator[None]:
         """Serialize worker status writes with new claims and verify the live lease inside the lock."""
-        with self.db._write_lock, self.db.transaction():
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
             if not self.state(optimization_id, lock=True) or not validate_lease():
                 raise ConflictError("Bootstrap lease lost")
             yield
@@ -209,7 +226,7 @@ class BootstrapRepository:
         validate_lease: Callable[[], bool] | None = None,
     ) -> int:
         """Create one family-aware candidate inside the same transaction as its receipt."""
-        with self.db._write_lock, self.db.transaction():
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
             state = self._owned(optimization_id, attempt, lease, validate_lease)
             if state is None:
                 raise ConflictError("Bootstrap lease lost")
@@ -222,7 +239,7 @@ class BootstrapRepository:
         self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool]
     ) -> None:
         """Checkpoint completed training even when it produced no eligible demonstration."""
-        with self.db._write_lock, self.db.transaction():
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
             state = self._owned(optimization_id, attempt, lease)
             if state is None or state["candidate_id"] is not None or not validate_lease():
                 raise ConflictError("Bootstrap training lease lost")
@@ -241,7 +258,7 @@ class BootstrapRepository:
         validate_lease: Callable[[], bool] | None = None,
     ) -> bool:
         """Record one attempted side exactly once and update the authorized partial report."""
-        with self.db._write_lock, self.db.transaction():
+        with lease_guard(validate_lease), self.db._write_lock, self.db.transaction():
             state = self._owned(optimization_id, attempt, lease, validate_lease)
             if state is None:
                 return False

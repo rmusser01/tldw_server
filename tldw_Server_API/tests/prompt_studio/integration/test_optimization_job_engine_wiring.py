@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import sqlite3
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -1222,7 +1223,7 @@ async def test_cancelled_queued_job_reconciles_prompt_optimization_without_provi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["expired", "replaced", "account", "project", "admin", "cancelled"])
+@pytest.mark.parametrize("stop", ["expired", "replaced", "account", "project", "admin", "cancelled", "in_flight", "publish"])
 async def test_measured_worker_stops_between_sides_under_live_authority(
     isolated_db, monkeypatch, optimization_runtime_boundary, stop
 ):
@@ -1241,9 +1242,17 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
     monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     calls = []
-    monkeypatch.setattr(TestRunner, "_call_adapter", lambda self, **kwargs: calls.append(kwargs) or "Unassigned")
     checkpoint = db.checkpoint_bootstrap_side
     stopped = False
+
+    def provider(_self, **kwargs):
+        nonlocal stopped
+        calls.append(kwargs)
+        if stop == "in_flight":
+            stopped = True
+        return "Unassigned"
+
+    monkeypatch.setattr(TestRunner, "_call_adapter", provider)
 
     class Users:
         @classmethod
@@ -1251,7 +1260,7 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
             return cls()
 
         async def get_user_by_id(self, _user_id):
-            return {"is_active": not (stop == "account" and stopped)}
+            return {"is_active": not (stop in {"account", "in_flight"} and stopped)}
 
     monkeypatch.setattr(jobs_worker, "_auth_mode", lambda: "multi_user")
     monkeypatch.setattr(jobs_worker, "AuthnzUsersRepo", Users)
@@ -1286,12 +1295,31 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
         return result
 
     monkeypatch.setattr(db, "checkpoint_bootstrap_side", change_authority)
+    if stop == "publish":
+        complete = db.complete_optimization_with_transition
+
+        def publish(*args, **kwargs):
+            # Jobs cancellation or redelivery must serialize after this Studio commit.
+            with contextlib.closing(manager._connect()) as conn:
+                conn.execute("PRAGMA busy_timeout=0")
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    conn.execute("BEGIN IMMEDIATE")
+            return complete(*args, **kwargs)
+
+        monkeypatch.setattr(db, "complete_optimization_with_transition", publish)
+        result = await jobs_worker._handle_job(leased, job_manager=manager)
+        assert result["status"] == "completed"
+        return
+
     with pytest.raises(jobs_worker.PromptStudioJobError):
         await jobs_worker._handle_job(leased, job_manager=manager)
     assert stopped and len(calls) == 1
     row = db.get_optimization(opt_id)
     report = row["final_metrics"]["held_out"]
-    assert report["not_run_side_count"] == 2 * len(preview["held_out_ids"]) - 1
+    if stop == "in_flight":
+        assert db.list_test_runs(payload["project_id"])["test_runs"] == []
+    expected_recorded_sides = 0 if stop == "in_flight" else 1
+    assert report["not_run_side_count"] == 2 * len(preview["held_out_ids"]) - expected_recorded_sides
     if stop in {"expired", "replaced"}:
         assert row["status"] == "running"
     elif stop == "cancelled":

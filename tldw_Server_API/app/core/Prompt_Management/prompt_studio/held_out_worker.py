@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ...DB_Management.prompt_studio_db.repositories.bootstrap import lease_guard
 from ...exceptions import SanitizedProviderStreamError
 from ..structured_prompts.assembler import render_example_messages
 from .bootstrap_holdout import RENDERER_VERSION
@@ -17,7 +18,7 @@ from .test_runner import TestRunner
 class _FrozenRunData:
     """Serve frozen rendering and grading inputs while keeping permissions and run storage live."""
 
-    def __init__(self, db: Any, snapshot: dict, validate: Callable[[], None]):
+    def __init__(self, db: Any, snapshot: dict, validate: Callable[[], bool]):
         self.db = db
         self.snapshot = snapshot
         self.validate = validate
@@ -25,14 +26,16 @@ class _FrozenRunData:
         self.prompts = {snapshot["prompt"]["id"]: snapshot["prompt"]}
 
     def get_prompt(self, prompt_id: int) -> dict | None:
-        self.validate()
+        if not self.validate():
+            raise RuntimeError("Bootstrap execution lease is unavailable")
         live = self.db.get_prompt(prompt_id)
         if not live or live["project_id"] != self.snapshot["prompt"]["project_id"]:
             raise ValueError("A selected prompt is unavailable")
         return self.prompts.get(prompt_id)
 
     def get_test_case(self, case_id: int) -> dict:
-        self.validate()
+        if not self.validate():
+            raise RuntimeError("Bootstrap execution lease is unavailable")
         live = self.db.get_test_case(case_id)
         if not live or live["project_id"] != self.snapshot["prompt"]["project_id"]:
             raise ValueError("A selected case is unavailable")
@@ -48,8 +51,10 @@ class _FrozenRunData:
         return self.db.get_project(project_id)
 
     def create_test_run(self, **kwargs: Any) -> dict:
-        self.validate()
-        return self.db.create_test_run(**kwargs)
+        with lease_guard(self.validate):
+            if not self.validate():
+                raise RuntimeError("Bootstrap execution lease is unavailable")
+            return self.db.create_test_run(**kwargs)
 
 
 async def run_held_out(
@@ -90,8 +95,13 @@ async def run_held_out(
     preview = snapshot["preview"]
     target_metric = preview["target_metric"]
     sides = state["sides"]
-    data = _FrozenRunData(db, snapshot, validate)
+    data = _FrozenRunData(db, snapshot, validate_lease)
     runner = TestRunner(data)
+
+    async def after_provider() -> None:
+        if on_provider_success is not None:
+            await on_provider_success()
+        await check_authority()
 
     async def execute(version: int, case_id: int) -> dict:
         await check_authority()
@@ -110,10 +120,11 @@ async def run_held_out(
                 test_case_id=case_id,
                 model_config=model_config,
                 provider_credentials=provider_credentials,
-                on_provider_success=on_provider_success,
+                on_provider_success=after_provider,
                 strict_provider_errors=True,
             )
         except SanitizedProviderStreamError as error:
+            await check_authority()
             if error.code not in {"provider_unavailable", "provider_output_limit"}:
                 raise
             result = {"actual": {"error_code": error.code}, "success": False}
@@ -196,6 +207,7 @@ async def run_held_out(
                     continue
                 if side == "candidate" and base_length + demo_length > PromptExecutor.MAX_TOTAL_PROMPT_LENGTH:
                     # A truncated question would compare two different tasks.
+                    await check_authority()
                     data.get_test_case(case_id)
                     data.get_prompt(version)
                     outcome = {"outcome": "failed", "score": None, "reason": "prompt_length_limit", "run_id": None}
