@@ -2297,6 +2297,7 @@ class ConversationStore:
         conversation_id: str,
         *,
         expected_incarnation_id: str | None = None,
+        expected_scope_epoch: int | None = None,
         expected_scope: tuple[str, str | None] | None = None,
         require_deleted: bool = False,
         expected_version: int | None = None,
@@ -2312,12 +2313,17 @@ class ConversationStore:
             outermost = False
         else:
             outermost = True
-        target = self._ctx.execute_query(
-            "SELECT scope_type, workspace_id, source_incarnation_id FROM conversations WHERE id = ? AND client_id = ?",
+        row = self._ctx.execute_query(
+            "SELECT * FROM conversations WHERE id = ? AND client_id = ?",
             (conversation_id, client_id), read_only=True,
         ).fetchone()
-        if target is None:
+        if row is None:
             return False
+        target = dict(row)
+        if expected_scope_epoch is None:
+            # Historical stores lack this column. When present, direct callers
+            # must keep the first observation across the whole purge.
+            expected_scope_epoch = target.get("scope_epoch")
         if (
             expected_incarnation_id is not None and target["source_incarnation_id"] != expected_incarnation_id
         ) or (
@@ -2329,7 +2335,7 @@ class ConversationStore:
                 with self._ctx.savepoint_transaction() as conn:
                     return self._purge_owned_conversation(
                         conversation_id, target, outermost=outermost, require_deleted=require_deleted,
-                        expected_version=expected_version, conn=conn,
+                        expected_version=expected_version, expected_scope_epoch=expected_scope_epoch, conn=conn,
                     )
             except _NativePurgeBindingsChanged as exc:
                 if not outermost or attempt == 2:
@@ -2344,7 +2350,7 @@ class ConversationStore:
 
     def _purge_owned_conversation(
         self, conversation_id: str, target: Any, *, outermost: bool, require_deleted: bool,
-        expected_version: int | None, conn: Any,
+        expected_version: int | None, expected_scope_epoch: int | None, conn: Any,
     ) -> bool:
         """Acquire operation, owner, workspace, conversation, then asset graph locks."""
         db, client_id = self._ctx.db, self._ctx.client_id
@@ -2371,7 +2377,9 @@ class ConversationStore:
             raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
         if require_deleted and not current["deleted"]:
             raise ConflictError("native_purge_target_restored", entity="conversations", entity_id=conversation_id)
-        if expected_version is not None and current["version"] != expected_version:
+        if current.get("scope_epoch") != expected_scope_epoch or (
+            expected_version is not None and current["version"] != expected_version
+        ):
             raise ConflictError("native_purge_target_changed", entity="conversations", entity_id=conversation_id)
         if operations != db.native_forks.hard_purge_operation_bindings(client_id, conversation_id, conn=conn) or (
             not native and db.native_assets.has_conversation_assets(conversation_id, conn=conn)

@@ -126,6 +126,65 @@ async def test_hard_delete_refuses_an_old_trash_selection_before_request(native_
         assert fresh_delete.status_code == 204, fresh_delete.text
 
 
+async def test_hard_delete_http_refuses_same_version_sync_retrash(native_fork_db, monkeypatch):
+    db = native_fork_db
+    chat_id = db.add_conversation({"title": "Original trash selection"})
+    assert db.soft_delete_conversation(chat_id, 1)
+    original = db.get_conversation_by_id(chat_id, include_deleted=True)
+
+    def sync_lookup(*_args):
+        # Both accepted projection writes use the same revision as the original Trash row.
+        sync = dict(
+            conversation_id=chat_id, sync_client_id="1",
+            object_revision=original["version"], object_hash="unused",
+        )
+        assert db.upsert_conversation_from_sync(title="Restored via Sync", **sync)
+        assert db.tombstone_conversation_from_sync(**sync)
+        return None
+
+    monkeypatch.setattr(character_chat_sessions, "_active_chat_sync_service", sync_lookup)
+    response = await delete_chat_over_http(db, chat_id, expected_version=original["version"])
+
+    assert response.status_code == 409, response.text
+    current = db.get_conversation_by_id(chat_id, include_deleted=True)
+    assert current["deleted"] and current["scope_epoch"] == original["scope_epoch"] + 2
+    assert (current["source_incarnation_id"], current["version"]) == (
+        original["source_incarnation_id"], original["version"],
+    )
+    monkeypatch.setattr(character_chat_sessions, "_active_chat_sync_service", lambda *_args: None)
+    assert (await delete_chat_over_http(db, chat_id, expected_version=current["version"])).status_code == 204
+
+
+def test_direct_purge_refuses_same_version_sync_scope_round_trip(native_fork_db, monkeypatch):
+    db = native_fork_db
+    db.workspace_store.upsert_workspace("destination", "Destination")
+    chat_id = db.add_conversation({"title": "Original global chat"})
+    original = db.get_conversation_by_id(chat_id)
+    savepoint = db.savepoint_transaction
+
+    def scope_round_trip_before_lock():
+        monkeypatch.setattr(db, "savepoint_transaction", savepoint)
+        sync = dict(
+            conversation_id=chat_id, title="Updated via Sync", sync_client_id="1",
+            object_revision=original["version"], object_hash="unused",
+        )
+        assert db.upsert_conversation_from_sync(scope_type="workspace", workspace_id="destination", **sync)
+        assert db.upsert_conversation_from_sync(scope_type="global", workspace_id=None, **sync)
+        return savepoint()
+
+    monkeypatch.setattr(db, "savepoint_transaction", scope_round_trip_before_lock)
+    with pytest.raises(ConflictError, match="native_purge_target_changed"):
+        db.hard_delete_conversation(chat_id)
+
+    current = db.get_conversation_by_id(chat_id)
+    assert current["scope_epoch"] == original["scope_epoch"] + 2
+    assert (current["scope_type"], current["workspace_id"]) == ("global", None)
+    assert (current["source_incarnation_id"], current["version"]) == (
+        original["source_incarnation_id"], original["version"],
+    )
+    assert db.hard_delete_conversation(chat_id)
+
+
 @pytest.mark.parametrize("route", ["store", "api"])
 async def test_hard_purge_persists_one_discoverable_work_item(native_fork_db, tmp_path, monkeypatch, route):
     db = native_fork_db

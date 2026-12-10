@@ -1150,6 +1150,7 @@ class CharactersRAGDB:
             conversation_id: str,
             *,
             expected_incarnation_id: str | None = None,
+            expected_scope_epoch: int | None = None,
             expected_scope: tuple[str, str | None] | None = None,
             require_deleted: bool = False,
             expected_version: int | None = None,

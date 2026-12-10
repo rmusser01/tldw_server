@@ -8740,6 +8740,7 @@ async def delete_chat_session(
             deleted_ok = db.hard_delete_conversation(
                 chat_id,
                 expected_incarnation_id=incarnation_id,
+                expected_scope_epoch=conversation.get("scope_epoch"),
                 expected_scope=(scope.scope_type, scope.workspace_id),
                 require_deleted=True,
                 expected_version=expected_version,
