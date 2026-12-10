@@ -74,9 +74,11 @@ A registered Chatbook device can select bookmarks for its authenticated default 
 | Method | Endpoint under `/api/v1/sync/reading` | Purpose |
 | --- | --- | --- |
 | GET | `/readiness` | Inspect the device selection and Collections store epoch for the supplied dataset and device. |
-| POST | `/enable` | Select bookmarks for this registered device. |
+| POST | `/enable` | Select bookmarks for this registered device using the owner epoch returned by readiness. |
 | POST | `/scan` | Read a bounded page of native bookmarks using an opaque continuation. A retired identity has a null record. |
 | PUT | `/items/{portable_uuid}` | Conditionally create or edit a bookmark with the observed head, owner epoch and retryable mutation UUID. |
+
+For a first link, a registered Chatbook can request a bookmark-only personal home using an empty domain list and the explicit `reading_bookmarks_v1` client-instance flag on profile bootstrap. The server preserves the device’s existing registration. A later general sync enrollment can add its own domains.
 
 Bookmark exchange preserves submitted and canonical URLs, title, summary, freeform note, reading status, favorite, tags and creation, publication and read dates. The server checks the device and owner on every request. Writes commit the native change with its receipt. A stale head or independent URL collision returns 409 and retains both authors’ work. An owner epoch mismatch returns 412. A received URL does not trigger ingestion or extraction.
 
