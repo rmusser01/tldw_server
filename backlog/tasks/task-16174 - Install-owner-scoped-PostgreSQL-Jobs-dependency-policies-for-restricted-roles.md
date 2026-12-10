@@ -1,5 +1,5 @@
 ---
-id: TASK-16166
+id: TASK-16174
 title: Install owner-scoped PostgreSQL Jobs dependency policies for restricted roles
 status: In Progress
 labels:
@@ -30,6 +30,7 @@ Confirmed the original failures on pg_catalog and the public JobManager.add_job_
 Final verification at bb6ffbec431b with this patch: 262 tests passed on each of Python 3.12 and 3.14, with zero skips, failures, or errors. The matrix exercised native PostgreSQL dependency policies and ordinary workflow roles, SQLite/PostgreSQL graph acquisition and pruning, Jobs migrations and scope propagation. Four native tests cover the production-installer role, repeat installation, guarded admissions, failed-parent pruning, and rollback after interrupted policy creation. Differential Ruff and Bandit on the two Python files produced zero new diagnostics. git diff --check and the Jobs guide/published-copy comparison passed.
 All 262 selected cases passed on each of Python 3.12 and 3.14, with no skips, including four native installer-role controls. Touched-file differential Ruff and Bandit, canonical task validation and synchronized guides passed.
 Published the verified follow-up against dev. https://github.com/rmusser01/tldw_server/pull/4504 remains In Progress pending merge.
+Renumbered the Jobs dependency policy record from TASK-16166 to TASK-16174 to resolve the collision with the older SQLite migration record in PR #4481. Confirmed the new ID was unallocated on dev and across all 7,176 changed paths in 148 open PRs, including paginated file lists. Implementation and verification remain in PR #4504.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
