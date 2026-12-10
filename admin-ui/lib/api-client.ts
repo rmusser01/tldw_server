@@ -1996,6 +1996,10 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/jobs/${encodeURIComponent(String(jobId))}${queryParams ? `?${queryParams}` : ''}`);
   },
+  getJobsThroughput: (params: Record<string, string>) =>
+    requestJson<{ completed: number; average_processing_seconds: number | null }>(
+      `/jobs/throughput?${new URLSearchParams(params)}`
+    ),
   getJobsStats: (params?: Record<string, string>) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/jobs/stats${queryParams ? `?${queryParams}` : ''}`);

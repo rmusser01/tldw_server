@@ -39,6 +39,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import (
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import (
     JobManager,
@@ -1173,6 +1174,28 @@ async def get_jobs_stats(
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Stats failed") from e
+
+
+class JobsThroughputResponse(BaseModel):
+    completed: int
+    average_processing_seconds: float | None
+
+
+@router.get("/jobs/throughput", response_model=JobsThroughputResponse)
+def get_jobs_throughput(
+    domain: str | None = None,
+    queue: str | None = None,
+    job_type: str | None = None,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> JobsThroughputResponse:
+    """Return last-day completions and mean measured processing time for the admitted scope."""
+    admin = _enforce_domain_scope_unified(principal, domain)
+    db_url = os.getenv("JOBS_DB_URL")
+    backend = "postgres" if db_url and db_url.startswith("postgres") else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin, domain)
+    repo = JobsQueueStatsRepository(JobManager(backend=backend, db_url=db_url))
+    return JobsThroughputResponse(**repo.daily_throughput(domain=domain, queue=queue, job_type=job_type))
 
 
 class ArchiveMetaResponse(BaseModel):

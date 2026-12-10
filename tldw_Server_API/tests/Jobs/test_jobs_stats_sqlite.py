@@ -153,3 +153,38 @@ def test_jobs_stats_sanitizes_generic_failure(monkeypatch, tmp_path):
         r = client.get("/api/v1/jobs/stats")
         assert r.status_code == 500
         assert r.json()["detail"] == "Stats failed"
+
+
+def test_daily_throughput_counts_all_completions_independently_of_the_recent_list(monkeypatch, tmp_path):
+    import sqlite3
+
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
+    from tldw_Server_API.app.main import app
+
+    monkeypatch.chdir(tmp_path)
+    _set_env(monkeypatch)
+    reset_settings()
+    JobManager()
+    with sqlite3.connect(os.environ["JOBS_DB_PATH"]) as db:
+        db.executemany(
+            "INSERT INTO jobs(id, uuid, domain, queue, job_type, status, completed_at, started_at) "
+            "VALUES (?, ?, 'audit', 'batch', 'export', 'completed', datetime('now','-1 hour'), datetime('now','-2 hours'))",
+            [(i, f"fixture-{i}") for i in range(1, 150)],
+        )
+        db.execute("INSERT INTO jobs_archive(id,uuid,domain,queue,job_type,status,completed_at) "
+                   "VALUES (150,'archived','audit','batch','export','completed',datetime('now','-4 hours'))")
+        db.execute("INSERT INTO jobs_archive(id,uuid,domain,queue,job_type,status,completed_at,started_at) "
+                   "SELECT id,uuid,domain,queue,job_type,status,completed_at,started_at FROM jobs WHERE id=1")
+        db.execute("INSERT INTO jobs(domain,queue,job_type,status,completed_at) "
+                   "VALUES ('audit','batch','export','failed',datetime('now')), "
+                   "('audit','batch','export','completed',datetime('now','-2 days')), "
+                   "('other','batch','export','completed',datetime('now','-1 hour'))")
+    with TestClient(app, headers={"X-API-KEY": get_settings().SINGLE_USER_API_KEY}) as client:
+        response = client.get("/api/v1/jobs/throughput", params={"domain": "audit", "queue": "batch", "job_type": "export"})
+        assert response.status_code == 200, response.text
+        metrics = response.json()
+        assert metrics["completed"] == 150
+        assert abs(metrics["average_processing_seconds"] - 3600) < 0.01
+        assert client.get("/api/v1/jobs/throughput", params={"domain": "missing"}).json() == {
+            "completed": 0, "average_processing_seconds": None,
+        }

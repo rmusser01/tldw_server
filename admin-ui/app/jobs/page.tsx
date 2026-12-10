@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,6 +21,7 @@ import { ExportMenu } from '@/components/ui/export-menu';
 import { exportJobs, ExportFormat } from '@/lib/export';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api, ApiError } from '@/lib/api-client';
+import { useResourceState } from '@/lib/use-resource-state';
 import { formatBytes, formatDateTime, formatDuration } from '@/lib/format';
 import {
   normalizeMonitoringMetricsPayload,
@@ -118,12 +119,6 @@ interface QueueDepthPoint {
   depth: number;
 }
 
-interface QueueThroughputSummary {
-  completedJobs24h: number;
-  jobsCompletedPerHour: number;
-  averageProcessingSeconds: number;
-}
-
 type JobRelationship = {
   parent: JobItem;
   child: JobItem;
@@ -134,35 +129,6 @@ const parseTimestampMs = (value?: string | null): number | null => {
   if (!value) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : null;
-};
-
-const buildQueueThroughputSummary = (
-  jobs: JobItem[],
-  now: Date = new Date(),
-): QueueThroughputSummary => {
-  const windowEnd = now.getTime();
-  const windowStart = windowEnd - (24 * 60 * 60 * 1000);
-  let completedJobs24h = 0;
-  let totalProcessingSeconds = 0;
-  let durationSamples = 0;
-
-  jobs.forEach((job) => {
-    const completedAtMs = parseTimestampMs(job.completed_at);
-    if (completedAtMs === null || completedAtMs < windowStart || completedAtMs > windowEnd) {
-      return;
-    }
-    completedJobs24h += 1;
-    const startedAtMs = parseTimestampMs(job.started_at);
-    if (startedAtMs === null || startedAtMs > completedAtMs) return;
-    totalProcessingSeconds += (completedAtMs - startedAtMs) / 1000;
-    durationSamples += 1;
-  });
-
-  return {
-    completedJobs24h,
-    jobsCompletedPerHour: completedJobs24h / 24,
-    averageProcessingSeconds: durationSamples > 0 ? totalProcessingSeconds / durationSamples : 0,
-  };
 };
 
 const formatJobDateTime = (value?: string | null) =>
@@ -266,25 +232,63 @@ const extractChildReferences = (job: Record<string, unknown>): string[] => {
   return [...refs];
 };
 
+const defaultFilters = { domain: '', queue: '', status: '', job_type: '', limit: '100' };
+
+function useJobRows<Row>(
+  read: (scope: Record<string, string>) => Promise<unknown>,
+  scope: Record<string, string>,
+  field?: string,
+) {
+  const load = useCallback(async () => {
+    try {
+      const result = await read(scope);
+      if (Array.isArray(result)) return result as Row[];
+      if (result && typeof result === 'object') {
+        const record = result as Record<string, unknown>;
+        const rows = (field && record[field]) || record.items;
+        if (Array.isArray(rows)) return rows as Row[];
+      }
+      throw new Error('Unexpected Jobs response.');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) throw new Error('Jobs endpoint unavailable (404).');
+      throw err;
+    }
+  }, [read, scope, field]);
+  return useResourceState<Row[]>({ load, initialValue: [] });
+}
+
+async function loadQueueHistory(): Promise<QueueDepthPoint[]> {
+  const end = new Date();
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
+  const result = await api.getMonitoringMetrics({ start: start.toISOString(), end: end.toISOString(), granularity: '1h' });
+  return normalizeMonitoringMetricsPayload(result, end.toISOString()).map(point => ({
+    timestamp: point.timestamp, label: point.label, depth: point.queueDepth,
+  }));
+}
+
+function PanelFailure({ label, error, retry }: { label: string; error: string; retry: () => void }) {
+  return (
+    <div role="alert" className="space-y-2">
+      <p>{label} unavailable.</p>
+      <p className="text-sm text-muted-foreground">{error}</p>
+      <Button variant="outline" size="sm" onClick={retry}>Retry {label.toLowerCase()}</Button>
+    </div>
+  );
+}
+
 export default function JobsPage() {
+  return <PermissionGuard variant="route" requireAuth role="admin"><JobsContent /></PermissionGuard>;
+}
+
+function JobsContent() {
   const confirm = useConfirm();
   const { success, info, error: showError } = useToast();
-  const [jobs, setJobs] = useState<JobItem[]>([]);
-  const [stats, setStats] = useState<QueueStats[]>([]);
-  const [staleGroups, setStaleGroups] = useState<StaleGroup[]>([]);
-  const [queueDepthHistory, setQueueDepthHistory] = useState<QueueDepthPoint[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [routesUnavailable, setRoutesUnavailable] = useState(false);
   const [selectedJob, setSelectedJob] = useState<JobItem | null>(null);
   const [jobDetail, setJobDetail] = useState<JobDetail | null>(null);
   const [jobDetailLoading, setJobDetailLoading] = useState(false);
   const [jobDetailError, setJobDetailError] = useState('');
 
   // SLA Policies
-  const [slaPolicies, setSlaPolicies] = useState<SlaPolicy[]>([]);
-  const [slaPoliciesLoading, setSlaPoliciesLoading] = useState(false);
-  const [slaPoliciesError, setSlaPoliciesError] = useState<string | null>(null);
   const [showSlaForm, setShowSlaForm] = useState(false);
   const [slaFormSaving, setSlaFormSaving] = useState(false);
   const [slaFormName, setSlaFormName] = useState('');
@@ -295,152 +299,57 @@ export default function JobsPage() {
   const [slaFormDomain, setSlaFormDomain] = useState('');
   const [slaFormQueue, setSlaFormQueue] = useState('');
 
-  // SLA Breaches
-  const [slaBreaches, setSlaBreaches] = useState<SlaBreach[]>([]);
-
   // Job Attachments
   const [jobAttachments, setJobAttachments] = useState<JobAttachment[]>([]);
   const [attachmentsLoading, setAttachmentsLoading] = useState(false);
 
-  const [filters, setFilters] = useState({
-    domain: '',
-    queue: '',
-    status: '',
-    job_type: '',
-    limit: '100',
-  });
-  const clearJobFilters = useCallback(() => {
-    setFilters({
-      domain: '',
-      queue: '',
-      status: '',
-      job_type: '',
-      limit: '100',
-    });
-  }, []);
+  const [filters, setFilters] = useState(defaultFilters);
+  const [applied, setApplied] = useState(defaultFilters);
+  function clearJobFilters() {
+    setFilters(defaultFilters);
+    setApplied(defaultFilters);
+    setSelectedJob(null);
+  }
 
   const statsParams = useMemo(() => {
     const params: Record<string, string> = {};
-    if (filters.domain) params.domain = filters.domain;
-    if (filters.queue) params.queue = filters.queue;
-    if (filters.job_type) params.job_type = filters.job_type;
+    if (applied.domain) params.domain = applied.domain;
+    if (applied.queue) params.queue = applied.queue;
+    if (applied.job_type) params.job_type = applied.job_type;
     return params;
-  }, [filters.domain, filters.queue, filters.job_type]);
+  }, [applied.domain, applied.queue, applied.job_type]);
 
   const listParams = useMemo(() => {
     const params: Record<string, string> = {};
-    if (filters.domain) params.domain = filters.domain;
-    if (filters.queue) params.queue = filters.queue;
-    if (filters.status) params.status = filters.status;
-    if (filters.job_type) params.job_type = filters.job_type;
-    const normalizedLimit = clampLimit(filters.limit);
+    if (applied.domain) params.domain = applied.domain;
+    if (applied.queue) params.queue = applied.queue;
+    if (applied.status) params.status = applied.status;
+    if (applied.job_type) params.job_type = applied.job_type;
+    const normalizedLimit = clampLimit(applied.limit);
     if (normalizedLimit) params.limit = normalizedLimit;
     return params;
-  }, [filters.domain, filters.queue, filters.status, filters.job_type, filters.limit]);
+  }, [applied.domain, applied.queue, applied.status, applied.job_type, applied.limit]);
 
-  const isNotFoundError = (err: unknown): boolean => {
-    if (err instanceof ApiError) {
-      return err.status === 404;
-    }
-    if (typeof err === 'object' && err !== null && 'status' in err) {
-      return (err as { status?: number }).status === 404;
-    }
-    if (err instanceof Error) {
-      return /not found|404/i.test(err.message);
-    }
-    return false;
-  };
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setSlaPoliciesLoading(true);
-    setSlaPoliciesError(null);
-    setError('');
-    setRoutesUnavailable(false);
-
-    const queueHistoryEnd = new Date();
-    const queueHistoryStart = new Date(queueHistoryEnd.getTime() - (24 * 60 * 60 * 1000));
-    const queueHistoryParams = {
-      start: queueHistoryStart.toISOString(),
-      end: queueHistoryEnd.toISOString(),
-      granularity: '1h',
-    };
-
-    const [statsResult, jobsResult, staleResult, slaResult, queueHistoryResult, breachesResult] = await Promise.allSettled([
-      api.getJobsStats(statsParams),
-      api.getJobs(listParams),
-      api.getJobsStale(statsParams),
-      api.getJobSlaPolicies(),
-      api.getMonitoringMetrics(queueHistoryParams),
-      api.getJobSlaBreaches(statsParams),
-    ]);
-
-    const sawNotFound = [statsResult, jobsResult, staleResult].some(
-      (result) => result.status === 'rejected' && isNotFoundError(result.reason)
-    );
-    setRoutesUnavailable(sawNotFound);
-
-    if (statsResult.status === 'fulfilled') {
-      setStats(Array.isArray(statsResult.value) ? statsResult.value : []);
-    } else {
-      setStats([]);
-    }
-
-    if (jobsResult.status === 'fulfilled') {
-      setJobs(Array.isArray(jobsResult.value) ? jobsResult.value : []);
-    } else {
-      setJobs([]);
-    }
-
-    if (staleResult.status === 'fulfilled') {
-      setStaleGroups(Array.isArray(staleResult.value) ? staleResult.value : []);
-    } else {
-      setStaleGroups([]);
-    }
-
-    if (slaResult.status === 'fulfilled') {
-      const data = slaResult.value as { policies?: SlaPolicy[]; items?: SlaPolicy[] };
-      setSlaPolicies(
-        Array.isArray(data.policies) ? data.policies :
-        Array.isArray(data.items) ? data.items :
-        Array.isArray(data) ? data as SlaPolicy[] : []
-      );
-    } else {
-      setSlaPolicies([]);
-      setSlaPoliciesError(
-        isNotFoundError(slaResult.reason)
-          ? 'SLA policies endpoint is unavailable.'
-          : 'Failed to load SLA policies.'
-      );
-    }
-
-    if (breachesResult.status === 'fulfilled') {
-      setSlaBreaches(Array.isArray(breachesResult.value) ? breachesResult.value as SlaBreach[] : []);
-    } else {
-      setSlaBreaches([]);
-    }
-
-    let nextQueueHistory: QueueDepthPoint[] = [];
-    if (queueHistoryResult.status === 'fulfilled') {
-      nextQueueHistory = normalizeMonitoringMetricsPayload(
-        queueHistoryResult.value,
-        queueHistoryParams.end,
-      ).map((point) => ({
-        timestamp: point.timestamp,
-        label: point.label,
-        depth: point.queueDepth,
-      }));
-    }
-
-    setQueueDepthHistory(nextQueueHistory);
-
-    setSlaPoliciesLoading(false);
-    setLoading(false);
-  }, [listParams, statsParams]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  const jobsRead = useJobRows<JobItem>(api.getJobs, listParams);
+  const statsRead = useJobRows<QueueStats>(api.getJobsStats, statsParams);
+  const staleRead = useJobRows<StaleGroup>(api.getJobsStale, statsParams);
+  const policiesRead = useJobRows<SlaPolicy>(api.getJobSlaPolicies, statsParams, 'policies');
+  const breachesRead = useJobRows<SlaBreach>(api.getJobSlaBreaches, statsParams);
+  const historyRead = useResourceState<QueueDepthPoint[]>({ load: loadQueueHistory, initialValue: [] });
+  const fetchThroughput = useCallback(() => api.getJobsThroughput(statsParams), [statsParams]);
+  const throughput = useResourceState({ load: fetchThroughput, initialValue: null });
+  const { value: jobs } = jobsRead;
+  const { value: stats } = statsRead;
+  const { value: staleGroups } = staleRead;
+  const { value: slaPolicies, loading: slaPoliciesLoading, error: slaPoliciesError } = policiesRead;
+  const { value: slaBreaches } = breachesRead;
+  const { value: queueDepthHistory } = historyRead;
+  const routesUnavailable = [jobsRead, statsRead, staleRead].some(read => read.error.includes('(404)'));
+  const loading = jobsRead.loading || statsRead.loading || staleRead.loading;
+  async function loadData() {
+    await Promise.all([jobsRead.reload(), statsRead.reload(), staleRead.reload(), policiesRead.reload(),
+      breachesRead.reload(), historyRead.reload(), throughput.reload()]);
+  }
 
   const breachedJobIds = useMemo(() => {
     const ids = new Set<number>();
@@ -550,16 +459,6 @@ export default function JobsPage() {
       unresolvedChildRefs: [...unresolvedChildRefs],
     };
   }, [dependencyRelationships, jobDetail, jobLookupByRef, selectedJob]);
-
-  const handleReset = () => {
-    setFilters({
-      domain: '',
-      queue: '',
-      status: '',
-      job_type: '',
-      limit: '100',
-    });
-  };
 
   const handleOpenDetail = async (job: JobItem) => {
     setSelectedJob(job);
@@ -765,10 +664,6 @@ export default function JobsPage() {
     || selectedJobRelationships.unresolvedParentRefs.length > 0
     || selectedJobRelationships.unresolvedChildRefs.length > 0;
 
-  const queueThroughputSummary = useMemo(
-    () => buildQueueThroughputSummary(jobs),
-    [jobs],
-  );
   const queueTotals = useMemo(
     () => stats.reduce(
       (acc, row) => ({
@@ -797,19 +692,19 @@ export default function JobsPage() {
     ? queueDepthHistory[queueDepthHistory.length - 1].depth
     : 0;
   const queueStatsLiveSummary = useMemo(() => {
-    if (loading) {
+    if (statsRead.loading) {
       return 'Queue statistics loading.';
     }
+    if (statsRead.error) return 'Queue statistics unavailable.';
     if (stats.length === 0) {
       return 'No queue statistics available.';
     }
     return `Queue statistics updated. ${queueTotals.queued} queued, ${queueTotals.processing} processing, ` +
-      `${queueTotals.quarantined} quarantined. Current queue depth ${queueDepthCurrent.toFixed(0)}.`;
-  }, [loading, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
+      `${queueTotals.quarantined} quarantined. Queue depth ${queueDepthHistory.length && !historyRead.error ? queueDepthCurrent.toFixed(0) : 'unavailable'}.`;
+  }, [statsRead.loading, statsRead.error, historyRead.error, queueDepthHistory.length, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
-      <ResponsiveLayout>
+    <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -819,7 +714,7 @@ export default function JobsPage() {
             <div className="flex flex-wrap gap-2">
               <ExportMenu
                 onExport={(format: ExportFormat) => exportJobs(jobs, format)}
-                disabled={jobs.length === 0}
+                disabled={jobsRead.loading || !!jobsRead.error || jobs.length === 0}
               />
               <Button variant="outline" onClick={loadData} disabled={loading}>
                 <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -827,12 +722,6 @@ export default function JobsPage() {
               </Button>
             </div>
           </div>
-
-          {error && (
-            <Alert variant="destructive" className="mb-6">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
 
           {routesUnavailable && (
             <Alert className="mb-6 border-yellow-200 bg-yellow-50">
@@ -844,7 +733,7 @@ export default function JobsPage() {
             </Alert>
           )}
 
-          {staleGroups.length > 0 && (
+          {!staleRead.loading && !staleRead.error && staleGroups.length > 0 && (
             <Alert className="mb-6 bg-yellow-50 border-yellow-200">
               <AlertTriangle className="h-4 w-4 text-yellow-600" />
               <AlertDescription className="text-yellow-800">
@@ -925,10 +814,13 @@ export default function JobsPage() {
                 </div>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button onClick={loadData} disabled={loading}>
+                <Button onClick={() => {
+                  setSelectedJob(null);
+                  setApplied({ ...filters, limit: clampLimit(filters.limit) });
+                }}>
                   Apply filters
                 </Button>
-                <Button variant="outline" onClick={handleReset} disabled={loading}>
+                <Button variant="outline" onClick={clearJobFilters}>
                   Reset
                 </Button>
               </div>
@@ -952,8 +844,10 @@ export default function JobsPage() {
                   data-testid="jobs-queue-stats-live-region"
                 >
                   <p className="sr-only">{queueStatsLiveSummary}</p>
-                  {loading ? (
+                  {statsRead.loading ? (
                     <div className="text-muted-foreground">Loading stats…</div>
+                  ) : statsRead.error ? (
+                    <PanelFailure label="Queue stats" error={statsRead.error} retry={statsRead.reload} />
                   ) : stats.length === 0 ? (
                     <div className="text-muted-foreground">No queue stats available.</div>
                   ) : (
@@ -994,8 +888,10 @@ export default function JobsPage() {
                 <CardDescription>Queues with expired leases.</CardDescription>
               </CardHeader>
               <CardContent>
-                {loading ? (
+                {staleRead.loading ? (
                   <div className="text-muted-foreground">Loading stale jobs…</div>
+                ) : staleRead.error ? (
+                  <PanelFailure label="Stale jobs" error={staleRead.error} retry={staleRead.reload} />
                 ) : staleGroups.length === 0 ? (
                   <div className="text-muted-foreground">No stale jobs detected.</div>
                 ) : (
@@ -1026,7 +922,7 @@ export default function JobsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {loading ? (
+                {historyRead.loading ? (
                   <div className="text-muted-foreground">Loading queue depth history…</div>
                 ) : queueDepthChartPoints.length === 0 ? (
                   <div className="text-muted-foreground">Queue depth history unavailable.</div>
@@ -1072,27 +968,28 @@ export default function JobsPage() {
               <CardHeader>
                 <CardTitle>Queue Throughput (24h)</CardTitle>
                 <CardDescription>
-                  Completed jobs per hour and average processing time for recent completed work.
+                  All completions in the selected domain, queue and job type over the last 24 hours, including archived jobs.
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {throughput.error && <PanelFailure label="Queue throughput" error={throughput.error} retry={throughput.reload} />}
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Jobs/Hour</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-jobs-per-hour">
-                      {queueThroughputSummary.jobsCompletedPerHour.toFixed(2)}
+                      {throughput.value && !throughput.loading ? (throughput.value.completed / 24).toFixed(2) : 'Unavailable'}
                     </p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Avg Processing</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-avg-processing">
-                      {formatDurationDisplay(queueThroughputSummary.averageProcessingSeconds)}
+                      {throughput.loading || throughput.value?.average_processing_seconds == null ? 'Unavailable' : formatDurationDisplay(throughput.value.average_processing_seconds)}
                     </p>
                   </div>
                   <div className="rounded-lg border p-3">
                     <p className="text-xs uppercase text-muted-foreground">Completed (24h)</p>
                     <p className="text-xl font-semibold" data-testid="queue-throughput-completed">
-                      {queueThroughputSummary.completedJobs24h}
+                      {throughput.loading ? 'Unavailable' : throughput.value?.completed ?? 'Unavailable'}
                     </p>
                   </div>
                 </div>
@@ -1136,6 +1033,7 @@ export default function JobsPage() {
               </div>
             </CardHeader>
             <CardContent>
+              {breachesRead.error && <PanelFailure label="SLA breaches" error={breachesRead.error} retry={breachesRead.reload} />}
               {/* Create SLA Policy Form */}
               {showSlaForm && (
                 <div className="mb-4 p-4 border rounded-lg space-y-4">
@@ -1225,7 +1123,7 @@ export default function JobsPage() {
               {/* SLA Policies List */}
               {slaPoliciesError ? (
                 <Alert variant="destructive" className="mb-4">
-                  <AlertDescription>{slaPoliciesError}</AlertDescription>
+                  <AlertDescription><PanelFailure label="SLA policies" error={slaPoliciesError} retry={policiesRead.reload} /></AlertDescription>
                 </Alert>
               ) : slaPoliciesLoading ? (
                 <div className="text-muted-foreground">Loading SLA policies...</div>
@@ -1287,8 +1185,10 @@ export default function JobsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {jobsRead.loading ? (
                 <div className="text-muted-foreground">Loading dependency graph…</div>
+              ) : jobsRead.error ? (
+                <p>Job dependencies unavailable.</p>
               ) : dependencyRelationships.length === 0 ? (
                 <div className="text-muted-foreground">
                   No related jobs found in the current result set.
@@ -1339,8 +1239,10 @@ export default function JobsPage() {
               <CardDescription>Latest jobs in the selected scope.</CardDescription>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {jobsRead.loading ? (
                 <div className="text-muted-foreground">Loading jobs…</div>
+              ) : jobsRead.error ? (
+                <PanelFailure label="Recent jobs" error={jobsRead.error} retry={jobsRead.reload} />
               ) : jobs.length === 0 ? (
                 <EmptyState
                   icon={Briefcase}
@@ -1677,7 +1579,6 @@ export default function JobsPage() {
             </DialogContent>
           </Dialog>
         </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
+    </ResponsiveLayout>
   );
 }

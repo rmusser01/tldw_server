@@ -937,6 +937,10 @@ List background jobs.
 ### GET /jobs/{jobId}
 Get job details.
 
+### GET /jobs/throughput
+
+Returns the count of distinct completed jobs in the last 24 hours and mean processing time in seconds for jobs with valid start and completion times. The count includes live and archived jobs in the permitted domain, queue and job type. Missing duration samples return null. Recent-table status and limit only affect the table. Click Apply filters to commit edited filters. Failed panel reads can be retried independently.
+
 ### GET /jobs/stats
 Job queue statistics.
 

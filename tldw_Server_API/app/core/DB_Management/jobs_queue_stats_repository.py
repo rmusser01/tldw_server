@@ -56,6 +56,41 @@ class JobsQueueStatsRepository:
         rows = self._fetch_all(sql, params)
         return rows[0] if rows else {}
 
+    def daily_throughput(
+        self, *, domain: str | None, queue: str | None, job_type: str | None,
+    ) -> dict[str, Any]:
+        """Count distinct completed jobs in the last 24 hours across live and archive records."""
+        if self._pg:
+            window = "completed_at BETWEEN CURRENT_TIMESTAMP - INTERVAL '24 hours' AND CURRENT_TIMESTAMP"
+            duration = "EXTRACT(EPOCH FROM (completed_at - started_at))"
+            placeholder = "%s"
+        else:
+            window = "julianday(completed_at) BETWEEN julianday('now', '-24 hours') AND julianday('now')"
+            duration = "(julianday(completed_at) - julianday(started_at)) * 86400.0"
+            placeholder = "?"
+        conditions = ["status = 'completed'", window]
+        params = []
+        for column, value in (("domain", domain), ("queue", queue), ("job_type", job_type)):
+            if value is not None:
+                conditions.append(f"{column} = {placeholder}")
+                params.append(value)
+        where = " AND ".join(conditions)
+        # A job may be present in both tables, or have multiple archive snapshots.
+        # SQL fragments below are fixed. Filter values are bound for both tables.
+        sql = f"""WITH completions AS (
+            SELECT id, uuid, started_at, completed_at FROM jobs WHERE {where}
+            UNION ALL
+            SELECT id, uuid, started_at, completed_at FROM jobs_archive WHERE {where}
+        ), ranked AS (
+            SELECT {duration} AS seconds,
+                   ROW_NUMBER() OVER (PARTITION BY id, uuid ORDER BY completed_at DESC,
+                       CASE WHEN started_at IS NULL THEN 1 ELSE 0 END, started_at DESC) AS position
+            FROM completions
+        )
+        SELECT COUNT(*) AS completed, AVG(CASE WHEN seconds >= 0 THEN seconds END) AS average_processing_seconds
+        FROM ranked WHERE position = 1"""  # nosec B608
+        return self._fetch_one(sql, params + params)
+
     def count_by_status(self, *, domain: str, queue: str, owner_user_id: str | None) -> list[dict[str, Any]]:
         """Count jobs per status.
 

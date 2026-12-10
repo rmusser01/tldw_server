@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import JobsPage from '../page';
 import { api } from '@/lib/api-client';
@@ -44,6 +44,7 @@ vi.mock('@/lib/api-client', () => ({
     }
   },
   api: {
+    getJobsThroughput: vi.fn(),
     getJobsStats: vi.fn(),
     getJobs: vi.fn(),
     getJobsStale: vi.fn(),
@@ -62,6 +63,7 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  getJobsThroughput: ReturnType<typeof vi.fn>;
   getJobsStats: ReturnType<typeof vi.fn>;
   getJobs: ReturnType<typeof vi.fn>;
   getJobsStale: ReturnType<typeof vi.fn>;
@@ -112,6 +114,7 @@ beforeEach(() => {
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
+  apiMock.getJobsThroughput.mockResolvedValue({ completed: 0, average_processing_seconds: null });
   apiMock.getJobsStats.mockResolvedValue([
     { domain: 'exports', queue: 'default', job_type: 'root-task', queued: 1, scheduled: 0, processing: 1, quarantined: 0 },
   ]);
@@ -175,6 +178,76 @@ describe('JobsPage', () => {
     expect(toastSuccessMock).toHaveBeenCalledTimes(1);
     expect(toastInfoMock).toHaveBeenCalledWith('No change', expect.stringContaining('101'));
     expect(apiMock.getJobs.mock.calls.length).toBeGreaterThan(priorLoads);
+  });
+
+  it('shows the full-day throughput regardless of recent-list status or page size', async () => {
+    apiMock.getJobsThroughput.mockResolvedValue({ completed: 150, average_processing_seconds: null });
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await waitFor(() => expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('150'));
+    await user.selectOptions(screen.getByLabelText('Status'), 'queued');
+    await user.clear(screen.getByLabelText('Limit'));
+    await user.type(screen.getByLabelText('Limit'), '10');
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(screen.getByTestId('queue-throughput-jobs-per-hour').textContent).toBe('6.25');
+    expect(screen.getByTestId('queue-throughput-avg-processing').textContent).toBe('Unavailable');
+    expect(apiMock.getJobsThroughput).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes a failed throughput read, no duration samples and measured zero', async () => {
+    apiMock.getJobsThroughput.mockRejectedValueOnce(new Error('aggregate offline'))
+      .mockResolvedValueOnce({ completed: 0, average_processing_seconds: 0 });
+    render(<JobsPage />);
+    await screen.findByText('Queue throughput unavailable.');
+    expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('Unavailable');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry queue throughput' }));
+    await waitFor(() => expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('0'));
+    expect(screen.getByTestId('queue-throughput-avg-processing').textContent).toContain('0');
+  });
+
+  it('retries a failed panel without hiding known jobs or claiming an empty result', async () => {
+    apiMock.getJobsStale.mockRejectedValueOnce(new Error('stale source offline'));
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await screen.findByText('Stale jobs unavailable.');
+    expect(screen.queryByText('No stale jobs detected.')).toBeNull();
+    expect(await screen.findByText('Jobs table with 2 rows.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry stale jobs' }));
+    expect(await screen.findByText('No stale jobs detected.')).toBeInTheDocument();
+    expect(apiMock.getJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps draft filters local and ignores an older refresh and an older applied result', async () => {
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await screen.findByText('Jobs table with 2 rows.');
+    let oldRefresh!: (rows: unknown[]) => void;
+    let oldFilter!: (error: Error) => void;
+    apiMock.getJobs.mockImplementationOnce(() => new Promise(resolve => { oldRefresh = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { oldFilter = reject; }))
+      .mockResolvedValueOnce([]);
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    const input = screen.getByLabelText('Queue', { exact: true });
+    const policyCalls = apiMock.getJobSlaPolicies.mock.calls.length;
+    const historyCalls = apiMock.getMonitoringMetrics.mock.calls.length;
+    await user.type(input, 'alpha');
+    expect(apiMock.getJobs).toHaveBeenCalledTimes(2);
+    expect(apiMock.getJobSlaPolicies).toHaveBeenCalledTimes(policyCalls);
+    expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(historyCalls);
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await waitFor(() => expect(apiMock.getJobs).toHaveBeenCalledTimes(3));
+    expect(apiMock.getJobs).toHaveBeenLastCalledWith(expect.objectContaining({ queue: 'alpha' }));
+    await user.clear(input);
+    await user.type(input, 'beta');
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await screen.findByText('No jobs found.');
+    await act(async () => { oldRefresh(jobsResponse); oldFilter(new Error('obsolete failure')); });
+    expect(screen.getByText('No jobs found.')).toBeInTheDocument();
+    expect(screen.queryByText('Recent jobs unavailable.')).toBeNull();
+    apiMock.getJobs.mockRejectedValueOnce(new Error('current failure'));
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    expect(await screen.findByText('Recent jobs unavailable.')).toBeInTheDocument();
+    expect(screen.queryByText('No jobs found.')).toBeNull();
   });
 
   it('renders queue depth chart and queue throughput metrics', async () => {
