@@ -128,6 +128,20 @@ describe('CompliancePage', () => {
     });
   });
 
+  it('keeps the genuine zero component visible when another source fails', async () => {
+    apiMock.getCompliancePosture.mockResolvedValue({ ...GOOD_POSTURE, overall_score: null,
+      mfa_adoption_pct: null, mfa_enabled_count: null, total_users: null,
+      key_rotation_compliance_pct: 0, keys_total: 2, keys_needing_rotation: 2,
+      audit_logging_enabled: null, audit_basis: 'assumed_baseline',
+    });
+    render(<CompliancePage />);
+    expect(await screen.findByText('Incomplete')).toBeInTheDocument();
+    expect(screen.getByText('MFA data unavailable')).toBeInTheDocument();
+    expect(screen.getByText('0%')).toBeInTheDocument();
+    expect(screen.getByText(/0 of 2 keys compliant/)).toBeInTheDocument();
+    expect(screen.getAllByText(/assumed/i).length).toBeGreaterThan(0);
+  });
+
   it('shows audit logging as enabled', async () => {
     apiMock.getCompliancePosture.mockResolvedValue(GOOD_POSTURE);
     render(<CompliancePage />);
@@ -136,7 +150,7 @@ describe('CompliancePage', () => {
       expect(screen.getByText('Enabled')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('All admin actions are being recorded')).toBeInTheDocument();
+    expect(screen.getByText('The server reports audit logging enabled.')).toBeInTheDocument();
   });
 
   it('renders error state when API fails', async () => {

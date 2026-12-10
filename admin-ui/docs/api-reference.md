@@ -1098,7 +1098,7 @@ Create an onboarding session (org + subscription).
 ## 29. Compliance
 
 ### GET /admin/compliance/posture
-Overall compliance posture.
+MFA and key rotation are measured independently. An unavailable source has null counts and percentage. A measured zero remains numeric. The overall score is null until both sources are available. The historical 20-point audit contribution is an assumed baseline (`audit_basis: "assumed_baseline"`), so the response leaves `audit_logging_enabled` null. Dashboard and email reports use the same measurements.
 
 **Response:** `CompliancePosture`
 

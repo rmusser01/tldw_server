@@ -983,7 +983,26 @@ class TestCompliancePosture:
         assert result["keys_needing_rotation"] == 3
         # Overall: 60*0.4 + 62.5*0.4 + 20 = 24 + 25 + 20 = 69.0
         assert result["overall_score"] == 69.0
-        assert result["audit_logging_enabled"] is True
+        assert result["audit_logging_enabled"] is None
+        assert result["audit_basis"] == "assumed_baseline"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed", ["mfa_adoption", "api_key_rotation"])
+    async def test_each_compliance_source_has_independent_availability(self, monkeypatch, failed):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr(admin_ops._database, "get_db_pool", mock.AsyncMock())
+        for query in ("mfa_adoption", "api_key_rotation"):
+            result = mock.AsyncMock(side_effect=OSError("offline")) if query == failed else mock.AsyncMock(return_value=(8, 0))
+            monkeypatch.setattr(admin_ops.compliance_stats, query, result)
+        result = await admin_ops.get_compliance_posture(principal=mock.MagicMock())
+        assert result["overall_score"] is None
+        assert result["mfa_adoption_pct"] == (None if failed == "mfa_adoption" else 0.0)
+        assert result["key_rotation_compliance_pct"] == (None if failed == "api_key_rotation" else 0.0)
+        report = admin_ops._build_compliance_html_report(result)
+        assert "Incomplete" in report and "Unavailable" in report and "0%" in report
+        assert "assumed" in report.lower()
 
     @pytest.mark.asyncio
     async def test_compliance_posture_handles_no_users(self, monkeypatch):
@@ -1023,11 +1042,11 @@ class TestCompliancePosture:
 
     @pytest.mark.asyncio
     async def test_compliance_posture_handles_db_error_gracefully(self, monkeypatch):
-        """DB errors yield zeroed metrics rather than an exception."""
+        """Unavailable source data has no measured grade or numeric counts."""
         from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
 
         logger_stub = _LoggerStub()
-        monkeypatch.setattr(admin_ops, "logger", logger_stub)
+        monkeypatch.setattr(admin_ops.compliance_stats, "logger", logger_stub)
         monkeypatch.setattr(
             "tldw_Server_API.app.api.v1.endpoints.admin.admin_ops._require_platform_admin",
             lambda _: None,
@@ -1049,11 +1068,10 @@ class TestCompliancePosture:
         mock_principal = mock.MagicMock()
         result = await admin_ops.get_compliance_posture(principal=mock_principal)
 
-        # Both queries fail, so all counts are zero
-        assert result["total_users"] == 0
-        assert result["mfa_adoption_pct"] == 0.0
-        assert result["key_rotation_compliance_pct"] == 0.0
-        assert result["overall_score"] == 20.0
+        assert result["total_users"] is None
+        assert result["mfa_adoption_pct"] is None
+        assert result["key_rotation_compliance_pct"] is None
+        assert result["overall_score"] is None
         assert logger_stub.warning_records == [
             ("compliance/posture: MFA query failed", (), {}),
             ("compliance/posture: API key rotation query failed", (), {}),

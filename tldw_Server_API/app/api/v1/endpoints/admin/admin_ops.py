@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.services.compliance_reports import build_compliance_html_report as _build_compliance_html_report
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -1095,44 +1096,7 @@ async def get_compliance_posture(
     """
     _require_platform_admin(principal)
 
-    pool = await _database.get_db_pool()
-
-    # --- MFA adoption ----------------------------------------------------------
-    mfa_enabled = 0
-    total_users = 0
-    try:
-        total_users, mfa_enabled = await compliance_stats.mfa_adoption(pool)
-    except Exception:
-        logger.warning("compliance/posture: MFA query failed")
-
-    # --- API key rotation compliance (keys older than 180 days need rotation) --
-    keys_compliant = 0
-    keys_total = 0
-    keys_needing_rotation = 0
-    rotation_threshold_days = 180
-    try:
-        keys_total, keys_compliant = await compliance_stats.api_key_rotation(pool, rotation_threshold_days)
-        keys_needing_rotation = keys_total - keys_compliant
-    except Exception:
-        logger.warning("compliance/posture: API key rotation query failed")
-
-    mfa_pct = round((mfa_enabled / total_users * 100), 1) if total_users > 0 else 0.0
-    key_rotation_pct = round((keys_compliant / keys_total * 100), 1) if keys_total > 0 else 0.0
-
-    # Simple weighted overall score: MFA 40%, key rotation 40%, 20% baseline for audit logging
-    overall = round(mfa_pct * 0.4 + key_rotation_pct * 0.4 + 20, 1)
-
-    return {
-        "overall_score": min(overall, 100.0),
-        "mfa_adoption_pct": mfa_pct,
-        "mfa_enabled_count": mfa_enabled,
-        "total_users": total_users,
-        "key_rotation_compliance_pct": key_rotation_pct,
-        "keys_needing_rotation": keys_needing_rotation,
-        "keys_total": keys_total,
-        "rotation_threshold_days": rotation_threshold_days,
-        "audit_logging_enabled": True,
-    }
+    return await compliance_stats.read_posture()
 
 
 # ---------------------------------------------------------------------------
@@ -1512,35 +1476,6 @@ async def send_report_now(
     }
 
 
-def _build_compliance_html_report(posture: dict[str, Any]) -> str:
-    """Build a simple HTML compliance report from posture data."""
-    score = posture.get("overall_score", 0)
-    mfa_pct = posture.get("mfa_adoption_pct", 0)
-    mfa_count = posture.get("mfa_enabled_count", 0)
-    total_users = posture.get("total_users", 0)
-    key_pct = posture.get("key_rotation_compliance_pct", 0)
-    keys_needing = posture.get("keys_needing_rotation", 0)
-    keys_total = posture.get("keys_total", 0)
-    audit = posture.get("audit_logging_enabled", False)
-
-    return f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>Compliance Report</title></head>
-<body style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:20px;">
-<h1 style="color:#333;">Compliance Report</h1>
-<p>Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}</p>
-<table style="width:100%;border-collapse:collapse;">
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Overall Score</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{score:.0f}/100</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">MFA Adoption</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{mfa_pct:.0f}% ({mfa_count}/{total_users} users)</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Key Rotation</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{key_pct:.0f}% ({keys_needing} of {keys_total} need rotation)</td></tr>
-<tr><td style="padding:8px;border-bottom:1px solid #eee;font-weight:bold;">Audit Logging</td>
-<td style="padding:8px;border-bottom:1px solid #eee;">{"Enabled" if audit else "Disabled"}</td></tr>
-</table>
-</body>
-</html>"""
 
 
 # ──────────────────────────────────────────────────────────────────────────────

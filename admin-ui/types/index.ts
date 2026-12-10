@@ -410,15 +410,16 @@ export interface SecurityAlertStatus {
 }
 
 export interface CompliancePosture {
-  overall_score: number;
-  mfa_adoption_pct: number;
-  mfa_enabled_count: number;
-  total_users: number;
-  key_rotation_compliance_pct: number;
-  keys_needing_rotation: number;
-  keys_total: number;
+  overall_score: number | null;
+  mfa_adoption_pct: number | null;
+  mfa_enabled_count: number | null;
+  total_users: number | null;
+  key_rotation_compliance_pct: number | null;
+  keys_needing_rotation: number | null;
+  keys_total: number | null;
   rotation_threshold_days: number;
-  audit_logging_enabled: boolean;
+  audit_logging_enabled: boolean | null;
+  audit_basis?: 'assumed_baseline';
 }
 
 export type SystemDependencyStatus = 'healthy' | 'degraded' | 'down' | 'unknown';

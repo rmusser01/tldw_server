@@ -8,6 +8,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from loguru import logger
+
+from tldw_Server_API.app.core.AuthNZ import database
+
 
 def _pair(row: Any, first: str, second: str) -> tuple[int, int]:
     if not row:
@@ -49,3 +53,44 @@ async def api_key_rotation(pool: Any, threshold_days: int) -> tuple[int, int]:
             threshold.isoformat(),
         )
     return _pair(row, "total", "compliant")
+
+
+async def read_posture() -> dict[str, Any]:
+    """Read each source independently; null marks unavailable evidence."""
+    threshold = 180
+    posture: dict[str, Any] = {
+        "overall_score": None,
+        "mfa_adoption_pct": None,
+        "mfa_enabled_count": None,
+        "total_users": None,
+        "key_rotation_compliance_pct": None,
+        "keys_needing_rotation": None,
+        "keys_total": None,
+        "rotation_threshold_days": threshold,
+        "audit_logging_enabled": None,
+        "audit_basis": "assumed_baseline",
+    }
+    try:
+        pool = await database.get_db_pool()
+    except Exception:
+        logger.warning("compliance/posture: database unavailable")
+        return posture
+
+    try:
+        users, enabled = await mfa_adoption(pool)
+        mfa_pct = round(100 * enabled / users, 1) if users else 0.0
+        posture.update(total_users=users, mfa_enabled_count=enabled, mfa_adoption_pct=mfa_pct)
+    except Exception:
+        logger.warning("compliance/posture: MFA query failed")
+
+    try:
+        keys, compliant = await api_key_rotation(pool, threshold)
+        key_pct = round(100 * compliant / keys, 1) if keys else 0.0
+        posture.update(keys_total=keys, keys_needing_rotation=keys - compliant, key_rotation_compliance_pct=key_pct)
+    except Exception:
+        logger.warning("compliance/posture: API key rotation query failed")
+
+    if posture["mfa_adoption_pct"] is not None and posture["key_rotation_compliance_pct"] is not None:
+        score = posture["mfa_adoption_pct"] * 0.4 + posture["key_rotation_compliance_pct"] * 0.4 + 20
+        posture["overall_score"] = min(100.0, round(score, 1))
+    return posture

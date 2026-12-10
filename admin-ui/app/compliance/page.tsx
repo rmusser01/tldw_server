@@ -12,12 +12,10 @@ import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { CardSkeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { api } from '@/lib/api-client';
-import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import type { CompliancePosture, ComplianceReportSchedule } from '@/types';
-import { Shield, ShieldCheck, Key, Users, FileText, Database, RefreshCw, ExternalLink, Plus, Trash2, Send, Calendar } from 'lucide-react';
+import { Shield, ShieldCheck, Key, Users, FileText, RefreshCw, ExternalLink, Plus, Trash2, Send } from 'lucide-react';
 
 type ComplianceGrade = 'A' | 'B' | 'C' | 'D' | 'F';
 
@@ -227,12 +225,12 @@ function CompliancePageContent() {
   }
 
   const postureAvailable = !error && posture;
-  const grade = postureAvailable ? getGrade(posture.overall_score) : null;
-  const gradeColor = grade ? getGradeColor(grade) : '';
-  const gradeBadge = grade ? getGradeBadgeVariant(grade) : 'secondary';
-  const mfaColor = postureAvailable ? getPercentColor(posture.mfa_adoption_pct) : '';
-  const keyColor = postureAvailable ? getPercentColor(posture.key_rotation_compliance_pct) : '';
-  const usersWithoutMfa = postureAvailable ? posture.total_users - posture.mfa_enabled_count : 0;
+  const score = posture?.overall_score;
+  const grade = score != null ? getGrade(score) : null;
+  const mfa = posture?.mfa_adoption_pct;
+  const rotation = posture?.key_rotation_compliance_pct;
+  const usersWithoutMfa = posture?.total_users != null && posture.mfa_enabled_count != null
+    ? posture.total_users - posture.mfa_enabled_count : 0;
 
   return (
     <div className="space-y-6">
@@ -268,15 +266,17 @@ function CompliancePageContent() {
             <Shield className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-3xl font-bold ${gradeColor}`}>
-                {posture.overall_score.toFixed(0)}
-              </span>
-              <Badge variant={gradeBadge} data-testid="compliance-grade">{grade}</Badge>
-            </div>
-            <ProgressBar value={posture.overall_score} className="mt-3" />
+            {score != null && grade ? (
+              <>
+                <div className="flex items-baseline gap-2">
+                  <span className={`text-3xl font-bold ${getGradeColor(grade)}`}>{score.toFixed(0)}</span>
+                  <Badge variant={getGradeBadgeVariant(grade)} data-testid="compliance-grade">{grade}</Badge>
+                </div>
+                <ProgressBar value={score} className="mt-3" />
+              </>
+            ) : <p className="text-lg font-semibold">Incomplete</p>}
             <p className="mt-2 text-xs text-muted-foreground">
-              Weighted: MFA 40% + Key rotation 40% + Audit 20%
+              MFA and key rotation contribute 40% each. The audit baseline contributes 20%.
             </p>
           </CardContent>
         </Card>
@@ -288,15 +288,15 @@ function CompliancePageContent() {
             <Users className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-3xl font-bold ${mfaColor}`}>
-                {posture.mfa_adoption_pct.toFixed(0)}%
-              </span>
-            </div>
-            <ProgressBar value={posture.mfa_adoption_pct} className="mt-3" />
-            <p className="mt-2 text-xs text-muted-foreground">
-              {posture.mfa_enabled_count} of {posture.total_users} users enabled
-            </p>
+            {mfa != null ? (
+              <>
+                <span className={`text-3xl font-bold ${getPercentColor(mfa)}`}>{mfa.toFixed(0)}%</span>
+                <ProgressBar value={mfa} className="mt-3" />
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {posture.mfa_enabled_count} of {posture.total_users} users enabled
+                </p>
+              </>
+            ) : <p className="text-sm text-muted-foreground">MFA data unavailable</p>}
             {usersWithoutMfa > 0 && (
               <Link
                 href="/users?is_active=true"
@@ -316,17 +316,17 @@ function CompliancePageContent() {
             <Key className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="flex items-baseline gap-2">
-              <span className={`text-3xl font-bold ${keyColor}`}>
-                {posture.key_rotation_compliance_pct.toFixed(0)}%
-              </span>
-            </div>
-            <ProgressBar value={posture.key_rotation_compliance_pct} className="mt-3" />
-            <p className="mt-2 text-xs text-muted-foreground">
-              {posture.keys_total - posture.keys_needing_rotation} of {posture.keys_total} keys compliant
-              ({posture.rotation_threshold_days}d threshold)
-            </p>
-            {posture.keys_needing_rotation > 0 && (
+            {rotation != null && posture.keys_total != null && posture.keys_needing_rotation != null ? (
+              <>
+                <span className={`text-3xl font-bold ${getPercentColor(rotation)}`}>{rotation.toFixed(0)}%</span>
+                <ProgressBar value={rotation} className="mt-3" />
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {posture.keys_total - posture.keys_needing_rotation} of {posture.keys_total} keys compliant
+                  ({posture.rotation_threshold_days}d threshold)
+                </p>
+              </>
+            ) : <p className="text-sm text-muted-foreground">Key rotation data unavailable</p>}
+            {posture.keys_needing_rotation != null && posture.keys_needing_rotation > 0 && (
               <Link
                 href="/api-keys"
                 className="mt-2 inline-flex items-center gap-1 text-xs text-blue-600 hover:underline dark:text-blue-400"
@@ -349,16 +349,16 @@ function CompliancePageContent() {
               {posture.audit_logging_enabled ? (
                 <ShieldCheck className="h-8 w-8 text-green-600 dark:text-green-400" />
               ) : (
-                <Shield className="h-8 w-8 text-red-600 dark:text-red-400" />
+                <Shield className={`h-8 w-8 ${posture.audit_logging_enabled === false ? 'text-red-600' : 'text-muted-foreground'}`} />
               )}
               <span className="text-lg font-semibold">
-                {posture.audit_logging_enabled ? 'Enabled' : 'Disabled'}
+                {posture.audit_logging_enabled == null ? 'Unverified' : posture.audit_logging_enabled ? 'Enabled' : 'Disabled'}
               </span>
             </div>
             <p className="mt-3 text-xs text-muted-foreground">
-              {posture.audit_logging_enabled
-                ? 'All admin actions are being recorded'
-                : 'Audit logging is not active'}
+              {posture.audit_logging_enabled == null
+                ? 'The 20-point audit baseline is assumed.'
+                : posture.audit_logging_enabled ? 'The server reports audit logging enabled.' : 'The server reports audit logging disabled.'}
             </p>
             <Link
               href="/audit"
