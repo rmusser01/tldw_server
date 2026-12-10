@@ -53,12 +53,18 @@ def _set_huggingface_override(*, healthy: bool = True, **fields: Any) -> None:
 
 @pytest.fixture
 def engine_must_not_run(monkeypatch):
+    """Fail if a denied call embeds: the local engine (huggingface) or a provider adapter (openai and the rest)."""
     import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
 
     async def _engine(*_args, **_kwargs):
         raise AssertionError("denied model ran")
 
+    async def _adapter(*_args, **_kwargs):
+        raise AssertionError("denied model reached a provider adapter")
+
     monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    monkeypatch.setattr(provider_runtime, "_embed_with_adapter", _adapter)
 
 
 def credential_runtime(source: str = "user", base_url: str | None = USER_URL, key: str = "key-user") -> ProviderCredentialRuntime:
