@@ -1,14 +1,14 @@
 ---
-id: TASK-16152
+id: TASK-16166
 title: Sync Reading List annotations, links, searches and kept copies
 status: Done
 assignee:
-  - '@codex'
+- '@codex'
 created_date: '2026-12-10T16:10:06Z'
 updated_date: '2026-12-10T19:25:15Z'
 labels:
-  - sync
-  - reading-list
+- sync
+- reading-list
 dependencies: []
 ---
 
@@ -33,10 +33,10 @@ Implement the paired plan in Chatbook Docs/superpowers/plans/2026-12-10-reading-
 
 ## Implementation Notes
 
-<!-- SECTION:NOTES:BEGIN -->
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Implemented the authenticated per-device content selection and conditional records in the native Collections owner on SQLite and PostgreSQL. Highlights, saved searches, Note and Media relationships and kept-copy descriptors carry independent revisions. A pending or unsupported reference preserves its portable value. The archive routes verify size, digest and owner, enforce quota and retain the previously readable output until replacement succeeds. Owners may select a historical Reading archive by its original output ID and the exact article creation timestamp.
 
 The final server run passed all 124 targeted Reading, storage and service checks across SQLite and real PostgreSQL. Six cross-product scenarios passed against the authenticated home and the legacy client export fixture passed separately. The paired checks exercised mounted Settings, two file-backed clients, concurrent changes, offline restart and ordinary download of the original archive bytes. A home retirement preserves a returning device's own annotation and file. This change adds no shared permanent-erasure operation or backup erasure promise for Reading List.
 
 [ADR-157](../../Docs/ADR/157-reading-list-content-sync.md) · [Reading List API](../../Docs/API-related/Reading_List_API.md) · [Native exchange tests](../../tldw_Server_API/tests/Sync/test_reading_content_exchange.py)
-<!-- SECTION:NOTES:END -->
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
