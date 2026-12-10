@@ -17,8 +17,10 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_store import _PG_CONVERSATION_EPOCH_WHEN
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.DB_Backups import backup_sqlite_database_file, restore_sqlite_database_file
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
+from tldw_Server_API.app.core.Persona.policy_evaluator import WorkspaceToolDecision
 from tldw_Server_API.app.core.Workspaces.conversation_tool_admission import capture_conversation_tool_disables
 from tldw_Server_API.app.core.Workspaces.conversation_tool_preference_reader import read_conversation_tool_disables
 from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime as migrated_runtime
@@ -163,6 +165,58 @@ def test_reset_never_reuses_prior_values_or_admission_evidence(installed: _Targe
         scope=installed.scope, observed=repeated_choice, current=installed.read(),
         observed_definitions=definitions, current_definitions=definitions,
     ) is not None
+
+
+@pytest.mark.parametrize("target", ["sqlite"], indirect=True)
+def test_whole_sqlite_restore_replays_row_local_preference_inputs(installed: _Target, tmp_path: Path):
+    """Observe restored inputs without treating a file restore as an admission lifetime."""
+    db = installed.db
+    path = db.db_path
+    assert path == tmp_path / "preference.db" and path.is_file()
+    definitions = {"notes.search": WorkspaceToolDefinitionRevision("2" * 32, "a" * 64)}
+    policy = {"notes.search": WorkspaceToolDecision("ask", 2, True)}
+
+    installed.seed()
+    before = installed.read()
+    assert before is not None and before.disabled_names == frozenset()
+    frozen = capture_conversation_tool_disables(
+        scope=before.scope, observed=before, current=before,
+        observed_definitions=definitions, current_definitions=definitions,
+    )
+    assert frozen is not None
+    assert frozen.project(scope=before.scope, definitions=definitions, decisions=policy) == policy
+    backup = backup_sqlite_database_file(path, tmp_path / "before-scope-change.db")
+
+    installed.change(_DENIES)
+    restricted = installed.read()
+    assert restricted is not None and restricted.disabled_names == frozenset({"notes.search"})
+    assert restricted.revision != before.revision
+    assert capture_conversation_tool_disables(
+        scope=before.scope, observed=before, current=restricted,
+        observed_definitions=definitions, current_definitions=definitions,
+    ) is None
+    installed.edit("UPDATE conversations SET workspace_id = ? WHERE id = ?", "other", _CHAT)
+    moved = db.conversation_store.get_scope_revision(_CHAT, owner_id=_OWNER)
+    assert moved is not None and moved.workspace_id == "other" and moved.scope_epoch > before.scope.scope_epoch
+    assert installed.read() is None
+    assert frozen.project(scope=moved, definitions=definitions, decisions=policy) is None
+    db.close_all_connections()
+
+    restore_sqlite_database_file(source_db_path=str(backup), target_db_path=str(path))
+    restored = CharactersRAGDB(
+        path, client_id=_OWNER, require_existing_sqlite=True,
+        backend=DatabaseBackendFactory.create_backend(
+            DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)),
+        ),
+    )
+    try:
+        restored_scope = restored.conversation_store.get_scope_revision(_CHAT, owner_id=_OWNER)
+        assert restored_scope is not None and restored_scope == before.scope
+        reread = read_conversation_tool_disables(restored, scope=restored_scope)
+        # Equal row-local evidence still needs an independently enforced restore boundary.
+        assert reread == before
+    finally:
+        restored.close_all_connections()
 
 
 def test_same_revision_rewind_cannot_erase_reset(installed: _Target):

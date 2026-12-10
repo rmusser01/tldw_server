@@ -61,3 +61,16 @@ All 45 reader tests passed, including the two Workspace hard-delete cases. The f
 The complete run exposed a stale six-field Chatbook export assertion on both engines. The corrected test pins the existing 14-field graph format under [ADR-138](../../ADR/138-chat-horizon-4-native-fork-sync-v2-citations-roleplay-media-and-spec-voice.md) and checks that neither receipt-specific keys nor digest values appear inside the exported graph. No exporter behavior changed.
 
 ADR required: no for test-only verification. First-slot provisioning and whole-store restore fencing remain open. The SQLite chat erasure tests do not qualify a PostgreSQL shared-content erasure path or the full administrative workflow.
+
+### Task 4: Characterize whole-store restore
+
+**Files:** `tldw_Server_API/tests/DB_Management/test_conversation_tool_preferences.py` and the reader design. Use the existing SQLite snapshot and restore helpers only on a pytest-owned file; do not exercise a serving restore or change its behavior.
+
+- [x] Trace the trusted capture and projection inputs, and the SQLite copy/lock boundary. The snapshot contains the row-local preference and scope fences; the SQLite helper does not control the lifetime of an in-memory capture.
+- [x] Snapshot verified absence, commit a narrower preference and move the chat out of scope, then restore the snapshot and reread through a fresh handle. The diagnostic reported neither retained input was refused after restore.
+- [x] Keep a characterization test of the repeated inputs, not an expectation that stale evidence should be accepted. Document the registration gate and the difference between the SQLite replay and PostgreSQL offline recovery policy.
+- [x] Finish both reader backends and admission checks, static and Docs/Backlog checks, and an independent Superpowers review. Record the bounded result in TASK-13246.
+
+The disposable SQLite diagnostic reached the expected assertion failure: neither retained input was refused once the snapshot replayed the old preference and scope. The committed test keeps the live refusal controls and the restored equality assertion only. It neither qualifies an admission fence nor enables any consumer.
+
+Final selection: 113 passed, no skips (46 reader, 37 admission, 23 backup integrity, one existing SQLite private-receipt recovery case and six Docs/Backlog checks). PostgreSQL was used for reader coverage, not restore. Superpowers confirmed the test boundaries and that the design accounts for both C09 and legacy PostgreSQL paths. ADR required: no for characterization. A verified restore fence, first-slot provisioning and PostgreSQL privacy erasure remain prerequisites for registration.
