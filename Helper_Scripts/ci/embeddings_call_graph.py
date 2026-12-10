@@ -763,7 +763,9 @@ def main(srcs=None, report=True):
     hrows = sorted({(short(c), short(t), loc(c, line), "to async helper " + short(o)) for c, t, line, o in handoffs if t in reach and allfn[c].is_async}
                    | {(short(c), short(t), loc(c, line), "as a generator it never iterates")
                       for c, t, line in gen_handoffs if t in reach}
-                   | {(short(fn.key), short(t), loc(fn.key, line), "to partial() to " + helper)
+                   | {(short(fn.key), short(t), loc(fn.key, line),
+                       "in a partial() that is assigned or returned" if helper.startswith("partial()")
+                       else "in a partial() handed to " + helper)
                       for fn in allfn.values() if fn.is_async
                       for node, helper, line in fn.phand for t in resolve(fn, node) if t in reach})
     for a, b, l, how in hrows:
