@@ -604,7 +604,9 @@ async def test_configured_sqlite_recovery_confirms_every_return(sqlite_receipt_s
         runtime.shutdown_executor()
 
 
-@pytest.mark.parametrize("backend_version", ["sqlite-86", "sqlite-89", "postgres-91", "postgres-92", "postgres-95"])
+@pytest.mark.parametrize(
+    "backend_version", ["sqlite-86", "sqlite-89", "sqlite-91", "postgres-91", "postgres-92", "postgres-95", "postgres-97"],
+)
 def test_deployed_predecessor_preserves_existing_authority(backend_version, tmp_path, monkeypatch, request):
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
@@ -864,7 +866,7 @@ def test_failed_owner_migration_rolls_back_marker_and_all_new_authority(engine, 
 
     pg = engine == "postgres"
     # Start immediately before the owner migration; earlier deployed steps have their own commit boundaries.
-    marker = 95 if pg else 89
+    marker = 97 if pg else 91
     path = tmp_path / "rollback.sqlite"
     kwargs = dict(db_path=path, client_id="alice")
     failure = CharactersRAGDBError

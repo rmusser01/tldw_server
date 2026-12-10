@@ -3533,7 +3533,7 @@ class CharactersRAGDB:
                     from .chacha.shared_chat_catalog import require_shared_chat_catalog
 
                     require_shared_chat_catalog(
-                        conn, version=current_db_version, require_admission=current_db_version >= 91,
+                        conn, version=current_db_version, require_admission=current_db_version >= 93,
                     )
                     sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(self.ctx, conn)
                     sqlite_schema._ensure_note_graph_suggestion_schema_sqlite(self.ctx, conn)
