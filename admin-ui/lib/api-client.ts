@@ -1307,7 +1307,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  getUser: (userId: string) => requestJson<User>(`/admin/users/${userId}`),
+  getUser: (userId: string) => requestJson<User & { can_manage: boolean }>(`/admin/users/${userId}`),
   getUserOrgMemberships: (userId: string) => requestJson<OrgMembership[]>(`/admin/users/${userId}/org-memberships`),
   getUserTeamMemberships: (userId: string) => requestJson<TeamMembership[]>(`/admin/users/${userId}/team-memberships`),
   getUserEffectivePermissions: (userId: string) =>

@@ -398,11 +398,14 @@ async def get_user_details(
     user_id: int,
 ) -> dict[str, Any]:
     try:
-        await admin_scope_service.enforce_admin_user_scope(
-            principal,
-            user_id,
-            require_hierarchy=False,
-        )
+        try:
+            await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
+            can_manage = True
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+            await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
+            can_manage = False
 
         repo = await AuthnzUsersRepo.from_pool()
         user = await repo.get_user_by_id(user_id)
@@ -411,6 +414,7 @@ async def get_user_details(
 
         user_dict: dict[str, Any] = dict(user)
         user_dict.pop("password_hash", None)
+        user_dict["can_manage"] = can_manage
 
         return await with_resolved_storage_quota(user_dict)
     except UserNotFoundError as err:

@@ -25,7 +25,6 @@ import {
   normalizeRateLimitValue,
   validateRateLimitInputs,
 } from '@/lib/rate-limits';
-import { canEditFromMemberships } from '@/lib/permissions';
 import { User, Permission, OrgMembership, TeamMembership } from '@/types';
 import {
   UserProfileCard,
@@ -229,8 +228,12 @@ const normalizeEffectivePermissionList = (
 
 export default function UserDetailPage() {
   const params = useParams();
-  const router = useRouter();
   const userId = typeof params.id === 'string' ? params.id : params.id?.[0] ?? '';
+  return <UserDetail key={userId} userId={userId} />;
+}
+
+function UserDetail({ userId }: { userId: string }) {
+  const router = useRouter();
   const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success: toastSuccess, error: showError } = useToast();
@@ -241,7 +244,7 @@ export default function UserDetailPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [isAuthorized, setIsAuthorized] = useState(true);
+  const [isAuthorized, setIsAuthorized] = useState(false);
   const [showOrgMembershipsDialog, setShowOrgMembershipsDialog] = useState(false);
   const [showTeamMembershipsDialog, setShowTeamMembershipsDialog] = useState(false);
   const [orgMemberships, setOrgMemberships] = useState<OrgMembership[]>([]);
@@ -305,8 +308,11 @@ export default function UserDetailPage() {
     try {
       setLoading(true);
       setError('');
-      setIsAuthorized(true);
+      setIsAuthorized(false);
       const data = await api.getUser(userId);
+      const canManage = data.can_manage === true;
+      setIsAuthorized(canManage);
+      if (!canManage) setError('You are not authorized to edit this user.');
       const userValue = data as User & { rate_limits?: UserRateLimits; metadata?: Record<string, unknown> };
       const roleValue = typeof userValue.role === 'string' && userValue.role.trim()
         ? userValue.role
@@ -322,35 +328,8 @@ export default function UserDetailPage() {
       const normalizedRateLimits = normalizeRateLimits(userValue.rate_limits);
       applyRateLimits(normalizedRateLimits);
 
-      try {
-        const currentUser = await api.getCurrentUser();
-        const [adminMemberships, targetMemberships] = await Promise.all([
-          api.getUserOrgMemberships(currentUser.id.toString()),
-          api.getUserOrgMemberships(userId),
-        ]);
-
-        const adminList = Array.isArray(adminMemberships) ? adminMemberships : [];
-        const targetList = Array.isArray(targetMemberships) ? targetMemberships : [];
-
-        if (!canEditFromMemberships(adminList, targetList)) {
-          setIsAuthorized(false);
-          setError('You are not authorized to edit this user.');
-        }
-      } catch (scopeErr: unknown) {
-        if (isForbiddenError(scopeErr)) {
-          setIsAuthorized(false);
-          setError('You are not authorized to edit this user.');
-        } else {
-          logger.error('Failed to verify user scope', { component: 'UserDetailPage', error: scopeErr instanceof Error ? scopeErr.message : String(scopeErr) });
-        }
-      }
     } catch (err: unknown) {
-      if (isForbiddenError(err)) {
-        setIsAuthorized(false);
-        setError('You are not authorized to view or edit this user.');
-        setUser(null);
-        return;
-      }
+      setUser(null);
       const message =
         err instanceof Error ? err.message : typeof err === 'string' ? err : 'Failed to load user';
       logger.error('Failed to load user', { component: 'UserDetailPage', error: message });
@@ -551,7 +530,7 @@ export default function UserDetailPage() {
     } catch (err: unknown) {
       if (isForbiddenError(err)) {
         setIsAuthorized(false);
-        setError('You are not authorized to update this user.');
+        setError(err instanceof Error ? err.message : 'You are not authorized to update this user.');
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -726,31 +705,17 @@ export default function UserDetailPage() {
       </div>
     );
   } else if (!user) {
-    if (!isAuthorized) {
-      content = (
-        <div className="p-4 lg:p-8">
-          <Alert variant="destructive">
-            <AlertDescription>You are not authorized to view this user.</AlertDescription>
-          </Alert>
-          <Button onClick={() => router.push('/users')} className="mt-4">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Users
-          </Button>
-        </div>
-      );
-    } else {
-      content = (
-        <div className="p-4 lg:p-8">
-          <Alert variant="destructive">
-            <AlertDescription>User not found</AlertDescription>
-          </Alert>
-          <Button onClick={() => router.push('/users')} className="mt-4">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Users
-          </Button>
-        </div>
-      );
-    }
+    content = (
+      <div className="p-4 lg:p-8">
+        <Alert variant="destructive">
+          <AlertDescription>{error || 'User not found'}</AlertDescription>
+        </Alert>
+        <Button onClick={() => router.push('/users')} className="mt-4">
+          <ArrowLeft className="mr-2 h-4 w-4" />
+          Back to Users
+        </Button>
+      </div>
+    );
   } else {
     content = (
       <div className="p-4 lg:p-8">

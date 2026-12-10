@@ -109,6 +109,7 @@ const userDetail = {
   id: 42,
   uuid: 'user-42',
   username: 'demo-user',
+  can_manage: true,
   email: 'demo@example.com',
   role: 'user',
   is_active: true,
@@ -316,6 +317,7 @@ describe('UserDetailPage password reset', () => {
     const user = userEvent.setup();
     apiMock.getUser.mockResolvedValueOnce({
       id: 42,
+      can_manage: true,
       uuid: 'user-42',
       username: 'demo-user',
       email: 'demo@example.com',
@@ -402,7 +404,7 @@ describe('user detail account lock', () => {
   const locked = { ...userDetail, security_locked_at: lockedAt };
 
   it('keeps the lock visible without enabling unlock for a read-only viewer', async () => {
-    apiMock.getUser.mockResolvedValue(locked);
+    apiMock.getUser.mockResolvedValue({ ...locked, can_manage: false });
     apiMock.getUserOrgMemberships.mockResolvedValue([]);
     render(<UserDetailPage />);
     expect(await screen.findByText('Locked')).toBeInTheDocument();
@@ -459,5 +461,26 @@ describe('user detail account lock', () => {
       expect(toastInfoMock).toHaveBeenCalledWith('Not locked', expect.any(String));
       expect(apiMock.getUser).toHaveBeenCalledTimes(2);
     }
+  });
+});
+
+describe('target edit capability', () => {
+  it('opens management on a permitted user without any shared organization', async () => {
+    apiMock.getUserOrgMemberships.mockResolvedValue([]);
+    render(<UserDetailPage />);
+    const save = await screen.findByRole('button', { name: 'Save Changes' });
+    expect(save).not.toBeDisabled();
+    expect(apiMock.getUserMfaStatus).toHaveBeenCalledWith('42');
+    expect(apiMock.getCurrentUser).not.toHaveBeenCalled();
+  });
+
+  it('retains the server denial if eligibility changes during a save', async () => {
+    apiMock.updateUser.mockRejectedValue(Object.assign(new Error('Membership changed'), { status: 403 }));
+    render(<UserDetailPage />);
+    const input = await screen.findByDisplayValue('demo@example.com');
+    fireEvent.change(input, { target: { value: 'updated@example.test' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText('Membership changed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
   });
 });

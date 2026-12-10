@@ -200,6 +200,7 @@ class UserSummary(BaseModel):
 class UserDetailResponse(BaseModel):
     """Detailed user information for admin endpoints."""
 
+    can_manage: bool = Field(default=False, description="The current principal satisfies the target user management hierarchy.")
     id: int
     uuid: UUID | None = None
     username: str
