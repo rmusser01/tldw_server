@@ -350,6 +350,8 @@ Status response:
 
 Poll `GET /packs/{pack_id}/generation` for status. Use `POST /packs/{pack_id}/generation/cancel` to request cancellation.
 
+For V1 batches, cancellation immediately prevents further variant publication. Jobs workers settle outstanding deliveries as cancelled after checking or reclaiming interrupted storage. Queued cancelled variants skip image generation. An in-flight provider call can return before Jobs records the cancellation.
+
 `POST /packs/{pack_id}/slots/{slot_id}/retry` replays the selected failed
 batch's accepted recipe for that slot. Send its `batch_id` as `source_batch_id`
 along with a fresh idempotency key. If omitted, the server selects the newest

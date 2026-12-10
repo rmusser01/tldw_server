@@ -2008,6 +2008,75 @@ def v1_retry_jobs(tmp_path: Path) -> JobManager:
 
 
 @pytest.mark.asyncio
+async def test_v1_sdk_settles_cancelled_active_and_queued_variants(
+    service: VNAssetPackService,
+    pack_with_slots: SimpleNamespace,
+    v1_retry_jobs: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each cancelled delivery reaches Jobs without rerendering or changing a completed sibling."""
+    monkeypatch.setattr(prompts, "_get_prompt_token_encoder", lambda: None)
+    jobs = v1_retry_jobs
+    pack = pack_with_slots
+    real_service = VNAssetPackService(service.repo.db, owner_user_id=1, jobs_manager=jobs)
+    batch_id = _batch(real_service, pack, variants=3)
+    saver = RecordingVNSaver()
+    config = WorkerConfig(
+        domain="vn_assets", queue=vn_asset_generation_jobs_queue(),
+        worker_id="v1-cancellation", lease_seconds=120, retry_backoff_seconds=0,
+    )
+    worker = VNAssetGenerationWorker(
+        repo=real_service.repo, jobs_manager=jobs, worker_config=config,
+        image_registry=FakeImageRegistry(FakeImageAdapter()), backend_gate=FakeGenerationGate(),
+        save_vn_asset_image=saver, generated_files_repo=EmptyGeneratedFiles(),
+    )
+
+    async def run_one(queue: str) -> None:
+        """Let the normal worker SDK own disposition and stop after one delivery."""
+        sdk = WorkerSDK(jobs, replace(config, queue=queue))
+
+        async def handle(job: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return await worker.handle_job_async(job)
+            finally:
+                sdk.stop()
+
+        await asyncio.wait_for(sdk.run(handler=handle, owner_user_id="1"), timeout=10)
+
+    await run_one(vn_asset_jobs_queue())
+    await run_one(vn_asset_generation_jobs_queue())
+    queue = vn_asset_generation_jobs_queue()
+    completed = jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1", status="completed")[0]
+    unrelated = create_generate_variant_job(
+        jobs, pack_id=pack.id, batch_id=batch_id, slot_id=pack.slots[0].id,
+        variant_index=0, user_id=2,
+    )
+    unrelated_before = jobs.get_job(unrelated["id"], owner_user_id="2")
+
+    adapter = BlockingFirstImageAdapter()
+    worker.image_registry = FakeImageRegistry(adapter)
+    active = asyncio.create_task(run_one(queue))
+    try:
+        assert await asyncio.to_thread(adapter.started.wait, 5)
+        assert len(jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1", status="queued")) == 1
+        cancelled = real_service.cancel_generation(pack.id)
+        assert real_service.cancel_generation(pack.id) == cancelled
+    finally:
+        adapter.release.set()
+        await active
+
+    await run_one(queue)
+    delivered = jobs.list_jobs(domain="vn_assets", queue=queue, owner_user_id="1")
+    assert sorted((row["status"], row["retry_count"]) for row in delivered) == [
+        ("cancelled", 0), ("cancelled", 0), ("completed", 0),
+    ]
+    assert jobs.get_job(completed["id"], owner_user_id="1") == completed
+    assert jobs.get_job(unrelated["id"], owner_user_id="2") == unrelated_before
+    assert (cancelled.completed_count, cancelled.failed_count, cancelled.cancelled_count) == (1, 0, 2)
+    assert len(adapter.requests) == len(saver.calls) == len(real_service.list_items(pack.id)) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure",
     ["ordinary-transient", "typed-exhausted", "nonretryable", "quarantined", "retries-disabled"],
