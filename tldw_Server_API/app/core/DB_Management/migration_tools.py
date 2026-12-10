@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable, Iterator, Sequence
@@ -48,15 +49,6 @@ class TableMeta:
         self.pg_columns = [col.lower() for col in self.pg_columns]
         self.pk_columns = [col.lower() for col in self.pk_columns]
         self.sequence_columns = [col.lower() for col in self.sequence_columns]
-
-
-_DEFAULT_SKIP_SUFFIXES = (
-    '_fts',
-    '_fts_data',
-    '_fts_idx',
-    '_fts_docsize',
-    '_fts_config',
-)
 
 
 # The PostgreSQL content database can also hold data owned by other modules.
@@ -373,6 +365,62 @@ def _migrate_evaluations(
             backend.get_pool().close_all()
 
 
+_LEGACY_SHADOW_SUFFIXES = {
+    'fts3': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts4': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts5': ('content', 'data', 'idx', 'docsize', 'config'),
+    'rtree': ('node', 'parent', 'rowid'),
+    'rtree_i32': ('node', 'parent', 'rowid'),
+    'geopoly': ('node', 'parent', 'rowid'),
+}
+
+
+def _sqlite_virtual_storage(ddl: str) -> tuple[str, bool]:
+    """Identify the module and an FTS content option outside quoted SQL or comments."""
+    tokens = [
+        m[0]
+        for m in re.finditer(
+            r"""--[^\n]*|/\*.*?\*/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^]]*]|\w+|=""",
+            ddl,
+            re.DOTALL,
+        )
+        if not m[0].startswith(("--", "/*"))
+    ]
+    for index, token in enumerate(tokens):
+        if token.upper() == "USING":
+            module = tokens[index + 1].strip("\"`'[]").lower()
+            options = tokens[index + 2 :]
+            external_content = module in ("fts4", "fts5") and any(
+                key.lower() == "content" and value == "=" for key, value in zip(options, options[1:])
+            )
+            return module, external_content
+    return '', False
+
+
+def _sqlite_application_tables(conn: sqlite3.Connection) -> list[str]:
+    # Creation order matters when application dependencies have no declared FK.
+    catalog = conn.execute(
+        "SELECT name, lower(name), rootpage, sql FROM main.sqlite_master WHERE type='table' ORDER BY rowid"
+    ).fetchall()
+    if sqlite3.sqlite_version_info >= (3, 37):
+        shadows = {
+            r[0]
+            for r in conn.execute("SELECT lower(name) FROM pragma_table_list WHERE schema='main' AND type='shadow'")
+        }
+    else:
+        shadows = set()
+    for _, identity, rootpage, ddl in catalog:
+        if not rootpage and ddl:
+            module, external_content = _sqlite_virtual_storage(ddl)
+            if sqlite3.sqlite_version_info < (3, 37):
+                shadows.update(f"{identity}_{suffix}" for suffix in _LEGACY_SHADOW_SUFFIXES.get(module, ()))
+            # table_list marks this reserved name as a shadow even when the FTS
+            # declaration specifies external content and owns no such table.
+            if external_content:
+                shadows.discard(f"{identity}_content")
+    return [name for name, identity, rootpage, _ in catalog if rootpage and identity not in shadows]
+
+
 def _introspect_sqlite_schema(
     conn: sqlite3.Connection,
     skip_tables: Iterable[str] | None = None,
@@ -380,26 +428,14 @@ def _introspect_sqlite_schema(
     configured_skips = {name.lower() for name in (skip_tables or [])}
     tables: dict[str, TableMeta] = {}
 
-    # SQLite exposes virtual tables and their generated storage separately.
-    # Earlier SQLite releases return no rows for this pragma and still use the name filters.
-    derived_tables = {
-        row["name"]
-        for row in conn.execute("PRAGMA main.table_list")
-        if row["type"] in {"virtual", "shadow"}
-    }
-    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    table_names = [row[0] for row in cursor.fetchall()]
-
-    for raw_name in table_names:
+    for raw_name in _sqlite_application_tables(conn):
         normalized = raw_name.lower()
-        if raw_name in derived_tables or normalized.startswith('sqlite_'):
-            continue
-        if any(normalized.endswith(suffix) for suffix in _DEFAULT_SKIP_SUFFIXES):
+        if normalized.startswith('sqlite_'):
             continue
         if normalized in configured_skips:
             continue
 
-        columns_info = conn.execute(f'PRAGMA table_info("{raw_name}")').fetchall()
+        columns_info = conn.execute("SELECT name,type,pk FROM pragma_table_info(?, 'main')", (raw_name,)).fetchall()
         if not columns_info:
             continue
         columns = [row['name'] for row in columns_info]
@@ -411,7 +447,7 @@ def _introspect_sqlite_schema(
         ]
 
         dependencies = set()
-        fk_rows = conn.execute(f'PRAGMA foreign_key_list("{raw_name}")').fetchall()
+        fk_rows = conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (raw_name,)).fetchall()
         for fk in fk_rows:
             ref_table = fk['table'].lower()
             if ref_table and ref_table not in configured_skips:
