@@ -2974,8 +2974,8 @@ async def empty_notes_trash(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_service = _purge_sync_service(current_user)
-        result = _empty_notes_trash(db, user_id=str(current_user.id), sync_service=sync_service)
+        sync_service = await _run_db_call(_purge_sync_service, current_user)
+        result = await _run_db_call(_empty_notes_trash, db, user_id=str(current_user.id), sync_service=sync_service)
         published = bool(result.published_ids)
         return NotesTrashEmptyResponse(
             purged_count=len(result.purged_ids),
@@ -7848,8 +7848,9 @@ async def purge_note(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_service = _purge_sync_service(current_user)
-        result = _purge_trashed_note(
+        sync_service = await _run_db_call(_purge_sync_service, current_user)
+        result = await _run_db_call(
+            _purge_trashed_note,
             db,
             user_id=str(current_user.id),
             note_id=note_id,

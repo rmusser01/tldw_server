@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -290,6 +291,51 @@ def test_api_empty_trash_says_nothing_was_deleted_when_every_note_was_skipped(tm
     empty = client.post("/api/v1/notes/trash/empty").json()
     assert (empty["purged_count"], empty["skipped_count"], empty["failed_count"]) == (0, 0, 0)
     assert empty["message"] == "Trash is already empty."
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def test_api_purge_and_empty_trash_run_database_and_sync_work_off_the_event_loop(tmp_path, monkeypatch):
+    """Both routes are async; their blocking database and Sync calls must not run on the event loop."""
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+
+    db = _make_notes_db(tmp_path)
+    app = _make_test_app(db)
+    client = TestClient(app)
+    _bypass_rbac(app)
+    seen: list[tuple[str, bool]] = []
+    real_purge, real_empty = NoteStore.purge_deleted_note, NoteStore.empty_notes_trash
+
+    def lookup(_user_id):
+        seen.append(("sync lookup", _on_event_loop()))
+
+    def purge(self, *args, **kwargs):
+        seen.append(("purge", _on_event_loop()))
+        return real_purge(self, *args, **kwargs)
+
+    def empty(self, *args, **kwargs):
+        seen.append(("empty trash", _on_event_loop()))
+        return real_empty(self, *args, **kwargs)
+
+    _set_sync_service(monkeypatch, None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lookup
+    )
+    monkeypatch.setattr(NoteStore, "purge_deleted_note", purge)
+    monkeypatch.setattr(NoteStore, "empty_notes_trash", empty)
+    single, rest = _trash(db, "Single"), _trash(db, "Rest")
+
+    assert client.delete(f"/api/v1/notes/{single}/purge", headers={"expected-version": "2"}).status_code == 200
+    assert client.post("/api/v1/notes/trash/empty").json()["purged_count"] == 1
+
+    assert seen == [("sync lookup", False), ("purge", False), ("sync lookup", False), ("empty trash", False)]
+    assert db.get_note_by_id(rest, include_deleted=True) is None
 
 
 def test_api_purge_answers_404_for_an_unknown_note(tmp_path, monkeypatch):
