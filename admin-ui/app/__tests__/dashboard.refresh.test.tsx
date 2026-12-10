@@ -40,7 +40,10 @@ vi.mock('@/components/PermissionGuard', () => ({
 
 vi.mock('@/components/ResponsiveLayout', () => ({
   ResponsiveLayout: ({ children }: { children: ReactNode }) => (
-    <div data-testid="layout">{children}</div>
+    <div data-testid="layout">
+      <a href="/users/registration">Registration</a>
+      {children}
+    </div>
   ),
 }));
 
@@ -213,8 +216,11 @@ describe('DashboardPage refresh behavior', () => {
     });
     const view = render(<DashboardPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Pause auto-refresh' }));
+    const navigationLink = screen.getByRole('link', { name: 'Registration', exact: true });
+    navigationLink.focus();
     orgContext.selectedOrg = { id: 24 };
     view.rerender(<DashboardPage />);
+    expect(document.activeElement === navigationLink).toBe(true);
     expect(apiMock.getAuditLogs).toHaveBeenCalledWith(expect.objectContaining({ org_id: '24' }));
     expect(await screen.findByText('operator-B')).toBeInTheDocument();
     await act(async () => pending.resolve({ items: [{ id: 2, username: 'operator-A', action: 'read' }] }));

@@ -37,4 +37,3 @@ describe('monitoring-metrics', () => {
     expect(MONITORING_DEFAULT_SERIES_VISIBILITY.cpu).toBe(true);
   });
 });
-
