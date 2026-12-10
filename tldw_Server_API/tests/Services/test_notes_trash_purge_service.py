@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -252,6 +253,103 @@ async def test_a_pass_pages_through_owners(tmp_path: Path, monkeypatch: pytest.M
 
     assert (result.owners, result.purged) == (5, 5)
     assert all(dbs[owner].get_note_by_id(note_id, include_deleted=True) is None for owner, note_id in notes.items())
+
+
+@pytest.mark.asyncio
+async def test_a_pass_stops_between_notes_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown is checked before every note, so a long Trash does not outlast the worker's stop timeout."""
+    db = _db(tmp_path, 1)
+    first = _trashed(db, "First", "2026-01-01T00:00:00.000Z")
+    second = _trashed(db, "Second", "2026-01-02T00:00:00.000Z")
+    stop = asyncio.Event()
+    real = NoteStore.purge_deleted_note
+
+    def purge_then_stop(self: NoteStore, note_id: str, expected_version: int, **kwargs: Any) -> bool:
+        stop.set()
+        return real(self, note_id, expected_version, **kwargs)
+
+    monkeypatch.setattr(NoteStore, "purge_deleted_note", purge_then_stop)
+
+    result = await _pass({1: db}, stop_event=stop)
+
+    assert result.purged == 1
+    assert db.get_note_by_id(first, include_deleted=True) is None
+    assert db.get_note_by_id(second, include_deleted=True) is not None
+
+
+@pytest.mark.asyncio
+async def test_an_owner_without_a_notes_database_is_passed_over(tmp_path: Path) -> None:
+    db = _db(tmp_path, 1)
+    note = _trashed(db, "Expired", "2026-01-01T00:00:00.000Z")
+    looked_up: list[str] = []
+
+    def lookup(owner: str) -> None:
+        looked_up.append(owner)
+
+    result = await _pass({2: None, 1: db}, resolve_sync_service=lookup)
+
+    assert (result.owners, result.purged, result.failed_owners) == (2, 1, 0)
+    assert looked_up == ["1"]
+    assert db.get_note_by_id(note, include_deleted=True) is None
+
+
+@pytest.mark.asyncio
+async def test_opening_owners_on_sqlite_never_creates_a_notes_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user who never used Notes gets no ChaChaNotes file, no seeded character and no cache slot."""
+    from tldw_Server_API.app.core.DB_Management import DB_Manager
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(DB_Manager, "content_db_settings", SimpleNamespace(backend_type=BackendType.SQLITE))
+    opened: list[int] = []
+
+    async def provider(user_id: int, client_id: str | None = None) -> str:
+        opened.append(user_id)
+        return f"db-{user_id}"
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.chacha_db_provider.get_chacha_db_for_user_id", provider
+    )
+    (tmp_path / "7").mkdir()
+    (tmp_path / "7" / "ChaChaNotes.db").write_bytes(b"")
+
+    assert await service._open_owner_database(8) is None
+    assert await service._open_owner_database(7) == "db-7"
+    assert opened == [7]
+    assert not (tmp_path / "8").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_loop_retries_on_the_next_pass_when_authnz_is_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    stop = asyncio.Event()
+    attempts: list[int] = []
+    passes: list[dict[str, Any]] = []
+    waits: list[int] = []
+
+    async def owner_page_source() -> Any:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("AuthNZ database pool is not initialized")
+        return _owner_pages([])
+
+    async def fake_pass(**kwargs: Any) -> service.NotesTrashPurgePassResult:
+        passes.append(kwargs)
+        stop.set()
+        return service.NotesTrashPurgePassResult(owners=0, purged=0, published=0, failed_owners=0)
+
+    async def no_wait(_stop: asyncio.Event, seconds: int) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(service, "_authnz_owner_page", owner_page_source)
+    monkeypatch.setattr(service, "run_notes_trash_purge_pass", fake_pass)
+    monkeypatch.setattr(service, "_wait_for_next_pass", no_wait)
+
+    await asyncio.wait_for(service.run_notes_trash_purge_loop(stop), timeout=2)
+
+    assert (len(attempts), len(passes)) == (2, 1)
+    assert waits[0] == 86400
 
 
 @pytest.mark.asyncio

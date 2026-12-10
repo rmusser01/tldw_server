@@ -30,7 +30,7 @@ left in Trash for its next pass instead. Earlier revisions stay in the Sync log.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -202,6 +202,7 @@ def purge_trashed_notes(
     reason: NotePurgeReason,
     sync_service: Any | None,
     defer_unpublished: bool = False,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> NotesTrashPurgeResult:
     """Purge each listed note that is still in Trash at the listed version.
 
@@ -213,6 +214,8 @@ def purge_trashed_notes(
         reason: Recorded in a published tombstone.
         sync_service: The owner's active Sync v2 service, or ``None``.
         defer_unpublished: As for :func:`purge_trashed_note`.
+        stop_requested: Checked before each note; when it returns ``True`` the
+            remaining notes are left for a later run.
 
     Returns:
         The purged, published, skipped and failed note ids. A note restored or
@@ -223,6 +226,8 @@ def purge_trashed_notes(
 
     result = NotesTrashPurgeResult()
     for candidate in candidates:
+        if stop_requested is not None and stop_requested():
+            break
         note_id = str(candidate["id"])
         try:
             outcome = purge_trashed_note(
