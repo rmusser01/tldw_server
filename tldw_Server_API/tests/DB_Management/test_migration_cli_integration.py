@@ -403,17 +403,16 @@ def _drop_postgres_database(config: DatabaseConfig) -> None:
 
 
 @pytest.fixture()
-def temp_postgres_config() -> DatabaseConfig:
+def temp_postgres_config() -> Iterator[DatabaseConfig]:
     if not _postgres_server_reachable():
         pytest.skip("Postgres not reachable; skipping Postgres-backed tests")
 
     base = _base_postgres_config()
     cfg = _create_temp_postgres_database(base)
     try:
-        return cfg
+        yield cfg
     finally:
-        # pytest won't run this finally here; actual cleanup is done in tests' teardown where used
-        ...
+        _drop_postgres_database(cfg)
 
 
 @pytest.fixture()
@@ -606,12 +605,56 @@ def _postgres_counts(config: DatabaseConfig) -> tuple[int, int]:
     return media_count, claims_count
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("fail_copy", [False, True], ids=["copy", "rollback"])
+def test_content_migration_distinguishes_fts_storage_from_application_tables(
+    tmp_path,
+    temp_postgres_config,
+    monkeypatch,
+    fail_copy,
+):
+    source = tmp_path / "content-search.db"
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("CREATE VIRTUAL TABLE search_index USING fts5(body)")
+        conn.execute("INSERT INTO search_index(body) VALUES ('indexed text')")
+        conn.execute("CREATE TABLE archive_fts_data(payload TEXT)")
+        conn.execute("CREATE TABLE editorial_fts_content(payload TEXT)")
+        conn.execute("CREATE VIRTUAL TABLE editorial_fts USING fts5(payload, content='editorial_fts_content')")
+        conn.execute("INSERT INTO archive_fts_data VALUES ('article')")
+        conn.execute("INSERT INTO editorial_fts_content VALUES (?)", ("invalid" if fail_copy else "content",))
+
+    target = DatabaseBackendFactory.create_backend(temp_postgres_config)
+    try:
+        with target.transaction() as conn:
+            conn.execute("CREATE TABLE archive_fts_data(payload TEXT)")
+            conn.execute("CREATE TABLE editorial_fts_content(payload TEXT CHECK (payload <> 'invalid'))")
+            conn.execute("INSERT INTO archive_fts_data VALUES ('old data')")
+            conn.execute("INSERT INTO editorial_fts_content VALUES ('old content')")
+        writer = DatabaseBackendFactory.create_backend(temp_postgres_config)
+        monkeypatch.setattr(DatabaseBackendFactory, "create_backend", lambda _: writer)
+        if fail_copy:
+            with pytest.raises(DatabaseError, match="batch execution failed"):
+                migration_tools.migrate_sqlite_to_postgres(source, temp_postgres_config, batch_size=1)
+        else:
+            migration_tools.migrate_sqlite_to_postgres(source, temp_postgres_config, batch_size=1)
+        assert writer.get_pool().get_stats()["closed"]
+        assert target.execute("SELECT payload FROM archive_fts_data").scalar == ("old data" if fail_copy else "article")
+        assert target.execute("SELECT payload FROM editorial_fts_content").scalar == (
+            "old content" if fail_copy else "content"
+        )
+    finally:
+        target.get_pool().close_all()
+
+
 @requires_postgres_driver
 @pytest.mark.integration
 def test_migration_cli_transfers_content_rows(sqlite_media_db: Path, temp_postgres_config: DatabaseConfig) -> None:
     backend = DatabaseBackendFactory.create_backend(temp_postgres_config)
-    pg_media_db = MediaDatabase(db_path=":memory:", client_id="migration-target", backend=backend)
-    pg_media_db.close_connection()
+    try:
+        pg_media_db = MediaDatabase(db_path=":memory:", client_id="migration-target", backend=backend)
+        pg_media_db.close_connection()
+    finally:
+        backend.get_pool().close_all()
 
     migration_tools.migrate_sqlite_to_postgres(sqlite_media_db, temp_postgres_config, label="content", batch_size=16)
 
@@ -658,8 +701,6 @@ def test_migration_cli_transfers_content_rows(sqlite_media_db: Path, temp_postgr
         pytest.fail(
             f"Expected migrated claim text to round-trip, got {migrated_claim!r}"
         )
-    # Cleanup temporary DB
-    _drop_postgres_database(temp_postgres_config)
 
 
 def _postgres_workflow_counts(config: DatabaseConfig) -> tuple[int, int, int, int]:
@@ -763,7 +804,6 @@ def workflow_target(temp_postgres_config: DatabaseConfig) -> Iterator[WorkflowTa
         yield temp_postgres_config, backend
     finally:
         backend.get_pool().close_all()
-        _drop_postgres_database(temp_postgres_config)
 
 
 @pytest.mark.integration
