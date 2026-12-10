@@ -2533,6 +2533,20 @@ def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add server-side pins to notes and conversations (NL-10, decisions 13 and 29).
+
+    ``pinned_at`` is NULL when unpinned. It is not part of the Sync object, so
+    setting it leaves ``version`` and ``last_modified`` alone.
+    """
+    conn.execute("ALTER TABLE notes ADD COLUMN pinned_at DATETIME")
+    conn.execute("ALTER TABLE conversations ADD COLUMN pinned_at DATETIME")
+    conn.execute(
+        "UPDATE db_schema_version SET version = 92 WHERE schema_name = ? AND version = 91",
+        (ctx.schema_name,),
+    )
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2625,4 +2639,5 @@ SQLITE_STEPS: dict[int, str] = {
     88: "_migrate_from_v88_to_v89_sqlite",
     89: "_migrate_from_v89_to_v90_sqlite",
     90: "_migrate_from_v90_to_v91_sqlite",
+    91: "_migrate_from_v91_to_v92_sqlite",
 }
