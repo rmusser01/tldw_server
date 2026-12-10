@@ -9,6 +9,9 @@ references:
 - https://github.com/shirkattack/PromptCraft/blob/f828959016d1b07ba4ffec66725433ae8256c37b/API/app/services/try_service.py
 - https://github.com/rmusser01/tldw_chatbook/blob/dd2ef076d9492add70a9334fe8eefc19985dda39/tldw_chatbook/Prompt_Studio_Interop/server_prompt_studio_service.py
 - https://github.com/rmusser01/tldw_chatbook/blob/dd2ef076d9492add70a9334fe8eefc19985dda39/Docs/superpowers/specs/2026-08-01-console-prompt-improvement-design.md
+- Docs/Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/ADR/153-prompt-studio-reviewed-case-provenance.md
 ---
 
 ## Description
@@ -29,6 +32,7 @@ Let a Chatbook user decide whether to adopt a saved Studio prompt revision by tr
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Start in Chatbook's server-backed Studio workflow. Use get_prompt_history, get_prompt and execute_prompt on saved IDs. Resolve the default parent by parent_version_id because a renamed prompt may have a different history listing. Capture the input, provider and model once for both calls. Check partial failure and edits during a run with a fake provider. ADR required: no. The proposal composes existing project-scoped execution and case APIs.
+Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the compare-and-save journey with TASK-16154. Existing execution is reused. Proposed ADR-153 covers the shared lineage read. Implementation is pending.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

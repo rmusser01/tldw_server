@@ -13,6 +13,9 @@ references:
 - tldw_Server_API/app/api/v1/schemas/prompt_studio_test.py
 - tldw_Server_API/app/core/DB_Management/prompt_studio_db/repositories/prompt_versions.py
 - Docs/ADR/055-prompt-studio-db-single-implementation.md
+- Docs/Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md
+- Docs/ADR/153-prompt-studio-reviewed-case-provenance.md
 ---
 
 ## Description
@@ -33,6 +36,7 @@ Turn a specific bad Studio answer into a reusable case for later saved revisions
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Extend the comparison's editable case draft. Store the source prompt version in the owning project and resolve its ancestry using parent_version_id. The current test-case create contract accepts project_id and optional signature_id. Prompt names can change or match other prompts. Retain the reviewer note separately from the checkable expectation. For meeting notes with no assigned owner, a reviewer could supply the expected response “Unassigned”. ADR required: yes for durable case provenance. ADR-055 governs the Studio repository.
+Design and implementation plan drafted on 2026-12-10. Stage 2 specifies reviewed evidence, atomic save replay, family lookup and rerun. ADR required: yes. Proposed ADR-153 records the project-scoped persistence contract. Implementation is pending.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
