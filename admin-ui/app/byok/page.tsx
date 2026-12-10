@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Badge } from '@/components/ui/badge';
@@ -11,10 +11,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useOrgContext } from '@/components/OrgContextSwitcher';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, api } from '@/lib/api-client';
+import { subscribeAuthChange } from '@/lib/auth';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
-import { useConfirm } from '@/components/ui/confirm-dialog';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { KeyRound, RefreshCw, Plus, Trash2, Send, Server, X } from 'lucide-react';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
@@ -187,7 +187,6 @@ const PROVIDER_OPTIONS = [
 
 export default function ByokDashboardPage() {
   const { selectedOrg } = useOrgContext();
-  const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success: toastSuccess, error: showError } = useToast();
   const [metricsLoading, setMetricsLoading] = useState(false);
@@ -215,18 +214,39 @@ export default function ByokDashboardPage() {
   const [sharedKeys, setSharedKeys] = useState<SharedProviderKey[]>([]);
   const [sharedKeysLoading, setSharedKeysLoading] = useState(false);
   const [sharedKeysError, setSharedKeysError] = useState<string | null>(null);
-  const [showAddKey, setShowAddKey] = useState(false);
+  const [draftOrgId, setDraftOrgId] = useState<number | null>(null);
   const [newKeyProvider, setNewKeyProvider] = useState('openai');
   const [newKeyValue, setNewKeyValue] = useState('');
   const [addingKey, setAddingKey] = useState(false);
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const sharedKeysRequestIdRef = useRef(0);
+  const pendingKeyWrite = useRef<symbol | null>(null);
+  const showAddKey = draftOrgId !== null && selectedOrg?.id === draftOrgId;
 
   const resetAddKeyForm = useCallback(() => {
-    setShowAddKey(false);
+    pendingKeyWrite.current = null;
+    setDraftOrgId(null);
+    setAddingKey(false);
+    setNewKeyProvider('openai');
     setNewKeyValue('');
   }, []);
+
+  useLayoutEffect(() => {
+    resetAddKeyForm();
+    const unsubscribe = subscribeAuthChange(() => {
+      resetAddKeyForm();
+      sharedKeysRequestIdRef.current++;
+      setSharedKeys([]);
+      setSharedKeysError(null);
+      setSharedKeysLoading(false);
+    });
+    return () => {
+      unsubscribe();
+      pendingKeyWrite.current = null;
+      sharedKeysRequestIdRef.current++;
+    };
+  }, [resetAddKeyForm, selectedOrg?.id]);
 
   const loadMetrics = useCallback(async () => {
     setMetricsLoading(true);
@@ -620,34 +640,35 @@ export default function ByokDashboardPage() {
   };
 
   const handleAddSharedKey = async () => {
+    if (!showAddKey || draftOrgId === null || pendingKeyWrite.current !== null) return;
     if (!newKeyValue.trim()) {
       showError('API key required', 'Please enter the API key value.');
       return;
     }
 
-    if (!selectedOrg?.id) {
-      showError('Organization required', 'Please select an organization to add a shared key.');
-      return;
-    }
-
+    const submission = Symbol();
+    pendingKeyWrite.current = submission;
+    setAddingKey(true);
     try {
-      setAddingKey(true);
       await api.createSharedProviderKey({
         scope_type: 'org',
-        scope_id: selectedOrg.id,
+        scope_id: draftOrgId,
         provider: newKeyProvider,
         api_key: newKeyValue.trim(),
       });
+      if (pendingKeyWrite.current !== submission) return;
       toastSuccess('Key added', `Shared key for ${newKeyProvider} has been added.`);
-      setShowAddKey(false);
-      setNewKeyProvider('openai');
-      setNewKeyValue('');
+      resetAddKeyForm();
       void loadSharedKeys();
     } catch (err) {
+      if (pendingKeyWrite.current !== submission) return;
       const message = err instanceof Error ? err.message : 'Failed to add shared key.';
       showError('Add failed', message);
     } finally {
-      setAddingKey(false);
+      if (pendingKeyWrite.current === submission) {
+        pendingKeyWrite.current = null;
+        setAddingKey(false);
+      }
     }
   };
 
@@ -1119,7 +1140,7 @@ export default function ByokDashboardPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setShowAddKey(true)}
+                  onClick={() => setDraftOrgId(selectedOrg?.id ?? null)}
                   disabled={showAddKey || !selectedOrg?.id}
                   title={!selectedOrg?.id ? 'Select an organization first' : undefined}
                 >
@@ -1136,15 +1157,18 @@ export default function ByokDashboardPage() {
               )}
 
               {/* Add Key Form */}
-              {showAddKey && (
-                <div className="p-4 border rounded-lg space-y-3">
+              {showAddKey && selectedOrg && (
+                <div role="group" aria-labelledby="shared-key-draft-title" className="p-4 border rounded-lg space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium">Add Organization Provider Key</span>
+                    <span id="shared-key-draft-title" className="font-medium">
+                      Add provider key for {selectedOrg.name} (organization {draftOrgId})
+                    </span>
                     <AccessibleIconButton
                       icon={X}
                       label="Close form"
                       variant="ghost"
                       onClick={resetAddKeyForm}
+                      disabled={addingKey}
                     />
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -1182,7 +1206,7 @@ export default function ByokDashboardPage() {
                     >
                       Add Key
                     </Button>
-                    <Button variant="outline" onClick={resetAddKeyForm}>
+                    <Button variant="outline" onClick={resetAddKeyForm} disabled={addingKey}>
                       Cancel
                     </Button>
                   </div>

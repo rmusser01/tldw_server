@@ -1,13 +1,15 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { renderWithConfirmations as render } from '@/test-utils/render-with-confirmations';
 import ByokDashboardPage from '../page';
 import { api } from '@/lib/api-client';
+import { logout } from '@/lib/auth';
 
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null }));
 
 vi.mock('@/components/PermissionGuard', () => ({
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -21,7 +23,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => orgContext,
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -104,6 +106,7 @@ const completedValidationRun = {
 } as const;
 
 beforeEach(() => {
+  orgContext.selectedOrg = null;
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
@@ -180,10 +183,66 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
 describe('ByokDashboardPage', () => {
+  const alpha = { id: 11, name: 'Fixture Alpha' };
+  const beta = { id: 22, name: 'Fixture Beta' };
+
+  it('discards an organization draft on scope change and identifies the new write target', async () => {
+    orgContext.selectedOrg = alpha;
+    const page = render(<ByokDashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'fixture-for-alpha' } });
+    orgContext.selectedOrg = beta;
+    page.rerender(<ByokDashboardPage />);
+    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument();
+    expect(apiMock.createSharedProviderKey).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
+    const form = within(screen.getByRole('group', { name: /Fixture Beta/ }));
+    expect(form.getByLabelText<HTMLInputElement>('API Key').value).toBe('');
+    fireEvent.change(form.getByLabelText('API Key'), { target: { value: 'fixture-for-beta' } });
+    fireEvent.click(form.getByRole('button', { name: 'Add Key' }));
+    await waitFor(() => expect(apiMock.createSharedProviderKey).toHaveBeenCalledTimes(1));
+    expect(apiMock.createSharedProviderKey).toHaveBeenCalledWith({
+      scope_type: 'org', scope_id: beta.id, provider: 'openai', api_key: 'fixture-for-beta',
+    });
+  });
+
+  it('discards an unsubmitted draft on sign-out while the page is still mounted', async () => {
+    orgContext.selectedOrg = alpha;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    render(<ByokDashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'fixture-for-alpha' } });
+    await act(async () => { await logout(); });
+    expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument();
+    expect(apiMock.createSharedProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('ignores an earlier write completion after switching organizations', async () => {
+    let finishWrite!: () => void;
+    apiMock.createSharedProviderKey.mockReturnValue(new Promise<void>((done) => { finishWrite = done; }));
+    orgContext.selectedOrg = alpha;
+    const page = render(<ByokDashboardPage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'fixture-for-alpha' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add Key' }).at(-1)!);
+    expect(apiMock.createSharedProviderKey).toHaveBeenCalledTimes(1);
+    orgContext.selectedOrg = beta;
+    page.rerender(<ByokDashboardPage />);
+    await waitFor(() => expect(apiMock.getSharedProviderKeys).toHaveBeenLastCalledWith({
+      scope_type: 'org', scope_id: beta.id,
+    }));
+    const reads = apiMock.getSharedProviderKeys.mock.calls.length;
+    await act(async () => { finishWrite(); });
+    expect(apiMock.getSharedProviderKeys).toHaveBeenCalledTimes(reads);
+    expect(toastSuccessMock).not.toHaveBeenCalledWith('Key added', expect.anything());
+  });
+
   it('renders per-user BYOK usage with backend-backed validation history', async () => {
     render(<ByokDashboardPage />);
 
