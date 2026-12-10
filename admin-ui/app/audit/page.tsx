@@ -65,6 +65,7 @@ type AdminUserCandidate = UserWithKeyCount & {
 const SAVED_SEARCHES_STORAGE_KEY = 'admin.audit.saved-searches.v1';
 const ALERT_CHECK_INTERVAL_MS = 60_000;
 const COMPLIANCE_REPORT_LIMIT = 5000;
+const AUDIT_PAGE_LIMIT = 1000;
 
 /**
  * Action prefix used for the "Admin Actions Only" quick filter.
@@ -223,6 +224,7 @@ const buildComplianceReportHtml = ({
   selectedOrgId,
   generatedAt,
   totalEvents,
+  includedEvents,
   categoryCounts,
   userCounts,
   anomalies,
@@ -232,6 +234,7 @@ const buildComplianceReportHtml = ({
   selectedOrgId?: number;
   generatedAt: string;
   totalEvents: number;
+  includedEvents: number;
   categoryCounts: Array<{ category: string; count: number }>;
   userCounts: Array<{ userLabel: string; count: number }>;
   anomalies: string[];
@@ -276,7 +279,8 @@ const buildComplianceReportHtml = ({
 
     <section class="card">
       <h2>Summary</h2>
-      <p>Total events: <strong>${totalEvents}</strong></p>
+      <p>Events included: <strong>${includedEvents}</strong> of <strong>${totalEvents}</strong></p>
+      ${includedEvents < totalEvents ? '<p>Report truncated. The counts below describe only the included events.</p>' : ''}
     </section>
 
     <section class="card">
@@ -735,10 +739,7 @@ function AuditPageContent() {
     }
     try {
       setReportGenerating(true);
-      const params: Record<string, string> = {
-        limit: String(COMPLIANCE_REPORT_LIMIT),
-        offset: '0',
-      };
+      const params: Record<string, string> = {};
       if (selectedOrg?.id) {
         params.org_id = String(selectedOrg.id);
       }
@@ -752,8 +753,21 @@ function AuditPageContent() {
         params.days = '30';
       }
 
-      const response = await api.getAuditLogs(params);
-      const entries = Array.isArray(response) ? response : response.entries ?? [];
+      const entries: AuditLog[] = [];
+      let totalEvents = 0;
+      do {
+        const limit = Math.min(AUDIT_PAGE_LIMIT, COMPLIANCE_REPORT_LIMIT - entries.length);
+        const result = await api.getAuditLogs({ ...params, limit: String(limit), offset: String(entries.length) });
+        const batch = result.entries;
+        if (entries.length && totalEvents !== result.total) {
+          throw new Error('The audit log changed during the report. Generate the report again.');
+        }
+        totalEvents = result.total;
+        if (batch.length > limit || (!batch.length && entries.length < totalEvents)) {
+          throw new Error('The audit service returned an incomplete report page.');
+        }
+        entries.push(...batch);
+      } while (entries.length < Math.min(totalEvents, COMPLIANCE_REPORT_LIMIT));
       const summary = summarizeComplianceReport(entries);
       const generatedAt = new Date().toISOString();
       const periodLabel = reportStartDate && reportEndDate
@@ -764,7 +778,8 @@ function AuditPageContent() {
         reportPeriodLabel: periodLabel,
         selectedOrgId: selectedOrg?.id,
         generatedAt,
-        totalEvents: entries.length,
+        totalEvents,
+        includedEvents: entries.length,
         categoryCounts: summary.categoryCounts,
         userCounts: summary.userCounts,
         anomalies: summary.anomalies,
@@ -773,15 +788,9 @@ function AuditPageContent() {
       const suffix = new Date().toISOString().slice(0, 10);
       triggerBlobDownload(blob, `compliance-report-${reportType.replaceAll('_', '-')}-${suffix}.html`);
 
-      if (entries.length >= COMPLIANCE_REPORT_LIMIT) {
-        showError(
-          'Report may be incomplete',
-          `The report reached the ${COMPLIANCE_REPORT_LIMIT.toLocaleString()} event limit. Narrow the date range for a complete report.`
-        );
-      }
       success(
         'Compliance report generated',
-        `${COMPLIANCE_REPORT_TYPE_LABELS[reportType]} exported with ${entries.length} events.`
+        `${COMPLIANCE_REPORT_TYPE_LABELS[reportType]} includes ${entries.length} of ${totalEvents} events.${entries.length < totalEvents ? ' Report truncated.' : ''}`
       );
     } catch (err: unknown) {
       logger.error('Failed to generate compliance report', { component: 'AuditPage', error: err instanceof Error ? err.message : String(err) });

@@ -10,6 +10,7 @@ import { getScopedItem, setScopedItem } from '@/lib/scoped-storage';
 
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number } | null }));
 
 vi.mock('@/components/PermissionGuard', () => ({
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -23,7 +24,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => orgContext,
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -98,6 +99,7 @@ const baseEntry = {
 };
 
 beforeEach(() => {
+  orgContext.selectedOrg = null;
   window.localStorage.clear();
   toastSuccessMock.mockReset();
   toastErrorMock.mockReset();
@@ -234,6 +236,37 @@ describe('AuditPage', () => {
     expect(apiMock.testNotification).toHaveBeenCalled();
   });
 
+  it.each([0, 1001, 5001])('reports the scoped total and cap for %i events', async (total) => {
+    orgContext.selectedOrg = { id: 42 };
+    apiMock.getAuditLogs.mockImplementation(async (params) => {
+      const offset = Number(params.offset);
+      const limit = Number(params.limit);
+      if (limit > 1000) throw new Error('Page exceeds the API limit');
+      return {
+        total, limit, offset,
+        entries: Array.from({ length: Math.min(limit, Math.max(0, total - offset)) }, (_, i) =>
+          ({ ...baseEntry, id: String(offset + i), username: 'fixture-user' })),
+      };
+    });
+    const user = userEvent.setup();
+    render(<AuditPage />);
+    await user.click(await screen.findByRole('button', { name: 'Generate Compliance Report' }));
+    await waitFor(() => expect(createObjectURLMock).toHaveBeenCalledOnce());
+    const report = createObjectURLMock.mock.calls[0][0] as Blob;
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(report);
+    });
+    const expected = Math.min(total, 5000);
+    expect(text).toContain(`Events included: <strong>${expected}</strong> of <strong>${total}</strong>`);
+    expect(text.includes('Report truncated')).toBe(total > expected);
+    const pages = apiMock.getAuditLogs.mock.calls.map(([params]) => params).filter((params) => params.limit === '1000');
+    expect(pages.map((page) => Number(page.offset))).toEqual(
+      Array.from({ length: Math.max(1, Math.ceil(expected / 1000)) }, (_, index) => index * 1000));
+    expect(pages.every((page) => page.org_id === '42')).toBe(true);
+  });
+
   it('generates compliance report HTML download for selected date range and type', async () => {
     const user = userEvent.setup();
     render(<AuditPage />);
@@ -252,7 +285,7 @@ describe('AuditPage', () => {
         expect.objectContaining({
           start: '2026-02-01',
           end: '2026-02-17',
-          limit: '5000',
+          limit: '1000',
           offset: '0',
         })
       );
