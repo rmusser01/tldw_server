@@ -10,6 +10,7 @@ import platform
 import re
 import sys
 import time
+import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import contextmanager, suppress
 from ctypes.util import find_library as _ctypes_find_library
@@ -1370,7 +1371,7 @@ class KokoroAdapter(TTSAdapter):
                             ))
                         except _KOKORO_NONCRITICAL_EXCEPTIONS:
                             continue
-        except _KOKORO_NONCRITICAL_EXCEPTIONS as e:
+        except (*_KOKORO_NONCRITICAL_EXCEPTIONS, EOFError, zipfile.BadZipFile) as e:
             logger.warning(f"Kokoro voice discovery failed for {path}: {e}")
         if not dyn and not self.use_onnx:
             for vid in KOKORO_ENGLISH_VOICES:
