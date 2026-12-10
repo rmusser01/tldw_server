@@ -25,10 +25,10 @@ engine conversion.
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 Replace `<content-db>.db` with your configured per-user content DB filename in the examples below.
 
-### ChaChaNotes schema 96 with a separate runtime role
+### ChaChaNotes schema 98 with a separate runtime role
 
-PostgreSQL schema 96 and SQLite schema 90 converge the Chat and dev workspace catalogs,
-including installations already on dev's Persona video conversion schema. The upgrade retains
+PostgreSQL schema 98 and SQLite schema 92 converge the Chat and dev workspace catalogs,
+including installations already on dev's Workspace tool revision schema. The upgrade retains
 Chat history, existing order values, Document Workspace links, and Study and Persona conversion
 receipts. It does not infer insertion order for older messages. Keep a verified pre-upgrade backup.
 To roll back, restore it into a separate target rather than reopening the upgraded database
@@ -44,7 +44,7 @@ existing Media claims publication tables. Check the configured target first:
 `DATABASE_URL` takes precedence over the individual database settings for this
 command. Do not depend on per-user API warm-up to upgrade the schema. Confirm
 `SELECT version FROM db_schema_version WHERE schema_name = 'rag_char_chat_schema';`
-returns 96 in the ChaChaNotes schema before proceeding.
+returns 98 in the ChaChaNotes schema before proceeding.
 
 If the API connects as a separate role, the owner must grant that existing role
 access to the new message insertion-order ledger and its owned sequence. Use the

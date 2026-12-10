@@ -110,13 +110,14 @@ older binary on the migrated copy or merge a backup over a live data directory.
 
 ## Chat and Document Workspace catalog upgrade
 
-The current ChaChaNotes versions are SQLite 90 and PostgreSQL 96. Two
+The current ChaChaNotes versions are SQLite 92 and PostgreSQL 98. Two
 lineages previously used SQLite 86 and PostgreSQL 92 for different catalogs.
 The 86-to-87 and 92-to-93 steps handle either starting catalog and add
-Research Study publication receipts. The next two steps retain dev's
-Persona video catalog and conversion staging changes in order. The final
-89-to-90 and 95-to-96 steps also cover databases whose markers already
-passed the collision on either lineage.
+Research Study publication receipts. The following steps retain dev's
+Persona video, conversation scope epoch, and unbound Workspace revision
+changes in order. The final 91-to-92 and 97-to-98 steps reconcile databases
+that already passed the original collision, including databases already
+at dev's Workspace revision schema.
 
 The upgrade retains existing Chat history and sequence values, startup and
 provenance receipts, Document Workspace links, Study publications, and Persona

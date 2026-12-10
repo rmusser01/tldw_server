@@ -2539,7 +2539,67 @@ def _migrate_from_v94_to_v95_postgres(ctx, conn: Any) -> None:
 
 
 def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
-    """Complete catalogs for either lineage that already passed the V92 collision."""
+    """Add the owned chat scope epoch without rewriting versions or relaxing RLS."""
+    ctx.backend.execute(
+        "ALTER TABLE conversations ADD COLUMN scope_epoch BIGINT NOT NULL DEFAULT 0 CHECK (scope_epoch >= 0)",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        """CREATE FUNCTION advance_conversation_scope_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+               NEW.scope_epoch := OLD.scope_epoch + 1;
+               RETURN NEW;
+           END; $$""",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        """CREATE TRIGGER conversation_scope_epoch_advance
+           BEFORE UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
+           FOR EACH ROW
+           WHEN (OLD.scope_type IS DISTINCT FROM NEW.scope_type OR OLD.workspace_id IS DISTINCT FROM NEW.workspace_id
+                 OR OLD.client_id IS DISTINCT FROM NEW.client_id OR OLD.deleted IS DISTINCT FROM NEW.deleted)
+           EXECUTE FUNCTION advance_conversation_scope_epoch()""",
+        connection=conn,
+    )
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
+    """Issue private Workspace binding revisions without permitting non-null bindings."""
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        POSTGRES_V97_TOOL_BINDING_GUARD_BODY,
+    )
+
+    for statement in (
+        """ALTER TABLE workspaces
+           ADD COLUMN tool_policy_profile_id BIGINT CHECK (tool_policy_profile_id IS NULL),
+           ADD COLUMN tool_policy_profile_eligibility_epoch TEXT CHECK (tool_policy_profile_eligibility_epoch IS NULL),
+           ADD COLUMN tool_policy_binding_revision TEXT NOT NULL
+               DEFAULT replace(gen_random_uuid()::text, '-', '')""",
+        "CREATE FUNCTION advance_workspace_tool_binding_revision() RETURNS trigger LANGUAGE plpgsql "
+        f"AS $${POSTGRES_V97_TOOL_BINDING_GUARD_BODY}$$",
+        """CREATE TRIGGER workspaces_tool_binding_revision_guard
+           BEFORE INSERT OR UPDATE OF id, client_id, deleted, archived, native_chat_admission_closed,
+               system_operation_state, tool_policy_profile_id, tool_policy_profile_eligibility_epoch,
+               tool_policy_binding_revision ON workspaces
+           FOR EACH ROW EXECUTE FUNCTION advance_workspace_tool_binding_revision()""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 97 WHERE schema_name = %s AND version = 96",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 97:
+        raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
+def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
+    """Complete both Workspace catalogs after dev's released revision steps."""
     _ensure_postgres_workspace_catalogs(ctx, conn)
     # Published V93 passed the older scheduler bootstrap without these columns.
     ctx.backend.execute(
@@ -2549,10 +2609,10 @@ def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
         connection=conn,
     )
     ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 96 WHERE schema_name = %s AND version = 95",
+        "UPDATE db_schema_version SET version = 98 WHERE schema_name = %s AND version = 97",
         (ctx.schema_name,), connection=conn,
     )
-    if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 98:
         raise SchemaError("Workspace catalog PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
@@ -2585,4 +2645,6 @@ POSTGRES_STEPS: dict[int, str] = {
     93: "_migrate_from_v93_to_v94_postgres",
     94: "_migrate_from_v94_to_v95_postgres",
     95: "_migrate_from_v95_to_v96_postgres",
+    96: "_migrate_from_v96_to_v97_postgres",
+    97: "_migrate_from_v97_to_v98_postgres",
 }

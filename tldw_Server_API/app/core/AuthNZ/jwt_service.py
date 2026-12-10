@@ -118,9 +118,11 @@ class JWTService:
     def __init__(self, settings: Optional[Settings] = None):
         """Initialize JWT service"""
         self.settings = settings or get_settings()
+        auth_mode = self.settings.AUTH_MODE
+        self._multi_user_signing_authority = auth_mode == "multi_user"
 
         # Validate we're in multi-user mode
-        if self.settings.AUTH_MODE != "multi_user":
+        if not self._multi_user_signing_authority:
             logger.warning("JWTService initialized in single-user mode - JWT features may not work correctly")
 
         # JWT configuration
@@ -136,7 +138,7 @@ class JWTService:
             self._secondary_decode_key = self.settings.JWT_SECONDARY_SECRET
             if not self._encode_key:
                 # In single-user mode, allow initialization for hashing by deriving a per-instance key
-                if (self.settings.AUTH_MODE == "single_user" and getattr(self.settings, "SINGLE_USER_API_KEY", None)):
+                if auth_mode == "single_user" and getattr(self.settings, "SINGLE_USER_API_KEY", None):
                     try:
                         # Derive a stable surrogate secret from the API key
                         derived = derive_hmac_key(self.settings)
@@ -171,6 +173,11 @@ class JWTService:
             raise ConfigurationError("JWT_ALGORITHM", f"Unsupported algorithm: {self.algorithm}")
 
         logger.debug(f"JWTService initialized with algorithm: {self.algorithm}")
+
+    @property
+    def has_multi_user_signing_authority(self) -> bool:
+        """Whether this cached verifier was initialized for multi-user access tokens."""
+        return self._multi_user_signing_authority
 
     def create_access_token(
         self,

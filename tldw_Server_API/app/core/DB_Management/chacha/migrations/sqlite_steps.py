@@ -2522,13 +2522,55 @@ def _migrate_from_v88_to_v89_sqlite(ctx, conn: sqlite3.Connection) -> None:
 
 
 def _migrate_from_v89_to_v90_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Complete catalogs for either lineage that already passed the V86 collision."""
-    _ensure_sqlite_workspace_catalogs(ctx, conn)
+    """Track only committed conversation scope and liveness changes."""
+    conn.execute(
+        "ALTER TABLE conversations ADD COLUMN scope_epoch INTEGER NOT NULL DEFAULT 0 "
+        "CHECK (typeof(scope_epoch) = 'integer' AND scope_epoch >= 0)"
+    )
+    conn.execute(
+        """CREATE TRIGGER conversation_scope_epoch_advance
+           AFTER UPDATE OF scope_type, workspace_id, client_id, deleted ON conversations
+           WHEN OLD.scope_type IS NOT NEW.scope_type OR OLD.workspace_id IS NOT NEW.workspace_id
+             OR OLD.client_id IS NOT NEW.client_id OR OLD.deleted IS NOT NEW.deleted
+           BEGIN
+               UPDATE conversations SET scope_epoch = OLD.scope_epoch + 1 WHERE id = NEW.id;
+           END"""
+    )
     conn.execute(
         "UPDATE db_schema_version SET version = 90 WHERE schema_name = ? AND version = 89",
         (ctx.schema_name,),
     )
-    if sqlite_schema._get_db_version(ctx, conn) != 90:
+
+
+def _migrate_from_v90_to_v91_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Issue private Workspace binding revisions without enabling storage of a binding."""
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        SQLITE_V91_TOOL_BINDING_GUARDS,
+    )
+
+    for ddl in (
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_id INTEGER CHECK (tool_policy_profile_id IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_profile_eligibility_epoch TEXT "
+        "CHECK (tool_policy_profile_eligibility_epoch IS NULL)",
+        "ALTER TABLE workspaces ADD COLUMN tool_policy_binding_revision TEXT",
+        "UPDATE workspaces SET tool_policy_binding_revision = lower(hex(randomblob(16)))",
+        *SQLITE_V91_TOOL_BINDING_GUARDS.values(),
+    ):
+        conn.execute(ddl)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 91 WHERE schema_name = ? AND version = 90",
+        (ctx.schema_name,),
+    )
+
+
+def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Complete both Workspace catalogs after dev's released revision steps."""
+    _ensure_sqlite_workspace_catalogs(ctx, conn)
+    conn.execute(
+        "UPDATE db_schema_version SET version = 92 WHERE schema_name = ? AND version = 91",
+        (ctx.schema_name,),
+    )
+    if sqlite_schema._get_db_version(ctx, conn) != 92:
         raise SchemaError("Workspace catalog SQLite migration failed version verification.")  # noqa: TRY003
 
 
@@ -2623,4 +2665,6 @@ SQLITE_STEPS: dict[int, str] = {
     87: "_migrate_from_v87_to_v88_sqlite",
     88: "_migrate_from_v88_to_v89_sqlite",
     89: "_migrate_from_v89_to_v90_sqlite",
+    90: "_migrate_from_v90_to_v91_sqlite",
+    91: "_migrate_from_v91_to_v92_sqlite",
 }

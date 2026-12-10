@@ -485,6 +485,8 @@ class IncidentWebhookCommandAcceptance:
 def _read_store_strict(
     path: Path,
     max_bytes: int = _STRICT_STORE_MAX_BYTES,
+    *,
+    allow_blank: bool = True,
 ) -> tuple[dict[str, Any], bytes]:
     """Read and parse one bounded store snapshot from a single descriptor."""
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
@@ -521,6 +523,8 @@ def _read_store_strict(
 
     payload = b"".join(chunks)
     if not payload.strip():
+        if not allow_blank:
+            raise ValueError("System ops store is blank")
         return {}, payload
     try:
         text = payload.decode("utf-8")
@@ -763,7 +767,18 @@ def _normalize_feature_flag_record(value: Any) -> dict[str, Any]:
     return normalized
 
 
-def get_maintenance_state() -> dict[str, Any]:
+def get_maintenance_state(*, strict: bool = False) -> dict[str, Any]:
+    """Read maintenance state, optionally refusing an unreadable or malformed snapshot."""
+    if strict:
+        store, _ = _read_store_strict(_STORE_PATH, allow_blank=False)
+        state = store.get("maintenance", _default_store()["maintenance"])
+        if not isinstance(state, dict) or type(state.get("enabled")) is not bool:
+            raise ValueError("System ops maintenance state is malformed")
+        for name, item_type in (("allowlist_user_ids", int), ("allowlist_emails", str)):
+            values = state.get(name, [])
+            if type(values) is not list or any(type(value) is not item_type for value in values):
+                raise ValueError("System ops maintenance allowlist is malformed")
+        return state
     with _locked_store() as store:
         return dict(store["maintenance"])
 

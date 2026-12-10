@@ -234,11 +234,13 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (96 if postgres else 90)
+        assert version == (98 if postgres else 92)
         for table, column in (
             ("native_chat_quota_intents", "quota_owner_json"),
             ("native_chat_asset_references", "role"),
             ("conversations", "source_incarnation_id"),
+            ("conversations", "scope_epoch"),
+            ("workspaces", "tool_policy_binding_revision"),
         ):
             assert column in {row["name"] for row in database.backend.get_table_info(table, connection=connection)}
         protected_tables = {
@@ -327,10 +329,10 @@ def _install_released_study_catalog(ctx, connection):
 def collided_catalog(db_factory, monkeypatch, request):
     """Build the two collision inputs or the exact parents' post-collision catalogs."""
     catalog = request.param
-    dev = catalog in ("dev_document", "dev_head")
+    dev = catalog in ("dev_document", "dev_head", "latest_dev")
     versions = {
         "published_chat": (86, 92), "dev_document": (85, 91),
-        "published_head": (87, 93), "dev_head": (89, 95),
+        "published_head": (87, 93), "dev_head": (89, 95), "latest_dev": (91, 97),
     }
     sqlite_version, postgres_version = versions[catalog]
     with monkeypatch.context() as historical:
@@ -342,7 +344,7 @@ def collided_catalog(db_factory, monkeypatch, request):
         if catalog == "published_head":
             historical.setattr(sqlite_steps, "_ensure_sqlite_workspace_catalogs", _install_released_document_links)
             historical.setattr(postgres_steps, "_ensure_postgres_workspace_catalogs", _install_released_document_links)
-        elif catalog == "dev_head":
+        elif catalog in ("dev_head", "latest_dev"):
             historical.setattr(sqlite_steps, "_migrate_from_v85_to_v86", _released_dev_document_step)
             historical.setattr(postgres_steps, "_migrate_from_v91_to_v92_postgres", _released_dev_document_step)
             historical.setattr(sqlite_steps, "_ensure_sqlite_workspace_catalogs", _install_released_study_catalog)
@@ -370,7 +372,9 @@ def collided_catalog(db_factory, monkeypatch, request):
             )
         assert database.backend.table_exists("document_chat_links", connection=connection) is document
         assert database.backend.table_exists("message_insertion_order", connection=connection) is (not dev)
-        assert database.backend.table_exists("research_study_outputs", connection=connection) is (catalog == "dev_head")
+        assert database.backend.table_exists("research_study_outputs", connection=connection) is (
+            catalog in ("dev_head", "latest_dev")
+        )
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
@@ -378,8 +382,8 @@ def collided_catalog(db_factory, monkeypatch, request):
         if catalog == "dev_document":
             expected_version += 1
         assert version == expected_version
-    if catalog in ("published_head", "dev_head"):
-        _seed_parent_head_data(database, include_dev_receipts=catalog == "dev_head")
+    if catalog in ("published_head", "dev_head", "latest_dev"):
+        _seed_parent_head_data(database, include_dev_receipts=dev)
     return database, conversation, message
 
 
@@ -453,6 +457,56 @@ def test_parent_heads_converge_and_reopen(db_factory, collided_catalog, request,
         fresh.close_all_connections()
 
 
+@pytest.mark.parametrize("collided_catalog", ["latest_dev"], indirect=True)
+def test_latest_dev_catalog_preserves_revision_authority_across_upgrade(db_factory, collided_catalog):
+    old, conversation, _ = collided_catalog
+    with old.transaction() as connection:
+        for deleted in (True, False):
+            connection.execute("UPDATE conversations SET deleted = ? WHERE id = ?", (deleted, conversation))
+        revision = connection.execute(
+            "SELECT tool_policy_binding_revision FROM workspaces WHERE id = ?", ("retained-study",),
+        ).fetchone()["tool_policy_binding_revision"]
+        assert connection.execute(
+            "SELECT scope_epoch FROM conversations WHERE id = ?", (conversation,),
+        ).fetchone()["scope_epoch"] == 2
+    assert len(revision) == 32
+
+    reopened = _assert_catalog_converges_and_reopens(db_factory, collided_catalog)
+
+    with reopened.transaction() as connection:
+        assert connection.execute(
+            "SELECT scope_epoch FROM conversations WHERE id = ?", (conversation,),
+        ).fetchone()["scope_epoch"] == 2
+        row = connection.execute(
+            "SELECT tool_policy_binding_revision, tool_policy_profile_id, tool_policy_profile_eligibility_epoch "
+            "FROM workspaces WHERE id = ?", ("retained-study",),
+        ).fetchone()
+    assert tuple(row[key] for key in (
+        "tool_policy_binding_revision", "tool_policy_profile_id", "tool_policy_profile_eligibility_epoch",
+    )) == (revision, None, None)
+
+
+@pytest.mark.parametrize("db_factory", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("collided_catalog", ["latest_dev"], indirect=True)
+def test_latest_dev_sqlite_review_index_failure_rolls_back_reconciliation(db_factory, collided_catalog):
+    old, _, _ = collided_catalog
+    with old.transaction() as connection:
+        connection.execute("DROP INDEX uq_flashcard_active_review_scope")
+        connection.execute(
+            "CREATE INDEX uq_flashcard_active_review_scope ON flashcard_review_sessions (scope_key)"
+        )
+    before = _catalog_rows(old)
+    old.close_connection()
+
+    with pytest.raises(CharactersRAGDBError, match="Unexpected uq_flashcard_active_review_scope definition"):
+        db_factory()
+
+    with old.transaction() as connection:
+        assert old._get_db_version(connection) == 91
+        assert not old.backend.table_exists("message_insertion_order", connection=connection)
+    assert _catalog_rows(old) == before
+
+
 def _workspace_constraint_and_index_catalog(database):
     tables = {
         "document_chat_links", "message_insertion_order", "workspace_chat_startup_receipts",
@@ -501,7 +555,7 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
     upgraded = db_factory()
     with upgraded.transaction() as connection:
-        assert upgraded._get_schema_version_postgres(connection) == 96
+        assert upgraded._get_schema_version_postgres(connection) == 98
         columns = connection.execute(
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'flashcard_reviews' "
@@ -528,19 +582,19 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
         assert latest["deleted"] is False
 
 
-def test_pg_v96_installs_review_columns_before_version_bump(monkeypatch):
+def test_pg_v98_installs_review_columns_before_version_bump(monkeypatch):
     backend, connection = Mock(), object()
     ctx = SimpleNamespace(backend=backend, schema_name="rag_char_chat_schema")
     monkeypatch.setattr(postgres_steps, "_ensure_postgres_workspace_catalogs", lambda *_: None)
-    monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", lambda *_: 96)
+    monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", lambda *_: 98)
 
-    postgres_steps._migrate_from_v95_to_v96_postgres(ctx, connection)
+    postgres_steps._migrate_from_v97_to_v98_postgres(ctx, connection)
 
     calls = backend.execute.call_args_list
     ddl = " ".join(call.args[0] for call in calls[:-1])
     assert "ADD COLUMN IF NOT EXISTS pre_review_state_json TEXT" in ddl
     assert "ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE" in ddl
-    assert "SET version = 96" in calls[-1].args[0]
+    assert "SET version = 98 WHERE schema_name = %s AND version = 97" in calls[-1].args[0]
     assert all(call.kwargs["connection"] is connection for call in calls)
 
 
@@ -564,15 +618,15 @@ def test_published_v87_sqlite_late_failure_rolls_back_table_copy(db_factory, col
     before = _catalog_rows(old)
     catalog_before = _workspace_constraint_and_index_catalog(old)
     old.close_connection()
-    migrate = sqlite_steps._migrate_from_v89_to_v90_sqlite
+    migrate = sqlite_steps._migrate_from_v91_to_v92_sqlite
 
-    def fail_after_v90(ctx, connection):
+    def fail_after_v92(ctx, connection):
         migrate(ctx, connection)
-        assert ctx.db._get_db_version(connection) == 90
+        assert ctx.db._get_db_version(connection) == 92
         raise CharactersRAGDBError("injected late SQLite migration failure")
 
     with monkeypatch.context() as failure:
-        failure.setattr(sqlite_steps, "_migrate_from_v89_to_v90_sqlite", fail_after_v90)
+        failure.setattr(sqlite_steps, "_migrate_from_v91_to_v92_sqlite", fail_after_v92)
         with pytest.raises(CharactersRAGDBError, match="injected late SQLite migration failure"):
             db_factory()
 
@@ -983,12 +1037,12 @@ def test_pg_bootstrap_advances_in_place_and_rechecks_v93(pg_bootstrap_harness, o
     assert applied == list(range(old_version, 93))
 
 
-@pytest.mark.parametrize("old_version", [91, 92, 93, 94, 95])
-def test_pg_bootstrap_advances_only_pending_steps_to_v96(pg_bootstrap_harness, old_version):
-    ctx, checks, repairs, live_connection, migration_connection, applied = pg_bootstrap_harness(old_version, 96)
+@pytest.mark.parametrize("old_version", [91, 92, 93, 94, 95, 96, 97])
+def test_pg_bootstrap_advances_only_pending_steps_to_v98(pg_bootstrap_harness, old_version):
+    ctx, checks, repairs, live_connection, migration_connection, applied = pg_bootstrap_harness(old_version, 98)
     schema_bootstrap._initialize_schema_postgres(ctx)
-    assert applied == list(range(old_version, 96))
+    assert applied == list(range(old_version, 98))
     assert checks == [
-        (live_connection, old_version), (migration_connection, old_version), (migration_connection, 96),
+        (live_connection, old_version), (migration_connection, old_version), (migration_connection, 98),
     ]
     assert repairs == [migration_connection]

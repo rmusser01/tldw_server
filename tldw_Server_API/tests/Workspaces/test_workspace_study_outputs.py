@@ -25,13 +25,19 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAGDB]:
+def db(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CharactersRAGDB]:
+    backend_name, _, catalog = request.param.partition("-")
     backend = (
         DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        if request.param == "postgres"
+        if backend_name == "postgres"
         else None
     )
-    repository = CharactersRAGDB(str(tmp_path / "study.db"), client_id="1", backend=backend)
+    with monkeypatch.context() as schema:
+        if catalog == "legacy":
+            # Install the Study catalogs without later schema changes that the upgrade will replay.
+            schema.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 87)
+            schema.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 93)
+        repository = CharactersRAGDB(str(tmp_path / "study.db"), client_id="1", backend=backend)
     for workspace_id in ("ws-1", "ws-2"):
         repository.workspace_store.upsert_workspace(workspace_id, workspace_id)
         repository.workspace_store.add_workspace_source(
@@ -42,6 +48,7 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAG
     repository.close_all_connections()
 
 
+@pytest.mark.parametrize("db", ["sqlite-legacy", "postgres-legacy"], indirect=True)
 @pytest.mark.parametrize(
     "drop_table",
     [
@@ -51,9 +58,14 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAG
 )
 def test_upgrade_installs_both_tables_from_the_previous_version(db: CharactersRAGDB, drop_table: str) -> None:
     version_query = "SELECT version FROM db_schema_version WHERE schema_name = ?"
-    version = db.execute_query(version_query, (db._SCHEMA_NAME,)).fetchone()["version"]
-    previous_version = 92 if db.backend_type == BackendType.POSTGRESQL else 86
+    postgres = db.backend_type == BackendType.POSTGRESQL
+    version = CharactersRAGDB._POSTGRES_SCHEMA_VERSION if postgres else CharactersRAGDB._CURRENT_SCHEMA_VERSION
+    previous_version = 92 if postgres else 86
     with db.transaction() as conn:
+        assert conn.execute(version_query, (db._SCHEMA_NAME,)).fetchone()["version"] == previous_version + 1
+        assert "scope_epoch" not in {
+            column["name"] for column in db.backend.get_table_info("conversations", connection=conn)
+        }
         conn.execute(drop_table)
         conn.execute(
             "UPDATE db_schema_version SET version = ? WHERE schema_name = ?",
