@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
@@ -79,6 +80,59 @@ def test_pin_and_unpin_are_idempotent_and_leave_the_sync_object_alone(
 
     assert _snapshot(db, note_id) == before
     assert _sync_log_count(db, note_id) == logged
+
+
+def _row_update_marker(db: CharactersRAGDB) -> Callable[[str], object]:
+    """Return a reader whose value changes whenever an UPDATE touches the note's row.
+
+    PostgreSQL writes a new row version, with a new ``xmin``, for every matched
+    UPDATE, even one that changes no value. On SQLite a test trigger counts them.
+    """
+    if db.backend_type == BackendType.POSTGRESQL:
+        return lambda note_id: db.execute_query(
+            "SELECT xmin::text AS marker FROM notes WHERE id = ?", (note_id,)
+        ).fetchone()["marker"]
+    db.execute_query("CREATE TABLE test_note_updates (note_id TEXT PRIMARY KEY, n INTEGER NOT NULL)", commit=True)
+    db.execute_query(
+        "CREATE TRIGGER test_note_updates_count AFTER UPDATE ON notes BEGIN "
+        "INSERT INTO test_note_updates (note_id, n) VALUES (OLD.id, 1) "
+        "ON CONFLICT(note_id) DO UPDATE SET n = n + 1; END",
+        commit=True,
+    )
+
+    def updates(note_id: str) -> int:
+        row = db.execute_query("SELECT n FROM test_note_updates WHERE note_id = ?", (note_id,)).fetchone()
+        return int(row["n"]) if row else 0
+
+    return updates
+
+
+def test_a_no_op_pin_or_unpin_writes_nothing(db_factory: Callable[..., CharactersRAGDB]) -> None:
+    """An idempotent pin or unpin must not UPDATE the row.
+
+    A matched UPDATE fires SQLite's ``notes_au`` FTS trigger and PostgreSQL's
+    BEFORE UPDATE tsvector trigger, reindexing the note for nothing.
+    """
+    db = db_factory()
+    store = db.note_store
+    note_id = db.add_note(title="Plan", content="Body")
+    marker = _row_update_marker(db)
+
+    unwritten = marker(note_id)
+    store.set_note_pinned(note_id, False)
+    assert marker(note_id) == unwritten
+
+    store.set_note_pinned(note_id, True)
+    pinned = marker(note_id)
+    assert pinned != unwritten  # the marker sees real writes
+    store.set_note_pinned(note_id, True)
+    assert marker(note_id) == pinned
+
+    store.set_note_pinned(note_id, False)
+    unpinned = marker(note_id)
+    assert unpinned != pinned
+    assert store.set_note_pinned(note_id, False)["pinned_at"] is None
+    assert marker(note_id) == unpinned
 
 
 def test_pin_refuses_missing_and_trashed_notes(db_factory: Callable[..., CharactersRAGDB]) -> None:

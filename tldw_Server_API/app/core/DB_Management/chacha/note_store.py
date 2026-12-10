@@ -2737,7 +2737,18 @@ class NoteStore:
     # and ``last_modified`` alone, so open editors keep their expected-version, and
     # the ``sync_log`` triggers (title, content, last_modified, version, deleted)
     # stay quiet. They publish nothing to Sync v2; that pin domain lands with #3182.
-    # The notes FTS trigger still reindexes the row, which is harmless.
+    # Any matched UPDATE still fires the notes FTS trigger (SQLite) or the
+    # tsvector trigger (PostgreSQL) and reindexes the row, so pin and unpin only
+    # write a row whose pin actually changes.
+
+    def _active_note_exists(self, conn: Any, note_id: str) -> bool:
+        """Whether ``note_id`` is an active (not trashed) note of this owner."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        row = conn.execute(
+            f"SELECT 1 FROM notes WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        ).fetchone()
+        return row is not None
 
     def _pin_active_note(self, conn: Any, note_id: str, pinned_at: str) -> str:
         """Pin one active owned note unless it is pinned already.
@@ -2746,24 +2757,29 @@ class NoteStore:
         trashed or another owner's note).
         """
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
-        active = (note_id, self._deleted_value(False)) + owner_params
         cursor = conn.execute(
             f"UPDATE notes SET pinned_at = ? WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NULL",  # nosec B608
-            (pinned_at,) + active,
+            (pinned_at, note_id, self._deleted_value(False)) + owner_params,
         )
         if cursor.rowcount:
             return "pinned"
-        exists = conn.execute(
-            f"SELECT 1 FROM notes WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
-            active,
-        ).fetchone()
-        return "already_pinned" if exists is not None else "skipped"
+        return "already_pinned" if self._active_note_exists(conn, note_id) else "skipped"
+
+    def _unpin_active_note(self, conn: Any, note_id: str) -> bool:
+        """Unpin one active owned note if it is pinned; return whether the note was found."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = NULL WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NOT NULL",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        )
+        return bool(cursor.rowcount) or self._active_note_exists(conn, note_id)
 
     def set_note_pinned(self, note_id: str, pinned: bool) -> dict[str, Any]:
         """Pin or unpin an active note without touching its Sync object.
 
-        Both directions are idempotent: pinning keeps an existing ``pinned_at``
-        and unpinning an unpinned note changes nothing. No expected-version is
+        Both directions are idempotent and write the row only when its pin
+        changes: pinning keeps an existing ``pinned_at`` and unpinning an
+        unpinned note writes nothing. No expected-version is
         needed, because ``version`` and ``last_modified`` never change.
 
         Returns:
@@ -2773,17 +2789,12 @@ class NoteStore:
             ConflictError: The note is missing, trashed or another owner's ("not found").
         """
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
-        active = (note_id, self._deleted_value(False)) + owner_params
         with self._ctx.transaction() as conn:
             if pinned:
-                outcome = self._pin_active_note(conn, note_id, self._ctx.utc_now_iso())
+                found = self._pin_active_note(conn, note_id, self._ctx.utc_now_iso()) != "skipped"
             else:
-                cursor = conn.execute(
-                    f"UPDATE notes SET pinned_at = NULL WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
-                    active,
-                )
-                outcome = "pinned" if cursor.rowcount else "skipped"
-            if outcome == "skipped":
+                found = self._unpin_active_note(conn, note_id)
+            if not found:
                 raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
             row = conn.execute(
                 f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
