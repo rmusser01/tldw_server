@@ -44,3 +44,16 @@ An independent HCI/UX and backend-to-UI audit of `/notes` (`TASK-16052`) identif
 
 - `TASK-16052` tracks Horizons 0–2 implementation, backend purge endpoint, frontend/backend tests, typecheck, and Bandit verification.
 - Governing ADRs preserved: [ADR-031](031-notes-capability-sync-domains.md), [ADR-037](037-canonical-notes-link-sync-and-derived-graph-projections.md), [ADR-038](038-canonical-notes-attachment-registry-and-blob-lifecycle.md), [ADR-039](039-canonical-notes-task-sync-and-derived-checklist-projections.md), [ADR-040](040-synchronized-moodboards-and-studio-authority.md), [ADR-065](065-independent-notes-knowledge-provenance.md).
+
+## Amendment: permanent delete under Sync v2, and Trash retention (2026-12-10)
+
+Owner decision 28 (Wave 10 of #3101, NL-06) replaces the Sync v2 half of consequence 5. Every permanent delete goes through one shared purge (`tldw_Server_API/app/core/Notes/trash_purge.py`): the single-note `"Delete permanently"`, `"Empty Trash"`, MCP `notes.delete` with `permanent=true`, and the Trash retention job. A permanent delete needs the note in Trash at the expected version; a live note is still refused with 409. It removes the note row and the rows that hang off it. When Sync v2 is active for the owner, it tells synced devices under the #3198 rule (D7 §5.4 with Q8):
+
+- A note the Sync log already shows as deleted, because it went to Trash through the log, is purged and nothing more is published.
+- A note Sync never saw is purged and published as an id-only tombstone. The payload holds only `deleted_at` and `reason` (`user_purged` or `retention_purged`), never the title or content. A device that kept a copy deletes it. A device that later pushes the id gets a conflict that blocks nothing.
+- A note the log still holds live gets its tombstone recorded first, as the soft-delete route records one, and is then purged.
+- When the dataset is blocked, or another dataset holds the note (Q9), the note is purged locally and nothing is published. Sync never makes a purge fail.
+
+A purge does not rewrite Sync history: the log keeps the note's earlier revisions. Purge responses gain `sync_tombstone_published`. `sync_retention_active` stays, marked deprecated, and clients no longer need to warn that cloud history is "retained per sync policy".
+
+Notes stay in Trash for 30 days. The `notes_trash_purge_task` worker purges, owner by owner, every note in Trash whose `last_modified` (the time it went to Trash) is older than the window, through the same purge with reason `retention_purged`. Settings: `NOTES_TRASH_PURGE_ENABLED` (on by default, off in test mode), `NOTES_TRASH_RETENTION_DAYS` (default 30; 0 or less turns the job off), `NOTES_TRASH_PURGE_INTERVAL_SEC` (default 86400) and `NOTES_TRASH_PURGE_BATCH` (default 200). `GET /api/v1/notes/trash` reports `trash_retention_days`, which is null when the job is off.
