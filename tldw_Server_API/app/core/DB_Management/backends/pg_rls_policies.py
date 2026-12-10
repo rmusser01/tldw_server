@@ -59,6 +59,7 @@ COLLECTIONS_OWNER_TABLES = (
     "audio_studio_section_source_pins",
     "audio_studio_ready_export_attempts",
     "reading_bookmark_devices", "reading_bookmark_items", "reading_bookmark_receipts",
+    "reading_content_devices", "reading_content_items", "reading_content_receipts",
 )
 
 

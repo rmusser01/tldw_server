@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as exchange
+from tldw_Server_API.app.core.Collections import reading_content_exchange as content
 
 
 class _Selection(BaseModel):
@@ -45,6 +46,11 @@ class _Write(_Enable):
         return cls.canonical_uuid(value)
 
 
+class _ContentScan(_Enable):
+    after: str | None = Field(default=None, min_length=1, max_length=2048)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
 @contextmanager
 def _checked(service, db, user, dataset, device):
     try:
@@ -61,6 +67,70 @@ def _checked(service, db, user, dataset, device):
 
 
 def install(router, get_service, user_id):
+    from . import reading_copy_sync
+
+    reading_copy_sync.install(router, get_service, user_id)
+
+    @router.get("/reading/content/readiness")
+    def reading_content_readiness(
+        dataset_id: Annotated[str, Query(min_length=1, max_length=255)],
+        device_id: Annotated[str, Query(min_length=1, max_length=255)],
+        user=Depends(get_request_user),
+        service=Depends(get_service),
+        db=Depends(get_collections_db_for_user),
+    ):
+        with _checked(service, db, user_id(user), dataset_id, device_id):
+            return content.selection(db, dataset_id, device_id)
+
+    @router.post("/reading/content/enable")
+    def enable_reading_content(
+        request: _Enable,
+        user=Depends(get_request_user),
+        service=Depends(get_service),
+        db=Depends(get_collections_db_for_user),
+    ):
+        with _checked(service, db, user_id(user), request.dataset_id, request.device_id):
+            return content.selection(db, request.dataset_id, request.device_id, enable_epoch=request.owner_epoch)
+
+    @router.post("/reading/content/scan")
+    def scan_reading_content(
+        request: _ContentScan,
+        user=Depends(get_request_user),
+        service=Depends(get_service),
+        db=Depends(get_collections_db_for_user),
+    ):
+        with _checked(service, db, user_id(user), request.dataset_id, request.device_id):
+            return content.scan(
+                db,
+                request.dataset_id,
+                request.device_id,
+                request.owner_epoch,
+                request.after,
+                request.limit,
+                service=service,
+            )
+
+    @router.put("/reading/content/items/{content_id}")
+    def write_reading_content(
+        content_id: str,
+        request: _Write,
+        user=Depends(get_request_user),
+        service=Depends(get_service),
+        db=Depends(get_collections_db_for_user),
+    ):
+        with _checked(service, db, user_id(user), request.dataset_id, request.device_id):
+            return content.put(
+                db,
+                request.dataset_id,
+                request.device_id,
+                request.owner_epoch,
+                content_id,
+                request.mutation_id,
+                request.expected_head,
+                request.record,
+                service=service,
+            )
+
     @router.get("/reading/readiness")
     def reading_readiness(
         dataset_id: Annotated[str, Query(min_length=1, max_length=255)],
