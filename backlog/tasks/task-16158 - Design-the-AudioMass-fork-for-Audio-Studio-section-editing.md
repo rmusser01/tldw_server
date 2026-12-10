@@ -28,12 +28,13 @@ Specify how Audio Studio adopts a vendored AudioMass editor for chapter and segm
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: yes. ADR-157 proposes browser ownership of individual section editing and server ownership of revisions, immutable audio, Ready selection, and project export. ADR-003 governs background export and ADR-020 governs content storage. Maintainer review of the written design is pending. The Ready selection and five-minute pilot are design defaults for review.
 Verified documentation links and headings, ADR index membership, Backlog canonical format and unique task IDs. Bandit is not applicable to this Markdown-only change under ADR-006. Browser qualification and implementation planning are pending.
+Design review requested before planning. Reviewed pinned AudioMass 21f5ee1 and current Audio Studio paths. Revised the spec and proposed ADR to isolate section audio concurrency from the generation revision, allow explicit Ready selection of a generated take, freeze the reviewed export snapshot with replay before preconditions, and specify storage recovery, browser sandbox qualification, PCM frame boundaries, compressor tail and large transfer limits. Browser and runtime qualification remain pending. The revised design is ready for maintainer review before the implementation plan.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Drafted the AudioMass section editing specification and proposed ADR-157. The design covers repeatable saves, browser mixdown, explicit Ready selection and export from pinned inputs. The written design awaits maintainer review.
+Drafted and reviewed the AudioMass section editing specification and proposed ADR-157. The revised design covers section-scoped concurrency, repeatable saves, browser mixdown, explicit Ready selection of a mix or take, and export from the exact reviewed inputs. The revised design awaits maintainer review.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
