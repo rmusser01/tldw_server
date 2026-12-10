@@ -214,3 +214,30 @@ def test_require_model_true_with_missing_or_blank_model_raises_stable_policy_err
 
     assert exc_info.value.code == "model_required"
     assert exc_info.value.message == "Model is required"
+
+
+@pytest.mark.unit
+def test_a_defaulted_model_takes_the_configured_provider_not_a_guess():
+    settings = {"embedding_provider": " Local_API ", "embedding_model": "nomic-embed-text"}
+    intent = resolve_provider_model(
+        None, None, settings_config=settings, require_model=False, guess_provider=_fallback_guess
+    )
+    assert (intent.provider, intent.model) == ("local_api", "nomic-embed-text")
+
+
+@pytest.mark.unit
+def test_an_explicit_model_still_takes_the_name_heuristic_with_a_configured_provider():
+    settings = {"embedding_provider": "local_api", "embedding_model": "nomic-embed-text"}
+    intent = resolve_provider_model(
+        "text-embedding-3-small", None, settings_config=settings, require_model=False, guess_provider=_fallback_guess
+    )
+    assert intent.provider == "fallback-provider"  # the name path; not the configured provider
+
+
+@pytest.mark.unit
+def test_a_provider_header_wins_over_the_configured_provider_for_a_defaulted_model():
+    settings = {"embedding_provider": "local_api", "embedding_model": "nomic-embed-text"}
+    intent = resolve_provider_model(
+        None, "cohere", settings_config=settings, require_model=False, guess_provider=_fallback_guess
+    )
+    assert intent.provider == "cohere"

@@ -134,3 +134,22 @@ async def test_tree_segmenter_default_embedder_refuses_an_admin_denied_model(den
     with pytest.raises(HTTPException) as exc:
         await _segmenter()._default_embedder(["a"])
     assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+
+
+@pytest.fixture
+def configured_local_api(monkeypatch):
+    monkeypatch.setitem(
+        settings, "EMBEDDING_CONFIG", {"embedding_provider": "local_api", "embedding_model": "nomic-embed-text"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_workflow_embed_adapter_defaults_to_the_configured_provider(calls, workflow_embed, configured_local_api):
+    await workflow_embed({"texts": ["a"]}, {"user_id": "7"})
+    assert [(c["provider"], c["model_id"]) for c in calls] == [("local_api", "nomic-embed-text")]
+
+
+@pytest.mark.asyncio
+async def test_tree_segmenter_defaults_to_the_configured_provider(calls, configured_local_api):
+    await _segmenter()._default_embedder(["a"])
+    assert [(c["provider"], c["model_id"]) for c in calls] == [("local_api", "nomic-embed-text")]

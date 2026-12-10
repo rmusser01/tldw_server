@@ -63,10 +63,12 @@ def resolve_provider_model(
     requested_model = model if isinstance(model, str) else None
     requested_provider = provider_header if isinstance(provider_header, str) else None
 
+    model_was_defaulted = False
     if model is None or (isinstance(model, str) and not model.strip()):
         if require_model:
             raise EmbeddingPolicyError("model_required", "Model is required")
         model = _default_model(settings_config)
+        model_was_defaulted = True
 
     prefix_provider, stripped_model = split_provider_model(model)
     explicit_provider = _normalize_provider(provider_header)
@@ -97,7 +99,10 @@ def resolve_provider_model(
             model_was_provider_qualified=True,
         )
 
-    resolved_provider = _heuristic_provider(stripped_model)
+    # A defaulted model belongs to the configured provider, whatever its name looks like.
+    resolved_provider = _configured_provider(settings_config) if model_was_defaulted else None
+    if resolved_provider is None:
+        resolved_provider = _heuristic_provider(stripped_model)
     if resolved_provider is None and guess_provider is not None:
         guessed_provider = guess_provider(stripped_model, None)
         if guessed_provider:
@@ -113,6 +118,12 @@ def resolve_provider_model(
         provider_was_explicit=False,
         model_was_provider_qualified=False,
     )
+
+
+def _configured_provider(settings_config: Mapping[str, object] | None) -> str | None:
+    if isinstance(settings_config, Mapping):
+        return _normalize_provider(settings_config.get("embedding_provider"))
+    return None
 
 
 def _default_model(settings_config: Mapping[str, object] | None) -> object:
