@@ -51,6 +51,16 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
     MAX_REGEX_MATCH_TIME_MS,
     safe_parse_json_dict,
 )
+from tldw_Server_API.app.core.Character_Chat.dictionary_metadata import (
+    MAX_DICTIONARY_CATEGORY,
+    MAX_DICTIONARY_DESCRIPTION,
+    MAX_DICTIONARY_NAME,
+    DictionaryCreateMetadata,
+    normalize_dictionary_category,
+    normalize_dictionary_ids,
+    normalize_dictionary_tags,
+    positive_dictionary_id,
+)
 
 # Import shared regex safety utilities
 from tldw_Server_API.app.core.Character_Chat.regex_safety import (
@@ -163,6 +173,26 @@ def _is_unique_violation(error: Exception) -> bool:
     return "unique constraint" in message or "duplicate key" in message
 
 
+def _decode_timed_effects(value: Any, *, stored: bool = False) -> dict[str, int]:
+    """Decode a timing object, including the extra JSON layer written by old clones."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+            if stored and isinstance(value, str):
+                value = json.loads(value)
+        except ValueError as exc:
+            raise InputError("Invalid dictionary timing JSON") from exc
+    if value is None:
+        value = {}
+    durations = {"sticky": 0, "cooldown": 0, "delay": 0}
+    if not isinstance(value, dict) or any(
+        key not in durations or type(seconds) is not int or seconds < 0
+        for key, seconds in value.items()
+    ):
+        raise InputError("Dictionary timing must contain nonnegative integer durations")
+    return durations | value
+
+
 def _escape_like_pattern(query: str) -> str:
     """
     Escape SQL LIKE wildcards to prevent pattern injection.
@@ -210,6 +240,7 @@ class ChatDictionaryEntry:
         entry_id: Optional[int] = None,
         enabled: bool = True,
         case_sensitive: bool = True,
+        is_regex: bool | None = None,
     ):
         """
         Initialize a dictionary entry.
@@ -226,6 +257,7 @@ class ChatDictionaryEntry:
             timed_effects: Dictionary with sticky, cooldown, delay settings
             max_replacements: Maximum number of replacements per processing
             entry_id: Database ID (for persistence)
+            is_regex: Explicit matching mode. Omit to recognize legacy /pattern/flags.
         """
         self.entry_id = entry_id
         self.raw_key = key
@@ -266,7 +298,7 @@ class ChatDictionaryEntry:
         self.is_regex = False
         self.key_pattern_str = ""
         self.key_flags = 0
-        self.key = self._compile_key(key)
+        self.key = self._compile_key(key, is_regex)
 
         # Runtime state (not persisted)
         self.last_triggered: Optional[datetime] = None
@@ -283,19 +315,19 @@ class ChatDictionaryEntry:
         except _regex.error as exc:
             raise re.error(str(exc)) from exc
 
-    def _compile_key(self, key_str: str) -> Union[re.Pattern, _regex.Pattern, str]:
+    def _compile_key(self, key_str: str, is_regex: bool | None = None) -> Union[re.Pattern, _regex.Pattern, str]:
         """
         Compile the key pattern, detecting regex format.
 
         Supports /pattern/flags format for regex patterns.
         Uses safe compilation to prevent ReDoS attacks.
         """
-        self.is_regex = False
+        self.is_regex = bool(is_regex)
         self.key_flags = 0
         pattern_to_compile = key_str
 
         # Check for /pattern/flags format
-        if key_str.startswith("/") and len(key_str) > 1:
+        if is_regex is not False and key_str.startswith("/") and len(key_str) > 1:
             last_slash_idx = key_str.rfind("/")
             if last_slash_idx > 0:
                 pattern_to_compile = key_str[1:last_slash_idx]
@@ -451,8 +483,11 @@ class ChatDictionaryEntry:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChatDictionaryEntry":
         """Create instance from database dictionary."""
-        # Use safe parsing with structure validation for timed_effects
-        timed_effects = safe_parse_json_dict(data.get("timed_effects"), "timed_effects")
+        try:
+            timed_effects = _decode_timed_effects(data.get("timed_effects"), stored=True)
+        except InputError:
+            logger.warning("Ignoring malformed stored dictionary timing")
+            timed_effects = {}
 
         entry = cls(
             key=data.get("key") or data.get("pattern", ""),
@@ -464,6 +499,7 @@ class ChatDictionaryEntry:
             entry_id=data.get("id"),
             enabled=bool(data.get("enabled", data.get("is_enabled", 1))),
             case_sensitive=bool(data.get("case_sensitive", data.get("is_case_sensitive", 1))),
+            is_regex=False if "is_regex" in data and not data["is_regex"] else None,
         )
         # Respect persisted is_regex flag if present
         if "is_regex" in data:
@@ -503,6 +539,7 @@ def process_dictionary_entries(
     token_budget: Optional[int],
     count_tokens: Callable[[str], int],
     on_replacement: Optional[Callable[[ChatDictionaryEntry, int], None]] = None,
+    reject_over_budget: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Apply the existing iterative replacement loop to detached entry objects."""
     if len(text) > MAX_CHAT_DICTIONARY_TEXT_LENGTH:
@@ -525,14 +562,16 @@ def process_dictionary_entries(
                 finally:
                     entry.max_replacements = original_max
                 if count > 0:
-                    text = new_text
-                    iteration_replacements += count
-                    stats["replacements"] += count
-                    if entry.entry_id not in stats["entries_used"]:
-                        stats["entries_used"].append(entry.entry_id)
-                    if on_replacement is not None:
-                        on_replacement(entry, count)
-                    if token_budget and count_tokens(text) > token_budget:
+                    over_budget = bool(token_budget) and count_tokens(new_text) > token_budget
+                    if not (over_budget and reject_over_budget):
+                        text = new_text
+                        iteration_replacements += count
+                        stats["replacements"] += count
+                        if entry.entry_id not in stats["entries_used"]:
+                            stats["entries_used"].append(entry.entry_id)
+                        if on_replacement is not None:
+                            on_replacement(entry, count)
+                    if over_budget:
                         warnings.warn(
                             f"Token budget ({token_budget}) exceeded after {stats['replacements']} replacements",
                             TokenBudgetExceededWarning, stacklevel=2,
@@ -576,14 +615,30 @@ class ChatDictionaryService:
         self._last_used_at: dict[int, datetime] = {}
 
     @contextmanager
-    def _connection(self):
-        """Use the backend's supported transaction while preserving SQLite contexts."""
+    def _connection(self, existing: Any = None):
+        """Borrow an import connection or use the backend's normal transaction."""
+        if existing is not None:
+            yield existing
+            return
         if self.db.backend_type == BackendType.POSTGRESQL:
             with self.db.transaction() as conn:
                 yield conn
         else:
             with self.db.get_connection() as conn:
                 yield conn
+
+    @contextmanager
+    def _import_transaction(self):
+        """Roll back just this import when a caller catches its failure inside an outer transaction."""
+        with self.db.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT chat_dictionary_import")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chat_dictionary_import")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT chat_dictionary_import")
 
     def _init_tables(self):
         """Initialize dictionary tables in the user's database if they don't exist."""
@@ -1074,6 +1129,9 @@ class ChatDictionaryService:
         category: Optional[str] = None,
         tags: Optional[list[str]] = None,
         included_dictionary_ids: Optional[list[int]] = None,
+        *,
+        is_active: bool = True,
+        _connection: Any = None,
     ) -> int:
         """
         Create a new chat dictionary for the user.
@@ -1089,11 +1147,22 @@ class ChatDictionaryService:
             ConflictError: If a dictionary with this name already exists
         """
         try:
-            with self._connection() as conn:
+            metadata = DictionaryCreateMetadata(
+                name=name,
+                description=description,
+                category=category,
+                tags=tags,
+                included_dictionary_ids=included_dictionary_ids,
+                default_token_budget=default_token_budget,
+            )
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
+        try:
+            with self._connection(_connection) as conn:
                 normalized_includes = self._validate_included_dictionary_ids(
                     conn,
                     dictionary_id=None,
-                    included_dictionary_ids=included_dictionary_ids or [],
+                    included_dictionary_ids=metadata.included_dictionary_ids,
                 )
                 insert_sql = """
                     INSERT INTO chat_dictionaries (
@@ -1102,17 +1171,19 @@ class ChatDictionaryService:
                         category,
                         tags,
                         included_dictionary_ids,
-                        default_token_budget
+                        default_token_budget,
+                        is_active
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                 """
                 params = (
-                    name,
-                    description,
-                    self._normalize_dictionary_category(category),
-                    self._serialize_dictionary_tags(tags),
+                    metadata.name,
+                    metadata.description,
+                    metadata.category,
+                    self._serialize_dictionary_tags(metadata.tags),
                     self._serialize_included_dictionary_ids(normalized_includes),
-                    self._coerce_positive_int(default_token_budget),
+                    metadata.default_token_budget,
+                    is_active,
                 )
                 if self.db.backend_type == BackendType.POSTGRESQL:
                     insert_sql += " RETURNING id"
@@ -1144,7 +1215,8 @@ class ChatDictionaryService:
                     summary="Dictionary created",
                     include_deleted=True,
                 )
-                conn.commit()
+                if _connection is None:
+                    conn.commit()
                 logger.info(f"Created dictionary '{name}' with ID {dictionary_id}")
                 self._invalidate_cache()
                 return int(dictionary_id)
@@ -1260,86 +1332,15 @@ class ChatDictionaryService:
             logger.error(f"Error listing dictionaries with counts: {e}")
             raise CharactersRAGDBError(f"Error listing dictionaries with counts: {e}") from e
 
+    _normalize_dictionary_category = staticmethod(normalize_dictionary_category)
+
     @staticmethod
-    def _normalize_dictionary_category(value: Any) -> Optional[str]:
-        if value is None:
-            return None
-        normalized = str(value).strip()
-        return normalized or None
-
-    @classmethod
-    def _normalize_dictionary_tags(cls, value: Any) -> list[str]:
-        if value is None:
-            return []
-        raw_values: list[Any]
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return []
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                parsed = [part.strip() for part in stripped.split(",")]
-            if isinstance(parsed, (list, tuple, set)):
-                raw_values = list(parsed)
-            else:
-                raw_values = [parsed]
-        elif isinstance(value, (list, tuple, set)):
-            raw_values = list(value)
-        else:
-            return []
-
-        normalized: list[str] = []
-        seen: set[str] = set()
-        for item in raw_values:
-            if item is None:
-                continue
-            tag = str(item).strip()
-            if not tag:
-                continue
-            dedupe_key = tag.lower()
-            if dedupe_key in seen:
-                continue
-            seen.add(dedupe_key)
-            normalized.append(tag)
-        return normalized[:20]
+    def _normalize_dictionary_tags(value: Any) -> list[str]:
+        return normalize_dictionary_tags(value, stored=True)
 
     @staticmethod
     def _normalize_included_dictionary_ids(value: Any) -> list[int]:
-        if value is None:
-            return []
-        raw_values: list[Any]
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return []
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                parsed = [part.strip() for part in stripped.split(",")]
-            if isinstance(parsed, (list, tuple, set)):
-                raw_values = list(parsed)
-            else:
-                raw_values = [parsed]
-        elif isinstance(value, (list, tuple, set)):
-            raw_values = list(value)
-        else:
-            return []
-
-        normalized: list[int] = []
-        seen: set[int] = set()
-        for raw in raw_values:
-            if raw is None or isinstance(raw, bool):
-                continue
-            try:
-                dictionary_id = int(raw)
-            except (TypeError, ValueError):
-                continue
-            if dictionary_id <= 0 or dictionary_id in seen:
-                continue
-            seen.add(dictionary_id)
-            normalized.append(dictionary_id)
-        return normalized[:50]
+        return normalize_dictionary_ids(value, stored=True)
 
     @classmethod
     def _serialize_included_dictionary_ids(cls, value: Any) -> Optional[str]:
@@ -1353,9 +1354,12 @@ class ChatDictionaryService:
         conn: Any,
         *,
         dictionary_id: Optional[int],
-        included_dictionary_ids: list[int],
+        included_dictionary_ids: Any,
     ) -> list[int]:
-        normalized = self._normalize_included_dictionary_ids(included_dictionary_ids)
+        try:
+            normalized = normalize_dictionary_ids(included_dictionary_ids)
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         if not normalized:
             return []
 
@@ -1442,7 +1446,10 @@ class ChatDictionaryService:
 
     @classmethod
     def _serialize_dictionary_tags(cls, value: Any) -> Optional[str]:
-        normalized = cls._normalize_dictionary_tags(value)
+        try:
+            normalized = normalize_dictionary_tags(value)
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         if not normalized:
             return None
         return json.dumps(normalized)
@@ -1450,7 +1457,13 @@ class ChatDictionaryService:
     @classmethod
     def _normalize_dictionary_row(cls, row: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(row)
-        normalized["category"] = cls._normalize_dictionary_category(normalized.get("category"))
+        # Older imports could exceed the public metadata limits. Keep their stored values intact.
+        if isinstance(normalized.get("name"), str):
+            normalized["name"] = normalized["name"][:MAX_DICTIONARY_NAME]
+        if isinstance(normalized.get("description"), str):
+            normalized["description"] = normalized["description"][:MAX_DICTIONARY_DESCRIPTION]
+        category = normalize_dictionary_category(normalized.get("category"))
+        normalized["category"] = category[:MAX_DICTIONARY_CATEGORY] if category else None
         normalized["tags"] = cls._normalize_dictionary_tags(normalized.get("tags"))
         normalized["included_dictionary_ids"] = cls._normalize_included_dictionary_ids(
             normalized.get("included_dictionary_ids")
@@ -1464,7 +1477,9 @@ class ChatDictionaryService:
         return str(value)
 
     def _build_entry_snapshot_payload(self, row_dict: dict[str, Any]) -> dict[str, Any]:
-        entry = ChatDictionaryEntry.from_dict(row_dict).to_dict()
+        parsed_entry = ChatDictionaryEntry.from_dict(row_dict)
+        entry = parsed_entry.to_dict()
+        entry["timed_effects"] = parsed_entry.timed_effects
         entry["dictionary_id"] = row_dict.get("dictionary_id")
         entry["sort_order"] = row_dict.get("sort_order")
         entry["usage_count"] = int(row_dict.get("usage_count") or 0)
@@ -1825,7 +1840,7 @@ class ChatDictionaryService:
                     normalized_includes = self._validate_included_dictionary_ids(
                         conn,
                         dictionary_id=int(dictionary_id) if dictionary_id is not None else None,
-                        included_dictionary_ids=included_dictionary_ids or [],
+                        included_dictionary_ids=included_dictionary_ids,
                     )
                 updates.append("included_dictionary_ids = ?")
                 params.append(self._serialize_included_dictionary_ids(normalized_includes))
@@ -1971,6 +1986,8 @@ class ChatDictionaryService:
         group: Optional[str] = None,
         timed_effects: Optional[dict[str, int]] = None,
         max_replacements: Optional[int] = None,
+        *,
+        _connection: Any = None,
         **kwargs,
     ) -> int:
         """
@@ -2016,32 +2033,21 @@ class ChatDictionaryService:
                         raise InputError("Probability must be between 0.0 and 1.0")
                     probability_f = float(probability)
 
-            # Compile pattern to check validity - raise re.error for invalid regex
-            try:
-                entry = ChatDictionaryEntry(
-                    pattern,
-                    replacement,
-                    probability_f,
-                    group,
-                    timed_effects,
-                    0 if max_replacements is None else int(max_replacements),
-                    enabled=bool(enabled),
-                    case_sensitive=bool(case_sensitive),
-                )
-                # Override regex decision if type provided
-                if entry_type is not None:
-                    entry.is_regex = entry_type == "regex"
-                    if entry.is_regex and not _is_compiled_regex(entry.key):
-                        # Use safe regex compilation to validate the pattern and protect against ReDoS.
-                        # The compiled pattern is not stored on this transient instance; persistence
-                        # relies on the `is_regex` flag and `from_dict` will recompile as needed.
-                        entry._compile_regex_pattern(entry.key_pattern_str)
-            except re.error:
-                raise
+            entry = ChatDictionaryEntry(
+                pattern,
+                replacement,
+                probability_f,
+                group,
+                timed_effects,
+                0 if max_replacements is None else int(max_replacements),
+                enabled=bool(enabled),
+                case_sensitive=bool(case_sensitive),
+                is_regex=entry_type == "regex" if entry_type is not None else None,
+            )
 
             timed_effects_json = json.dumps(timed_effects or {"sticky": 0, "cooldown": 0, "delay": 0})
 
-            with self._connection() as conn:
+            with self._connection(_connection) as conn:
                 next_sort_order_row = conn.execute(
                     "SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_sort_order "
                     "FROM dictionary_entries WHERE dictionary_id = ?",
@@ -2105,7 +2111,8 @@ class ChatDictionaryService:
                         change_type="entry_add",
                         summary=f"Added entry {int(entry_id)}",
                     )
-                conn.commit()
+                if _connection is None:
+                    conn.commit()
 
                 logger.info(f"Added entry {entry_id} to dictionary {dictionary_id}")
                 self._invalidate_cache()
@@ -2303,7 +2310,10 @@ class ChatDictionaryService:
         For global processing, active root dictionaries are traversed in
         alphabetical order (name, id).
         """
-        target_dictionary_id = self._coerce_positive_int(dictionary_id)
+        try:
+            target_dictionary_id = positive_dictionary_id(dictionary_id) if dictionary_id is not None else None
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         try:
             with self._connection() as conn:
                 rows = conn.execute(
@@ -2446,20 +2456,11 @@ class ChatDictionaryService:
             record_snapshot = bool(kwargs.get("record_snapshot", True))
 
             if pattern is not None:
-                entry = ChatDictionaryEntry(pattern, "test")
-                if entry_type is not None:
-                    is_regex_requested = entry_type == "regex"
-                    # Validate regex pattern if explicitly requested
-                    if is_regex_requested and not entry.is_regex:
-                        # Entry didn't auto-detect as regex, try to compile it explicitly
-                        try:
-                            _safe_compile_regex(pattern)
-                        except re.error as e:
-                            raise InputError(f"Invalid regex pattern: {e}") from e
-                    entry.is_regex = is_regex_requested
                 updates.append("key = ?")
+                params.append(pattern)
+            if entry_type is not None:
                 updates.append("is_regex = ?")
-                params.extend([pattern, bool(entry.is_regex)])
+                params.append(entry_type == "regex")
 
             if replacement is not None:
                 updates.append("content = ?")
@@ -2503,17 +2504,20 @@ class ChatDictionaryService:
             updates.append("updated_at = CURRENT_TIMESTAMP")
             params.append(entry_id)
 
-            with self._connection() as conn:
-                dictionary_id_row = conn.execute(
-                    "SELECT dictionary_id FROM dictionary_entries WHERE id = ?",
-                    (entry_id,),
-                ).fetchone()
-                if isinstance(dictionary_id_row, dict):
-                    dictionary_id_for_entry = dictionary_id_row.get("dictionary_id")
-                elif hasattr(dictionary_id_row, "_mapping"):
-                    dictionary_id_for_entry = dictionary_id_row._mapping.get("dictionary_id")
-                else:
-                    dictionary_id_for_entry = dictionary_id_row[0] if dictionary_id_row else None
+            with self.db.transaction() as conn:
+                # SQLite begins an immediate transaction. PostgreSQL locks this entry
+                # so a partial edit validates the same pair it will actually store.
+                query = "SELECT dictionary_id, key, is_regex FROM dictionary_entries WHERE id = ?"
+                if self.db.backend_type == BackendType.POSTGRESQL:
+                    query += " FOR UPDATE"
+                current = conn.execute(query, (entry_id,)).fetchone()
+                if current is None:
+                    return False
+                if pattern is not None or entry_type is not None:
+                    effective_regex = entry_type == "regex" if entry_type is not None else bool(current["is_regex"])
+                    if effective_regex:
+                        effective_pattern = current["key"] if pattern is None else pattern
+                        ChatDictionaryEntry(effective_pattern, "", is_regex=True)
 
                 set_clause = _build_safe_update_clause(updates, _ENTRY_UPDATE_FIELDS)
                 update_entry_sql_template = "UPDATE dictionary_entries SET {set_clause} WHERE id = ?"
@@ -2521,19 +2525,20 @@ class ChatDictionaryService:
                 cursor = conn.execute(update_entry_sql, tuple(params))
 
                 if cursor.rowcount > 0:
-                    if record_snapshot and dictionary_id_for_entry is not None:
+                    if record_snapshot:
                         self._create_dictionary_version_snapshot(
                             conn,
-                            int(dictionary_id_for_entry),
+                            int(current["dictionary_id"]),
                             change_type="entry_update",
                             summary=f"Updated entry {int(entry_id)}",
                         )
-                    conn.commit()
                     logger.info(f"Updated dictionary entry {entry_id}")
                     self._invalidate_cache()
                     return True
                 return False
 
+        except re.error as exc:
+            raise InputError(f"Invalid regex pattern: {exc}") from exc
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error updating dictionary entry: {e}")
             raise CharactersRAGDBError(f"Error updating dictionary entry: {e}") from e
@@ -3213,6 +3218,8 @@ class ChatDictionaryService:
         max_iterations: int = 5,
         token_budget: Optional[int] = None,
         return_stats: bool = False,
+        *,
+        reject_over_budget: bool = False,
         **kwargs,
     ) -> Union[str, tuple[str, dict[str, Any]]]:
         """
@@ -3224,6 +3231,7 @@ class ChatDictionaryService:
             group: Optional group filter
             max_iterations: Maximum processing iterations
             token_budget: Optional token limit (alias: max_tokens)
+            reject_over_budget: Stop before applying a replacement that would exceed the limit.
 
         Returns:
             - When return_stats=True: a tuple of (processed_text, stats_dict)
@@ -3305,6 +3313,7 @@ class ChatDictionaryService:
         text, stats = process_dictionary_entries(
             text, entries, max_iterations=max_iterations, token_budget=effective_token_budget,
             count_tokens=self.count_tokens, on_replacement=track_replacement,
+            reject_over_budget=reject_over_budget,
         )
         self._record_entry_usage_counts(entry_usage_increments)
         self._record_transform_activity_snapshot(
@@ -3325,7 +3334,34 @@ class ChatDictionaryService:
         """Public token counter to support tests; can be patched/mocked."""
         return _count_tokens(text)
 
-    def import_from_markdown(self, markdown_or_path: Union[str, Path], dictionary_name: Optional[str] = None) -> int:
+    def _finish_import(
+        self, conn: Any, dictionary_id: int, name: str, source: str, with_summary: bool,
+    ) -> int | dict[str, Any]:
+        """Capture the final revision and response before publishing the import."""
+        self._create_dictionary_version_snapshot(
+            conn,
+            dictionary_id,
+            change_type=f"import_{source}",
+            summary=f"Imported dictionary from {'JSON' if source == 'json' else 'markdown'}",
+        )
+        if not with_summary:
+            return dictionary_id
+        rows = conn.execute(
+            "SELECT group_name, COUNT(*) AS entry_count FROM dictionary_entries "
+            "WHERE dictionary_id = ? GROUP BY group_name ORDER BY group_name",
+            (dictionary_id,),
+        ).fetchall()
+        return {
+            "dictionary_id": dictionary_id,
+            "name": name,
+            "entries_imported": sum(row["entry_count"] for row in rows),
+            "groups_created": [row["group_name"] for row in rows if row["group_name"]],
+        }
+
+    def import_from_markdown(
+        self, markdown_or_path: Union[str, Path], dictionary_name: Optional[str] = None,
+        *, activate: bool = True, with_summary: bool = False,
+    ) -> int | dict[str, Any]:
         """
         Import dictionary entries from a markdown file.
 
@@ -3342,9 +3378,11 @@ class ChatDictionaryService:
         Args:
             markdown_or_path: Markdown content or a Path to a markdown file
             dictionary_name: Name for the new dictionary
+            activate: Initial activation state for both revisions
+            with_summary: Return the ID, name, entry count and groups for the HTTP response
 
         Returns:
-            Dictionary ID
+            Dictionary ID or the requested summary
         """
         # Determine if argument is a file path or raw markdown content.
         # Strings are treated as content to avoid unsafe file reads.
@@ -3366,10 +3404,10 @@ class ChatDictionaryService:
             m = re.search(r"^#\s*(.+)$", content, flags=re.MULTILINE)
             dictionary_name = m.group(1).strip() if m else "Imported Dictionary"
 
-        # Create dictionary
-        dict_id = self.create_dictionary(dictionary_name, "Imported from markdown")
-
-        try:
+        with self._import_transaction() as conn:
+            dict_id = self.create_dictionary(
+                dictionary_name, "Imported from markdown", is_active=activate, _connection=conn,
+            )
             # Parse entries by scanning headings and blocks
             lines = content.splitlines()
             current_entry_name: Optional[str] = None
@@ -3396,6 +3434,7 @@ class ChatDictionaryService:
                         probability=prob_val,
                         enabled=enabled_val,
                         record_snapshot=False,
+                        _connection=conn,
                     )
 
             for line in lines:
@@ -3423,21 +3462,10 @@ class ChatDictionaryService:
                             pattern=k.strip(),
                             replacement=v.strip(),
                             record_snapshot=False,
+                            _connection=conn,
                         )
 
-            with self._connection() as conn:
-                self._create_dictionary_version_snapshot(
-                    conn,
-                    int(dict_id),
-                    change_type="import_markdown",
-                    summary="Imported dictionary from markdown",
-                )
-                conn.commit()
-
-            return dict_id
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
-            self.delete_dictionary(dict_id, hard_delete=True)
-            raise CharactersRAGDBError(f"Failed to import dictionary: {e}") from e
+            return self._finish_import(conn, dict_id, dictionary_name, "markdown", with_summary)
 
     def export_to_markdown(self, dictionary_id: int, file_path: Optional[Path] = None) -> Union[bool, str]:
         """
@@ -3808,7 +3836,7 @@ class ChatDictionaryService:
             raise InputError(f"Dictionary {dictionary_id} not found")
         entries = self.get_entries(dictionary_id, active_only=False)
         for entry in entries:
-            entry["timed_effects"] = safe_parse_json_dict(entry.get("timed_effects"), "timed_effects")
+            entry["timed_effects"] = _decode_timed_effects(entry.get("timed_effects"))
         return {
             "name": info["name"],
             "description": info.get("description"),
@@ -3819,22 +3847,27 @@ class ChatDictionaryService:
             "entries": entries,
         }
 
-    def import_from_json(self, data: dict[str, Any]) -> int:
+    def import_from_json(
+        self, data: dict[str, Any], *, activate: bool = True, with_summary: bool = False,
+    ) -> int | dict[str, Any]:
+        """Publish JSON metadata, entries and revisions, optionally returning the HTTP summary."""
         name = data.get("name") or "Imported Dictionary"
         description = data.get("description")
         category = data.get("category")
         tags = data.get("tags")
         included_dictionary_ids = data.get("included_dictionary_ids")
-        default_token_budget = self._coerce_positive_int(data.get("default_token_budget"))
-        dict_id = self.create_dictionary(
-            name=name,
-            description=description,
-            category=category,
-            tags=tags,
-            included_dictionary_ids=included_dictionary_ids,
-            default_token_budget=default_token_budget,
-        )
-        try:
+        default_token_budget = data.get("default_token_budget")
+        with self._import_transaction() as conn:
+            dict_id = self.create_dictionary(
+                name=name,
+                description=description,
+                category=category,
+                tags=tags,
+                included_dictionary_ids=included_dictionary_ids,
+                default_token_budget=default_token_budget,
+                is_active=activate,
+                _connection=conn,
+            )
             for e in data.get("entries", []):
                 probability = e.get("probability", 1.0)
                 # JSON 1 and 1.0 both mean certainty; keep older percentage values above 1.
@@ -3844,23 +3877,7 @@ class ChatDictionaryService:
                     and 0 <= probability <= 1
                 ):
                     probability = float(probability)
-                timed_effects = e.get("timed_effects")
-                if isinstance(timed_effects, str):
-                    try:
-                        timed_effects = json.loads(timed_effects)
-                    except json.JSONDecodeError as exc:
-                        raise InputError("Invalid dictionary timing JSON") from exc
-                if timed_effects is not None and (
-                    not isinstance(timed_effects, dict)
-                    or any(
-                        key not in {"sticky", "cooldown", "delay"}
-                        or not isinstance(value, int)
-                        or isinstance(value, bool)
-                        or value < 0
-                        for key, value in timed_effects.items()
-                    )
-                ):
-                    raise InputError("Dictionary timing must contain nonnegative integer durations")
+                timed_effects = _decode_timed_effects(e.get("timed_effects"))
                 self.add_entry(
                     dict_id,
                     pattern=e.get("pattern") or e.get("key"),
@@ -3873,19 +3890,9 @@ class ChatDictionaryService:
                     enabled=e.get("enabled", True),
                     case_sensitive=e.get("case_sensitive", True),
                     record_snapshot=False,
+                    _connection=conn,
                 )
-            with self._connection() as conn:
-                self._create_dictionary_version_snapshot(
-                    conn,
-                    int(dict_id),
-                    change_type="import_json",
-                    summary="Imported dictionary from JSON",
-                )
-                conn.commit()
-            return dict_id
-        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS:
-            self.delete_dictionary(dict_id, hard_delete=True)
-            raise
+            return self._finish_import(conn, dict_id, name, "json", with_summary)
 
     @staticmethod
     def _extract_md_field(block: str, name: str) -> Optional[str]:
@@ -3957,9 +3964,8 @@ class ChatDictionaryService:
             if entries:
                 with self._connection() as conn:
                     for e in entries:
-                        timed_effects_json = json.dumps(
-                            e.get("timed_effects", {"sticky": 0, "cooldown": 0, "delay": 0})
-                        )
+                        # get_entries returns a validated, once-encoded storage value.
+                        timed_effects_json = e["timed_effects"]
                         conn.execute(
                             """
                             INSERT INTO dictionary_entries
@@ -4110,38 +4116,41 @@ class ChatDictionaryService:
         """Return a specific dictionary revision snapshot."""
         try:
             with self._connection() as conn:
-                row = conn.execute(
-                    """
-                    SELECT
-                        revision,
-                        source_dictionary_version,
-                        change_type,
-                        summary,
-                        entry_count,
-                        dictionary_snapshot,
-                        entries_snapshot,
-                        created_at
-                    FROM dictionary_version_history
-                    WHERE dictionary_id = ? AND revision = ?
-                    LIMIT 1
-                    """,
-                    (int(dictionary_id), int(revision)),
-                ).fetchone()
+                return self._read_dictionary_version(conn, dictionary_id, revision)
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error reading dictionary version: {e}")
             raise CharactersRAGDBError(f"Error reading dictionary version: {e}") from e
+
+    def _read_dictionary_version(self, conn: Any, dictionary_id: int, revision: int) -> Optional[dict[str, Any]]:
+        row = conn.execute(
+            """
+            SELECT
+                revision,
+                source_dictionary_version,
+                change_type,
+                summary,
+                entry_count,
+                dictionary_snapshot,
+                entries_snapshot,
+                created_at
+            FROM dictionary_version_history
+            WHERE dictionary_id = ? AND revision = ?
+            LIMIT 1
+            """,
+            (int(dictionary_id), int(revision)),
+        ).fetchone()
 
         if not row:
             return None
 
         row_dict = dict(row)
         try:
-            dictionary_snapshot_raw = row_dict.get("dictionary_snapshot") or "{}"
-            entries_snapshot_raw = row_dict.get("entries_snapshot") or "[]"
+            dictionary_snapshot_raw = row_dict["dictionary_snapshot"]
+            entries_snapshot_raw = row_dict["entries_snapshot"]
             dictionary_snapshot = self._normalize_dictionary_row(json.loads(dictionary_snapshot_raw))
             entries_snapshot = json.loads(entries_snapshot_raw)
             if not isinstance(entries_snapshot, list):
-                entries_snapshot = []
+                raise ValueError("Dictionary entries snapshot must be a list")
         except (TypeError, ValueError, json.JSONDecodeError) as e:
             raise CharactersRAGDBError(f"Invalid dictionary version snapshot payload: {e}") from e
 
@@ -4161,7 +4170,21 @@ class ChatDictionaryService:
 
     def revert_dictionary_to_revision(self, dictionary_id: int, revision: int) -> dict[str, Any]:
         """Restore dictionary metadata/entries from a stored revision snapshot."""
-        snapshot = self.get_dictionary_version(dictionary_id, revision)
+        with self.db.transaction() as conn:
+            # A caller may catch a failed revert inside its own transaction.
+            conn.execute("SAVEPOINT dictionary_revision_restore")
+            try:
+                result = self._restore_dictionary_version(conn, dictionary_id, revision)
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT dictionary_revision_restore")
+                conn.execute("RELEASE SAVEPOINT dictionary_revision_restore")
+                raise
+            conn.execute("RELEASE SAVEPOINT dictionary_revision_restore")
+        self._invalidate_cache()
+        return result
+
+    def _restore_dictionary_version(self, conn: Any, dictionary_id: int, revision: int) -> dict[str, Any]:
+        snapshot = self._read_dictionary_version(conn, dictionary_id, revision)
         if not snapshot:
             raise InputError(f"Revision {revision} not found for dictionary {dictionary_id}")
 
@@ -4178,133 +4201,149 @@ class ChatDictionaryService:
         default_token_budget = self._coerce_positive_int(dictionary_snapshot.get("default_token_budget"))
 
         try:
-            with self._connection() as conn:
-                existing_row = conn.execute(
-                    "SELECT id FROM chat_dictionaries WHERE id = ? AND deleted = ?",
-                    (int(dictionary_id), False),
-                ).fetchone()
-                if not existing_row:
-                    raise InputError(f"Dictionary {dictionary_id} not found")
+            existing_row = conn.execute(
+                "SELECT id FROM chat_dictionaries WHERE id = ? AND deleted = ?",
+                (int(dictionary_id), False),
+            ).fetchone()
+            if not existing_row:
+                raise InputError(f"Dictionary {dictionary_id} not found")
 
-                validated_includes = self._validate_included_dictionary_ids(
-                    conn,
-                    dictionary_id=int(dictionary_id),
-                    included_dictionary_ids=included_dictionary_ids,
+            validated_includes = self._validate_included_dictionary_ids(
+                conn,
+                dictionary_id=int(dictionary_id),
+                included_dictionary_ids=included_dictionary_ids,
+            )
+
+            conn.execute(
+                """
+                UPDATE chat_dictionaries
+                SET
+                    name = ?,
+                    description = ?,
+                    category = ?,
+                    tags = ?,
+                    included_dictionary_ids = ?,
+                    is_active = ?,
+                    default_token_budget = ?,
+                    updated_at = CURRENT_TIMESTAMP,
+                    version = version + 1
+                WHERE id = ? AND deleted = ?
+                """,
+                (
+                    dictionary_snapshot.get("name"),
+                    dictionary_snapshot.get("description"),
+                    category,
+                    tags_serialized,
+                    self._serialize_included_dictionary_ids(validated_includes),
+                    bool(dictionary_snapshot.get("is_active", True)),
+                    default_token_budget,
+                    int(dictionary_id),
+                    False,
+                ),
+            )
+
+            conn.execute("DELETE FROM dictionary_entries WHERE dictionary_id = ?", (int(dictionary_id),))
+
+            for index, raw_entry in enumerate(entries_snapshot, start=1):
+                if not isinstance(raw_entry, dict):
+                    raise InputError("Invalid entry in dictionary revision")
+                if raw_entry.get("dictionary_id") is not None and (
+                    self._coerce_positive_int(raw_entry["dictionary_id"]) != dictionary_id
+                ):
+                    raise InputError("Revision entry belongs to a different dictionary")
+                entry_id = self._coerce_positive_int(raw_entry.get("id"))
+                if raw_entry.get("id") is not None and entry_id is None:
+                    raise InputError("Invalid entry id in dictionary revision")
+                pattern = raw_entry.get("pattern", raw_entry.get("key"))
+                if not isinstance(pattern, str) or not pattern:
+                    raise InputError("Missing dictionary entry pattern in revision")
+                replacement = raw_entry.get("replacement") or raw_entry.get("content") or ""
+                entry_type = str(raw_entry.get("type") or "").strip().lower()
+                is_regex = bool(entry_type == "regex")
+                if not entry_type:
+                    is_regex = bool(raw_entry.get("is_regex", False))
+
+                timed_effects_json = json.dumps(_decode_timed_effects(raw_entry.get("timed_effects"), stored=True))
+                probability_raw = raw_entry.get("probability", 1.0)
+                try:
+                    probability_value = float(probability_raw)
+                except (TypeError, ValueError):
+                    probability_value = 1.0
+                max_replacements_raw = raw_entry.get("max_replacements", 0)
+                try:
+                    max_replacements_value = int(max_replacements_raw or 0)
+                except (TypeError, ValueError):
+                    max_replacements_value = 0
+
+                usage_count_raw = raw_entry.get("usage_count", 0)
+                try:
+                    usage_count = int(usage_count_raw or 0)
+                except (TypeError, ValueError):
+                    usage_count = 0
+
+                sort_order_raw = raw_entry.get("sort_order")
+                try:
+                    sort_order = int(sort_order_raw) if sort_order_raw is not None else index
+                except (TypeError, ValueError):
+                    sort_order = index
+
+                # SQLite allocates rowids for NULL; PostgreSQL's SERIAL needs its sequence.
+                id_value = (
+                    "COALESCE(?, nextval(pg_get_serial_sequence('dictionary_entries', 'id')))"
+                    if self.db.backend_type == BackendType.POSTGRESQL else "?"
                 )
-
-                conn.execute(
-                    """
-                    UPDATE chat_dictionaries
-                    SET
-                        name = ?,
-                        description = ?,
-                        category = ?,
-                        tags = ?,
-                        included_dictionary_ids = ?,
-                        is_active = ?,
-                        default_token_budget = ?,
-                        updated_at = CURRENT_TIMESTAMP,
-                        version = version + 1
-                    WHERE id = ? AND deleted = ?
-                    """,
+                inserted = conn.execute(
+                    f"""INSERT INTO dictionary_entries
                     (
-                        dictionary_snapshot.get("name"),
-                        dictionary_snapshot.get("description"),
-                        category,
-                        tags_serialized,
-                        self._serialize_included_dictionary_ids(validated_includes),
-                        bool(dictionary_snapshot.get("is_active", True)),
-                        default_token_budget,
+                        id,
+                        dictionary_id,
+                        key,
+                        content,
+                        is_regex,
+                        probability,
+                        max_replacements,
+                        group_name,
+                        timed_effects,
+                        enabled,
+                        case_sensitive,
+                        sort_order,
+                        usage_count,
+                        last_used_at,
+                        created_at,
+                        updated_at
+                    )
+                    VALUES ({id_value}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                            COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+                    ON CONFLICT (id) DO NOTHING
+                    """,  # nosec B608 - id_value is a fixed backend expression; all snapshot fields are bound.
+                    (
+                        entry_id,
                         int(dictionary_id),
-                        False,
+                        pattern,
+                        replacement,
+                        is_regex,
+                        probability_value,
+                        max_replacements_value,
+                        raw_entry.get("group") or raw_entry.get("group_name"),
+                        timed_effects_json,
+                        bool(raw_entry.get("enabled", True)),
+                        bool(raw_entry.get("case_sensitive", True)),
+                        sort_order,
+                        usage_count,
+                        raw_entry.get("last_used_at"),
+                        raw_entry.get("created_at"),
+                        raw_entry.get("updated_at"),
                     ),
                 )
+                if not inserted.rowcount:
+                    raise ConflictError("Revision entry id is already in use", "dictionary_entries", entry_id)
 
-                conn.execute("DELETE FROM dictionary_entries WHERE dictionary_id = ?", (int(dictionary_id),))
-
-                for index, raw_entry in enumerate(entries_snapshot, start=1):
-                    if not isinstance(raw_entry, dict):
-                        continue
-                    pattern = str(raw_entry.get("pattern") or raw_entry.get("key") or "").strip()
-                    if not pattern:
-                        continue
-                    replacement = raw_entry.get("replacement") or raw_entry.get("content") or ""
-                    entry_type = str(raw_entry.get("type") or "").strip().lower()
-                    is_regex = bool(entry_type == "regex")
-                    if not entry_type:
-                        is_regex = bool(raw_entry.get("is_regex", False))
-
-                    timed_effects = raw_entry.get("timed_effects")
-                    timed_effects_json = json.dumps(
-                        timed_effects if isinstance(timed_effects, dict) else {"sticky": 0, "cooldown": 0, "delay": 0}
-                    )
-                    probability_raw = raw_entry.get("probability", 1.0)
-                    try:
-                        probability_value = float(probability_raw)
-                    except (TypeError, ValueError):
-                        probability_value = 1.0
-                    max_replacements_raw = raw_entry.get("max_replacements", 0)
-                    try:
-                        max_replacements_value = int(max_replacements_raw or 0)
-                    except (TypeError, ValueError):
-                        max_replacements_value = 0
-
-                    usage_count_raw = raw_entry.get("usage_count", 0)
-                    try:
-                        usage_count = int(usage_count_raw or 0)
-                    except (TypeError, ValueError):
-                        usage_count = 0
-
-                    sort_order_raw = raw_entry.get("sort_order")
-                    try:
-                        sort_order = int(sort_order_raw) if sort_order_raw is not None else index
-                    except (TypeError, ValueError):
-                        sort_order = index
-
-                    conn.execute(
-                        """
-                        INSERT INTO dictionary_entries
-                        (
-                            dictionary_id,
-                            key,
-                            content,
-                            is_regex,
-                            probability,
-                            max_replacements,
-                            group_name,
-                            timed_effects,
-                            enabled,
-                            case_sensitive,
-                            sort_order,
-                            usage_count,
-                            last_used_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            int(dictionary_id),
-                            pattern,
-                            replacement,
-                            is_regex,
-                            probability_value,
-                            max_replacements_value,
-                            raw_entry.get("group") or raw_entry.get("group_name"),
-                            timed_effects_json,
-                            bool(raw_entry.get("enabled", True)),
-                            bool(raw_entry.get("case_sensitive", True)),
-                            sort_order,
-                            usage_count,
-                            raw_entry.get("last_used_at"),
-                        ),
-                    )
-
-                created_revision = self._create_dictionary_version_snapshot(
-                    conn,
-                    int(dictionary_id),
-                    change_type="revert",
-                    summary=f"Reverted to revision {int(revision)}",
-                )
-                conn.commit()
+            created_revision = self._create_dictionary_version_snapshot(
+                conn,
+                int(dictionary_id),
+                change_type="revert",
+                summary=f"Reverted to revision {int(revision)}",
+            )
         except ConflictError:
             raise
         except InputError:
@@ -4321,15 +4360,11 @@ class ChatDictionaryService:
             logger.error(f"Error reverting dictionary revision: {e}")
             raise CharactersRAGDBError(f"Error reverting dictionary revision: {e}") from e
 
-        self._invalidate_cache()
-        current_dictionary = self.get_dictionary(dictionary_id)
-        current_dictionary_version = self._coerce_positive_int(
-            current_dictionary.get("version") if current_dictionary else None
-        ) or 1
+        updated = conn.execute("SELECT version FROM chat_dictionaries WHERE id=?", (dictionary_id,)).fetchone()
         return {
             "dictionary_id": int(dictionary_id),
             "reverted_to_revision": int(revision),
-            "current_dictionary_version": int(current_dictionary_version),
+            "current_dictionary_version": int(updated["version"]),
             "current_revision": int(created_revision or revision),
             "message": f"Dictionary reverted to revision {int(revision)}",
         }

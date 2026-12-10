@@ -42,67 +42,28 @@ def test_host_allowed_has_no_test_context_fallback(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dlq_worker_backoff_and_delivery(monkeypatch, tmp_path):
-    # Use SQLite DB for worker loop; behavior is the same for DLQ table mechanics
-    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
-    # Enqueue a row due now
-    db.enqueue_webhook_dlq(
-        tenant_id="default",
-        run_id="runX",
-        url="https://post.test/hook",
-        body={"ok": True},
-        last_error="init",
-    )
-
-    # Force allow host
+async def test_dlq_worker_backoff_and_delivery(monkeypatch, workflows_dual_backend_db):
+    _, db = workflows_dual_backend_db
+    db.enqueue_webhook_dlq(tenant_id="default", run_id="runX", url="https://post.test/hook", body={"ok": True})
     monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "post.test")
-    # Minimize loop interval
     monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_INTERVAL_SEC", "1")
-    monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_BATCH", "10")
-    monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_TIMEOUT_SEC", "1")
-
-    # Monkeypatch list_webhook_dlq_due to pull from our db
     monkeypatch.setattr(dlq_mod, "create_workflows_database", lambda backend=None: db)
     monkeypatch.setattr(dlq_mod, "get_content_backend_instance", lambda: None)
-
-    # Stub afetch behavior: first call fails, second succeeds
-    class DummyResp:
-        def __init__(self, status_code=200):
-            self.status_code = status_code
-            self.text = "ok"
-        async def aclose(self):
-            return None
-
-    async def _fake_afetch(*, method, url, json=None, timeout=None, **kwargs):
-        _fake_afetch.calls += 1
-        if _fake_afetch.calls == 1:
-            return DummyResp(500)
-        return DummyResp(200)
-    _fake_afetch.calls = 0
-    monkeypatch.setattr(dlq_mod, "afetch", _fake_afetch)
-    # Fix backoff to 1 second to make assertion deterministic
     monkeypatch.setattr(dlq_mod, "_compute_next_backoff", lambda attempts: 1)
-
-    # Run worker for a couple of cycles
+    sent_at = []
     stop = asyncio.Event()
-    task = asyncio.create_task(dlq_mod.run_workflows_webhook_dlq_worker(stop))
-    # Allow first cycle
-    await asyncio.sleep(0.2)
-    # Fetch row and assert attempts incremented and next_attempt_at set
-    rows = db.list_webhook_dlq_due(limit=10)
-    if rows:
-        r = rows[0]
-        assert int(r.get("attempts", 0)) >= 1
-    # Allow second cycle to deliver and delete
-    await asyncio.sleep(1.2)
-    stop.set()
-    try:
-        await asyncio.wait_for(task, timeout=2)
-    except asyncio.TimeoutError:
-        task.cancel()
-    # Ensure DLQ is drained after successful retry
-    rows2 = db.list_webhook_dlq_due(limit=10)
-    assert not rows2, f"Expected DLQ to be empty, found: {rows2}"
+
+    async def receive(**kwargs):
+        sent_at.append(asyncio.get_running_loop().time())
+        if len(sent_at) == 2:
+            stop.set()
+        return SimpleNamespace(status_code=503 if len(sent_at) == 1 else 204, text="local response")
+
+    monkeypatch.setattr(dlq_mod, "afetch", receive)
+    await asyncio.wait_for(dlq_mod.run_workflows_webhook_dlq_worker(stop), timeout=5)
+    assert len(sent_at) == 2  # nosec B101 -- the retry must reach the receiver.
+    assert sent_at[1] - sent_at[0] >= 1  # nosec B101 -- the configured delay elapsed.
+    assert db.list_webhook_dlq_all() == []  # nosec B101 -- successful delivery removed the stored row.
 
 
 @pytest.mark.asyncio

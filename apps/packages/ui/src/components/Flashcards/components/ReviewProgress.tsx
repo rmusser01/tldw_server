@@ -99,7 +99,7 @@ export const ReviewProgress: React.FC<ReviewProgressProps> = ({
         <span className="font-medium text-text">{reviewedCount}</span>{" "}
         {t("option:flashcards.reviewed", { defaultValue: "reviewed" })}
       </div>
-      {typeof availableNowCount === "number" && (
+      {typeof availableNowCount === "number" && availableNowCount !== remaining && (
         <>
           <div className="hidden h-8 w-px bg-border sm:block" aria-hidden="true" />
           <div className="text-sm text-text-muted" aria-hidden="true">
@@ -112,7 +112,7 @@ export const ReviewProgress: React.FC<ReviewProgressProps> = ({
       )}
       {typeof newCount === "number" && (
         <>
-          <div className="h-8 w-px bg-border" aria-hidden="true" />
+          <div className="hidden h-8 w-px bg-border sm:block" aria-hidden="true" />
           <div className="text-sm text-text-muted" aria-hidden="true">
             {t("option:flashcards.newQueueCount", {
               defaultValue: "new: {{count}}",
@@ -123,7 +123,7 @@ export const ReviewProgress: React.FC<ReviewProgressProps> = ({
       )}
       {typeof learningCount === "number" && (
         <>
-          <div className="h-8 w-px bg-border" aria-hidden="true" />
+          <div className="hidden h-8 w-px bg-border sm:block" aria-hidden="true" />
           <div className="text-sm text-text-muted" aria-hidden="true">
             {t("option:flashcards.learningQueueCount", {
               defaultValue: "learning: {{count}}",

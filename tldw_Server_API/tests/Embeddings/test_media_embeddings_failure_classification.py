@@ -19,7 +19,10 @@ async def test_storage_failure_after_successful_primary_generation_returns_stora
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *args, **kwargs):
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, *args, **kwargs):
             raise RuntimeError("chroma write failed")
 
     monkeypatch.setattr(
@@ -70,8 +73,11 @@ async def test_generation_failure_can_fall_back_and_succeed(monkeypatch, tmp_pat
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *, collection_name, texts, embeddings, ids, metadatas, embedding_model_id_for_dim_check=None):
-            stores.append(embedding_model_id_for_dim_check)
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            stores.append(model)
 
     monkeypatch.setattr(
         emb_runtime,
@@ -162,7 +168,10 @@ async def test_generation_failure_sanitizes_fallback_storage_log(monkeypatch, tm
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *args, **kwargs):
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, *args, **kwargs):
             raise RuntimeError("fallback chroma write failed at /private/chroma")
 
     monkeypatch.setattr(
@@ -242,3 +251,86 @@ async def test_generate_embeddings_for_media_refuses_an_unimplemented_provider(m
     assert result["status"] == "error"
     assert result["message"] == "Provider 'voyage' not implemented"
     assert result["embedding_count"] == 0
+
+
+DENIED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DENIED_MESSAGE = "The selected model is disabled by administrator policy."
+
+
+def _deny_the_huggingface_model(monkeypatch) -> None:
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[DENIED_MODEL])}
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_embeddings_for_media_refuses_an_admin_denied_model(monkeypatch):
+    def _no_chunking(*_args, **_kwargs):
+        raise AssertionError("a denied model must be refused before chunking")
+
+    _deny_the_huggingface_model(monkeypatch)
+    monkeypatch.setattr(media_embeddings, "chunk_media_content", _no_chunking)
+
+    result = await media_embeddings.generate_embeddings_for_media(
+        media_id=11,
+        media_content={"media_item": {}, "content": {"content": "hello"}},
+        embedding_model=DENIED_MODEL,
+        embedding_provider="huggingface",
+        chunk_size=1000,
+        chunk_overlap=200,
+        user_id="tenant-1",
+    )
+
+    assert result == {
+        "status": "error",
+        "message": DENIED_MESSAGE,
+        "error": "model_denied",
+        "embedding_count": 0,
+        "chunks_processed": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_generate_embeddings_for_media_reports_a_denied_fallback_model(monkeypatch):
+    from fastapi import HTTPException
+
+    _deny_the_huggingface_model(monkeypatch)
+    real_batch = emb_runtime.create_embeddings_batch_async
+
+    async def _primary_fails(*, texts, provider, model_id, metadata):
+        if provider != "huggingface":
+            raise HTTPException(status_code=500, detail="upstream failed")
+        return await real_batch(texts=texts, provider=provider, model_id=model_id, metadata=metadata)
+
+    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", _primary_fails)
+    monkeypatch.setattr(
+        media_embeddings, "chunk_media_content", lambda *_a, **_kw: [{"text": "hello", "index": 0, "start": 0, "end": 5}]
+    )
+
+    result = await media_embeddings.generate_embeddings_for_media(
+        media_id=12,
+        media_content={"media_item": {}, "content": {"content": "hello"}},
+        embedding_model="primary-model",
+        embedding_provider="primary-provider",
+        chunk_size=1000,
+        chunk_overlap=200,
+        user_id="tenant-1",
+    )
+
+    assert result == {
+        "status": "error",
+        "message": DENIED_MESSAGE,
+        "error": "model_denied",
+        "embedding_count": 0,
+        "chunks_processed": 1,
+    }

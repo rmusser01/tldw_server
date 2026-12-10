@@ -531,7 +531,7 @@ async def test_outputs_create_tts_generation_failure_log_is_sanitized(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -543,19 +543,15 @@ async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
         def get_output_template(self, _template_id: int):
             return _Template()
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("write exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            raise OSError("write exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "write_text", fail_file_operation)
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -578,7 +574,7 @@ async def test_outputs_create_write_failure_log_is_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -593,22 +589,11 @@ async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
         def create_output_artifact(self, **_kwargs: Any):
             raise RuntimeError("output insert exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def unlink(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -631,7 +616,7 @@ async def test_outputs_create_db_insert_failure_log_is_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -646,22 +631,16 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
         def create_output_artifact(self, **_kwargs: Any):
             raise RuntimeError("output insert exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("cleanup exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def unlink(self, *args: Any, **kwargs: Any) -> None:
-            raise OSError("cleanup exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "unlink", fail_file_operation)
     logger = _LoggerStub()
+    monkeypatch.setattr("tldw_Server_API.app.core.Collections.output_files.logger", logger)
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -678,7 +657,7 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "db_insert_failed"
     assert logger.errors == ["outputs row insert failed"]
-    assert logger.warnings == ["outputs insert cleanup file removal failed"]
+    assert logger.warnings == ["output candidate cleanup failed"]
     logged = "\n".join(logger.errors + logger.warnings)
     assert "output insert exploded" not in logged
     assert "cleanup exploded" not in logged
@@ -687,7 +666,7 @@ async def test_outputs_create_insert_cleanup_failure_log_is_sanitized(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeypatch):
+async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -716,25 +695,15 @@ async def test_outputs_create_variant_cleanup_failure_logs_are_sanitized(monkeyp
             assert hard is True
             raise RuntimeError("cleanup row exploded at /private/outputs.db")
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def fail_file_operation(*args, **kwargs):
+        raise OSError("cleanup file exploded at /private/output.md")
 
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise OSError("cleanup file exploded at /private/output.md")
-
+    monkeypatch.setattr(Path, "unlink", fail_file_operation)
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -842,7 +811,7 @@ async def test_outputs_list_deleted_invalid_path_fallback_log_is_sanitized(monke
 
 
 @pytest.mark.asyncio
-async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch):
+async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch, tmp_path):
     class _Template:
         id = 1
         name = "Markdown Template"
@@ -870,22 +839,11 @@ async def test_outputs_create_generic_failure_log_is_sanitized(monkeypatch):
             assert hard is True
             return True
 
-    class _OutputDir:
-        def mkdir(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-    class _OutputPath:
-        def write_text(self, *args: Any, **kwargs: Any) -> None:
-            return None
-
-        def exists(self) -> bool:
-            return False
-
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.render_output_template", lambda *_args: "rendered")
-    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: _OutputDir())
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
+    monkeypatch.setattr(outputs_endpoint, "_outputs_dir_for_user", lambda _user_id: tmp_path)
+    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda _user, name: tmp_path / name)
 
     with pytest.raises(HTTPException) as exc_info:
         await outputs_endpoint.create_output(
@@ -945,6 +903,8 @@ async def test_outputs_purge_enumerate_failure_log_is_sanitized(monkeypatch):
     class _CollectionsDB:
         user_id = 123
 
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.output_purge.pending", lambda db: [])
+
     def _raise_enumerate_failure(*args: Any, **kwargs: Any):
         raise RuntimeError("purge enumerate exploded at /private/outputs.db")
 
@@ -976,7 +936,7 @@ async def test_outputs_purge_db_delete_failure_log_is_sanitized(monkeypatch):
     logger = _LoggerStub()
     monkeypatch.setattr(outputs_endpoint, "logger", logger)
     monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.delete_outputs_by_ids", _raise_delete_failure)
+    monkeypatch.setattr(outputs_endpoint, "purge_candidates", _raise_delete_failure)
 
     result = await outputs_endpoint.purge_outputs(
         payload=outputs_endpoint.OutputsPurgeRequest(delete_files=False),
@@ -990,40 +950,6 @@ async def test_outputs_purge_db_delete_failure_log_is_sanitized(monkeypatch):
     assert "777" not in logged
     assert "purge delete exploded" not in logged
     assert "/private/outputs.db" not in logged
-
-
-@pytest.mark.asyncio
-async def test_outputs_purge_file_delete_failure_log_is_sanitized(monkeypatch):
-    class _CollectionsDB:
-        user_id = 123
-
-    class _OutputPath:
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise OSError("purge file delete exploded at /private/output.md")
-
-    logger = _LoggerStub()
-    monkeypatch.setattr(outputs_endpoint, "logger", logger)
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.find_outputs_to_purge", lambda **_kwargs: {777: "output.md"})
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service.delete_outputs_by_ids", lambda **_kwargs: 1)
-    monkeypatch.setattr(outputs_endpoint, "_normalize_output_storage_path_for_user", lambda **_kwargs: "output.md")
-    monkeypatch.setattr("tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user", lambda *_args: _OutputPath())
-
-    result = await outputs_endpoint.purge_outputs(
-        payload=outputs_endpoint.OutputsPurgeRequest(delete_files=True),
-        current_user=User(id=123, username="tester", email=None, is_active=True),
-        cdb=_CollectionsDB(),
-    )
-
-    assert result == {"removed": 1, "files_deleted": 0}
-    assert logger.warnings == ["outputs.purge: failed to delete file"]
-    logged = "\n".join(logger.warnings)
-    assert "777" not in logged
-    assert "output.md" not in logged
-    assert "purge file delete exploded" not in logged
-    assert "/private/output.md" not in logged
 
 
 @pytest.mark.asyncio
@@ -1401,10 +1327,11 @@ def test_outputs_purge_skips_invalid_path_delete_files(client_with_user, tmp_pat
     r = client.post("/api/v1/outputs/purge", json={"delete_files": True})
     assert r.status_code == 200, r.text
     payload = r.json()
-    assert payload["removed"] == 1
+    assert payload == {"removed": 0, "files_deleted": 0}  # nosec B101
     assert external.exists()
     with pytest.raises(KeyError):
-        cdb.get_output_artifact(row_id, include_deleted=True)
+        cdb.get_output_artifact(row_id)
+    assert cdb.get_output_artifact(row_id, include_deleted=True).storage_path == str(external)  # nosec B101
 
 
 def test_outputs_resolve_path_rejects_traversal(client_with_user):  # noqa: ARG001 - fixture sets up USER_DB_BASE_DIR

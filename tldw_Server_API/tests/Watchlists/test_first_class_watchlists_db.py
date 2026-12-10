@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 
@@ -300,7 +301,10 @@ class _CapturingPostgresBackend:
     def create_tables(self, ddl: str) -> None:
         self.ddl = ddl
 
-    def execute(self, query: str, params: tuple[Any, ...] = ()) -> QueryResult:
+    def transaction(self) -> contextlib.nullcontext[_CapturingPostgresBackend]:
+        return contextlib.nullcontext(self)
+
+    def execute(self, query: str, params: tuple[Any, ...] = (), *, connection: Any = None) -> QueryResult:
         self.executed.append(query)
         return QueryResult(rows=[], rowcount=0)
 
@@ -325,6 +329,7 @@ class _CapturingPostgresBackend:
 
 
 def test_postgres_schema_text_includes_watchlist_container_contract(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(WatchlistsDatabase, "_schema_init_keys", set())
     monkeypatch.setattr(
         "tldw_Server_API.app.core.DB_Management.Watchlists_DB.ensure_tag_identity",
         lambda *_args: None,

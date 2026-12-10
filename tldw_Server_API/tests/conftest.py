@@ -99,6 +99,8 @@ except Exception:
     _ = None
 import pytest
 
+from tldw_Server_API.tests._plugins.env_isolation import leak_prone_env, restore_leak_prone_env
+
 
 class _LocalPatchProxy:
     def __init__(self, request):
@@ -287,7 +289,10 @@ _RISKY_ENV_KEYS = (
 def _restore_risky_env_and_logging():
     """Reset noisy env/logging settings that can leak between tests."""
     baseline = {k: os.environ.get(k) for k in _RISKY_ENV_KEYS}
+    leak_baseline = leak_prone_env()
     yield
+
+    restore_leak_prone_env(leak_baseline)
 
     for key, baseline_value in baseline.items():
         if baseline_value is None:
@@ -769,7 +774,7 @@ def _keep_app_main_reloads_from_leaking() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _reset_main_app_lifecycle_state_between_tests():
+def _reset_main_app_lifecycle_state_between_tests(monkeypatch, tmp_path_factory):
     """Keep TestClient lifespan shutdown from leaking drain state across tests.
 
     Resets every app that has lifecycle state, not just the one the current
@@ -778,8 +783,12 @@ def _reset_main_app_lifecycle_state_between_tests():
     keep routing through the object they pinned -- and it is those pinned
     objects a lifespan exit tends to drain. Resetting only the current one
     leaves them draining, and ``DrainGateMiddleware`` then answers 503 to every
-    request through them.
+    request through them. Direct service tests also need settled Moderation
+    admission prepared after an earlier app lifespan closed it. Preparation
+    never forgets a live native owner or activates an unloaded module.
     """
+
+    from tldw_Server_API.tests.helpers.app_main_state import prepare_loaded_moderation_for_test
 
     def _reset() -> None:
         try:
@@ -791,7 +800,10 @@ def _reset_main_app_lifecycle_state_between_tests():
         except Exception:
             _ = None
 
+    review_directory = tmp_path_factory.mktemp("moderation-review")
+    monkeypatch.setenv("MODERATION_REVIEW_DB_PATH", str(review_directory / "review.db"))
     _reset()
+    prepare_loaded_moderation_for_test()
     yield
     _reset()
 
@@ -996,6 +1008,15 @@ def _healthy_empty_llm_provider_override_store(request):
     """
     if request.node.get_closest_marker("ambient_llm_provider_override_store") is None:
         request.getfixturevalue("healthy_no_override_tts_credential_snapshot")
+
+
+@pytest.fixture(autouse=True)
+def _reset_embeddings_sync_bridge():
+    """Stop any embeddings bridge a test started and clear its atexit latch (TASK-13950.222)."""
+    yield
+    bridge = sys.modules.get("tldw_Server_API.app.core.Embeddings.sync_loop_thread")
+    if bridge is not None:
+        bridge.reset_for_tests()
 
 
 @pytest.fixture()

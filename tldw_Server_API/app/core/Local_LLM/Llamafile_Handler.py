@@ -204,11 +204,8 @@ class LlamafileHandler(BaseLLMHandler):
             if not chosen:
                 raise ModelDownloadError("No llamafile binary found in zip archive.")
 
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                zf.extract(chosen, tmp_dir)
-                extracted_path = Path(tmp_dir) / chosen.filename
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(extracted_path), str(output_path))
+            with zf.open(chosen) as source, output_path.open("wb") as candidate:
+                shutil.copyfileobj(source, candidate)
 
     def get_metrics(self) -> dict[str, Any]:
         return dict(self.metrics)
@@ -244,6 +241,28 @@ class LlamafileHandler(BaseLLMHandler):
         )
         return handler_utils.is_path_allowed(p, base_dirs)
 
+    async def _download_and_publish(
+        self, url: str, destination: Path, expected_hash: Optional[str], *, executable: bool = False, zipped: bool = False
+    ) -> None:
+        """Verify a private same-filesystem candidate before replacing an installed file."""
+        with tempfile.TemporaryDirectory(prefix=".llamafile-", dir=destination.parent) as work_dir:
+            candidate = Path(work_dir) / "candidate"
+            transfer = Path(work_dir) / "release.zip" if zipped else candidate
+            await http_utils.async_stream_download(url, str(transfer))
+
+            def prepare() -> None:
+                if zipped:
+                    self._extract_llamafile_from_zip(transfer, candidate)
+                if expected_hash and not verify_checksum(str(candidate), expected_hash):
+                    artifact = "llamafile executable" if executable else "model"
+                    raise ModelDownloadError(f"Checksum verification failed for downloaded {artifact}.")
+                if executable:
+                    os.chmod(candidate, 0o755)  # nosec B103 - install the verified executable
+
+            if zipped or expected_hash or executable:
+                await http_utils.run_download_io(prepare)
+            candidate.replace(destination)
+
     # --- Llamafile Executable Management ---
     async def download_latest_llamafile_executable(self, force_download: bool = False) -> Path:
         """Downloads the latest llamafile binary if not present or if force_download is True."""
@@ -267,10 +286,10 @@ class LlamafileHandler(BaseLLMHandler):
         repo = "Mozilla-Ocho/llamafile"
         latest_release_url = f"https://api.github.com/repos/{repo}/releases/latest"
 
-        from tldw_Server_API.app.core.Local_LLM.http_utils import async_stream_download, request_json
+        from tldw_Server_API.app.core.Local_LLM.http_utils import request_json
 
-        async with create_async_client(timeout=60.0) as client:  # Increased timeout for fetching release info
-            try:
+        try:
+            async with create_async_client(timeout=60.0) as client:
                 self.logger.debug(f"Fetching latest release info from {latest_release_url}")
                 latest_release_data = await request_json(client, "GET", latest_release_url)
                 tag_name = latest_release_data['tag_name']
@@ -359,42 +378,30 @@ class LlamafileHandler(BaseLLMHandler):
                         f"No suitable llamafile asset found in release {tag_name}. Assets: {[a['name'] for a in assets]}")
                     raise ModelDownloadError(f"No suitable llamafile asset found for tag {tag_name}.")
 
-                self.logger.info(
-                    f"Found asset: {chosen_asset_name}. Downloading Llamafile from {http_utils.redacted_url(asset_url)} to {output_path}...")
+            self.logger.info(
+                f"Found asset: {chosen_asset_name}. Downloading Llamafile from {http_utils.redacted_url(asset_url)} to {output_path}...")
 
-                # Ensure the target directory exists
-                output_path.parent.mkdir(parents=True, exist_ok=True)
+            # Ensure the target directory exists
+            output_path.parent.mkdir(parents=True, exist_ok=True)
 
-                # Streaming download with retries
-                if chosen_asset_name and chosen_asset_name.lower().endswith(".zip"):
-                    tmp_zip_path = output_path.with_suffix(".zip")
-                    try:
-                        await async_stream_download(asset_url, str(tmp_zip_path))
-                        await asyncio.to_thread(self._extract_llamafile_from_zip, tmp_zip_path, output_path)
-                    finally:
-                        tmp_zip_path.unlink(missing_ok=True)
-                else:
-                    await async_stream_download(asset_url, str(output_path))
-                if not await asyncio.to_thread(verify_checksum, str(output_path), expected_sha256):
-                    output_path.unlink(missing_ok=True)
-                    raise ModelDownloadError("Checksum verification failed for downloaded llamafile executable.")
-                await asyncio.to_thread(os.chmod, output_path, 0o755)
-                self.logger.info(f"Downloaded {output_path.name} successfully.")
-                return output_path
+            await self._download_and_publish(
+                asset_url, output_path, expected_sha256, executable=True,
+                zipped=bool(chosen_asset_name and chosen_asset_name.lower().endswith(".zip")),
+            )
+            self.logger.info(f"Downloaded {output_path.name} successfully.")
+            return output_path
 
-            except Exception as e:
-                status = http_utils.get_http_status_from_exception(e)
-                if status is not None:
-                    error_text = http_utils.get_http_error_text(e)
-                    self.logger.error(
-                        f"Failed to fetch llamafile release info/download: {status} - {error_text}",
-                        exc_info=True,
-                    )
-                    raise ModelDownloadError(f"Failed to fetch/download llamafile: {status}") from e
-                self.logger.error(f"Unexpected error downloading llamafile: {e}", exc_info=True)
-                if output_path.exists():
-                    output_path.unlink(missing_ok=True)
-                raise ModelDownloadError(f"Unexpected error downloading llamafile: {e}") from e
+        except Exception as e:
+            status = http_utils.get_http_status_from_exception(e)
+            if status is not None:
+                error_text = http_utils.get_http_error_text(e)
+                self.logger.error(
+                    f"Failed to fetch llamafile release info/download: {status} - {error_text}",
+                    exc_info=True,
+                )
+                raise ModelDownloadError(f"Failed to fetch/download llamafile: {status}") from e
+            self.logger.error(f"Unexpected error downloading llamafile: {e}", exc_info=True)
+            raise ModelDownloadError(f"Unexpected error downloading llamafile: {e}") from e
 
     # --- Model Management ---
     async def download_model_file(self, model_name: str, model_url: str, model_filename: Optional[str] = None,
@@ -413,11 +420,9 @@ class LlamafileHandler(BaseLLMHandler):
         self.logger.info(f"Checking availability of model: {model_name} at {model_path}")
         if model_path.exists() and not force_download:
             if expected_hash:
-                # project_utils.verify_checksum needs to be a real function
                 is_valid = await asyncio.to_thread(verify_checksum, str(model_path), expected_hash)
                 if not is_valid:
                     self.logger.warning(f"Checksum mismatch for existing model {model_path}. Re-downloading.")
-                    model_path.unlink()
                 else:
                     self.logger.debug(f"Model '{model_name}' ({filename}) already exists and checksum verified.")
                     return model_path
@@ -429,19 +434,11 @@ class LlamafileHandler(BaseLLMHandler):
         self.models_dir.mkdir(parents=True, exist_ok=True)  # Ensure models dir exists
         self.logger.info(f"Downloading model: {model_name} from {http_utils.redacted_url(model_url)} to {model_path}")
         try:
-            from tldw_Server_API.app.core.Local_LLM.http_utils import async_stream_download
-            await async_stream_download(model_url, str(model_path))
-            if expected_hash:
-                is_valid = await asyncio.to_thread(verify_checksum, str(model_path), expected_hash)
-                if not is_valid:
-                    model_path.unlink(missing_ok=True)
-                    raise ModelDownloadError("Checksum verification failed for downloaded model.")
+            await self._download_and_publish(model_url, model_path, expected_hash)
             self.logger.info(f"Downloaded model '{model_name}' ({filename}) successfully.")
             return model_path
         except Exception as e:
             self.logger.error(f"Failed to download model {model_name}: {e}", exc_info=True)
-            if model_path.exists():
-                model_path.unlink(missing_ok=True)
             raise ModelDownloadError(f"Failed to download model {model_name}: {e}") from e
 
     async def list_models(self) -> list[str]:

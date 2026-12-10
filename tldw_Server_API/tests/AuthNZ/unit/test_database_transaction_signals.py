@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ import database as database_module
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     AuthnzMonitoringError,
+    TransactionCleanupAfterCommitError,
     TransactionError,
     UserNotFoundError,
 )
@@ -278,12 +279,12 @@ def test_transaction_is_the_only_public_transaction_context_api() -> None:
 @pytest.mark.asyncio
 async def test_transaction_delegates_to_private_backend_context() -> None:
     pool = _database_pool(None)
-    observed: list[float | None] = []
+    observed: list[tuple[float | None, bool]] = []
     sentinel = object()
 
     @asynccontextmanager
-    async def _transaction_context(timeout: float | None):
-        observed.append(timeout)
+    async def _transaction_context(timeout: float | None, *, read_only: bool):
+        observed.append((timeout, read_only))
         yield sentinel
 
     pool._transaction_context = _transaction_context  # type: ignore[method-assign]
@@ -291,7 +292,7 @@ async def test_transaction_delegates_to_private_backend_context() -> None:
     async with pool.transaction(acquire_timeout_seconds=1.25) as conn:
         assert conn is sentinel
 
-    assert observed == [1.25]
+    assert observed == [(1.25, False)]
 
 
 @pytest.mark.asyncio
@@ -601,6 +602,7 @@ async def test_postgres_release_failure_without_primary_is_sanitized() -> None:
 
     rendered = "".join(traceback.format_exception(raised.value))
     logs = sink.getvalue()
+    assert isinstance(raised.value, TransactionCleanupAfterCommitError)
     assert backend.events == ["acquired", "transaction_entered", "transaction_exited", "released"]
     assert raised.value.__cause__ is None
     assert _RELEASE_CLEANUP_TEXT not in str(raised.value)
@@ -651,6 +653,26 @@ async def test_postgres_body_cannot_inject_concurrency_translation() -> None:
 
     assert raised.value is not conflict
     assert raised.value.__cause__ is None
+    assert backend.events == ["acquired", "transaction_entered", "transaction_exited", "released"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", ["body", "commit", "rollback"])
+async def test_postgres_does_not_report_a_commit_for_an_injected_cleanup_error(point: str) -> None:
+    injected = TransactionCleanupAfterCommitError(_RAW_BACKEND_TEXT)
+    backend = _PostgresPool(
+        exit_error=injected if point == "commit" else None,
+        rollback_exit_error=injected if point == "rollback" else None,
+        release_error=RuntimeError(_RELEASE_CLEANUP_TEXT),
+    )
+    with pytest.raises(TransactionError) as raised:
+        async with _database_pool(backend).transaction():
+            if point == "body":
+                raise injected
+            if point == "rollback":
+                raise RuntimeError(_RAW_BACKEND_TEXT)
+    assert not isinstance(raised.value, TransactionCleanupAfterCommitError)
+    assert _RAW_BACKEND_TEXT not in str(raised.value)
     assert backend.events == ["acquired", "transaction_entered", "transaction_exited", "released"]
 
 

@@ -415,6 +415,17 @@ ACP schedules are stored in the shared `workflow_schedules` table with
 submits due ACP work to the core Scheduler as `handler="acp_run"` on the `acp`
 queue. Plain workflow schedules continue to route to `workflow_run`.
 
+To change the time zone alone, send a `PUT` to
+`/api/v1/acp/schedules/{schedule_id}` with, for example,
+`{"timezone":"America/New_York"}`. Workflow schedules accept the same edit
+via `PATCH /api/v1/scheduler/workflows/{schedule_id}`. The stored cron
+expression then runs at its authored local time in the new zone, including
+daylight-saving changes. A request can also supply both `cron` and `timezone`.
+An invalid pair or an explicitly empty zone returns HTTP 422 and preserves the
+previous timer and schedule. Older schedules with no stored zone use
+`WORKFLOWS_SCHEDULER_TZ` (UTC by default).
+An edited disabled schedule has no next fire time until it is enabled.
+
 Schedule operator state:
 
 - `last_status="pending"` when a due run starts handoff to the Scheduler.

@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "Начать с цели отчёта",
         "description": "Сначала задайте цель сводки, затем подключите ленты и шаблоны."
-      }
+      },
+      "custom": "Настраиваемый список наблюдения",
+      "starterPack": "Начать со стартового набора"
     },
     "boundaries": {
       "alerts": "Оповещения о совпадениях содержимого настраиваются позже. Здесь определяется список наблюдения и начальный охват сбора."
@@ -1027,7 +1029,9 @@
       "openOverview": "Открыть «Обзор»",
       "openAlerts": "Открыть «Оповещения»",
       "exportRuns": "Экспорт активности в CSV",
-      "exportSources": "Экспорт лент в OPML"
+      "exportSources": "Экспорт лент в OPML",
+      "discoverFeeds": "Найти ленты с помощью ИИ",
+      "browseStarterLists": "Просмотреть стартовые списки лент"
     },
     "keyHint": "Нажмите . на этой странице, чтобы открыть команды.",
     "categories": {
@@ -1106,7 +1110,8 @@
     "totalItems": "Оповещений: {{total}}",
     "validation": {
       "required": "Укажите название и шаблон поиска",
-      "saveFailed": "Не удалось сохранить правило оповещения"
+      "saveFailed": "Не удалось сохранить правило оповещения",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "Название правила",
@@ -1115,7 +1120,13 @@
       "severity": "Важность",
       "pattern": "Шаблон поиска",
       "sourceTags": "Теги лент",
-      "sourceTagsPlaceholder": "бюллетени, cti"
+      "sourceTagsPlaceholder": "бюллетени, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "Статус оповещения",
@@ -1125,12 +1136,23 @@
       "allRules": "Все правила",
       "allSeverity": "Любая важность",
       "feed": "Лента",
-      "allFeeds": "Все ленты"
+      "allFeeds": "Все ленты",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "Отметить прочитанным",
       "markUnread": "Отметить непрочитанным",
-      "dismiss": "Скрыть"
+      "dismiss": "Скрыть",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "Материал #{{id}}",
@@ -1141,7 +1163,74 @@
     "totalItems_few": "{{total}} оповещения",
     "totalItems_many": "{{total}} оповещений",
     "totalItems_one": "{{total}} оповещение",
-    "totalItems_other": "{{total}} оповещения"
+    "totalItems_other": "{{total}} оповещения",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Показать или скрыть панель состояния",
@@ -1232,6 +1321,9 @@
         "label": "отслеживание утверждений",
         "title": "Отслеживание повторяющихся утверждений в разных источниках",
         "description": "Подпишитесь на группы утверждений, чтобы следить, как одно и то же утверждение меняется в разных лентах, без ручной расстановки тегов."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2324,13 +2416,17 @@
       "filtered": "Отфильтровано",
       "error": "Только анонс",
       "label": "Собранный текст",
-      "summary": "Анонс"
+      "summary": "Анонс",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "Сортировка",
       "newest": "Сначала новые",
       "oldest": "Сначала старые",
-      "unreadFirst": "Сначала непрочитанные"
+      "unreadFirst": "Сначала непрочитанные",
+      "alertSeverity": "Alert severity"
     },
     "empty": "Обновления не найдены",
     "unknownSource": "Неизвестная лента",
@@ -2421,7 +2517,15 @@
       "confirmDescriptionScoped_many": "Область: {{scope}}. {{count}} обновлений будут отмечены как прочитанные.",
       "confirmDescriptionScoped_one": "Область: {{scope}}. {{count}} обновление будет отмечено как прочитанное.",
       "chatSelected": "Обсудить выбранные в чате ({{count}})",
-      "watchlistRequired": "Сначала выберите список наблюдения."
+      "watchlistRequired": "Сначала выберите список наблюдения.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "Сохранённые виды",
@@ -2472,7 +2576,14 @@
       "openOriginal": "Открыть выбранное обновление в новой вкладке.",
       "refresh": "Обновить ленты, обновления и счётчики умных лент.",
       "newFlow": "Открыть окно добавления новой ленты.",
-      "help": "Открыть эту справку по сочетаниям клавиш."
+      "help": "Открыть эту справку по сочетаниям клавиш.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "Выбрано: {{title}} из {{source}} ({{state}}).",
@@ -2502,7 +2613,9 @@
       "group": "Группировать по сюжетам",
       "error": "Не удалось сгруппировать сюжеты. Показаны все обновления.",
       "none": "На этой странице нет сюжетов, которые встречаются в нескольких лентах.",
-      "heading": "Тот же сюжет, лент: {{count}}"
+      "heading": "Тот же сюжет, лент: {{count}}",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "Список обновлений",
     "articleListRegionAria": "Список обновлений и средства разбора",
@@ -2517,7 +2630,24 @@
     "feedFiltersRegionAria": "Фильтры лент",
     "feedListAria": "Список лент",
     "readerRegionAria": "Просмотр обновления",
-    "sourceCapHint": "Показаны первые ленты (не более {{limit}}). Чтобы сузить список, используйте фильтры на вкладке «Ленты»."
+    "sourceCapHint": "Показаны первые ленты (не более {{limit}}). Чтобы сузить список, используйте фильтры на вкладке «Ленты».",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2558,7 +2688,13 @@
       "excludedCount_one": "{{count}} обновление не в очереди",
       "excludedCount_few": "{{count}} обновления не в очереди",
       "excludedCount_many": "{{count}} обновлений не в очереди",
-      "excludedCount_other": "{{count}} обновления не в очереди"
+      "excludedCount_other": "{{count}} обновления не в очереди",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "Киберразведка (CTI / OSINT)",
@@ -2610,7 +2746,9 @@
         "alerts": "Подтверждения оповещений",
         "state": "Прочтение и очередь",
         "link": "Ссылка"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2654,7 +2792,8 @@
       "partial": "Частично",
       "pending": "Ожидание",
       "sent": "Отправлено",
-      "stored": "Сохранено"
+      "stored": "Сохранено",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "Завершено",
@@ -2734,7 +2873,19 @@
     "deliveryIssuesBannerTitle_few": "Обнаружены проблемы с доставкой в {{count}} отчётах.",
     "deliveryIssuesBannerTitle_many": "Обнаружены проблемы с доставкой в {{count}} отчётах.",
     "deliveryIssuesBannerTitle_other": "Обнаружены проблемы с доставкой в {{count}} отчёта.",
-    "chatAbout": "Обсудить в чате"
+    "chatAbout": "Обсудить в чате",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "Шаблоны",
@@ -2804,7 +2955,8 @@
       "description": "Описание",
       "format": "Формат",
       "updated": "Обновлён",
-      "actions": "Действия"
+      "actions": "Действия",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "Название шаблона",
@@ -2837,7 +2989,10 @@
       "renderWarningsTitle": "Предупреждения при отображении",
       "renderErrorTitle": "Не удалось построить предпросмотр",
       "renderErrorHint": "Проверьте синтаксис шаблона или выберите другой запуск и повторите предпросмотр.",
-      "liveEmpty": "Предпросмотра пока нет. Шаблон отобразится через несколько секунд."
+      "liveEmpty": "Предпросмотра пока нет. Шаблон отобразится через несколько секунд.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "Переменные",
@@ -2913,8 +3068,66 @@
     "versionLoaded": "Загружена версия шаблона {{version}}",
     "versionTools": "Работа с версиями",
     "visual": {
-      "tab": "Визуальный"
-    }
+      "tab": "Визуальный",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "Настройки",
@@ -2953,9 +3166,12 @@
         "cluster": "Тема",
         "members": "Утверждения",
         "updated": "Обновлено",
-        "subscribed": "Включено"
-      }
-    }
+        "subscribed": "Включено",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | Списки наблюдения",
   "subViews": {
@@ -3016,5 +3232,130 @@
     "pageOf": "Страница {{page}} из {{pages}}",
     "workspacePages": "Страницы списков наблюдения",
     "rulePages": "Страницы правил"
+  },
+  "discoveryChat": {
+    "title": "Поиск лент",
+    "findFeedsButton": "Найти ленты",
+    "discoverWithAi": "Найти с ИИ",
+    "targetWatchlistLabel": "Целевой список наблюдения",
+    "defaultWatchlistBadge": "Список по умолчанию",
+    "watchlistFallbackName": "Список наблюдения #{{id}}",
+    "clearChat": "Очистить чат",
+    "openInChat": "Открыть в чате",
+    "offlineTitle": "Сервер не в сети",
+    "offlineDescription": "Подключитесь к серверу tldw в Настройках перед поиском лент.",
+    "noModelTitle": "Модель ИИ не настроена",
+    "noModelDescription": "Настройте или выберите модель ИИ в разделе Настройки -> Провайдеры, чтобы начать поиск лент.",
+    "unreachableModelTitle": "Выбранная модель недоступна",
+    "unreachableModelDescription": "Проверьте подключение провайдера модели в разделе Настройки -> Провайдеры или выберите другую модель.",
+    "openProviderSettings": "Настройки -> Провайдеры",
+    "noToolsTitle": "Выбранная модель не поддерживает вызов инструментов в реальном времени",
+    "noToolsDescription": "Вы по-прежнему можете запрашивать рекомендации лент и использовать кнопки «Проверить URL» для проверки в реальном времени.",
+    "capabilityWebSearchOff": "Веб-поиск выключен",
+    "capabilityWebSearchOffHint": "Веб-поиск выключен. Вставьте URL или попросите рекомендации для проверки в реальном времени.",
+    "capabilityPreviewOff": "Предпросмотр лент отключён",
+    "capabilityPreviewOffHint": "Предпросмотр лент в реальном времени отключён политикой сервера.",
+    "emptyTitle": "Найдите надёжные ленты для вашего списка наблюдения",
+    "emptyDescription": "Запросите RSS-ленты, блоги, рассылки или отслеживаемые сайты. Найденные ленты проверяются в реальном времени перед добавлением.",
+    "starterAiTech": "Найти лучшие RSS-ленты новостей об ИИ и технологиях",
+    "starterReliableNews": "Предложить надёжные новостные ленты для этого списка наблюдения",
+    "starterCybersecurity": "Найти блоги и рассылки по кибербезопасности",
+    "starterReleaseNotes": "Найти официальные заметки о выпусках и инженерные блоги",
+    "thinking": "Поиск и проверка лент...",
+    "toolActivity": {
+      "webSearch": "Веб-поиск",
+      "verifyFeed": "Проверка ленты",
+      "addFeed": "Добавление ленты",
+      "readWatchlists": "Проверка списков"
+    },
+    "untestedUrlsLabel": "Упомянутые непроверенные URL",
+    "testUrl": "Проверить URL",
+    "inputLabel": "Запрос для поиска лент",
+    "inputPlaceholder": "Попросите найти RSS-ленты, блоги или вставьте URL сайта...",
+    "send": "Отправить",
+    "stop": "Остановить",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Сайт",
+      "forum": "Форум"
+    },
+    "added": "Добавлено",
+    "alreadyInWatchlist": "Уже в списке наблюдения",
+    "itemCount_one": "{{count}} недавнее обновление",
+    "itemCount_few": "{{count}} недавних обновления",
+    "itemCount_many": "{{count}} недавних обновлений",
+    "itemCount_other": "{{count}} недавнего обновления",
+    "feedNameLabel": "Название ленты",
+    "openFeedUrl": "Открыть URL ленты: {{url}}",
+    "headlinesHeading": "Примеры обновлений",
+    "addToWatchlist": "Добавить в список",
+    "addedToWatchlist": "Добавлено в список",
+    "addAllVerified": "Добавить все проверенные ({{count}})",
+    "discoveredFeedsLabel": "Найденные ленты для проверки",
+    "testAndAdd": "Проверить и добавить"
+  },
+  "starterLists": {
+    "toolbarButton": "Стартовые списки",
+    "emptyStateButton": "Просмотреть стартовые списки",
+    "modalTitle": "Стартовые списки лент",
+    "loading": "Загрузка стартовых списков лент...",
+    "errorContext": "стартовые списки лент",
+    "emptyCatalog": "Стартовые списки лент недоступны.",
+    "noMatchingPacks": "Нет стартовых списков, подходящих под фильтр.",
+    "resetFilters": "Сбросить фильтры",
+    "searchPlaceholder": "Поиск по стартовым спискам или лентам...",
+    "searchLabel": "Поиск по стартовым спискам",
+    "domains": {
+      "filterLabel": "Фильтр по области",
+      "all": "Все",
+      "news": "Новости",
+      "general": "Общий",
+      "ctiOsint": "Киберразведка (CTI / OSINT)"
+    },
+    "feedCount_one": "{{count}} лента",
+    "feedCount_few": "{{count}} ленты",
+    "feedCount_many": "{{count}} лент",
+    "feedCount_other": "{{count}} ленты",
+    "alreadyAddedCount": "уже добавлено: {{count}}",
+    "backToLists": "Назад к стартовым спискам",
+    "targetMode": {
+      "label": "Назначение",
+      "createNew": "Создать новый список наблюдения",
+      "addToCurrent": "Добавить в текущий список ({{name}})"
+    },
+    "watchlistNameLabel": "Название списка наблюдения",
+    "watchlistNamePlaceholder": "Введите название списка наблюдения",
+    "scheduleStarterMonitor": "Запланировать стартовый монитор",
+    "schedulePresetLabel": "Расписание монитора",
+    "schedule": {
+      "daily": "Ежедневно (08:00)",
+      "weekdays": "По будням (пн-пт 08:00)",
+      "hourly": "Ежечасно",
+      "none": "Только вручную (без расписания)"
+    },
+    "timezoneLabel": "Часовой пояс",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Ленты в этом наборе",
+    "selectAll": "Выбрать все",
+    "deselectAll": "Снять выбор",
+    "selectedCount": "Выбрано {{selected}} из {{total}}",
+    "inThisWatchlist": "В этом списке",
+    "inAnotherWatchlist": "В другом списке",
+    "paywallFree": "Без платного доступа",
+    "allFeedsAlreadyAdded": "Все ленты из этого набора уже добавлены в этот список",
+    "applyCreate": "Создать список и добавить ленты",
+    "applyAddToCurrent": "Добавить в текущий список",
+    "applyOperation": "применить стартовый список",
+    "appliedCreatedTitle": "Создан список «{{name}}»",
+    "appliedUpdatedTitle": "Обновлён список «{{name}}»",
+    "appliedSummary_one": "В список «{{name}}» добавлена {{count}} лента.",
+    "appliedSummary_few": "В список «{{name}}» добавлены {{count}} ленты.",
+    "appliedSummary_many": "В список «{{name}}» добавлено {{count}} лент.",
+    "appliedSummary_other": "В список «{{name}}» добавлено {{count}} лент.",
+    "appliedSummaryWithExisting_one": "В список «{{name}}» добавлена {{count}} новая лента (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_few": "В список «{{name}}» добавлены {{count}} новые ленты (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_many": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
+    "appliedSummaryWithExisting_other": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
+    "discoverMoreWithAi": "Найти больше с ИИ"
   }
 }

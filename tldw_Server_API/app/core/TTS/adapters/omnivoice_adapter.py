@@ -12,12 +12,15 @@ import math
 import re
 import tempfile
 import wave
+from collections.abc import Awaitable
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypeVar
 
+from anyio import CancelScope
 from loguru import logger
 
+from ...LLM_Calls.bounded_daemon import await_owned_worker
 from ..audio_converter import AudioConverter
 from ..tts_exceptions import (
     TTSGenerationError,
@@ -58,6 +61,21 @@ VALIDATION_ERROR_CODES = {
 }
 STRICT_TRUE_VALUES = {"1", "true", "t", "yes", "y", "on"}
 STRICT_FALSE_VALUES = {"0", "false", "f", "no", "n", "off"}
+
+_Result = TypeVar("_Result")
+
+
+async def _await_reference_io(operation: Awaitable[_Result]) -> _Result:
+    """Keep the recording available until an already-dispatched operation exits."""
+    pending = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        # ASGI can keep cancelling at each await. Preserve the first cancellation
+        # even if the writer or the sidecar fails while we wait for it to finish.
+        with CancelScope(shield=True):
+            await await_owned_worker(asyncio.gather(pending, return_exceptions=True))
+        raise
 
 
 class OmniVoiceAdapter(TTSAdapter):
@@ -181,6 +199,12 @@ class OmniVoiceAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             ) from exc
 
+        # External supervisors may manage their own lifetime.
+        active_synthesis = getattr(self._supervisor, "active_synthesis", contextlib.nullcontext)
+        with active_synthesis():
+            return await self._generate_audio(request)
+
+    async def _generate_audio(self, request: TTSRequest) -> TTSResponse:
         supervisor = self._supervisor
         if supervisor is None:
             raise TTSProviderNotConfiguredError(
@@ -188,37 +212,35 @@ class OmniVoiceAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             )
 
-        reference_audio_path = await self._materialize_reference_audio(request) if request.voice_reference else None
-        mode = self._resolve_mode(request, reference_audio_path=reference_audio_path)
+        mode = self._resolve_mode(request)
         requested_sample_rate = self._resolve_sample_rate(request)
         payload = self._build_sidecar_payload(
             request,
             mode=mode,
             sample_rate=requested_sample_rate,
-            reference_audio_path=reference_audio_path,
         )
 
-        try:
+        reference_audio = request.voice_reference
+        async with contextlib.AsyncExitStack() as resources:
+            if reference_audio is not None:
+                path = await _await_reference_io(
+                    asyncio.to_thread(self._materialize_reference_audio_sync, reference_audio, resources)
+                )
+                payload["reference_audio_path"] = str(path)
             base_url = await supervisor.ensure_started()
             token = getattr(supervisor, "sidecar_token", None)
             headers = build_sidecar_auth_headers(token) if token else {}
-            channels = 1
             get_http_client = getattr(supervisor, "get_http_client", None)
+            post_options = {}
             if callable(get_http_client):
                 client = await get_http_client()
-                response = await client.post(
-                    f"{str(base_url).rstrip('/')}/v1/synthesize",
-                    json=payload,
-                    headers=headers,
-                    timeout=self.timeout,
-                )
+                post_options["timeout"] = self.timeout
             else:
-                async with create_sidecar_async_client(timeout=self.timeout) as client:
-                    response = await client.post(
-                        f"{str(base_url).rstrip('/')}/v1/synthesize",
-                        json=payload,
-                        headers=headers,
-                    )
+                client = await resources.enter_async_context(create_sidecar_async_client(timeout=self.timeout))
+            post = client.post(
+                f"{str(base_url).rstrip('/')}/v1/synthesize", json=payload, headers=headers, **post_options
+            )
+            response = await _await_reference_io(post) if reference_audio is not None else await post
 
             if response.status_code != 200:
                 self._raise_for_sidecar_error(response)
@@ -268,15 +290,11 @@ class OmniVoiceAdapter(TTSAdapter):
                     "sidecar_audio_format": sidecar_audio_format,
                     "sidecar_native_sample_rate": native_sample_rate,
                     "requested_sample_rate": requested_sample_rate,
-                    "used_reference_audio": reference_audio_path is not None,
+                    "used_reference_audio": reference_audio is not None,
                 },
             )
-        finally:
-            if reference_audio_path is not None:
-                with contextlib.suppress(OSError):
-                    reference_audio_path.unlink()
 
-    def _resolve_mode(self, request: TTSRequest, *, reference_audio_path: Optional[Path] = None) -> str:
+    def _resolve_mode(self, request: TTSRequest) -> str:
         extras = request.extra_params if isinstance(request.extra_params, dict) else {}
         explicit_mode = extras.get("omnivoice_mode", extras.get("mode"))
         normalized_mode = None
@@ -294,8 +312,7 @@ class OmniVoiceAdapter(TTSAdapter):
 
         voice = (request.voice or "").strip().lower()
         instruct = self._resolve_instruct(extras)
-        clone_requested = bool(reference_audio_path) or request.voice_reference is not None
-        clone_requested = clone_requested or voice == "clone" or voice.startswith("custom:")
+        clone_requested = request.voice_reference is not None or voice == "clone" or voice.startswith("custom:")
         design_requested = instruct is not None
         if clone_requested and design_requested:
             raise TTSValidationError(
@@ -486,7 +503,7 @@ class OmniVoiceAdapter(TTSAdapter):
         *,
         mode: str,
         sample_rate: int,
-        reference_audio_path: Optional[Path],
+        reference_audio_path: Path | None = None,
     ) -> dict[str, Any]:
         extras = request.extra_params if isinstance(request.extra_params, dict) else {}
         payload: dict[str, Any] = {
@@ -513,23 +530,23 @@ class OmniVoiceAdapter(TTSAdapter):
                 payload["reference_text"] = reference_text
         return payload
 
-    async def _materialize_reference_audio(self, request: TTSRequest) -> Optional[Path]:
-        if request.voice_reference is None:
-            return None
-        return await asyncio.to_thread(self._materialize_reference_audio_sync, request.voice_reference)
+    async def _remove_reference_audio(self, path: Path) -> None:
+        await _await_reference_io(asyncio.to_thread(self._remove_temp_path_sync, path))
 
-    def _materialize_reference_audio_sync(self, voice_reference: bytes) -> Path:
+    def _materialize_reference_audio_sync(self, voice_reference: bytes, resources: contextlib.AsyncExitStack) -> Path:
         target_dir = self.scratch_dir or self.temp_dir
         if target_dir is not None:
             target_dir.mkdir(parents=True, exist_ok=True)
-        temp_file = tempfile.NamedTemporaryFile(
+        with tempfile.NamedTemporaryFile(
             suffix=".wav",
             prefix="omnivoice_ref_",
             dir=str(target_dir) if target_dir else None,
             delete=False,
-        )
-        temp_path = Path(temp_file.name)
-        with temp_file:
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+            # The caller waits for this writer before exiting the stack, including
+            # on cancellation. Register ownership before writing any private bytes.
+            resources.push_async_callback(self._remove_reference_audio, temp_path)
             temp_file.write(voice_reference)
         return temp_path
 

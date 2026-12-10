@@ -44,6 +44,7 @@ from ....core.Chatbooks.quota_manager import QuotaManager
 from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from ....core.DB_Management.db_path_utils import DatabasePaths
 from ....core.Utils.path_utils import safe_join
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as get_chacha_db
 from ..schemas.chatbook_schemas import (
@@ -773,7 +774,9 @@ async def import_chatbook(
     import_embeddings: bool | None = Form(None),
     async_mode: bool | None = Form(None),
     async_mode_query: bool | None = Query(None, alias="async_mode"),
-    content_selections: str | None = Form(None),
+    content_selections: str | None = Form(
+        None, description="JSON object of content IDs by type. Omit for all manifest items or send {} for none."
+    ),
     selected_openwebui_user_id: str | None = Form(None),
     service: ChatbookService = Depends(get_chatbook_service),
     user: User = Depends(get_request_user),
@@ -917,21 +920,13 @@ async def import_chatbook(
                 )
                 raise HTTPException(status_code=400, detail=error)
 
-        # Convert content selections if provided (schema enum or string keys)
-        content_selections = None
-        if import_request.content_selections:
-            content_selections = {}
-            for content_type, ids in import_request.content_selections.items():
-                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-                content_selections[ContentType(ct_val)] = ids
-
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
         success, message, result = await service.import_chatbook(
             file_path=str(temp_file),
             source_filename=safe_filename,
-            content_selections=content_selections,
+            content_selections=import_request.content_selections,
             conflict_resolution=import_request.conflict_resolution,
             prefix_imported=import_request.prefix_imported,
             import_media=import_request.import_media,
@@ -1820,27 +1815,11 @@ async def download_chatbook(
         except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as audit_err:
             logger.warning(f"Failed to log audit event for download: {audit_err}")
 
-        # Build safe Content-Disposition (ASCII fallback + RFC 5987 filename*)
-        def _safe_disp_parts(name: str) -> tuple[str, Optional[str]]:
-            try:
-                name.encode("ascii")
-                return name, None
-            except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
-                try:
-                    import urllib.parse as _u
-
-                    return "download", _u.quote(name)
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
-                    return "download", None
-
-        ascii_name, encoded_name = _safe_disp_parts(filename)
         headers = {
             "X-Content-Type-Options": "nosniff",
             "X-Download-Options": "noopen",
             "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Content-Disposition": (
-                f"attachment; filename={ascii_name}" + (f"; filename*=UTF-8''{encoded_name}" if encoded_name else "")
-            ),
+            "Content-Disposition": content_disposition("attachment", filename, unicode_fallback="download"),
         }
 
         # Return file with security headers

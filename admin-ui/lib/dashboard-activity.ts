@@ -35,8 +35,11 @@ type DashboardActivityApiPoint = {
   users?: number;
 };
 
-type DashboardActivityApiResponse = {
-  points?: DashboardActivityApiPoint[];
+export type DashboardActivityApiResponse = {
+  days: number;
+  granularity: 'hour' | 'day';
+  points: DashboardActivityApiPoint[];
+  warnings?: string[] | null;
 };
 
 export const DASHBOARD_ACTIVITY_RANGE_OPTIONS: DashboardActivityRangeOption[] = [

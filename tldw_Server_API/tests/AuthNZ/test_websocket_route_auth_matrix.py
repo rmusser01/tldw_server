@@ -88,6 +88,10 @@ ROUTES: dict[str, tuple[str, str]] = {
     "/api/v1/voice/assistant": ("/api/v1/voice/assistant", FIRST_FRAME),
     "/api/v1/watchlists/runs/{run_id}/stream": ("/api/v1/watchlists/runs/1/stream", HANDSHAKE),
     "/api/v1/workflows/ws": ("/api/v1/workflows/ws?run_id=matrix-run", HANDSHAKE),
+    "/api/v1/workspaces/{workspace_id}/terminals/{terminal_id}/stream": (
+        "/api/v1/workspaces/ws1/terminals/t1/stream",
+        HANDSHAKE,
+    ),
     "/v1/realtime": ("/v1/realtime", HANDSHAKE),
 }
 
@@ -601,6 +605,11 @@ def test_lets_a_valid_authnz_access_token_through(env: SimpleNamespace, route: s
         outcome = _outcome(env.client, url, headers={"Authorization": f"Bearer {env.valid}"})
     else:
         outcome = _outcome(env.client, url, frame={"type": "auth", "token": env.valid}, timeout=ADMITTED_AFTER_S)
+    if route == "/api/v1/workspaces/{workspace_id}/terminals/{terminal_id}/stream":
+        # Host PTY terminals are opt-in + admin-only: valid regular user clears auth (not 4401)
+        # and is explicitly refused by the server opt-in / admin authorization gate (4403).
+        assert outcome == "close 4403", outcome
+        return
     assert _past_auth(outcome), outcome
 
 

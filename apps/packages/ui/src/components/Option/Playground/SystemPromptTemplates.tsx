@@ -516,7 +516,7 @@ export const SystemPromptTemplatesModal: React.FC<Props> = ({
             filteredTemplates.map((template) => (
               <div
                 key={template.id}
-                className="group rounded-lg border border-border bg-surface p-3 transition-colors hover:border-primary/50 hover:bg-surface-hover"
+                className="group rounded-lg border border-border bg-surface p-3 transition-colors hover:border-primary/50 hover:bg-surface2"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
@@ -532,7 +532,7 @@ export const SystemPromptTemplatesModal: React.FC<Props> = ({
                         {template.tags.map((tag) => (
                           <span
                             key={tag}
-                            className="rounded bg-surface-hover px-1.5 py-0.5 text-[10px] text-text-subtle"
+                            className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-text-subtle"
                           >
                             {tag}
                           </span>
@@ -600,7 +600,7 @@ export const SystemPromptTemplatesButton: React.FC<TemplatesButtonProps> = ({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className={`flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface-hover hover:text-text ${className || ""}`}
+          className={`flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-sm text-text-muted transition-colors hover:border-primary/50 hover:bg-surface2 hover:text-text ${className || ""}`}
         >
           <BookText className="h-4 w-4" />
           <span className="hidden sm:inline">

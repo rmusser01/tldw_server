@@ -70,6 +70,14 @@ class TestRetrievalConfig:
         assert cfg.tags_filter == ["tag-a"]
 
 
+_SCOPED_MODEL_CONFIG = {
+    "huggingface:sentence-transformers/all-MiniLM-L6-v2": {
+        "provider": "huggingface",
+        "model_name_or_path": "sentence-transformers/all-MiniLM-L6-v2",
+    }
+}
+
+
 @pytest.mark.unit
 class TestMediaDBRetriever:
     def test_initializes_vector_store_from_default_factory_when_type_is_unset(self, monkeypatch):
@@ -156,12 +164,13 @@ class TestMediaDBRetriever:
         def fake_factory(_settings_dict: dict, _user_id: str):
             return fake_vector_store
 
-        def fake_create_embeddings_batch(texts, user_app_config, model_id_override=None):
+        async def fake_create_embeddings_batch(texts, provider, model_id=None, *args, **kwargs):
+            # The embeddings runtime, which the Media DB vector search calls with the scoped model.
             create_calls.append(
                 {
                     "texts": list(texts),
-                    "user_app_config": user_app_config,
-                    "model_id_override": model_id_override,
+                    "provider": provider,
+                    "model_id_override": model_id,
                 }
             )
             return [[0.12, 0.34, 0.56]]
@@ -177,11 +186,12 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
+            "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
             fake_create_embeddings_batch,
             raising=True,
         )
@@ -274,12 +284,13 @@ class TestMediaDBRetriever:
         def fake_factory(_settings_dict: dict, _user_id: str):
             return fake_vector_store
 
-        def fake_create_embeddings_batch(texts, user_app_config, model_id_override=None):
+        async def fake_create_embeddings_batch(texts, provider, model_id=None, *args, **kwargs):
+            # The embeddings runtime, which the Media DB vector search calls with the scoped model.
             create_calls.append(
                 {
                     "texts": list(texts),
-                    "user_app_config": user_app_config,
-                    "model_id_override": model_id_override,
+                    "provider": provider,
+                    "model_id_override": model_id,
                 }
             )
             return [[0.45, 0.67, 0.89]]
@@ -295,11 +306,12 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
+            "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
             fake_create_embeddings_batch,
             raising=True,
         )

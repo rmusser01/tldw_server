@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from fnmatch import fnmatchcase
 from itertools import product
 from pathlib import Path
@@ -168,8 +169,8 @@ def test_every_former_gate_is_a_lane_called_once_by_the_orchestrator(name):
 
 def test_dev_rollups_run_without_their_full_suite_jobs():
     for workflow, heavy_jobs in (
-        ("backend-required", ("non-utc-tests", "chacha-owner-isolation", "rag-pipeline", "chat-executors")),
-        ("frontend-required", ("frontend-unit-tests", "shared-ui-coverage")),
+        ("backend-required", ("non-utc-tests", "chacha-owner-isolation", "rag-pipeline", "chat-executors", "outbound-backend")),
+        ("frontend-required", ("frontend-unit-tests", "shared-ui-coverage", "outbound-browser")),
     ):
         jobs = _wf(f"{workflow}.yml")["jobs"]
         for job_id in heavy_jobs:
@@ -514,6 +515,8 @@ def test_required_auth_teardown_rejects_missing_execution(tmp_path, report, pyte
         ["bash", "-c", fake_pytest + step["run"]],
         env={
             **os.environ,
+            # The step calls `python`, which a runner provides; a local run may only have python3.
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
             "RUNNER_TEMP": str(tmp_path),
             "CASE_REPORT": report,
             "PYTEST_EXIT": pytest_exit,

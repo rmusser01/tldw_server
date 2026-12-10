@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import os
 import time
+from fastapi import HTTPException
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
@@ -142,9 +143,11 @@ class PipelineState:
         "analysis_complexity_val",
         "analysis_domain",
         "analysis_intent_val",
+        "answer_declined",
         "authorization_cache_error",
         "base_retrieval_executed",
         "cache_retrieval_snapshot",
+        "citation_candidate_answer",
         "claims_engine_type",
         "claims_handle",
         "claims_payload",
@@ -515,6 +518,13 @@ class PipelineState:
                 return func(*args, **kwargs)
             except up._RAG_PROVIDER_FAILURES as exc:
                 if bypass_provider_failures:
+                    raise up._ProviderFailureBypass(exc) from None
+                raise
+            except HTTPException as exc:
+                from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+                if is_embeddings_refusal(exc):
+                    # Retrying a refusal cannot help, and it must not open the shared retrieval breaker.
                     raise up._ProviderFailureBypass(exc) from None
                 raise
 

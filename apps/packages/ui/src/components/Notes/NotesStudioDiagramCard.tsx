@@ -1,41 +1,144 @@
 import React from "react"
+import { Button, Select } from "antd"
 import DOMPurify from "dompurify"
 import { useTranslation } from "react-i18next"
-import type { NoteStudioDiagramManifest } from "./notes-studio-types"
+import type { NoteStudioDiagramManifest, NotesStudioDiagramType } from "./notes-studio-types"
 
 interface NotesStudioDiagramCardProps {
   manifest?: NoteStudioDiagramManifest | null
+  lightPaper?: boolean
+  sectionIds?: string[]
+  onGenerateDiagram?: (diagramType: NotesStudioDiagramType, sourceSectionIds: string[]) => void
+  generating?: boolean
 }
+
+const DIAGRAM_TYPES: Array<{ value: NotesStudioDiagramType; label: string }> = [
+  { value: "flowchart", label: "Flowchart" },
+  { value: "sequence", label: "Sequence" },
+  { value: "state", label: "State" },
+  { value: "class", label: "Class" },
+  { value: "er", label: "Entity Relationship" },
+  { value: "gantt", label: "Gantt" },
+  { value: "pie", label: "Pie" }
+]
 
 const sanitizeSvg = (rawSvg: string): string =>
   DOMPurify.sanitize(rawSvg, {
     USE_PROFILES: {
-      html: true,
       svg: true,
       svgFilters: true
     }
   })
 
-const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({ manifest }) => {
+const NotesStudioDiagramCard: React.FC<NotesStudioDiagramCardProps> = ({
+  manifest,
+  lightPaper = false,
+  sectionIds = [],
+  onGenerateDiagram,
+  generating = false
+}) => {
   const { t } = useTranslation(["option"])
   const cachedSvg = typeof manifest?.cached_svg === "string" ? manifest.cached_svg : ""
-  if (!cachedSvg.trim()) return null
+  const status = String(manifest?.generation_status || "").trim().toLowerCase()
+  const [selectedType, setSelectedType] = React.useState<NotesStudioDiagramType>(
+    (manifest?.diagram_type as NotesStudioDiagramType) || "flowchart"
+  )
+
+  React.useEffect(() => {
+    if (manifest?.diagram_type) {
+      setSelectedType(manifest.diagram_type)
+    }
+  }, [manifest?.diagram_type])
+
+  const hasSvg = cachedSvg.trim().length > 0
+  const hasStatus = Boolean(status && status !== "ready")
+  if (!hasSvg && !hasStatus && !onGenerateDiagram) return null
+
+  const cardClass = lightPaper
+    ? "border-[#e2ddd3] bg-[#fbfaf7] text-[#1f2328]"
+    : "border-border bg-surface2 text-text"
+  const innerClass = lightPaper
+    ? "border-[#e2ddd3] bg-[#ffffff]"
+    : "border-border bg-surface"
+  const mutedClass = lightPaper ? "text-[#5b6472]" : "text-text-muted"
 
   return (
     <section
-      className="notes-studio-diagram-card rounded-lg border border-border bg-surface2 p-3"
+      className={`notes-studio-diagram-card rounded-lg border p-3 ${cardClass}`}
       data-testid="notes-studio-diagram-card"
     >
-      <h3 className="mb-2 text-sm font-semibold text-text">
-        {t("option:notesSearch.notesStudioDiagramHeading", {
-          defaultValue: "Diagram"
-        })}
-      </h3>
-      <div
-        className="notes-studio-diagram-svg overflow-x-auto rounded border border-border bg-surface p-2"
-        data-testid="notes-studio-diagram-svg"
-        dangerouslySetInnerHTML={{ __html: sanitizeSvg(cachedSvg) }}
-      />
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h3 className="text-sm font-semibold">
+            {t("option:notesSearch.notesStudioDiagramHeading", {
+              defaultValue: "Diagram"
+            })}
+          </h3>
+          {manifest?.diagram_type ? (
+            <span className={`rounded-full border px-2 py-0.5 text-[11px] uppercase ${mutedClass} border-current/25`}>
+              {manifest.diagram_type}
+            </span>
+          ) : null}
+        </div>
+        {onGenerateDiagram ? (
+          <div className="flex items-center gap-2">
+            <Select
+              size="small"
+              className="min-w-[130px]"
+              value={selectedType}
+              options={DIAGRAM_TYPES}
+              onChange={(value) => setSelectedType(value as NotesStudioDiagramType)}
+              disabled={generating}
+              aria-label={t("option:notesSearch.notesStudioDiagramTypeLabel", {
+                defaultValue: "Diagram type"
+              })}
+              data-testid="notes-studio-diagram-type-select"
+            />
+            <Button
+              size="small"
+              loading={generating}
+              onClick={() => onGenerateDiagram(selectedType, sectionIds)}
+              data-testid="notes-studio-diagram-generate"
+            >
+              {hasSvg
+                ? t("option:notesSearch.notesStudioDiagramRegenerate", {
+                    defaultValue: "Update diagram"
+                  })
+                : t("option:notesSearch.notesStudioDiagramGenerate", {
+                    defaultValue: "Generate diagram"
+                  })}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {hasSvg ? (
+        <div
+          className={`notes-studio-diagram-svg overflow-x-auto rounded border p-2 ${innerClass}`}
+          data-testid="notes-studio-diagram-svg"
+          dangerouslySetInnerHTML={{ __html: sanitizeSvg(cachedSvg) }}
+        />
+      ) : hasStatus ? (
+        <p
+          className={`text-xs ${status === "failed" || status === "error" ? "text-danger" : mutedClass}`}
+          role="status"
+          data-testid="notes-studio-diagram-status"
+        >
+          {status === "failed" || status === "error"
+            ? t("option:notesSearch.notesStudioDiagramFailed", {
+                defaultValue: "Diagram generation failed. Try updating the diagram."
+              })
+            : t("option:notesSearch.notesStudioDiagramPending", {
+                defaultValue: "Diagram is currently generating..."
+              })}
+        </p>
+      ) : (
+        <p className={`text-xs ${mutedClass}`} data-testid="notes-studio-diagram-empty">
+          {t("option:notesSearch.notesStudioDiagramEmpty", {
+            defaultValue: "Generate a study diagram from this sheet's sections."
+          })}
+        </p>
+      )}
     </section>
   )
 }

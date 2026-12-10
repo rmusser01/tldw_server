@@ -7,14 +7,13 @@ from collections.abc import Iterable
 
 from .topic_aliases import (
     DEFAULT_NAMESPACE,
-    NORMALIZATION_VERSION,
     clean_label_text,
     dedupe_reasons,
+    normalization_version_for,
     resolve_topic_alias,
     topic_key_for,
 )
 from .types import NormalizedTopicLabel, RankedTopic, ResolvedTopicLabel, TopicCandidate
-
 
 _EVIDENCE_PRIORITY = {
     "grounded": 0,
@@ -52,7 +51,7 @@ def _resolve_label(raw_label: object, evidence_class: str) -> ResolvedTopicLabel
         canonical_label=semantic_basis,
         semantic_label=semantic_basis,
         topic_key=topic_key,
-        normalization_version=NORMALIZATION_VERSION,
+        normalization_version=normalization_version_for(topic_key),
         raw_labels=[str(raw_label)],
         evidence_reasons=[evidence_reason],
         source_count=source_count,
@@ -61,7 +60,7 @@ def _resolve_label(raw_label: object, evidence_class: str) -> ResolvedTopicLabel
 
 def normalize_topic_labels(labels: Iterable[object]) -> list[NormalizedTopicLabel]:
     resolved_topics = (_resolve_label(raw_label, "grounded") for raw_label in labels)
-    grouped: "OrderedDict[str, list[ResolvedTopicLabel]]" = OrderedDict()
+    grouped: OrderedDict[str, list[ResolvedTopicLabel]] = OrderedDict()
     for resolved in resolved_topics:
         if resolved is None:
             continue
@@ -154,7 +153,7 @@ def _merge_resolved_group(grouped_topics: list[ResolvedTopicLabel]) -> ResolvedT
 def _merge_resolved_topics(
     resolved_topics: Iterable[ResolvedTopicLabel],
 ) -> list[ResolvedTopicLabel]:
-    grouped: "OrderedDict[str, list[ResolvedTopicLabel]]" = OrderedDict()
+    grouped: OrderedDict[str, list[ResolvedTopicLabel]] = OrderedDict()
     for resolved in resolved_topics:
         grouped.setdefault(resolved.topic_key, []).append(resolved)
 
@@ -239,7 +238,7 @@ def rank_suggestion_topics(
     ranked: list[tuple[tuple[int, int, str], RankedTopic]] = []
     for candidate in candidates:
         topic_key = candidate.topic_key or topic_key_for("general", candidate.canonical_label)
-        normalization_version = candidate.normalization_version or NORMALIZATION_VERSION
+        normalization_version = candidate.normalization_version or normalization_version_for(topic_key)
         evidence_reasons = list(candidate.evidence_reasons)
         if topic_key in weakness:
             rank_reason = "weakness"

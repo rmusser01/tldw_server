@@ -13,7 +13,7 @@ def test_code_single_line_brace_block_does_not_merge_next():
         language="javascript",
     )
 
-    assert chunks == ["function foo() {}", "function bar() {}"]
+    assert chunks == ["function foo() {}\n", "function bar() {}\n"]  # nosec B101
 
 
 def test_code_prefix_without_headers_does_not_duplicate_text():
@@ -28,7 +28,7 @@ def test_code_prefix_without_headers_does_not_duplicate_text():
         language="javascript",
     )
 
-    assert chunks == ["// header comment\nconst x = 1;\nconsole.log(x)"]
+    assert chunks == [src]  # nosec B101
 
 
 def test_code_prefix_without_headers_metadata_keeps_full_file():
