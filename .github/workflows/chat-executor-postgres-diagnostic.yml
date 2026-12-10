@@ -36,7 +36,6 @@ jobs:
       TLDW_TEST_POSTGRES_REQUIRED: '1'
       TLDW_TEST_NO_DOCKER: '1'
       POSTGRES_TEST_HOST: 127.0.0.1
-      POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
       POSTGRES_TEST_USER: tldw_user
       POSTGRES_TEST_PASSWORD: diagnostic_test_only
       POSTGRES_TEST_DB: tldw_test
@@ -62,6 +61,8 @@ jobs:
 
       - name: Verify the two excluded PostgreSQL history cases
         shell: bash
+        env:
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/chat-owner-postgres.xml"
@@ -81,6 +82,8 @@ jobs:
 
       - name: Run the chat executor selection on the checkpoint
         shell: bash
+        env:
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           python - <<'PY'
           import subprocess
