@@ -443,9 +443,10 @@ records across reloads. Settings' active selection and history are indivisible.
 
 ## Task 4: Stage 4 — Certify the normal OpenRouter TTS route
 
-**Status** Offline implementation verified (TASK-13140.5). Live certification
-is pending a designated isolated server, test credential, and requester-approved
-model, voice, and provider-side spend limit. No live synthesis was attempted.
+**Status** Offline implementation verified (TASK-13140.5). The single authorized
+live attempt on 2026-12-10 passed discovery, but the isolated tldw speech
+endpoint returned HTTP 500 and no audio. Certification remains pending; the
+sanitized receipt and spend bound are recorded in TASK-13140.5.
 
 **ADR check** No new ADR. The probe exercises the existing Audio API and gateway
 egress contracts in [ADR-011](../../ADR/011-audio-api-semantics.md) and
