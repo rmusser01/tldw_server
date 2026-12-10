@@ -349,6 +349,7 @@ def test_notes_json_api_round_trip_omits_server_local_semantic_state(tmp_path: P
             "version",
             "client_id",
             "deleted",
+            "pinned_at",
             "studio",
             "keywords",
             "folders",

@@ -2029,12 +2029,17 @@ class NoteStore:
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Backend error updating note studio diagram manifest: {e}") from e  # noqa: TRY003
 
-    def _note_list_order_clause(self, sort_by: str, sort_order: str, alias: str = "") -> str:
+    def _note_list_order_clause(
+        self, sort_by: str, sort_order: str, alias: str = "", *, pinned_first: bool = False
+    ) -> str:
         """Build a whitelisted ORDER BY clause for note listings.
 
         ``id`` breaks ties so that LIMIT/OFFSET pages never overlap or skip
         notes that share a timestamp or title. ``alias`` qualifies the columns
         when the notes table is joined (search queries join ``notes_fts``).
+        ``pinned_first`` puts pinned notes first, most recently pinned first,
+        ahead of the requested order; the whole list is ordered before paging,
+        so page 2 continues after the pinned block (NL-10).
         """
         column = str(sort_by or "").strip().lower()
         direction = _NOTE_LIST_SORT_DIRECTIONS.get(str(sort_order or "").strip().lower())
@@ -2047,21 +2052,32 @@ class NoteStore:
             primary = self._ctx.case_insensitive_order_expression(f"{prefix}title", direction)
         else:
             primary = f"{prefix}{column} {direction}"
-        return f"ORDER BY {primary}, {prefix}id ASC"
+        pins = f"{prefix}pinned_at DESC NULLS LAST, " if pinned_first else ""
+        return f"ORDER BY {pins}{primary}, {prefix}id ASC"
 
     def _note_search_order(
-        self, sort_by: str | None, sort_order: str | None, alias: str, relevance_clause: str
+        self,
+        sort_by: str | None,
+        sort_order: str | None,
+        alias: str,
+        relevance_clause: str,
+        *,
+        pinned_first: bool = False,
     ) -> tuple[str, str]:
         """Return ``(extra_select, order_clause)`` for a note search (NL-07).
 
-        No sort, or ``relevance``, keeps ``relevance_clause``. Any other sort is
+        No sort, or ``relevance``, keeps ``relevance_clause`` and ignores
+        ``pinned_first``: best match stays best match (NL-10). Any other sort is
         whitelisted by ``_note_list_order_clause``. A PostgreSQL title sort also
         selects its ``LOWER(title)`` key, because ``SELECT DISTINCT`` (tag
-        searches) only orders by expressions in the select list.
+        searches) only orders by expressions in the select list; ``pinned_at``
+        is already selected through ``n.*``.
         """
         if sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT:
             return "", relevance_clause
-        order_clause = self._note_list_order_clause(sort_by, sort_order or "desc", alias)
+        order_clause = self._note_list_order_clause(
+            sort_by, sort_order or "desc", alias, pinned_first=pinned_first
+        )
         extra_select = ""
         if self._ctx.backend_type == BackendType.POSTGRESQL and str(sort_by).strip().lower() == "title":
             extra_select = f", LOWER({alias}.title) AS note_title_sort_key"
@@ -2089,6 +2105,7 @@ class NoteStore:
         sort_by: str = "last_modified",
         sort_order: str = "desc",
         text_query: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """List notes, most recently modified first by default.
 
@@ -2102,10 +2119,12 @@ class NoteStore:
 
         ``text_query`` keeps notes whose title or content contains it, ignoring case.
 
+        ``pinned_first`` lists pinned notes first, most recently pinned first (NL-10).
+
         Raises:
             InputError: If ``sort_by`` or ``sort_order`` is not supported.
         """
-        order_clause = self._note_list_order_clause(sort_by, sort_order)
+        order_clause = self._note_list_order_clause(sort_by, sort_order, pinned_first=pinned_first)
         where_clause = " WHERE 1 = 1"
         params: list[Any] = []
         if only_deleted:
@@ -3398,12 +3417,15 @@ class NoteStore:
         match_any: bool = False,
         sort_by: str | None = None,
         sort_order: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Search note text, retaining literal phrases unless RAG requests term matching.
 
         Results come in relevance order (bm25 / ts_rank, then most recently
         modified). ``sort_by`` ``last_modified``, ``created_at`` or ``title``
-        with ``sort_order`` orders the whole result in SQL instead (NL-07).
+        with ``sort_order`` orders the whole result in SQL instead (NL-07), and
+        ``pinned_first`` then puts pinned notes first (NL-10). Relevance order
+        ignores ``pinned_first``.
         """
         # ponytail: bound questions to 64 lexical terms; semantic expansion stays in RAG.
         terms = list(dict.fromkeys(re.findall(r"\w+", search_term[:MAX_FTS_QUERY_LENGTH])))[:64] if match_any else []
@@ -3428,10 +3450,14 @@ class NoteStore:
                 return []
             owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             sort_select, order_clause = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
+                sort_by,
+                sort_order,
+                "n",
+                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC",
+                pinned_first=pinned_first,
             )
             fallback_select, fallback_order = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC"
+                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC", pinned_first=pinned_first
             )
             tsquery = (
                 " | ".join(f"'{term}'" for term in terms)
@@ -3484,7 +3510,11 @@ class NoteStore:
         safe_literal = search_term.replace('"', '""')
         safe_search_term = " OR ".join(f'"{term}"' for term in terms) if match_any else f'"{safe_literal}"'
         _, order_clause = self._note_search_order(
-            sort_by, sort_order, "main", "ORDER BY bm25_score, main.last_modified DESC, main.id ASC"
+            sort_by,
+            sort_order,
+            "main",
+            "ORDER BY bm25_score, main.last_modified DESC, main.id ASC",
+            pinned_first=pinned_first,
         )
 
         query = """
@@ -3726,6 +3756,7 @@ class NoteStore:
         sort_by: str | None = None,
         sort_order: str | None = None,
         required_tokens: list[str] | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Search notes with an optional FTS query and keyword-token filter.
 
@@ -3734,7 +3765,7 @@ class NoteStore:
         must all match as well, whatever ``match`` is (NL-12). With a query the
         order is relevance; tokens alone list the most recently modified first.
         ``sort_by``/``sort_order`` order the whole result in SQL instead, as
-        in ``search_notes`` (NL-07).
+        in ``search_notes`` (NL-07), with ``pinned_first`` as there (NL-10).
         """
         tokens = dedupe_keywords(t for t in keyword_tokens if isinstance(t, str))
         required = dedupe_keywords(t for t in (required_tokens or []) if isinstance(t, str))
@@ -3742,7 +3773,12 @@ class NoteStore:
             if not search_term or not str(search_term).strip():
                 return []
             return self.search_notes(
-                search_term=str(search_term), limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order
+                search_term=str(search_term),
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                pinned_first=pinned_first,
             )
 
         keyword_table = self._ctx.map_table("keywords")
@@ -3761,7 +3797,9 @@ class NoteStore:
                 if has_query
                 else "ORDER BY n.last_modified DESC, n.id ASC"
             )
-        sort_select, order_clause = self._note_search_order(sort_by, sort_order, "n", relevance_clause)
+        sort_select, order_clause = self._note_search_order(
+            sort_by, sort_order, "n", relevance_clause, pinned_first=pinned_first
+        )
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")

@@ -109,6 +109,9 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NoteKeywordLinkResponse,
     NoteListSortBy,
     NoteListSortOrder,
+    NotePinResponse,
+    NotePinsImportRequest,
+    NotePinsImportResponse,
     NoteProvenanceRestore,
     NoteResponse,
     NoteSearchSortBy,
@@ -2746,6 +2749,15 @@ async def list_notes(
             Query(description="Order the whole list by this field before paging (title is case-insensitive)"),
         ] = "last_modified",
         sort_order: Annotated[NoteListSortOrder, Query(description="Sort direction")] = "desc",
+        pinned_first: Annotated[
+            bool,
+            Query(
+                description=(
+                    "If true, pinned notes come first, most recently pinned first, then the rest in the "
+                    "requested order. The whole list is ordered before paging."
+                )
+            ),
+        ] = False,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
@@ -2763,8 +2775,10 @@ async def list_notes(
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
         logger.debug(
             f"User (DB client_id: {db.client_id}) listing notes: limit={limit}, offset={offset}, "
-            f"sort_by={sort_by}, sort_order={sort_order}")
-        notes_data = db.list_notes(limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order)
+            f"sort_by={sort_by}, sort_order={sort_order}, pinned_first={pinned_first}")
+        notes_data = db.list_notes(
+            limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order, pinned_first=pinned_first
+        )
         _attach_folders_bulk(db, notes_data)
         # Attach keywords inline for each note (optional for performance)
         if include_keywords:
@@ -3229,6 +3243,16 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 ),
             ),
         ] = None,
+        pinned_first: Annotated[
+            bool,
+            Query(
+                description=(
+                    "With a sort_by other than relevance: pinned notes first, most recently pinned first, "
+                    "then the rest in that order, across pages. Ignored by relevance (best match) order and "
+                    "by title_only searches."
+                ),
+            ),
+        ] = False,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
@@ -3268,6 +3292,7 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 sort_by=search_sort_by,
                 sort_order=search_sort_order,
                 required_tokens=required_list,
+                pinned_first=pinned_first,
             )
             try:
                 total = db.count_notes_matching_keywords(
@@ -3286,7 +3311,12 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 total = offset + len(notes_data)
         else:
             notes_data = db.search_notes(
-                search_term=query_term, limit=limit, offset=offset, sort_by=search_sort_by, sort_order=search_sort_order
+                search_term=query_term,
+                limit=limit,
+                offset=offset,
+                sort_by=search_sort_by,
+                sort_order=search_sort_order,
+                pinned_first=pinned_first,
             )
             try:
                 total = db.count_notes_matching(query_term)
@@ -7817,6 +7847,98 @@ async def purge_note(
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
+
+
+async def _set_note_pin(
+    db: CharactersRAGDB, rate_limiter: RateLimiter, current_user: User, note_id: str, pinned: bool
+) -> dict[str, Any]:
+    """Pin or unpin one note for the pin endpoints (NL-10)."""
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.update")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.update",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        return await _run_db_call(db.note_store.set_note_pinned, note_id, pinned)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note")
+
+
+@router.put(
+    "/{note_id}/pin",
+    response_model=NotePinResponse,
+    summary="Pin a note",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+    responses={status.HTTP_404_NOT_FOUND: {"model": DetailResponse}},
+)
+async def pin_note(
+        note_id: str,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Pin an active note. Pinning a pinned note keeps its `pinned_at`.
+
+    No expected-version is needed: a pin changes neither `version` nor
+    `last_modified`, so an editor holding the note keeps saving at its version.
+    Pins are not synced through Sync v2 yet (#3182).
+    """
+    return await _set_note_pin(db, rate_limiter, current_user, note_id, True)
+
+
+@router.delete(
+    "/{note_id}/pin",
+    response_model=NotePinResponse,
+    summary="Unpin a note",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+    responses={status.HTTP_404_NOT_FOUND: {"model": DetailResponse}},
+)
+async def unpin_note(
+        note_id: str,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Unpin an active note; unpinning an unpinned note is a no-op. `version` is unchanged."""
+    return await _set_note_pin(db, rate_limiter, current_user, note_id, False)
+
+
+@router.post(
+    "/pins/import",
+    response_model=NotePinsImportResponse,
+    summary="Import a device's local note pins",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+)
+async def import_note_pins(
+        payload: NotePinsImportRequest,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Pin up to 500 notes from a device's local pins, given newest first, keeping that order.
+
+    Notes that are pinned already keep their `pinned_at`; nothing is unpinned.
+    Missing and trashed notes are skipped. No note's `version` changes.
+    """
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.update")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.update",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        return await _run_db_call(db.note_store.import_note_pins, payload.note_ids)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note pins")
 
 
 @router.post(

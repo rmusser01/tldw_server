@@ -1173,6 +1173,8 @@ class CharactersRAGDB:
             only_deleted: bool = False,
             sort_by: str = "last_modified",
             sort_order: str = "desc",
+            text_query: str | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def merge_keywords(
@@ -1211,6 +1213,7 @@ class CharactersRAGDB:
             match_any: bool = False,
             sort_by: str | None = None,
             sort_order: str | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def search_notes_with_keywords(
@@ -1224,6 +1227,7 @@ class CharactersRAGDB:
             sort_by: str | None = None,
             sort_order: str | None = None,
             required_tokens: list[str] | None = None,
+            pinned_first: bool = False,
         ) -> list[dict[str, Any]]: ...
 
         def soft_delete_conversation(self, conversation_id: str, expected_version: int) -> bool | None: ...

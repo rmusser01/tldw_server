@@ -293,6 +293,13 @@ class NoteResponse(NoteBase):
     version: int = Field(..., description="Version number for optimistic locking")
     client_id: str = Field(..., description="Client ID that last modified the note")
     deleted: bool = Field(..., description="Whether the note is soft-deleted")
+    pinned_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the note was pinned, or null when it is not pinned. Pinning changes neither "
+            "`version` nor `last_modified`."
+        ),
+    )
     studio: NoteStudioDocumentSummaryResponse | None = Field(
         default=None,
         description="Optional lightweight Studio summary attached to single-note fetches.",
@@ -572,6 +579,33 @@ class NoteBulkCreateResponse(BaseModel):
 # --- List/Export Response Schemas ---
 NoteListSortBy = Literal["last_modified", "created_at", "title"]
 NoteListSortOrder = Literal["asc", "desc"]
+
+
+# --- Pin Schemas (NL-10) ---
+MAX_NOTE_PIN_IMPORT = 500
+
+
+class NotePinResponse(BaseModel):
+    id: str = Field(..., description="UUID of the note")
+    pinned_at: datetime | None = Field(..., description="When the note was pinned, or null after an unpin")
+    version: int = Field(..., description="The note's version, which a pin or unpin leaves unchanged")
+
+
+class NotePinsImportRequest(BaseModel):
+    note_ids: list[str] = Field(
+        ...,
+        max_length=MAX_NOTE_PIN_IMPORT,
+        description=(
+            "Note ids from a device's local pins, newest first. The first id is listed first among the "
+            "imported pins."
+        ),
+    )
+
+
+class NotePinsImportResponse(BaseModel):
+    pinned: list[str] = Field(..., description="Ids pinned by this import, in request order")
+    already_pinned: list[str] = Field(..., description="Ids that were pinned already and keep their pinned_at")
+    skipped: list[str] = Field(..., description="Ids of missing or trashed notes, which stay unpinned")
 
 
 class NotesListResponse(BaseModel):
