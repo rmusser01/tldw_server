@@ -445,8 +445,10 @@ records across reloads. Settings' active selection and history are indivisible.
 
 **Status** Offline implementation verified (TASK-13140.5). The single authorized
 live attempt on 2026-12-10 passed discovery, but the isolated tldw speech
-endpoint returned HTTP 500 and no audio. Certification remains pending; the
-sanitized receipt and spend bound are recorded in TASK-13140.5.
+endpoint returned HTTP 500 before reaching OpenRouter. The speech adapter now
+passes a URL string to the outbound client, and the real-policy regression
+passes offline. Live certification remains pending; the sanitized receipt and
+spend bound are recorded in TASK-13140.5.
 
 **ADR check** No new ADR. The probe exercises the existing Audio API and gateway
 egress contracts in [ADR-011](../../ADR/011-audio-api-semantics.md) and
