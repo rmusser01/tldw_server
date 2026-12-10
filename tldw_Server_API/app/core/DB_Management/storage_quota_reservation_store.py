@@ -252,7 +252,7 @@ class NativeQuotaReservationStore:
             if shared is None:
                 pool_id = uuid4().hex
                 await self.db_pool.execute(
-                    f"INSERT INTO native_storage_pools(pool_id,kind,original_entity_id,{column}) VALUES (?,?,?,?)",  # nosec B608 # fixed column
+                    f"INSERT INTO native_storage_pools(pool_id,kind,original_entity_id,{column}) VALUES (?, ?, ?, ?)",  # nosec B608 # fixed column
                     pool_id, kind, entity_id, entity_id,
                 )
             else:
@@ -386,12 +386,21 @@ class NativeQuotaReservationStore:
                 "WHERE u.id = ? AND n.state = 'active'"
             )
             identity = user_id
-        elif org_id is not None:
-            query = "SELECT COALESCE(SUM(size_bytes),0) AS bytes, COUNT(*) AS count FROM native_chat_quota_reservations WHERE org_id = ? AND state = 'active'"
-            identity = org_id
-        elif team_id is not None:
-            query = "SELECT COALESCE(SUM(size_bytes),0) AS bytes, COUNT(*) AS count FROM native_chat_quota_reservations WHERE team_id = ? AND state = 'active'"
-            identity = team_id
+        elif org_id is not None or team_id is not None:
+            column, identity = ("org_id", org_id) if org_id is not None else ("team_id", team_id)
+            postgres = getattr(self.db_pool, "pool", None) is not None
+            schema = "public" if postgres else "main"
+            pool_match = (
+                "n.original_quota_json::jsonb->'pool_ids' @> jsonb_build_array(p.pool_id)" if postgres
+                else "p.pool_id IN (SELECT value FROM json_each(n.original_quota_json, '$.pool_ids'))"
+            )
+            query = f"""SELECT COALESCE(SUM(n.size_bytes),0) AS bytes, COUNT(*) AS count
+                FROM {schema}.native_chat_quota_reservations n
+                WHERE n.{column} = ? AND n.state = 'active'
+                  AND (n.original_quota_json IS NULL OR EXISTS (
+                      SELECT 1 FROM {schema}.native_storage_pools p WHERE p.{column}=n.{column}
+                        AND p.retired_at IS NULL AND {pool_match}
+                  ))"""  # nosec B608 - fixed backend-specific identifiers and predicates.
         else:
             raise ValueError("native_quota_owner_required")
         try:

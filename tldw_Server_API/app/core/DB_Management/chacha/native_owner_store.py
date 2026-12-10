@@ -120,10 +120,15 @@ class NativeOwnerStore:
     def _qualify(self, conn: Any) -> None:
         """Verify the current graph and effective PostgreSQL tenant on this handle."""
         from .native_catalog_convergence import qualify_chat_catalogs
+        from .native_settlement_schema import POSTGRES_SETTLEMENT_VERSION, SQLITE_SETTLEMENT_VERSION
 
         postgres = self._db.backend_type == BackendType.POSTGRESQL
+        version = self._db.ctx.postgres_schema_version if postgres else self._db.ctx.code_schema_version
         try:
-            qualify_chat_catalogs(conn, postgres=postgres, require_erasure=True)
+            qualify_chat_catalogs(
+                conn, postgres=postgres, require_erasure=True,
+                require_settlement=version >= (POSTGRES_SETTLEMENT_VERSION if postgres else SQLITE_SETTLEMENT_VERSION),
+            )
         except ValueError as exc:
             raise NativeForkStoreError("native_erasure_catalog_unqualified") from exc
         if (

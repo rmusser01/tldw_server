@@ -125,7 +125,9 @@ def native_storage_schema_statements(*, postgres: bool) -> tuple[str, ...]:
     return (ddl, *guards)
 
 
-def require_native_storage_catalog(conn: Any, *, postgres: bool) -> None:
+def require_native_storage_catalog(
+    conn: Any, *, postgres: bool, settled: bool = False, schema: str | None = None,
+) -> None:
     """Inspect installed protections on this caller connection, without repair/cache.
 
     A version marker alone never qualifies native storage. Missing or changed
@@ -161,6 +163,13 @@ def require_native_storage_catalog(conn: Any, *, postgres: bool) -> None:
                 strict=True,
             )
         )
+        if settled:
+            from .native_settlement_schema import native_settlement_schema_statements
+
+            for statement in native_settlement_schema_statements(postgres=False):
+                parts = statement.split()
+                if parts[:2] == ["CREATE", "TRIGGER"] and " ON native_chat_transfers " in statement:
+                    expected[parts[2]] = _compact_sql(statement)
         if (
             installed != expected
             or conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1
@@ -237,6 +246,11 @@ def require_native_storage_catalog(conn: Any, *, postgres: bool) -> None:
         "native_chat_transfer_immutable": (19, _compact_sql(statements[1].split("$$")[1])),
         "native_chat_transfer_permanent": (11, _compact_sql(statements[3].split("$$")[1])),
     }
+    if settled:
+        from .native_settlement_schema import native_settlement_schema_statements
+
+        replacement = native_settlement_schema_statements(postgres=True, schema=schema)[0]
+        expected_guards["native_chat_transfer_permanent"] = (11, _compact_sql(replacement.split("$$")[1]))
     if len(triggers) != 2:
         raise ValueError("native_file_lifecycle_unqualified")
     for row in triggers:

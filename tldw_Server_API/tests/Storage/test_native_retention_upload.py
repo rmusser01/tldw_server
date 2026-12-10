@@ -12,16 +12,18 @@ from tldw_Server_API.tests.AuthNZ.integration.test_database_runtime_selection im
 
 SCRIPT = r"""
 import asyncio, hashlib, io, json, os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from starlette.datastructures import UploadFile
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
 from tldw_Server_API.app.core.AuthNZ.initialize import setup_database, bootstrap_single_user_profile
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, original_quota_json
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
-from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaConflictError, NativeQuotaOwner
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
 from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner, native_asset_retention_request_digest
@@ -39,13 +41,15 @@ async def main():
         await service.set_user_quota(user, 10)
         quota_owner = NativeQuotaOwner(user, 'native:retention', str((await pool.fetchone('SELECT uuid FROM users WHERE id = ?', user))['uuid']))
         owner = AuthorizedNativeOwner(str(user), quota_owner.owner_key, NativeScopeV1(kind='global'))
-        DatabasePaths.get_user_base_directory(user)
-        db = CharactersRAGDB(db_path=str(Path.cwd() / 'native.sqlite'), client_id=str(user), owner_user_id=str(user))
+        case = os.environ['RETENTION_UPLOAD_CASE']
+        db_path = DatabasePaths.get_chacha_db_path(user)
+        if case == 'unconfigured_db':
+            db_path = Path.cwd() / 'native.sqlite'
+        db = CharactersRAGDB(db_path=str(db_path), client_id=str(user), owner_user_id=str(user))
         adapter = NativeChatAssetIO(db, user_id=user)
         cid = db.add_conversation({'character_id': None, 'title': 'Original source'})
         with db.transaction() as conn:
             revision = db.native_forks.read_retention_source_revision(owner, cid, conn=conn)
-        case = os.environ['RETENTION_UPLOAD_CASE']
         content = 'Résumé 😀'.encode()
         representation, mime, filename = 'document_text_v1', 'text/plain', 'reviewed.txt'
         if case == 'mime':
@@ -65,12 +69,16 @@ async def main():
         admission = db.capture_chat_write_admission()
         with db.transaction() as conn:
             attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
+        native = AuthnzNativeStorageRepo(pool)
         kwargs = dict(reference_id='ref-a', candidate_id='candidate-one', namespace_id='a'*32,
             upload_id='upload-one', size_bytes=len(content), mime_type=mime,
             quota_owner=quota_owner, quota_service=service)
         if case == 'owner':
-            from dataclasses import replace
             kwargs['quota_owner'] = replace(quota_owner, owner_key='foreign')
+        if case == 'wrong_account':
+            kwargs['quota_owner'] = replace(quota_owner, user_uuid='old-account-fixture')
+        if case == 'legacy_unstamped':
+            await service.reserve_native_bytes(quota_owner, 'candidate-one', len(content))
         async def call(upload):
             return await adapter.prepare_retention_upload(owner, value, attempt.generation, upload=upload, **kwargs)
         if case in {'promotion_resolve', 'promotion_reserve'}:
@@ -89,6 +97,9 @@ async def main():
                         await second.close()
                 return receipt
             context = patch.object(service, target, promote)
+        elif case == 'wrong_account':
+            # Model an earlier successful resolve before the account incarnation changed.
+            context = patch.object(service, 'resolve_native_reservation', return_value=None)
         elif case == 'lock_order':
             from contextlib import ExitStack
             events = []
@@ -109,6 +120,10 @@ async def main():
             async def allocated(*args, **kw):
                 assert not db._connection_state().conn.in_transaction
                 assert events.index('workspace') < events.index('candidate')
+                subject = await native.resolve_original_chat_subject(
+                    client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+                )
+                assert kw.get('chat_subject') == subject
                 return await original_reserve(*args, **kw)
             context = ExitStack()
             context.enter_context(patch.object(db.native_forks, 'lock_open_workspace', workspace))
@@ -128,15 +143,31 @@ async def main():
             from contextlib import nullcontext
             context = nullcontext()
         refused = False
+        class ObservedUpload(UploadFile):
+            async def read(self, *args):
+                assert case not in {'unconfigured_db', 'wrong_account', 'legacy_unstamped'}
+                if case == 'lock_order':
+                    assert not db._connection_state().conn.in_transaction
+                    subject = await native.resolve_original_chat_subject(
+                        client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+                    )
+                    stamped = await pool.fetchval(
+                        'SELECT original_quota_json FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?',
+                        user, 'candidate-one',
+                    )
+                    assert stamped == original_quota_json(
+                        subject.owner_namespace_id, subject.user_pool_id, (subject.user_pool_id,),
+                    )
+                return await super().read(*args)
         with context:
-            upload = UploadFile(file=io.BytesIO(b'x' * len(content) if case == 'hash' else content), filename=filename)
+            upload = ObservedUpload(file=io.BytesIO(b'x' * len(content) if case == 'hash' else content), filename=filename)
             try:
                 if case == 'nested':
                     with db.transaction():
                         await call(upload)
                 else:
                     result = await call(upload)
-            except ValueError as exc:
+            except (ValueError, ConflictError, NativeQuotaConflictError) as exc:
                 refused = True
                 if case == 'success':
                     import traceback
@@ -183,7 +214,21 @@ async def main():
             replay = again == result
             assert (await service.native_usage(user))['bytes'] == (0 if case == 'released' else len(content))
         claims = db.execute_query('SELECT COUNT(*) FROM native_chat_asset_claims').fetchone()[0]
-        if row is not None:
+        if case in {'unconfigured_db', 'wrong_account'}:
+            assert row['state'] == 'reserved' and row['storage_key'] is None
+            namespace = await pool.fetchval(
+                "SELECT chat_owner_namespace_id FROM native_storage_pools WHERE kind='user' AND user_id=?",
+                user,
+            )
+            assert namespace is None
+        elif case == 'legacy_unstamped':
+            assert row['state'] == 'reserved' and row['storage_key'] is None
+            legacy = await pool.fetchone(
+                'SELECT original_quota_json,state FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?',
+                user, 'candidate-one',
+            )
+            assert dict(legacy) == {'original_quota_json': None, 'state': 'active'}
+        elif row is not None:
             with db.transaction() as conn:
                 conn.execute('UPDATE native_chat_operations SET lease_expires_at = ?', ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),))
             await adapter.reclaim_quota(owner, value.operation_kind, value.operation_id, value.request_digest, 'candidate-one', quota_service=service)
@@ -220,6 +265,9 @@ except Exception as exc:
         "promotion_resolve",
         "promotion_reserve",
         "lock_order",
+        "unconfigured_db",
+        "wrong_account",
+        "legacy_unstamped",
     ],
 )
 def test_retention_upload_uses_real_authority_and_exact_reviewed_source(tmp_path, request, backend, case):
@@ -243,8 +291,8 @@ def test_retention_upload_uses_real_authority_and_exact_reviewed_source(tmp_path
         "refused": not success,
         "exact": exact,
         "replay": success,
-        "charged": candidate and case != "released",
+        "charged": candidate and case not in {"released", "unconfigured_db", "wrong_account"},
         "candidate": candidate,
         "claims": 0,
-        "clean": True,
+        "clean": case != "legacy_unstamped",
     }

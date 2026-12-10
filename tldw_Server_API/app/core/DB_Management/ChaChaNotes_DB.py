@@ -1315,8 +1315,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 94  # Original admission on shared-chat receipts
-    _POSTGRES_SCHEMA_VERSION = 100
+    _CURRENT_SCHEMA_VERSION = 95  # Verified native terminal settlement
+    _POSTGRES_SCHEMA_VERSION = 101
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1753,7 +1753,6 @@ class CharactersRAGDB:
     @classmethod
     def open_existing_sqlite_for_owner(cls, db_path: Path, client_id: str) -> CharactersRAGDB:
         """Reopen the exact recorded SQLite owner without running migrations."""
-        from .chacha.native_catalog_convergence import qualify_chat_catalogs
         from .sqlite_policy import _sqlite_readonly_uri
 
         if not db_path.is_absolute() or db_path != db_path.resolve() or not db_path.is_file():
@@ -1764,8 +1763,7 @@ class CharactersRAGDB:
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("PRAGMA query_only=ON")
                 conn.execute("BEGIN")
-                if qualify_chat_catalogs(conn, postgres=False, require_storage=True, require_erasure=True) != (True, True):
-                    raise ValueError("chat_catalog_convergence_unqualified")
+                cls._require_current_native_catalog(conn, postgres=False)
                 row = conn.execute(
                     "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?",
                     (client_id,),
@@ -1900,8 +1898,6 @@ class CharactersRAGDB:
         expected = self._expected_owner_namespace_id if expected is None else expected
         if expected is None:
             return
-        from .chacha.native_catalog_convergence import qualify_chat_catalogs
-
         identity = self._sqlite_file_identity()
         if getattr(conn, "file_identity", None) != identity:
             raise ConflictError("native_owner_namespace_stale", entity="conversations")
@@ -1909,7 +1905,7 @@ class CharactersRAGDB:
         if started:
             conn.execute("BEGIN")
         try:
-            qualify_chat_catalogs(conn, postgres=False, require_erasure=True)
+            self._require_current_native_catalog(conn, postgres=False)
             row = conn.execute(
                 "SELECT owner_namespace_id FROM main.native_chat_owner_lifecycle WHERE client_id = ?", (self.client_id,)
             ).fetchone()
@@ -1921,7 +1917,6 @@ class CharactersRAGDB:
 
     def _require_existing_owner_namespace(self, backend, expected: str) -> None:
         """Inspect frozen configured authority before schema writes or store creation."""
-        from tldw_Server_API.app.core.DB_Management.chacha.native_catalog_convergence import qualify_chat_catalogs
         from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 
         NativeAdmission(self.client_id, 0, expected)
@@ -1977,8 +1972,7 @@ class CharactersRAGDB:
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("PRAGMA query_only=ON")
                 conn.execute("BEGIN")
-                if qualify_chat_catalogs(conn, postgres=False, require_storage=True, require_erasure=True) != (True, True):
-                    raise ValueError("chat_catalog_convergence_unqualified")
+                self._require_current_native_catalog(conn, postgres=False)
                 row = conn.execute(
                     "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = ?", (self.client_id,)
                 ).fetchone()
@@ -1986,8 +1980,7 @@ class CharactersRAGDB:
             with backend.transaction() as conn:
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute("SELECT set_config('app.current_user_id', %s, true)", (self.client_id,))
-                if qualify_chat_catalogs(conn, postgres=True, require_storage=True, require_erasure=True) != (True, True):
-                    raise ValueError("chat_catalog_convergence_unqualified")
+                self._require_current_native_catalog(conn, postgres=True)
                 row = conn.execute(
                     "SELECT owner_namespace_id FROM native_chat_owner_lifecycle WHERE client_id = %s", (self.client_id,)
                 ).fetchone()
@@ -3493,12 +3486,22 @@ class CharactersRAGDB:
         )
         return any(marker in message for marker in missing_markers)
 
+    @classmethod
+    def _require_current_native_catalog(cls, conn: Any, *, postgres: bool) -> None:
+        """Verify the native catalog required by the configured schema version."""
+        from .chacha.native_catalog_convergence import qualify_chat_catalogs
+        from .chacha.native_settlement_schema import POSTGRES_SETTLEMENT_VERSION, SQLITE_SETTLEMENT_VERSION
+
+        version = cls._POSTGRES_SCHEMA_VERSION if postgres else cls._CURRENT_SCHEMA_VERSION
+        qualify_chat_catalogs(
+            conn, postgres=postgres, require_storage=True, require_erasure=True,
+            require_settlement=version >= (POSTGRES_SETTLEMENT_VERSION if postgres else SQLITE_SETTLEMENT_VERSION),
+        )
+
     def _qualify_current_native_catalog_for_open(self, conn: Any, *, postgres: bool) -> bool:
         """Recognize an exact-current ordinary store without adopting damaged native authority."""
-        from .chacha.native_catalog_convergence import qualify_chat_catalogs
-
         try:
-            qualify_chat_catalogs(conn, postgres=postgres, require_storage=True, require_erasure=True)
+            self._require_current_native_catalog(conn, postgres=postgres)
         except ValueError as exc:
             if self._expected_owner_namespace_id is not None or str(exc) not in {
                 "chat_catalog_convergence_unqualified", "native_file_lifecycle_unqualified",
@@ -3544,8 +3547,12 @@ class CharactersRAGDB:
                     return
         if 86 <= current_db_version < target_version and target_version >= 92:
             from .chacha.native_catalog_convergence import qualify_chat_catalogs
+            from .chacha.native_settlement_schema import SQLITE_SETTLEMENT_VERSION
 
-            qualify_chat_catalogs(conn, postgres=False, require_erasure=current_db_version >= 92)
+            qualify_chat_catalogs(
+                conn, postgres=False, require_erasure=current_db_version >= 92,
+                require_settlement=current_db_version >= SQLITE_SETTLEMENT_VERSION,
+            )
         legacy_target = target_version
         if target_version > 67 and current_db_version < target_version:
             legacy_target = max(67, current_db_version)

@@ -22,7 +22,9 @@ QUOTA_ERASURE_INSTALL_LOCK = "LOCK TABLE public.native_chat_quota_reservations I
 _SQLITE_CATALOG = """SELECT name,type,sql FROM main.sqlite_master WHERE
     (name IN ('native_chat_quota_reservations','native_chat_quota_erased_reservations')
      OR tbl_name IN ('native_chat_quota_reservations','native_chat_quota_erased_reservations')) AND sql IS NOT NULL"""
-_SQLITE_SHADOW = _SQLITE_CATALOG.replace("main.sqlite_master", "sqlite_temp_master")
+_SQLITE_SHADOW = """SELECT 1 FROM sqlite_temp_master WHERE
+    name COLLATE NOCASE IN ('native_chat_quota_reservations','native_chat_quota_erased_reservations')
+    OR tbl_name COLLATE NOCASE IN ('native_chat_quota_reservations','native_chat_quota_erased_reservations')"""
 _PG_SHADOW = """SELECT 1 FROM unnest(ARRAY['native_chat_quota_reservations','native_chat_quota_erased_reservations']) AS q(name)
     WHERE to_regclass(name) IS DISTINCT FROM to_regclass('public.' || name)
        OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace=pg_my_temp_schema() AND relname=name)"""

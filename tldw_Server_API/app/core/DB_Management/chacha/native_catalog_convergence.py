@@ -48,6 +48,7 @@ def qualify_chat_catalogs(
     require_storage: bool = False,
     schema: str | None = None,
     require_erasure: bool = False,
+    require_settlement: bool = False,
 ) -> tuple[bool, bool]:
     """Reject partial lineages before any additive DDL; never infer authority from versions."""
     if postgres:
@@ -95,6 +96,11 @@ def qualify_chat_catalogs(
         raise ValueError(_ERROR)
     if require_erasure and native != erasure:
         raise ValueError(_ERROR)
+    from .native_settlement_schema import has_native_settlement_catalog, native_settlement_schema_statements
+
+    settled = native == erasure and has_native_settlement_catalog(conn, postgres=postgres, schema=schema)
+    if require_settlement and not settled:
+        raise ValueError(_ERROR)
     owned = native != historical
     statements = native_fork_schema_statements(postgres=postgres) + (
         "ALTER TABLE native_chat_quota_intents ADD COLUMN quota_owner_json TEXT",
@@ -107,14 +113,18 @@ def qualify_chat_catalogs(
         statements += native_storage_schema_statements(postgres=postgres)
     if native == erasure:
         statements += native_erasure_schema_statements(postgres=postgres)
+    if settled:
+        if postgres and schema is None:
+            schema = conn.execute("SELECT current_schema() AS name").fetchone()["name"]
+        statements += native_settlement_schema_statements(postgres=postgres, schema=schema)
     if startup:
         statements += workspace_chat_startup_schema_statements(postgres=postgres)
     if postgres:
-        _qualify_postgres(conn, statements, owned=owned, startup=startup, erasure=native == erasure, schema=schema)
+        _qualify_postgres(conn, statements, owned=owned, startup=startup, erasure=native == erasure, schema=schema, settled=settled)
     else:
         _qualify_sqlite(conn, statements)
     if native in (current, erasure):
-        require_native_storage_catalog(conn, postgres=postgres)
+        require_native_storage_catalog(conn, postgres=postgres, settled=settled, schema=schema)
     return owned, startup
 
 
@@ -156,6 +166,7 @@ def _qualify_postgres(
     startup: bool,
     erasure: bool = False,
     schema: str | None = None,
+    settled: bool = False,
 ) -> None:
     """Check fixed relation shapes, validated constraints, index and guard definitions, and forced owner RLS."""
     from .native_erasure_schema import NATIVE_ERASURE_TABLES, _namespace, require_erasure_postgres_catalog
@@ -326,6 +337,10 @@ def _qualify_postgres(
                 raise ValueError(_ERROR)
     if erasure:
         require_erasure_postgres_catalog(conn, schema=schema)
+    if settled:
+        from .native_settlement_schema import require_native_settlement_postgres_triggers
+
+        require_native_settlement_postgres_triggers(conn, schema=schema)
 
 
 def install_owner_catalog(conn: Any, *, postgres: bool) -> None:

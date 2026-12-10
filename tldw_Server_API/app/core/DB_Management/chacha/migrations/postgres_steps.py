@@ -2516,13 +2516,13 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
-def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
     """Install namespaced original admission and direct policies in the migration transaction."""
     from ..native_catalog_convergence import install_owner_catalog
 
     install_owner_catalog(conn, postgres=True)
     changed = ctx.backend.execute(
-        "UPDATE db_schema_version SET version = 100 WHERE schema_name = %s AND version = 99",
+        "UPDATE db_schema_version SET version = 99 WHERE schema_name = %s AND version = 98",
         (ctx.schema_name,), connection=conn,
     ).rowcount
     if changed != 1:
@@ -2540,6 +2540,19 @@ def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
     ).rowcount
     if changed != 1:
         raise SchemaError("Shared chat admission version changed during migration.")
+
+
+def _migrate_from_v100_to_v101_postgres(ctx, conn: Any) -> None:
+    """Authorize redaction only for exact request-bound candidate settlements."""
+    from ..native_settlement_schema import install_native_settlement_catalog
+
+    install_native_settlement_catalog(conn, postgres=True)
+    changed = ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 101 WHERE schema_name = %s AND version = 100",
+        (ctx.schema_name,), connection=conn,
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native terminal settlement version changed during migration.")
 
 
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
@@ -2575,4 +2588,5 @@ POSTGRES_STEPS: dict[int, str] = {
     97: "_migrate_from_v97_to_v98_postgres",
     98: "_migrate_from_v98_to_v99_postgres",
     99: "_migrate_from_v99_to_v100_postgres",
+    100: "_migrate_from_v100_to_v101_postgres",
 }

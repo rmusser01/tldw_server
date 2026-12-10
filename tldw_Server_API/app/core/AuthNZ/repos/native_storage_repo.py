@@ -113,8 +113,10 @@ class AuthnzNativeStorageRepo:
                 raise _NativeConflict("native_chat_original_subject_unavailable")
             return FrozenChatSubject(int(client_id), rows[0]["pool_id"], client_id, owner_namespace_id)
 
-    async def bind_chat_store_namespace(self, *, user_pool_id: str, owner_namespace_id: str) -> None:
-        """Bind once before intake/preparation; exact retained binding can replay after retirement."""
+    async def bind_chat_store_namespace(
+        self, *, user_pool_id: str, owner_namespace_id: str, expected_user_uuid: str | None = None,
+    ) -> None:
+        """Bind once, with optional validation of the current account before writer admission."""
         # Validate namespace shape before entering the authority transaction.
         FrozenChatSubject(1, user_pool_id, "1", owner_namespace_id)
         async with self._transaction() as conn:
@@ -123,14 +125,17 @@ class AuthnzNativeStorageRepo:
             if row is None or row["kind"] != "user":
                 raise _NativeConflict("native_subject_pool_missing")
             namespace = row["chat_owner_namespace_id"]
-            if namespace == owner_namespace_id:
+            if namespace == owner_namespace_id and expected_user_uuid is None:
                 return
-            if namespace is not None:
+            if namespace is not None and namespace != owner_namespace_id:
                 raise _NativeConflict("native_chat_namespace_conflict")
             if row["retired_at"] is not None or row["user_id"] != row["original_entity_id"]:
                 raise _NativeConflict("native_subject_pool_retired")
-            if await self._row(conn, "SELECT id FROM users WHERE id=?", row["user_id"]) is None:
+            account = await self._row(conn, "SELECT uuid FROM users WHERE id=?", row["user_id"])
+            if account is None or expected_user_uuid is not None and str(account["uuid"]) != expected_user_uuid:
                 raise _NativeConflict("native_subject_pool_missing")
+            if namespace == owner_namespace_id:
+                return
             if await self._row(
                 conn, "SELECT pool_id FROM native_storage_pools WHERE chat_owner_namespace_id=?", owner_namespace_id
             ):
@@ -174,7 +179,7 @@ class AuthnzNativeStorageRepo:
             subject = FrozenChatSubject(
                 int(identity.client_id), identity.user_pool_id, identity.client_id, identity.owner_namespace_id
             )
-            if identity.pool_ids[0] != subject.user_pool_id:
+            if identity.candidate_id != identity.quota_reservation_key or identity.pool_ids[0] != subject.user_pool_id:
                 raise ValueError
         except ValueError:
             raise NativeStorageUnavailable("native_reservation_identity_mismatch") from None

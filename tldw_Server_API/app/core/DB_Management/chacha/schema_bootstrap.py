@@ -1100,6 +1100,7 @@ def _postgres_schema_is_current(
     if 76 <= current_version < 92 and ctx.postgres_schema_version >= 98:
         from .native_catalog_convergence import refuse_parallel_ownership_lineage
         refuse_parallel_ownership_lineage(conn, postgres=True)
+    from .native_settlement_schema import POSTGRES_SETTLEMENT_VERSION
     from .shared_chat_catalog_postgres import require_shared_chat_catalog_postgres
 
     require_shared_chat_catalog_postgres(
@@ -1108,7 +1109,10 @@ def _postgres_schema_is_current(
     if 98 <= current_version < ctx.postgres_schema_version:
         from .native_catalog_convergence import qualify_chat_catalogs
 
-        qualify_chat_catalogs(conn, postgres=True, require_storage=True, require_erasure=True)
+        qualify_chat_catalogs(
+            conn, postgres=True, require_storage=True, require_erasure=True,
+            require_settlement=current_version >= POSTGRES_SETTLEMENT_VERSION,
+        )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
     native_qualified = True
@@ -1119,7 +1123,10 @@ def _postgres_schema_is_current(
             # Direct verifiers and validation at the end of a migration stay strict.
             from .native_catalog_convergence import qualify_chat_catalogs
 
-            qualify_chat_catalogs(conn, postgres=True, require_erasure=True)
+            qualify_chat_catalogs(
+                conn, postgres=True, require_erasure=True,
+                require_settlement=current_version >= POSTGRES_SETTLEMENT_VERSION,
+            )
     if not native_qualified:
         required = {ctx.map_table(table) for table in schema_sql._SQLITE_CORE_SCHEMA_TABLES}
         rows = conn.execute(

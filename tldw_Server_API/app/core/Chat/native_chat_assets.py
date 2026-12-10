@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeQuotaReleasePendingError
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
@@ -114,7 +116,7 @@ class NativeChatAssetIO:
                     conn=conn,
                 ):
                     return reservation
-                size = self._db.native_assets.record_quota_reservation_intent(
+                size, admission = self._db.native_assets.record_quota_reservation_intent(
                     owner,
                     kind,
                     operation_id,
@@ -141,7 +143,23 @@ class NativeChatAssetIO:
                 ):
                     raise ValueError("stale_candidate")
             return reservation
-        if reservation is None:
+        if kind == "native_asset_retention_v1":
+            from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
+
+            self._require_outermost(owner)
+            _verify_configured_owner(self._db, quota_owner.user_id, admission.owner_namespace_id)
+            native = AuthnzNativeStorageRepo(quota_service.db_pool)
+            pool_id = await native.subject_pool_identity(quota_owner.user_id)
+            subject = FrozenChatSubject(quota_owner.user_id, pool_id, admission.client_id, admission.owner_namespace_id)
+            await native.bind_chat_store_namespace(
+                user_pool_id=subject.user_pool_id,
+                owner_namespace_id=subject.owner_namespace_id,
+                expected_user_uuid=quota_owner.user_uuid,
+            )
+            reservation = await quota_service.reserve_native_bytes(
+                quota_owner, candidate_id, size, chat_subject=subject,
+            )
+        elif reservation is None:
             reservation = await quota_service.reserve_native_bytes(quota_owner, candidate_id, size)
         self._require_outermost(owner)
         with self._db.transaction() as conn:

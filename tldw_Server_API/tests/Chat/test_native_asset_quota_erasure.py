@@ -10,18 +10,21 @@ from datetime import UTC, datetime
 from urllib.parse import quote
 from uuid import uuid4
 
+import aiosqlite
 import asyncpg
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import apply_authnz_migrations
+from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo, NativeStorageUnavailable
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity, ErasedAssetReceipt
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
     NativeQuotaConflictError,
     NativeQuotaOwner,
+    NativeQuotaReservationStore,
 )
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 from tldw_Server_API.tests.Chat.test_native_asset_erasure_metadata import _identity
@@ -36,7 +39,7 @@ def test_sqlite_quota_upgrade_preserves_114_and_legacy_rows(tmp_path):
     apply_authnz_migrations(path, target_version=114)
     with closing(sqlite3.connect(path)) as conn, conn:
         predecessor = conn.execute("SELECT * FROM schema_migrations WHERE version IN (113,114) ORDER BY version").fetchall()
-        assert predecessor is not None
+        assert len(predecessor) == 2
         conn.execute(
             "INSERT INTO native_chat_quota_reservations "
             "(user_id,user_uuid,owner_key,candidate_key,scope_type,size_bytes,state) VALUES (?,?,?,?,?,?,?)",
@@ -83,6 +86,19 @@ async def test_sqlite_existing_ledger_refuses_to_serve_without_terminal_guards(s
             await pool.initialize()
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statement", [
+    "CREATE TEMP TABLE NATIVE_CHAT_QUOTA_ERASED_RESERVATIONS (user_id INTEGER)",
+    "CREATE TEMP VIEW Native_Chat_Quota_Reservations AS SELECT 1 AS user_id",
+])
+async def test_sqlite_quota_catalog_rejects_case_insensitive_temp_shadow(sqlite_receipt_setup, statement):
+    async with aiosqlite.connect(sqlite_receipt_setup["pool"].db_path) as conn:
+        await require_native_quota_erasure_catalog(conn, postgres=False)
+        await conn.execute(statement)
+        with pytest.raises(RuntimeError, match="native_quota_erasure_catalog_unqualified"):
+            await require_native_quota_erasure_catalog(conn, postgres=False)
 
 
 @pytest.mark.asyncio
@@ -149,6 +165,58 @@ async def test_postgres_verified_cleanup_releases_before_reserve(pg_database_con
         await _assert_verified_release_before_reserve(pool, subject, identity)
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_reused_scope_excludes_retired_pool_charges(sqlite_receipt_setup):
+    pool = sqlite_receipt_setup["pool"]
+    subject = await AuthnzNativeStorageRepo(pool).resolve_original_chat_subject(
+        client_id=str(sqlite_receipt_setup["user_id"]),
+        owner_namespace_id=sqlite_receipt_setup["db"].capture_chat_write_admission().owner_namespace_id,
+    )
+    await _assert_reused_scope_excludes_retired_pool_charges(pool, subject)
+
+
+@pytest.mark.asyncio
+async def test_postgres_reused_scope_excludes_retired_pool_charges(pg_database_config):
+    pool = _postgres_quota_pool(pg_database_config)
+    try:
+        await pool.initialize()
+        subject, _ = await _postgres_quota_identity(pool)
+        await _assert_reused_scope_excludes_retired_pool_charges(pool, subject)
+    finally:
+        await pool.close()
+
+
+async def _assert_reused_scope_excludes_retired_pool_charges(pool, subject):
+    from tldw_Server_API.app.core.AuthNZ.membership_writer import TrustedMembershipReason, TrustedMembershipWriteContext
+    from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+
+    user_id = subject.user_id
+    user_uuid = await pool.fetchval("SELECT uuid FROM users WHERE id = ?", user_id)
+    quota = StorageQuotaService(pool)
+    ledger = NativeQuotaReservationStore(pool)
+    memberships = AuthnzOrgsTeamsRepo(pool)
+    context = TrustedMembershipWriteContext(TrustedMembershipReason.BOOTSTRAP)
+    org_id = (await memberships.create_organization(name="Retired quota organization"))["id"]
+    team_id = (await memberships.create_team(org_id=org_id, name="Retired quota team"))["id"]
+    await memberships.add_org_member(org_id=org_id, user_id=user_id, context=context)
+    await memberships.add_team_member(team_id=team_id, user_id=user_id, context=context)
+    owner = NativeQuotaOwner(user_id, "native:scoped", str(user_uuid), org_id=org_id, team_id=team_id)
+
+    await quota.reserve_native_bytes(owner, "original-scope", 13, chat_subject=subject)
+    await quota.reserve_native_bytes(owner, "legacy-scope", 3)
+    assert await ledger.usage(org_id=org_id) == await ledger.usage(team_id=team_id) == {"bytes": 16, "count": 2}
+    await pool.execute(
+        "UPDATE native_storage_pools SET org_id = NULL, team_id = NULL, retired_at = ? WHERE org_id = ? OR team_id = ?",
+        datetime.now(UTC).isoformat(), org_id, team_id,
+    )
+    # The old bindings have detached. A new stamped allocation for the same
+    # numeric scope IDs gets fresh pool identities on the real reserve path.
+    await quota.reserve_native_bytes(owner, "replacement-scope", 5, chat_subject=subject)
+
+    assert await ledger.usage(org_id=org_id) == await ledger.usage(team_id=team_id) == {"bytes": 8, "count": 2}
+    assert await quota.native_usage(user_id) == {"bytes": 21, "count": 3}
 
 
 async def _assert_verified_release_before_reserve(pool, subject, identity):
@@ -326,6 +394,13 @@ async def _assert_quota_terminal(pool, subject, identity, *, monkeypatch=None):
     with pytest.raises(NativeStorageUnavailable, match="native_physical_erasure_unconfirmed"):
         await quota.erase_released_reservation(identity, physical_ack=replace(physical_ack, physical_erased=False))
     assert await quota.resolve_erased_reservation(identity) is None
+    different_candidate = replace(identity, candidate_id="different-candidate")
+    with pytest.raises(NativeStorageUnavailable, match="native_reservation_identity_mismatch"):
+        await quota.erase_released_reservation(
+            different_candidate, physical_ack=replace(physical_ack, identity=different_candidate),
+        )
+    with pytest.raises(NativeStorageUnavailable, match="native_reservation_identity_mismatch"):
+        await quota.resolve_erased_reservation(different_candidate)
 
     if monkeypatch is not None:
         current = AuthnzNativeStorageRepo._row

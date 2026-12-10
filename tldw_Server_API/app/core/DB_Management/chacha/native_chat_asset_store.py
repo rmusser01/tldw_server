@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
 
 from .native_fork_store import NativeForkStoreError
+from .native_ownership_types import NativeAdmission
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.native_fork_schemas import (
@@ -330,11 +331,11 @@ class NativeChatAssetStore:
     def record_quota_reservation_intent(
         self, owner: Any, kind: str, operation_id: str, request_digest: str,
         candidate_id: str, generation: int, quota_owner: Any, *, conn: Any,
-    ) -> int:
-        """Commit original identity before any external quota allocation."""
+    ) -> tuple[int, NativeAdmission]:
+        """Commit the intent and detach its original admission before external allocation."""
         identity = self._quota_identity(owner, quota_owner)
         self._require_live_attempt(owner, kind, operation_id, request_digest, generation, datetime.now(timezone.utc), conn=conn)
-        _, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, request_digest, candidate_id, conn=conn)
+        operation, candidate = self._locked_candidate_for_operation(owner, kind, operation_id, request_digest, candidate_id, conn=conn)
         if candidate['attempt_generation'] != generation or candidate['state'] != 'reserved':
             raise ValueError('stale_candidate')
         if conn.execute("SELECT 1 FROM native_chat_quota_intents WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'release'", (owner.client_id, candidate_id)).fetchone():
@@ -350,7 +351,9 @@ class NativeChatAssetStore:
                 or row['quota_owner_json'] != identity):
             raise ValueError('quota_intent_mismatch')
         self._require_live_attempt(owner, kind, operation_id, request_digest, generation, datetime.now(timezone.utc), conn=conn)
-        return candidate['expected_size_bytes']
+        return candidate['expected_size_bytes'], NativeAdmission(
+            owner.client_id, operation["admission_epoch"], operation["admission_namespace_id"],
+        )
 
     def reconcile_prepared_quota(
         self,
@@ -406,7 +409,7 @@ class NativeChatAssetStore:
         candidate_id: str, generation: int, quota_owner: Any, reservation: Any, *, conn: Any,
     ) -> None:
         """Recheck the original live writer after the external response before allowing bytes."""
-        size = self.record_quota_reservation_intent(owner, kind, operation_id, request_digest, candidate_id, generation, quota_owner, conn=conn)
+        size, _admission = self.record_quota_reservation_intent(owner, kind, operation_id, request_digest, candidate_id, generation, quota_owner, conn=conn)
         if reservation is None or reservation.candidate_key != candidate_id or reservation.owner != quota_owner or reservation.size_bytes != size or reservation.state != 'active':
             raise ValueError('quota_reservation_unconfirmed')
         conn.execute("UPDATE native_chat_quota_intents SET state = 'confirmed', updated_at = ? WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'reserve'", (self._db.ctx.utc_now_iso(), owner.client_id, candidate_id))

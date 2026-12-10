@@ -2409,8 +2409,6 @@ def migrate_sqlite_transcripts(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-
-
 def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Add owner-bound Document Workspace chat links."""
     for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
@@ -2549,13 +2547,13 @@ def _migrate_from_v91_to_v92_sqlite(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
+def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Install namespaced original admission on the verified December native graph."""
     from ..native_catalog_convergence import install_owner_catalog
 
     install_owner_catalog(conn, postgres=False)
     changed = conn.execute(
-        "UPDATE db_schema_version SET version = 94 WHERE schema_name = ? AND version = 93",
+        "UPDATE db_schema_version SET version = 93 WHERE schema_name = ? AND version = 92",
         (ctx.schema_name,),
     ).rowcount
     if changed != 1:
@@ -2573,6 +2571,18 @@ def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
     ).rowcount
     if changed != 1:
         raise SchemaError("Shared chat admission version changed during migration.")
+
+
+def _migrate_from_v94_to_v95_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Authorize redaction only for exact request-bound candidate settlements."""
+    from ..native_settlement_schema import install_native_settlement_catalog
+
+    install_native_settlement_catalog(conn, postgres=False)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version = 95 WHERE schema_name = ? AND version = 94", (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Native terminal settlement version changed during migration.")
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2670,4 +2680,5 @@ SQLITE_STEPS: dict[int, str] = {
     91: "_migrate_from_v91_to_v92_sqlite",
     92: "_migrate_from_v92_to_v93_sqlite",
     93: "_migrate_from_v93_to_v94_sqlite",
+    94: "_migrate_from_v94_to_v95_sqlite",
 }
