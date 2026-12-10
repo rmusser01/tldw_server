@@ -39,6 +39,7 @@ __pycache__/
 **/test-results/
 **/playwright-report/
 apps/tldw-frontend/.next/
+apps/tldw-frontend/public/audiomass/
 apps/tldw-frontend/cdp-artifacts/
 apps/extension/tmp-playwright-profile/
 apps/extension/.playwright-home/

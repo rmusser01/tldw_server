@@ -1,0 +1,24 @@
+.tldw-audio-controls {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--bg-1);
+}
+
+.tldw-audio-controls button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--bd-h);
+  border-radius: var(--r-md);
+}
+
+#editor :focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: -2px;
+}
+
+.tldw-audio-controls button:disabled {
+  color: var(--fg-2);
+}

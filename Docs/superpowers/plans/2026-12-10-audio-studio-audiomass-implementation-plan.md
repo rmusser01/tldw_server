@@ -69,7 +69,7 @@ Use `404` for inaccessible owners or resources, `409` for changed heads, mismatc
 
 ## Stage 1 — Qualify the packaged editor
 
-**Status** Not Started
+**Status** Complete
 
 **Goal** Load the pinned editor and mix a deterministic section from the actual WebUI deployable.
 
@@ -81,9 +81,9 @@ Use `404` for inaccessible owners or resources, `409` for changed heads, mismatc
 
 **Files** Create `apps/tldw-frontend/vendor/audiomass/{UPSTREAM.md,runtime-assets.json,LICENSE,THIRD_PARTY_NOTICES.md,index.html}` and `apps/tldw-frontend/scripts/{prepare-audiomass.mjs,__tests__/prepare-audiomass.test.mjs}`. Modify the Next config, build wrapper, dev scripts and frontend gitignore for generated assets.
 
-**Produces** `/audiomass/v1/index.html` and reviewed sibling assets under `public/audiomass/v1/`. `runtime-assets.json` lists the relative files consumed by the packager. Keep scripts and CSS on the asset list explicit.
+**Produces** `/audiomass/v1/index.html` and its license and third-party notices under `public/audiomass/v1/`. `runtime-assets.json` lists the classic scripts, styles and notices consumed by the packager.
 
-- [ ] Write tests for a missing listed file, path escape rejection, exact allowed output and exclusion of demo payloads, encoder codecs and server files. Verify `headers()` applies the regular denial outside the editor document and a single effective frame policy to its exact route.
+- [x] Write tests for a missing listed file, path escape rejection, exact allowed output and exclusion of demo payloads, encoder codecs and server files. Verify `headers()` applies the regular denial outside the editor document and a single effective frame policy to its exact route.
 
   ```js
   assert.equal(await readHeader(editorRoute, "X-Frame-Options"), "SAMEORIGIN")
@@ -91,42 +91,44 @@ Use `404` for inaccessible owners or resources, `409` for changed heads, mismatc
   assert.equal(await readHeader("/audio-studio", "X-Frame-Options"), "DENY")
   ```
 
-- [ ] Run `node --test apps/tldw-frontend/scripts/__tests__/prepare-audiomass.test.mjs`. Expect absence of the packager or editor policy.
-- [ ] Import the pinned source. Capture original paths, upstream notices and the fork diff in `UPSTREAM.md`. Review WaveSurfer and regions plugin notices. Use an external classic bootstrap script and keep the required waveform markup. Remove the upstream unconditional recorder and local-session constructors in `app.js` as well as their unused scripts and controls. Keep effect defaults in memory. Remove worker and service-worker registration, remote URL and sample loading, popouts and the standalone server. Remove the upstream Tab shortcut for centering the playhead and verify Tab and Shift+Tab enter and leave the frame. Use text controls where icon-font provenance or loading is uncertain. Build to the generated versioned directory before Next starts. [Upstream initialization](https://github.com/pkalogiros/AudioMass/blob/21f5ee1362a47be6f0dbe6e4969a15e43d21b044/src/app.js#L117) · [Upstream Tab binding](https://github.com/pkalogiros/AudioMass/blob/21f5ee1362a47be6f0dbe6e4969a15e43d21b044/src/ui.js#L2817)
+- [x] Run `node --test apps/tldw-frontend/scripts/__tests__/prepare-audiomass.test.mjs`. Expect absence of the packager or editor policy.
+- [x] Import the pinned source. Capture original paths, upstream notices and the fork diff in `UPSTREAM.md`. Retain AudioMass's multitrack waveform, playback and mixer. Embed the reviewed classic scripts and styles when packaging. The frame uses text controls and leaves out the standalone recorder, storage, remote loading, workers, single-file runtime and the Tab shortcut for centering the playhead. Build to the generated versioned directory before Next starts. [Upstream multitrack source](https://github.com/pkalogiros/AudioMass/blob/21f5ee1362a47be6f0dbe6e4969a15e43d21b044/src/multitrack.js)
 
   ```text
   /audiomass/v1/index.html
     X-Frame-Options: SAMEORIGIN
-    Content-Security-Policy: sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'
+    Content-Security-Policy: sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src 'sha256-<packaged script hash>'; style-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'
     Referrer-Policy: no-referrer
   ```
 
-  Use this as the starting policy. Keep the shipped scripts classic so the opaque origin can load them without a module CORS dependency. Permit only media and other approved local assets the fixture demonstrates it needs. Verify script and style requests against the runtime inventory. Leave other routes under the existing rules. The standalone Dockerfile already copies `public`. [Next.js standalone output](https://nextjs.org/docs/pages/api-reference/config/next-config-js/output) · [Classic and module scripts](https://html.spec.whatwg.org/multipage/scripting.html#the-script-element)
-- [ ] Run the same Node tests and `bun run --cwd apps/tldw-frontend build:prod`. Start the quickstart WebUI via the [existing Docker overlay](../../../Dockerfiles/docker-compose.webui.yml), assert the document and runtime files return 200 with their expected MIME types and headers, and check downloads contain the required notices. Commit the packaging slice.
+  Generate the document and script hash from the same source. Older Safari releases block same-origin script and stylesheet URLs inside opaque sandboxes. The hash allows the packaged script to execute while the sandbox remains opaque. Check that the frame makes no subresource requests and that other routes retain their existing policies. The standalone Dockerfile already copies `public`. [WebKit fix](https://results.webkit.org/commit?id=315247%40main&repository_id=webkit) · [Next.js standalone output](https://nextjs.org/docs/pages/api-reference/config/next-config-js/output)
+- [x] Run the same Node tests and `bun run --cwd apps/tldw-frontend build:prod`. Start the standalone quickstart image built from the overlay's [WebUI Dockerfile](../../../Dockerfiles/Dockerfile.webui) on loopback. Verify the document's MIME type, headers and script hash, and check the downloadable notices byte for byte.
 
 ### Task 2. Bind the frame and prove fixture playback and mixdown
 
-**Files** Create `apps/packages/ui/src/components/Option/AudioStudio/sectionEditorBridge.ts`, its `__tests__/sectionEditorBridge.test.ts` and `apps/tldw-frontend/vendor/audiomass/tldw-bridge.js`. Modify `apps/tldw-frontend/pages/audio-studio.tsx` and `apps/packages/ui/src/routes/option-audio-studio.tsx` to supply the optional frame URL. Create `apps/tldw-frontend/e2e/workflows/audio-studio-audiomass-frame.spec.ts` and add targeted browser projects to `apps/tldw-frontend/playwright.config.ts`.
+**Files** Create `apps/packages/ui/src/components/Option/AudioStudio/sectionEditorBridge.ts`, its `__tests__/sectionEditorBridge.test.ts` and `apps/tldw-frontend/vendor/audiomass/tldw-bridge.js`. Create `apps/tldw-frontend/e2e/workflows/audio-studio-audiomass-frame.spec.ts` and the shared fixture HTML and TypeScript under `e2e/workflows/fixtures/`. Add targeted browser projects to `apps/tldw-frontend/playwright.config.ts`. Task 7 wires the shared route to the Next-only frame URL.
 
 **Produces** `connectSectionEditor(frame: HTMLIFrameElement, src: string, signal: AbortSignal): Promise<SectionEditorPort>`. The port exposes a typed request for each supported command, `onDirty(listener: (dirty: boolean) => void): () => void` and `close(): void`. Stage 1 implements fixture `loadSource`, `restore`, `mixdown` and `stop`. Each request and response carries the same request ID. The only unsolicited event is a validated dirty-state flag. Task 6 completes the production command data and adds `readArrangement`, `readDerivedSource` and `setEditLocked`.
 
-- [ ] Test one accepted handshake with hello arriving before and after the first iframe load, wrong source, origin and nonce rejection, duplicate hello, navigation, abort and timeout. Include a late response from a closed port and a WAV over the byte limit.
+- [x] Test one accepted handshake with hello arriving before and after the first iframe load, wrong source, origin and nonce rejection, duplicate hello, navigation, abort and timeout. Include a pending request invalidated by navigation, a mismatched or truncated response and a WAV over the byte limit.
 
   ```ts
   expect(acceptsEditorHello({ source: frameWindow, origin: "null", nonce: liveNonce }, frameWindow, liveNonce)).toBe(true)
   expect(acceptsEditorHello({ source: retiredWindow, origin: "null", nonce: liveNonce }, frameWindow, liveNonce)).toBe(false)
   ```
 
-- [ ] Run `bun run --cwd apps/packages/ui test src/components/Option/AudioStudio/__tests__/sectionEditorBridge.test.ts`. Expect a missing bridge or an unhandled command.
-- [ ] Register the parent listener before assigning the editor URL to its new iframe. Set `sandbox="allow-scripts"` and pass a fresh nonce and exact parent origin in the fragment. The frame sends its port once after initialization. Accept it from the current window with origin `null`, matching nonce and exactly one transferred port. Wait for both the first load of the editor URL and the matching hello before sending data. Invalidate the port on a later load and use a fresh iframe and nonce to reconnect. Close ports, cancel the pending request map and stop playback on exit. Validate command, matching response type and byte size before using a response. Keep one binary command in flight.
+- [x] Run `bun run --cwd apps/packages/ui test src/components/Option/AudioStudio/__tests__/sectionEditorBridge.test.ts`. Expect a missing bridge or an unhandled command.
+- [x] Register the parent listener before assigning the editor URL to its new iframe. Set `sandbox="allow-scripts"` and pass a fresh nonce and exact parent origin in the fragment. The frame sends its port once after initialization. Accept it from the current window with origin `null`, matching nonce and exactly one transferred port. Wait for both the first load of the editor URL and the matching hello before sending data. Invalidate the port on a later load and use a fresh iframe and nonce to reconnect. Close ports, cancel the pending request and stop playback on exit. Validate command, matching response type and byte size before using a response. Keep one command in flight.
 
   ```js
   const channel = new MessageChannel()
   window.parent.postMessage({ type: "audiomass-ready", nonce }, parentOrigin, [channel.port2])
   ```
 
-  Bundle the real parent bridge with `bun build --target=browser --format=iife` for a test-only harness. In Playwright, serve the harness HTML and its classic script on a fixture path on the real WebUI origin, with the parent page's policy. Load the iframe and assets from the running WebUI without intercepting their responses. For native Safari, put the same harness in a temporary test-only public directory on that origin before startup. Use a one-second 48 kHz mono fixture with a tone, a silent gap and a final impulse. Check that a user gesture starts audible playback and the stereo mix has 48,000 frames with the last impulse present. Capture child requests and check for browser policy or Web Storage errors. Remove harness files from the test deployment after the run.
-- [ ] Run the bridge unit suite, then run the same browser spec with the dev WebUI and with `TLDW_WEB_AUTOSTART=false TLDW_WEB_URL=http://localhost:8080 bun run e2e:pw e2e/workflows/audio-studio-audiomass-frame.spec.ts --project=chromium --project=audiomass-firefox --project=audiomass-webkit` from `apps/tldw-frontend` against the standalone image. Run the same fixture interaction in desktop Safari with the deployed headers. Record browser versions and outcomes. Resolve failures within the frame boundary before starting Stage 2. Commit the qualified bridge and fixture.
+  Bundle the real parent bridge with `bun build --target=browser --format=iife` for a test-only harness. In Playwright, serve the harness HTML and its classic script on a fixture path on the real WebUI origin, with the parent page's policy. Load the editor document from the running WebUI. For native Safari, mount the same harness in a temporary test-only public directory on that origin before startup. Use a one-second 48 kHz mono fixture with a tone, a silent gap and a final impulse. Check that a user gesture starts audible playback and the stereo mix has 48,000 frames with the last impulse present. Verify focus in both directions using each browser's keyboard navigation for buttons. Capture child requests and check for browser policy or Web Storage errors. Remove harness files from the test deployment after the run.
+- [x] Run the bridge unit suite, then run the same browser spec with the dev WebUI and with `TLDW_WEB_AUTOSTART=false TLDW_WEB_URL=http://localhost:8080 bun run e2e:pw e2e/workflows/audio-studio-audiomass-frame.spec.ts --project=chromium --project=audiomass-firefox --project=audiomass-webkit` from `apps/tldw-frontend` against the standalone image. Run the same fixture interaction in desktop Safari with the deployed headers. Record browser versions and outcomes. Resolve failures within the frame boundary before starting Stage 2. Commit the qualified bridge and fixture.
+
+Chromium 159.0.8154.6, Firefox 159.0 and Playwright WebKit 27.2 passed on the dev WebUI and the standalone Docker image. Native Safari 26.5.2 passed on the standalone build and Docker image using Option-Tab for buttons. The fixture returned 48,000 stereo frames with the tone, silent gap and final impulse intact. The editor made zero subresource requests. Packaging tests, typecheck, targeted lint and 109 Audio Studio tests passed on the Node 20 toolchain. The WebUI route is wired in Task 7.
 
 ## Stage 2 — Persist section audio
 
@@ -244,7 +246,7 @@ Use `404` for inaccessible owners or resources, `409` for changed heads, mismatc
 
 ### Task 7. Connect the WebUI to saves, imports, capture and mix publication
 
-**Files** Create `SectionAudioEditor.tsx`, `__tests__/SectionAudioEditor.test.tsx` and `apps/tldw-frontend/e2e/workflows/audio-studio-audiomass-section.spec.ts`. Modify `AudioStudioPage.tsx`, `AudioStudioSession.tsx`, `SpeechSections.tsx`, `ProjectSidebar.tsx`, `ArtifactOutput.tsx`, `generationPayload.ts`, `useAudioStudioProjects.ts`, `services/audio-studio.ts` and its tests. Extend `apps/packages/ui/src/hooks/useAudioRecorder.ts` and `apps/packages/ui/src/audio/source-types.ts` for the capture owner.
+**Files** Create `SectionAudioEditor.tsx`, `__tests__/SectionAudioEditor.test.tsx` and `apps/tldw-frontend/e2e/workflows/audio-studio-audiomass-section.spec.ts`. Modify `AudioStudioPage.tsx`, `AudioStudioSession.tsx`, `SpeechSections.tsx`, `ProjectSidebar.tsx`, `ArtifactOutput.tsx`, `generationPayload.ts`, `useAudioStudioProjects.ts`, `services/audio-studio.ts` and its tests. Pass the optional frame URL through `apps/tldw-frontend/pages/audio-studio.tsx` and `apps/packages/ui/src/routes/option-audio-studio.tsx`. Extend `apps/packages/ui/src/hooks/useAudioRecorder.ts` and `apps/packages/ui/src/audio/source-types.ts` for the capture owner.
 
 **Consumes** The editor read, stage, save and mix endpoints and the frame port. Extend the Audio Studio service with `readSectionEditor`, `reserveSectionStage`, `uploadSectionStage`, `saveSectionEdit` and `publishSectionMix`, using the request/response types in the HTTP contract. Each method takes project and section IDs and the current Audio Studio request scope.
 

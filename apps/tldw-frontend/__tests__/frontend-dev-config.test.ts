@@ -40,9 +40,10 @@ describe("frontend dev config", () => {
     const packageJson = loadPackageJson()
 
     // Qualified by the live-backend comparison documented in README.md.
-    expect(packageJson.scripts?.dev).toBe("next dev")
-    expect(packageJson.scripts?.["dev:webpack"]).toBe("next dev --webpack")
-    expect(packageJson.scripts?.["dev:turbopack"]).toBe("next dev")
+    const prepare = "node scripts/prepare-audiomass.mjs"
+    expect(packageJson.scripts?.dev?.split(" && ")).toEqual([prepare, "next dev"])
+    expect(packageJson.scripts?.["dev:webpack"]?.split(" && ")).toEqual([prepare, "next dev --webpack"])
+    expect(packageJson.scripts?.["dev:turbopack"]?.split(" && ")).toEqual([prepare, "next dev"])
   })
 
   it("routes Turbopack build entrypoints through the profile wrapper", () => {
