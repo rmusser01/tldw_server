@@ -221,10 +221,21 @@ class PostgreSQLConnectionPool(ConnectionPool):
             pool_class.__qualname__,
         )
 
-    def get_connection(self) -> Any:
+    @property
+    def closed(self) -> bool:
+        """Whether the existing pool has stopped accepting checkouts."""
+        return self._closed or self._pool.closed
+
+    def get_connection(self, *, timeout: float | None = None) -> Any:
         if self._closed:
             raise DatabaseError("Connection pool is closed")
-        conn = self._pool.getconn()
+        if timeout is None:
+            conn = self._pool.getconn()
+        else:
+            try:
+                conn = self._pool.getconn(timeout=timeout)
+            except _PSYCOPG_DRIVER_EXCEPTIONS:
+                raise DatabaseError("PostgreSQL checkout unavailable") from None
         if hasattr(conn, 'row_factory'):
             conn.row_factory = dict_row
         try:
@@ -294,8 +305,8 @@ class PostgreSQLConnectionPool(ConnectionPool):
                 self._pool.putconn(connection)
 
     @contextmanager
-    def connection(self) -> Generator[Any, None, None]:
-        conn = self.get_connection()
+    def connection(self, *, timeout: float | None = None) -> Generator[Any, None, None]:
+        conn = self.get_connection() if timeout is None else self.get_connection(timeout=timeout)
         try:
             yield conn
         finally:

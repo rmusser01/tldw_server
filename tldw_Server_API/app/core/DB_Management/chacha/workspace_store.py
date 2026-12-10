@@ -13,6 +13,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Literal, overload
 
@@ -28,6 +29,10 @@ from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records i
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
     workspace_migration_session_from_row,
+)
+from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+    POSTGRES_V97_TOOL_BINDING_GUARD_BODY,
+    SQLITE_V91_TOOL_BINDING_GUARDS,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
@@ -76,6 +81,8 @@ _WORKSPACE_ACTIVITY_MAX_METADATA_BYTES = 16 * 1024
 _WORKSPACE_CLONE_OPERATION_KIND = "shared_workspace_clone"
 
 _WORKSPACE_CLONE_RECONCILIATION_MAX = 100
+
+_WORKSPACE_TOOL_REVISION = re.compile(r"[0-9a-f]{32}")
 
 _WORKSPACE_ACTIVITY_SECRET_KEY_RE = re.compile(
     r"(^|[_\-.])("
@@ -135,6 +142,15 @@ _WORKSPACE_ARTIFACT_JSON_FIELDS: tuple[tuple[str, str, Any], ...] = (
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
     from tldw_Server_API.app.core.Sharing.clone_models import WorkspaceCloneSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceToolBindingRevision:
+    """Evidence of current native owner membership and an explicitly unbound Workspace."""
+
+    owner_id: str
+    workspace_id: str
+    revision: str
 
 
 class WorkspaceStore:
@@ -508,6 +524,8 @@ class WorkspaceStore:
         The corruption flag is computed, read-only, and never a storage field.
         """
         workspace = dict(row)
+        for field in ("tool_policy_profile_id", "tool_policy_profile_eligibility_epoch", "tool_policy_binding_revision"):
+            workspace.pop(field, None)
         stored_defaults = workspace.get("assistant_defaults_json")
         if "assistant_defaults_json" in workspace:
             workspace["assistant_defaults_json"] = cls._load_workspace_assistant_defaults_json(stored_defaults)
@@ -948,6 +966,111 @@ class WorkspaceStore:
             cursor = self._ctx.execute_query(query, tuple(chunk), read_only=True)
             items.extend(self._workspace_row_to_dict(row) for row in cursor.fetchall())
         return items
+
+    def preview_storage_ready(self, *, owner_id: str) -> bool:
+        """Check revision storage and required triggers without looking up any selected row."""
+        if owner_id != self._ctx.owner_user_id:
+            return False
+        return self._ctx.read_committed_revision_row(
+            """
+            SELECT 1 WHERE NOT EXISTS (
+                SELECT source_incarnation_id, scope_epoch FROM conversations WHERE FALSE
+            ) AND NOT EXISTS (
+                SELECT tool_policy_binding_revision, tool_policy_profile_id, tool_policy_profile_eligibility_epoch
+                FROM workspaces WHERE FALSE
+            )
+            """,
+            params=(), owner_id=owner_id,
+            postgres_guard="""
+                AND pg_catalog.current_setting('app.current_user_id', true) = ?
+                AND 2 = (
+                    SELECT count(*) FROM pg_catalog.pg_trigger
+                    WHERE NOT tgisinternal AND tgenabled IN ('O', 'A') AND (
+                        (tgrelid = 'conversations'::pg_catalog.regclass AND tgname = 'conversation_scope_epoch_advance')
+                        OR (tgrelid = 'workspaces'::pg_catalog.regclass AND tgname = 'workspaces_tool_binding_revision_guard')
+                    )
+                )
+            """,
+            postgres_guard_params=(owner_id,),
+            sqlite_guard="""
+                AND 3 = (
+                    SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND (
+                        (tbl_name = 'conversations' AND name = 'conversation_scope_epoch_advance')
+                        OR (tbl_name = 'workspaces' AND name IN (
+                            'workspaces_tool_binding_revision_insert', 'workspaces_tool_binding_revision_advance'
+                        ))
+                    )
+                )
+            """,
+        ) is not None
+
+    def get_tool_binding_revision(self, workspace_id: str, *, owner_id: str) -> WorkspaceToolBindingRevision | None:
+        """Read committed unbound evidence for a verified personal owner; never grant access."""
+        if (
+            type(owner_id) is not str or owner_id != self._ctx.owner_user_id or not owner_id
+            or owner_id != owner_id.strip() or "\0" in owner_id
+            or type(workspace_id) is not str or not workspace_id or workspace_id != workspace_id.strip()
+            or "\0" in workspace_id
+        ):
+            return None
+        query = """
+            SELECT tool_policy_binding_revision FROM workspaces
+            WHERE id = ? AND client_id = ? AND deleted = FALSE AND archived = FALSE
+              AND native_chat_admission_closed = FALSE AND system_operation_state IS NULL
+              AND tool_policy_profile_id IS NULL AND tool_policy_profile_eligibility_epoch IS NULL
+            """
+        try:
+            # tgtype 23 is a row-level BEFORE INSERT OR UPDATE trigger.
+            row = self._ctx.read_committed_revision_row(
+                query, params=(workspace_id, owner_id), owner_id=owner_id,
+                postgres_guard="""
+                AND pg_catalog.current_setting('app.current_user_id', true) = workspaces.client_id
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger AS t
+                    JOIN pg_catalog.pg_proc AS p ON p.oid = t.tgfoid
+                    JOIN pg_catalog.pg_class AS c ON c.oid = t.tgrelid
+                    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE c.oid = 'workspaces'::pg_catalog.regclass AND c.relkind = 'r'
+                      AND n.nspname = pg_catalog.current_schema() AND c.relnamespace = p.pronamespace
+                      AND p.proname = 'advance_workspace_tool_binding_revision'
+                      AND p.prosrc = ? AND NOT p.prosecdef
+                      AND t.tgname = 'workspaces_tool_binding_revision_guard' AND t.tgenabled IN ('O', 'A')
+                      AND t.tgtype = 23 AND NOT t.tgisinternal AND t.tgnargs = 0 AND t.tgqual IS NULL
+                      AND 9 = (
+                          SELECT count(*) FROM pg_catalog.pg_attribute AS a
+                          WHERE a.attrelid = t.tgrelid AND NOT a.attisdropped
+                            AND a.attnum = ANY(t.tgattr::pg_catalog.int2[])
+                            AND a.attname IN ('id', 'client_id', 'deleted', 'archived', 'native_chat_admission_closed',
+                                              'system_operation_state', 'tool_policy_profile_id',
+                                              'tool_policy_profile_eligibility_epoch', 'tool_policy_binding_revision')
+                      )
+                )
+                """,
+                sqlite_guard="""
+                AND 2 = (
+                    SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'workspaces'
+                      AND ((name = ? AND sql = ?) OR (name = ? AND sql = ?))
+                )
+                """,
+                postgres_guard_params=(POSTGRES_V97_TOOL_BINDING_GUARD_BODY,),
+                sqlite_guard_params=tuple(value for pair in SQLITE_V91_TOOL_BINDING_GUARDS.items() for value in pair),
+            )
+        except CharactersRAGDBError:
+            return None
+        revision = row["tool_policy_binding_revision"] if row is not None else None
+        if type(revision) is not str or _WORKSPACE_TOOL_REVISION.fullmatch(revision) is None:
+            return None
+        return WorkspaceToolBindingRevision(owner_id, workspace_id, revision)
+
+    def is_tool_binding_revision_current(
+        self, workspace_id: str, observed: WorkspaceToolBindingRevision | None, *, owner_id: str,
+    ) -> bool:
+        """Re-read owner and binding state; an unavailable or foreign row never matches."""
+        if type(observed) is not WorkspaceToolBindingRevision or any(
+            type(field) is not str for field in (observed.owner_id, observed.workspace_id, observed.revision)
+        ):
+            return False
+        return self.get_tool_binding_revision(workspace_id, owner_id=owner_id) == observed
 
     def list_workspaces(self) -> list[dict[str, Any]]:
         """Return all non-deleted workspaces ordered by name."""
