@@ -125,6 +125,14 @@ async def test_incomplete_batch_fails_and_lightweight_metric_stays_offline(monke
     assert result.score == 1
 
 
+def _running_run(runner) -> str:
+    """The row the runner's progress checkpoints update (a missing or retired run stops the worker)."""
+    evaluation = runner.db.create_evaluation("grid", "rag_pipeline", {}, created_by="owner")
+    run_id = runner.db.create_run(evaluation)
+    assert runner.db.update_run_status(run_id, "running")
+    return run_id
+
+
 @pytest.mark.asyncio
 async def test_evaluation_grid_scores_each_sample_with_one_embedding_batch(monkeypatch, tmp_path):
     runner = eval_runner.EvaluationRunner(db_path=str(tmp_path / "evals.db"))
@@ -153,7 +161,7 @@ async def test_evaluation_grid_scores_each_sample_with_one_embedding_batch(monke
     monkeypatch.setattr(metrics, "create_embeddings_batch_async", embed)
     samples = [{"input": {"question": "heat steam"}, "expected": {"answer": "example"}}] * 2
     spec = {"rag_pipeline": {"retrievers": [{"top_k": [10, 11, 12]}]}}
-    result, _ = await runner._execute_rag_pipeline_run("grid", samples, spec, {})
+    result, _ = await runner._execute_rag_pipeline_run(_running_run(runner), samples, spec, {})
     assert batches == [contexts] * 6
     scores = [s["scores"] for cfg in result["by_config"] for s in cfg["per_sample"]]
     assert [s["retrieval_coverage"] for s in scores] == [0.5] * 6
@@ -191,7 +199,7 @@ async def test_runner_keeps_coverage_when_embedding_batch_fails(monkeypatch, tmp
     monkeypatch.setattr(metrics, "create_embeddings_batch_async", embed)
     task = asyncio.create_task(
         runner._execute_rag_pipeline_run(
-            "grid", [{"input": {"question": "steam"}}], {"rag_pipeline": {"custom_metrics_timeout_seconds": 0.3}}, {}
+            _running_run(runner), [{"input": {"question": "steam"}}], {"rag_pipeline": {"custom_metrics_timeout_seconds": 0.3}}, {}
         )
     )
     try:
