@@ -1371,6 +1371,7 @@ export const api = {
     method: 'POST',
   }),
   getCurrentUser: () => requestJson<User>('/users/me'),
+  getCurrentUserCapabilities: () => requestJson<{ user_id: number | null; can_access_admin: boolean }>('/users/me/capabilities'),
 
   // ============================================
   // Registration Codes

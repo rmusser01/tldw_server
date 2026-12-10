@@ -41,16 +41,9 @@ test('invitations distinguishes denied directory access from a usable organizati
     return;
   }
 
-  const retry = page.getByRole('button', { name: 'Retry organizations' });
-  await expect(retry).toBeVisible();
+  await expect(page.getByText('You do not have permission to access this page.')).toBeVisible();
   await expect(page.getByText('No Invitations', { exact: true })).toHaveCount(0);
-  // The shell also reads this directory. The page-level count is covered with the real ToastProvider.
   await page.waitForLoadState('networkidle');
-  await expect.poll(() => directoryReads.length).toBeGreaterThan(0);
-  const initial = directoryReads.length;
-  expect(directoryReads.every((status) => status === 403)).toBe(true);
-  await retry.click();
-  await expect.poll(() => directoryReads.length).toBe(initial + 1);
-  await expect(retry).toBeVisible();
+  expect(directoryReads).toHaveLength(0);
   await testInfo.attach('directory-statuses', { body: JSON.stringify(directoryReads), contentType: 'application/json' });
 });

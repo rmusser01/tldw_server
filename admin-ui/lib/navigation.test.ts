@@ -9,14 +9,21 @@ import {
 } from './navigation';
 
 describe('navigation information architecture', () => {
+  it('exposes one searchable Registration and Webhooks destination', () => {
+    for (const [href, keyword] of [['/users/registration', 'codes'], ['/webhooks', 'hooks']]) {
+      const items = navigation.filter(item => item.href === href);
+      expect(items).toHaveLength(1);
+      expect(matchesNavigationQuery(items[0], '', keyword)).toBe(true);
+    }
+  });
   it('keeps sections in the intended order', () => {
     expect(navigationSections.map((section) => section.title)).toEqual([
       'Overview',
       'Identity & Access',
       'AI & Models',
       'Operations',
-      'Cost & Usage',
       'Security & Compliance',
+      'Cost & Usage',
       'Integrations',
       'Advanced',
     ]);
@@ -31,7 +38,8 @@ describe('navigation information architecture', () => {
     expect(operations?.items.map((item) => item.href)).toContain('/monitoring');
     expect(operations?.items.map((item) => item.href)).toContain('/dependencies');
     expect(operations?.items.map((item) => item.href)).toContain('/incidents');
-    expect(costUsage?.items.map((item) => item.href)).toContain('/resource-governor');
+    expect(costUsage?.items.map((item) => item.href)).toContain('/budgets');
+    expect(securityCompliance?.items.map((item) => item.href)).toContain('/resource-governor');
     expect(securityCompliance?.items.map((item) => item.href)).toContain('/security');
     expect(advanced?.items.map((item) => item.href)).toContain('/config');
 

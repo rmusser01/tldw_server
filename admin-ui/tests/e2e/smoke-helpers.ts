@@ -16,6 +16,7 @@ type AdminUserRecord = {
   updated_at: string;
   last_login?: string;
   metadata?: Record<string, unknown>;
+  can_manage?: boolean;
 };
 
 const origin = (process.env.TLDW_ADMIN_UI_URL || 'http://127.0.0.1:3001').replace('localhost', '127.0.0.1');
@@ -53,6 +54,7 @@ export const targetUser: AdminUserRecord = {
   metadata: {
     force_password_change: true,
   },
+  can_manage: true,
 };
 
 const jsonHeaders = {
@@ -99,7 +101,7 @@ export const setAuthenticatedSession = async (page: Page) => {
     },
     {
       name: 'admin_session',
-      value: '1',
+      value: crypto.randomUUID(),
       url: origin,
       sameSite: 'Lax',
     },
@@ -151,6 +153,10 @@ export const installAdminApiRoutes = async (page: Page) => {
 
     if (path === '/api/proxy/users/me') {
       await toJsonResponse(route, adminUser);
+      return;
+    }
+    if (path === '/api/proxy/users/me/capabilities') {
+      await toJsonResponse(route, { user_id: adminUser.id, can_access_admin: true });
       return;
     }
 

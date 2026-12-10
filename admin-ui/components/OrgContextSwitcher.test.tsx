@@ -32,6 +32,7 @@ describe('OrgContextProvider', () => {
   it('does not fetch organizations before a user is authenticated', async () => {
     usePermissionsMock.mockReturnValue({
       isSuperAdmin: () => false,
+      isAdmin: () => false,
       user: null,
       loading: false,
     });
@@ -53,6 +54,7 @@ describe('OrgContextProvider', () => {
     apiMock.getOrganizations.mockResolvedValue([{ id: 1, name: 'Admin E2E', slug: 'admin-e2e' }]);
     usePermissionsMock.mockReturnValue({
       isSuperAdmin: () => true,
+      isAdmin: () => true,
       user: {
         id: 1,
         uuid: 'user-1',

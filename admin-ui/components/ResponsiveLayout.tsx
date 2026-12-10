@@ -81,7 +81,7 @@ function MobileHeader() {
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, hasPermission, hasRole, loading: permLoading, refresh } = usePermissions();
+  const { user, hasRole, loading: permLoading, refresh } = usePermissions();
   const { error: showError } = useToast();
   const [navQuery, setNavQuery] = useState('');
   const searchInputId = useId();
@@ -105,13 +105,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const isItemVisible = useCallback((item: NavigationItem) => {
     // Filter out billing-only items when billing is disabled
     if (item.billingOnly && !isBillingEnabled()) return false;
-    if (!item.permission && !item.role) return true;
+    if (!item.role) return true;
     if (permLoading) return false;
     if (item.href === '/debug' && isSingleUserMode() && hasRole('admin')) return true;
-    if (item.permission && hasPermission(item.permission)) return true;
-    if (item.role && hasRole(item.role)) return true;
-    return false;
-  }, [hasPermission, hasRole, permLoading]);
+    return hasRole(item.role);
+  }, [hasRole, permLoading]);
 
   // Get visible sections with visible items
   const visibleSections = useMemo(

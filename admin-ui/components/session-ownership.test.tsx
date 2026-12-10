@@ -22,6 +22,11 @@ function Probe() {
   return <output>{JSON.stringify([user?.id, permissions, selectedOrg?.id, organizations.map(org => org.id)])}</output>;
 }
 
+function CatalogProbe() {
+  const { hasRole, loading } = usePermissions();
+  return <output>{loading ? 'Loading' : hasRole('admin') ? 'Catalog available' : 'Catalog denied'}</output>;
+}
+
 describe('session-owned admin reads', () => {
   beforeEach(() => {
     session.active = true;
@@ -31,6 +36,16 @@ describe('session-owned admin reads', () => {
     api.getOrganizations.mockResolvedValue([{ id: 11, name: 'A' }]);
   });
   afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+  it.each([['super_admin', false], ['user', false], ['user', true], ['admin', true]] as const)(
+    'uses the server catalog decision for display role %s and grant %s', async (role, granted) => {
+      api.getCurrentUser.mockResolvedValue({ id: 1, role });
+      api.getCurrentUserCapabilities.mockResolvedValue({ user_id: 1, can_access_admin: granted });
+      render(<PermissionProvider><CatalogProbe /></PermissionProvider>);
+      await screen.findByText(granted ? 'Catalog available' : 'Catalog denied');
+      if (!granted) expect(api.getUserEffectivePermissions).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['getCurrentUser', 'getUserEffectivePermissions', 'getOrganizations'] as const)(
     'drops an outstanding %s after sign-out', async (read) => {

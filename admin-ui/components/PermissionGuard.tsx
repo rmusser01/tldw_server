@@ -89,10 +89,12 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
   const [roles, setRoles] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(false);
+  const [adminAllowed, setAdminAllowed] = useState(false);
   const activeRequest = useRef<symbol | null>(null);
 
   const clearAuthState = useCallback((didAuthFail: boolean) => {
     activeRequest.current = null;
+    setAdminAllowed(false);
     setUser(null);
     setPermissions([]);
     setPermissionHints([]);
@@ -110,6 +112,13 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
       setAuthError(false);
       const userData = await api.getCurrentUser();
       if (!current()) return;
+      const capabilities = await api.getCurrentUserCapabilities();
+      if (!current()) return;
+      if (capabilities.user_id !== null && capabilities.user_id !== userData.id) {
+        throw new Error('The active account changed while loading its capabilities.');
+      }
+      const canAccessAdmin = capabilities.can_access_admin === true;
+      setAdminAllowed(canAccessAdmin);
       setUser(userData);
 
       // UI-only role hints. Backend authorization must enforce real permissions.
@@ -135,6 +144,10 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
 
       setPermissionHints(derivedPermissions);
 
+      if (!canAccessAdmin) {
+        setPermissions([]);
+        return;
+      }
       // NOTE: UI gating only. Backend must enforce authorization.
       try {
         const effective = await api.getUserEffectivePermissions(userData.id.toString());
@@ -155,6 +168,7 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
         ? error.status
         : (error as { response?: { status?: number } })?.response?.status;
       setAuthError(status === 401 || status === 403);
+      setAdminAllowed(false);
       setUser(null);
       setPermissions([]);
       setPermissionHints([]);
@@ -193,6 +207,7 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
 
   const hasRole = (role: string | string[]): boolean => {
     const requiredRoles = normalizeRoleInput(role);
+    if (requiredRoles.includes('admin')) return adminAllowed;
     if (requiredRoles.length === 0 || roles.length === 0) {
       return false;
     }
@@ -209,9 +224,9 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
     return perms.every((p) => permissions.includes(p));
   };
 
-  const isAdmin = (): boolean => roles.some((role) => isAdminRole(role));
+  const isAdmin = (): boolean => adminAllowed;
 
-  const isSuperAdmin = (): boolean => roles.some((role) => isSuperAdminRole(role));
+  const isSuperAdmin = (): boolean => adminAllowed && roles.some((role) => isSuperAdminRole(role));
 
   return (
     <PermissionContext.Provider
@@ -228,7 +243,7 @@ export function PermissionProvider({ children }: PermissionProviderProps) {
         hasAllPermissions,
         isAdmin,
         isSuperAdmin,
-        refresh: loadUserPermissions,
+        refresh: refreshPermissions,
       }}
     >
       {children}

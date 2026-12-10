@@ -35,6 +35,10 @@ interface Invite {
 }
 
 export default function InvitationsPage() {
+  return <PermissionGuard variant="route" requireAuth role="admin"><InvitationsContent /></PermissionGuard>;
+}
+
+function InvitationsContent() {
   const [invites, setInvites] = useState<Invite[]>([]);
   const [requestedOrgId, setRequestedOrgId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -116,7 +120,6 @@ export default function InvitationsPage() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role={['admin', 'super_admin', 'owner']}>
       <ResponsiveLayout>
         <div className="p-4 lg:p-8 space-y-6">
           <div className="flex items-center justify-between">
@@ -235,6 +238,5 @@ export default function InvitationsPage() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

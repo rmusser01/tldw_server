@@ -36,6 +36,14 @@ const formatShortDate = (dateStr: string) => {
 };
 
 export default function RegistrationCodesPage() {
+  return (
+    <PermissionGuard variant="route" requireAuth role="admin">
+      <RegistrationCodesContent />
+    </PermissionGuard>
+  );
+}
+
+function RegistrationCodesContent() {
   const confirm = useConfirm();
   const { success, error: showError } = useToast();
 
@@ -203,7 +211,6 @@ export default function RegistrationCodesPage() {
   const activeRegistrationCount = registrationCodes.filter(isRegistrationCodeActive).length;
 
   return (
-    <PermissionGuard variant="route" requireAuth permission="read:users">
       <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -425,6 +432,5 @@ export default function RegistrationCodesPage() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

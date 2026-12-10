@@ -50,7 +50,8 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [selectedOrg, setSelectedOrg] = useState<Organization | null>(null);
   const [loading, setLoading] = useState(true);
-  const { isSuperAdmin, user, loading: permLoading } = usePermissions();
+  const { isSuperAdmin, isAdmin, user, loading: permLoading } = usePermissions();
+  const directoryAllowed = isAdmin();
   const userId = user?.id;
   const activeRequest = useRef<symbol | null>(null);
 
@@ -71,7 +72,7 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
   }, []);
 
   const loadOrganizations = useCallback(async () => {
-    if (userId == null || permLoading) return;
+    if (userId == null || permLoading || !directoryAllowed) return;
     const request = Symbol();
     activeRequest.current = request;
     try {
@@ -87,7 +88,7 @@ export function OrgContextProvider({ children }: OrgContextProviderProps) {
     } finally {
       if (activeRequest.current === request) setLoading(false);
     }
-  }, [userId, permLoading]);
+  }, [userId, permLoading, directoryAllowed]);
 
   useEffect(() => {
     if (organizations.length === 0 || selectedOrg) {
