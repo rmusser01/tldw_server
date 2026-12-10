@@ -804,6 +804,7 @@ export default function UserDetailPage() {
                 isValidRole={isValidRole}
                 onFormDataChange={setFormData}
                 onSave={handleSave}
+                onRefresh={loadUser}
               />
 
               <UserSecurityCard
@@ -1030,6 +1031,7 @@ export default function UserDetailPage() {
                         <div className="flex gap-2">
                           <Input
                             placeholder="Search permissions..."
+                            aria-label="Filter permissions"
                             value={permSearchQuery}
                             onChange={(e) => setPermSearchQuery(e.target.value)}
                             className="h-8 text-xs"

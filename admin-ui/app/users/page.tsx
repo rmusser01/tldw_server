@@ -27,7 +27,6 @@ import {
   RefreshCw,
   Search,
   Plus,
-  LockOpen,
   Trash2,
   UserCheck,
   UserX,
@@ -39,6 +38,7 @@ import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api } from '@/lib/api-client';
 import { isSingleUserMode } from '@/lib/auth';
 import { Organization, User } from '@/types';
+import { UnlockAccountButton } from '@/components/users/UnlockAccountButton';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportUsers, ExportFormat } from '@/lib/export';
 import { Skeleton, TableSkeleton } from '@/components/ui/skeleton';
@@ -152,7 +152,7 @@ function UsersPageContent() {
   const router = useRouter();
   const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
-  const { success, error: showError, info } = useToast();
+  const { success, error: showError } = useToast();
   const { selectedOrg } = useOrgContext();
   const { user: currentUser } = usePermissions();
   const requirePasswordReauth = !isSingleUserMode();
@@ -847,33 +847,6 @@ function UsersPageContent() {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to update user';
       showError('Update failed', message);
-    }
-  };
-
-  const handleSecurityUnlock = async (user: User) => {
-    const name = user.username || user.email;
-    const approval = await promptPrivilegedAction({
-      title: 'Unlock Account',
-      message: `Unlock ${name}? API keys created in the 7 days before the lock stay suspended until the user restores them. Reauthentication is required.`,
-      confirmText: 'Unlock',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
-    try {
-      const result = await api.securityUnlockUser(String(user.id), {
-        reason: approval.reason,
-        admin_password: approval.adminPassword,
-      });
-      if (result.unlocked) {
-        success('Account unlocked', `${name} is no longer locked.`);
-      } else {
-        info('Not locked', 'This account was not locked.');
-      }
-      void loadUsers();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to unlock the account';
-      showError('Unlock failed', message);
     }
   };
 
@@ -1592,13 +1565,7 @@ function UsersPageContent() {
                                     onClick={() => handleToggleActive(user)}
                                   />
                                   {user.security_locked_at && (
-                                    <AccessibleIconButton
-                                      icon={LockOpen}
-                                      label="Unlock account"
-                                      variant="ghost"
-                                      size="sm"
-                                      onClick={() => handleSecurityUnlock(user)}
-                                    />
+                                    <UnlockAccountButton user={user} onRefresh={loadUsers} compact />
                                   )}
                                   <AccessibleIconButton
                                     icon={Trash2}
