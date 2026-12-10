@@ -3,7 +3,7 @@ Evaluations CRUD and Runs endpoints extracted from evaluations_unified.
 """
 
 import json
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
@@ -137,9 +137,10 @@ async def create_evaluation(
 )
 async def list_evaluations(
     limit: int = Query(20, ge=1, le=100),
-    after: Optional[str] = Query(None),
+    after: Optional[str] = Query(None, description="Evaluation ID in the selected owner and type scope"),
     eval_type: Optional[str] = Query(None),
     current_user: User = Depends(get_eval_request_user),
+    order: Literal["asc", "desc"] = "desc",
 ):
     try:
         identity, svc = _get_crud_identity_and_service(current_user)
@@ -148,6 +149,7 @@ async def list_evaluations(
             after=after,
             eval_type=eval_type,
             created_by=identity.created_by,
+            order=order,
         )
         first_id = evaluations[0]["id"] if evaluations else None
         last_id = evaluations[-1]["id"] if evaluations else None
@@ -386,7 +388,7 @@ async def create_run(
 async def list_runs(
     eval_id: str,
     limit: int = Query(20, ge=1, le=100),
-    after: Optional[str] = Query(None),
+    after: Optional[str] = Query(None, description="Run ID in the selected evaluation and status scope"),
     run_status: Optional[str] = Query(None, alias="status"),
     current_user: User = Depends(get_eval_request_user),
 ):

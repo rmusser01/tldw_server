@@ -1251,6 +1251,7 @@ class EvaluationsDatabase:
         after: Optional[str] = None,
         eval_type: Optional[str] = None,
         created_by: Optional[str] = None,
+        order: Literal["asc", "desc"] = "desc",
     ) -> tuple[list[dict[str, Any]], bool]:
         """List evaluations with pagination"""
         with self.get_connection() as conn:
@@ -1264,15 +1265,19 @@ class EvaluationsDatabase:
 
             query, params = apply_filters("SELECT * FROM evaluations WHERE deleted_at IS NULL", [])
             if after:
+                query += " AND (created_at, id) > (" if order == "asc" else " AND (created_at, id) < ("
                 query += (
-                    " AND (created_at, id) < (SELECT created_at, id FROM evaluations"
+                    "SELECT created_at, id FROM evaluations"
                     " WHERE id = ? AND deleted_at IS NULL"
                 )
                 params.append(after)
                 query, params = apply_filters(query, params)
                 query += ")"
 
-            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+            query += (
+                " ORDER BY created_at ASC, id ASC LIMIT ?"
+                if order == "asc" else " ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
             params.append(limit + 1)
 
             cursor.execute(query, params)
@@ -1316,7 +1321,7 @@ class EvaluationsDatabase:
                 query += " AND created_at <= ?"
                 params.append(end_value)
 
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1 if return_has_more else limit)
             if offset:
                 query += " OFFSET ?"
@@ -2570,32 +2575,27 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            if created_by:
-                query = (
-                    "SELECT r.* FROM evaluation_runs r "
-                    "JOIN evaluations e ON e.id = r.eval_id "
-                    "WHERE e.deleted_at IS NULL"
-                )
+            scope = " FROM evaluation_runs r"
+            if created_by is not None:
+                scope += " JOIN evaluations e ON e.id = r.eval_id WHERE e.deleted_at IS NULL"
             else:
-                query = "SELECT * FROM evaluation_runs WHERE 1=1"
-            params = []
-
+                scope += " WHERE 1=1"
+            params: list[Any] = []
             if eval_id:
-                query += " AND r.eval_id = ?" if created_by else " AND eval_id = ?"
+                scope += " AND r.eval_id = ?"
                 params.append(eval_id)
-
             if status:
-                query += " AND r.status = ?" if created_by else " AND status = ?"
+                scope += " AND r.status = ?"
                 params.append(status)
+            scope, params = self._append_user_filter(scope, params, "e.created_by", created_by)
 
+            query = "SELECT r.*" + scope
             if after:
-                query += " AND r.created_at < (SELECT created_at FROM evaluation_runs WHERE id = ?)" if created_by else " AND created_at < (SELECT created_at FROM evaluation_runs WHERE id = ?)"
-                params.append(after)
+                # Resolve the ID against the same visible rows in the same statement.
+                query += " AND (r.created_at, r.id) < (SELECT r.created_at, r.id" + scope + " AND r.id = ?)"
+                params = [*params, *params, after]
 
-            if created_by:
-                query, params = self._append_user_filter(query, params, "e.created_by", created_by)
-
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY r.created_at DESC, r.id DESC LIMIT ?"
             params.append(limit + 1)
 
             cursor.execute(query, params)
