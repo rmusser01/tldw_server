@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeQuotaReleasePendingError
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync.v2.blob_store import (
     STREAM_CHUNK_SIZE,
@@ -31,6 +32,8 @@ from tldw_Server_API.app.core.Sync.v2.blob_store import (
     _same_inode,
     _verify_named_open_blob,
 )
+
+from .native_asset_terminals import read_erased_asset_anchor, seal_erased_asset_anchor
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
@@ -212,7 +215,9 @@ class NativeChatAssetIO:
             raise ValueError("native_assets_outermost_required")
 
     @contextmanager
-    def _guard(self, owner: AuthorizedNativeOwner, candidate_id: str) -> Iterator[tuple[int, Callable[[], None]]]:
+    def _guard(
+        self, owner: AuthorizedNativeOwner, candidate_id: str, *, create: bool = True,
+    ) -> Iterator[tuple[int, Callable[[], tuple[int, int]]]]:
         self._require_outermost(owner)
         if not isinstance(candidate_id, str) or not 1 <= len(candidate_id) <= 256:
             raise ValueError("invalid_candidate_identity")
@@ -223,11 +228,11 @@ class NativeChatAssetIO:
         )
         with _open_directory_chain(self._user_root.parent, (), create=False) as parent:
             with _open_directory_chain(parent, (self._user_root.name,), create=False) as user:
-                with _open_directory_chain(user, ("chat_assets",), create=True) as root:
-                    with _open_directory_chain(root, ("_locks", "native-candidates"), create=True) as locks:
-                        with _lock_file_at(locks, name, timeout=10) as locked:
+                with _open_directory_chain(user, ("chat_assets",), create=create) as root:
+                    with _open_directory_chain(root, ("_locks", "native-candidates"), create=create) as locks:
+                        with _lock_file_at(locks, name, timeout=10, create=create) as locked:
 
-                            def check_identity() -> None:
+                            def check_identity() -> tuple[int, int]:
                                 self._require_outermost(owner)
                                 named_user = os.stat(self._user_root.name, dir_fd=parent, follow_symlinks=False)
                                 if not stat.S_ISDIR(named_user.st_mode) or not _same_inode(named_user, os.fstat(user)):
@@ -239,14 +244,50 @@ class NativeChatAssetIO:
                                     root, ("_locks", "native-candidates"), create=False
                                 ) as current:
                                     named_lock = os.stat(name, dir_fd=current, follow_symlinks=False)
-                                    if not stat.S_ISREG(named_lock.st_mode) or not _same_inode(
-                                        named_lock, os.fstat(locked)
-                                    ):
+                                    pinned = os.fstat(locked)
+                                    if not stat.S_ISREG(named_lock.st_mode) or not _same_inode(named_lock, pinned):
                                         raise SyncBlobStoreError("Native candidate guard identity changed")
+                                return pinned.st_dev, pinned.st_ino
 
                             check_identity()
                             yield root, check_identity
                             check_identity()
+
+    def _seal_erased_asset_anchor(
+        self,
+        owner: AuthorizedNativeOwner,
+        identity: ErasedAssetIdentity,
+        *,
+        expected_root: tuple[int, int],
+        expected_guard: tuple[int, int],
+    ) -> None:
+        """Seal validated removal evidence using only the registered root and guard."""
+        if identity.client_id != owner.client_id:
+            raise SyncBlobStoreError("native_storage_identity_mismatch")
+        try:
+            with self._guard(owner, identity.candidate_id, create=False) as (root, check):
+                root_stat = os.fstat(root)
+                if (root_stat.st_dev, root_stat.st_ino) != expected_root or check() != expected_guard:
+                    raise SyncBlobStoreError("native_storage_identity_mismatch")
+                seal_erased_asset_anchor(root, identity, check)
+        except (_MissingBlobDirectoryError, FileNotFoundError):
+            raise SyncBlobStoreError("native_storage_identity_mismatch") from None
+
+    @staticmethod
+    def _require_unerased_namespace(root: int, row: dict[str, Any], guard_identity: tuple[int, int]) -> None:
+        terminal = read_erased_asset_anchor(root, row["storage_namespace_id"])
+        if terminal is None:
+            return
+        identity, original_guard = terminal
+        if (
+            original_guard != guard_identity
+            or identity.client_id != row["client_id"]
+            or identity.candidate_id != row["candidate_id"]
+            or identity.attempt_generation != row["attempt_generation"]
+            or identity.upload_id != row["upload_id"]
+        ):
+            raise SyncBlobStoreError("native_storage_identity_mismatch")
+        raise SyncBlobStoreError("native_asset_erased")
 
     def _descriptor(
         self,
@@ -306,7 +347,7 @@ class NativeChatAssetIO:
         """Admit under the stable guard, then close DB work before bounded byte IO."""
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
-            check()
+            self._require_unerased_namespace(root, row, check())
             key = LocalSyncBlobStore._write_native_chunk(
                 root_directory=root,
                 upload_id=row["upload_id"],
@@ -332,7 +373,7 @@ class NativeChatAssetIO:
         """Publish verified bytes; separate actual MIME admission owns prepared state."""
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, request_digest, generation, candidate_id)
-            check()
+            self._require_unerased_namespace(root, row, check())
             key = LocalSyncBlobStore._commit_native_upload(
                 root_directory=root,
                 upload_id=row["upload_id"],
@@ -505,6 +546,7 @@ class NativeChatAssetIO:
         require_active()
         with self._guard(owner, candidate_id) as (root, check):
             row = self._descriptor(owner, kind, operation_id, digest, generation, candidate_id)
+            self._require_unerased_namespace(root, row, check())
             media_type, limit = self._upload_policy(row, filename, validator)
             with path.open("rb") as handle:
                 payload = handle.read(row["expected_size_bytes"] + 1)
@@ -609,6 +651,7 @@ class NativeChatAssetIO:
         with self._guard(owner, admitted["candidate_id"]) as (root, check):
             if descriptor() != admitted:
                 raise ValueError("native_asset_claim_conflict")
+            self._require_unerased_namespace(root, admitted, check())
             with _open_directory_chain(root, ("blobs", "v2", admitted["storage_namespace_id"]), create=False) as directory:
                 name = key.rsplit("/", 1)[1]
                 with _open_target_at(directory, name) as handle:
