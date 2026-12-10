@@ -80,7 +80,7 @@ beforeEach(() => {
         {
           id: 'k-old',
           status: 'active',
-          created_at: '2025-01-01T00:00:00Z',
+          created_at: new Date(Date.now() - 181 * 86_400_000).toISOString(),
           expires_at: null,
         },
       ];
@@ -89,7 +89,7 @@ beforeEach(() => {
       {
         id: 'k-new',
         status: 'active',
-        created_at: '2026-02-01T00:00:00Z',
+        created_at: new Date(Date.now() - 86_400_000).toISOString(),
         expires_at: null,
       },
     ];
