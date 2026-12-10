@@ -4,36 +4,66 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUserFilters } from './use-user-filters';
 import { _scopedKeyForTesting, getScopedItem, setScopedItem } from '@/lib/scoped-storage';
 
-vi.mock('@/lib/use-url-state', async () => {
+vi.mock('next/navigation', async () => {
   const React = await import('react');
   return {
-    useUrlState: (_key: string, options?: { defaultValue?: unknown }) => {
-      const [value, setValue] = React.useState(options?.defaultValue);
-      return [value, setValue];
-    },
+    useRouter: () => ({
+      replace: (url: string) => {
+        window.history.replaceState(null, '', url);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      },
+    }),
+    usePathname: () => '/users',
+    useSearchParams: () => new URLSearchParams(React.useSyncExternalStore(
+      (notify) => {
+        window.addEventListener('popstate', notify);
+        return () => window.removeEventListener('popstate', notify);
+      },
+      () => window.location.search,
+    )),
   };
 });
 
 describe('useUserFilters', () => {
-  const resetPagination = vi.fn();
 
   beforeEach(() => {
     localStorage.clear();
-    resetPagination.mockReset();
+    window.history.replaceState(null, '', '/users');
   });
 
   afterEach(() => {
     cleanup();
   });
 
+  it('resets the page and preserves the other URL filters in the same navigation', () => {
+    window.history.replaceState(null, '', '/users?q=reader&page=11&verified=verified&mfa=enabled');
+    const { result } = renderHook(() => useUserFilters());
+    act(() => result.current.handleStatusFilterChange('inactive'));
+    expect(result.current.currentPage).toBe(1);
+    expect(result.current.statusFilter).toBe('inactive');
+    expect(result.current.verifiedFilter).toBe('verified');
+    expect(result.current.mfaFilter).toBe('enabled');
+    act(() => result.current.handlePageChange(3));
+    act(() => result.current.handlePageSizeChange(50));
+    expect(result.current.currentPage).toBe(1);
+    expect(result.current.pageSize).toBe(50);
+    expect(result.current.searchQuery).toBe('reader');
+  });
+
+  it.each([['500', 100], ['-1', 20], ['bad', 20]])('constrains a URL page size of %s', (size, expected) => {
+    window.history.replaceState(null, '', `/users?pageSize=${size}`);
+    const { result } = renderHook(() => useUserFilters());
+    expect(result.current.pageSize).toBe(expected);
+  });
+
   it('persists, reapplies, and removes saved views', async () => {
-    const { result } = renderHook(() => useUserFilters({ resetPagination }));
+    const { result } = renderHook(() => useUserFilters());
 
     act(() => {
       result.current.handleSearchChange('bob');
     });
 
-    expect(resetPagination).toHaveBeenCalledTimes(1);
+    expect(result.current.currentPage).toBe(1);
 
     act(() => {
       result.current.setSaveViewName('Bob only');
@@ -77,7 +107,7 @@ describe('useUserFilters', () => {
 
   it('reacts to scoped storage events from another tab', async () => {
     document.cookie = 'admin_session=abcdef123456';
-    const { result } = renderHook(() => useUserFilters({ resetPagination }));
+    const { result } = renderHook(() => useUserFilters());
 
     act(() => {
       setScopedItem('admin_users_saved_views', JSON.stringify([

@@ -88,27 +88,16 @@ vi.mock('@/components/OrgContextSwitcher', () => ({
 vi.mock('@/lib/use-url-state', async () => {
   const React = await import('react');
   return {
-    useUrlState: (_key: string, options?: { defaultValue?: unknown }) => {
-      const [value, setValue] = React.useState(options?.defaultValue);
-      return [value, setValue];
-    },
-    useUrlPagination: () => {
-      const [page, setPage] = React.useState(1);
-      const [pageSize, setPageSize] = React.useState(25);
-      return {
-        page,
-        pageSize,
-        setPage,
-        setPageSize,
-        resetPagination: () => setPage(1),
-      };
+    useUrlMultiState: (defaults: Record<string, string | number>) => {
+      const [values, setValues] = React.useState(defaults);
+      return [values, (updates: Partial<typeof defaults>) => setValues((old) => ({ ...old, ...updates }))];
     },
   };
 });
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    getUsers: vi.fn(),
+    getUsersPage: vi.fn(),
     getOrganizations: vi.fn(),
     getOrgInvites: vi.fn(),
     getUserMfaStatusBulk: vi.fn(),
@@ -154,13 +143,21 @@ beforeEach(() => {
   toastErrorMock.mockClear();
   toastInfoMock.mockClear();
 
-  apiMock.getUsers.mockResolvedValue([
+  const defaultUsers = [
     makeUser({ id: 1, username: 'Alice', email: 'alice@example.com', role: 'admin', is_active: true, is_verified: true, mfa_enabled: true }),
     makeUser({ id: 2, uuid: 'user-2', username: 'Bob', email: 'bob@example.com', role: 'user', is_active: false, is_verified: true, mfa_enabled: false }),
     makeUser({ id: 3, uuid: 'user-3', username: 'Carol', email: 'carol@example.com', role: 'service', is_active: true, is_verified: false, mfa_enabled: true }),
-  ]);
+  ];
+  apiMock.getUsersPage.mockImplementation(async (params = {}) => {
+    const matches = defaultUsers.filter((row) =>
+      (!params.search || row.username.toLowerCase().includes(params.search.toLowerCase()))
+      && (!params.is_active || String(row.is_active) === params.is_active)
+      && (!params.is_verified || String(row.is_verified) === params.is_verified)
+      && (!params.mfa_enabled || String(row.mfa_enabled) === params.mfa_enabled));
+    return { items: matches, total: matches.length, page: 1, limit: 20, pages: 1 };
+  });
   apiMock.getOrganizations.mockResolvedValue([
-    { id: 11, name: 'Core Org' },
+    { id: 11, name: 'Core Org', slug: 'core', owner_user_id: 1, created_at: '2026-01-01', updated_at: '2026-01-01' },
   ]);
   apiMock.getOrgInvites.mockResolvedValue({
     items: [
@@ -310,20 +307,61 @@ describe('UsersPage', () => {
     expect(screen.queryAllByText('Dormant')).toHaveLength(0);
   });
 
+  it('marks only valid logins strictly older than 90 days as dormant', async () => {
+    const now = Date.UTC(2026, 11, 10);
+    const day = 86_400_000;
+    const rows = [
+      ['Never used', undefined], ['Invalid date', 'invalid'], ['Recent', new Date(now - day).toISOString()],
+      ['Threshold', new Date(now - 90 * day).toISOString()], ['Old', new Date(now - 90 * day - 1).toISOString()],
+    ].map(([username, last_login], i) => makeUser({ id: i + 1, username, last_login }));
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    apiMock.getUsersPage.mockResolvedValue({ items: rows, total: 5, page: 1, limit: 20, pages: 1 });
+    try {
+      render(<UsersPage />);
+      const row = async (name: string) => within((await screen.findByRole('checkbox', { name: `Select user ${name}` })).closest('tr')!);
+      expect((await row('Never used')).getByText('Never')).toBeInTheDocument();
+      expect((await row('Invalid date')).getByText('Unknown')).toBeInTheDocument();
+      expect((await row('Old')).getByText('Dormant')).toBeInTheDocument();
+      expect(screen.getAllByText('Dormant')).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('loads the first and final windows of a 205-user directory from the server', async () => {
+    const user = userEvent.setup();
+    const rows = Array.from({ length: 205 }, (_, i) => makeUser({ id: i + 1, username: `Member ${i + 1}` }));
+    apiMock.getUsersPage.mockImplementation(async (params = {}) => {
+      const page = Number(params.page);
+      const limit = Number(params.limit);
+      if (limit < 1 || limit > 100) throw new Error('Invalid page size');
+      return { items: rows.slice((page - 1) * limit, page * limit), total: 205, limit, page, pages: 11 };
+    });
+    render(<UsersPage />);
+    expect(await screen.findByText('Showing 1-20 of 205')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^select user member/i })).toHaveLength(20);
+    await user.click(screen.getByRole('button', { name: 'Go to last page' }));
+    expect(await screen.findByText('Member 205')).toBeInTheDocument();
+    expect(screen.getByText('Showing 201-205 of 205')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^select user member/i })).toHaveLength(5);
+    expect(apiMock.getUsersPage).toHaveBeenLastCalledWith(expect.objectContaining({ page: '11', limit: '20' }));
+  });
+
   it('sends combined search and filter params to user API', async () => {
     const user = userEvent.setup();
     render(<UsersPage />);
 
     await screen.findByText('Bob');
-    await user.type(screen.getByLabelText(/search users by username, email, or role/i), 'bob');
+    await user.type(screen.getByLabelText(/search users by username or email/i), 'bob');
     await user.selectOptions(screen.getByLabelText(/filter by user status/i), 'inactive');
     await user.selectOptions(screen.getByLabelText(/filter by verification state/i), 'verified');
     await user.selectOptions(screen.getByLabelText(/filter by mfa status/i), 'disabled');
 
     await waitFor(() => {
-      expect(apiMock.getUsers).toHaveBeenLastCalledWith(
+      expect(apiMock.getUsersPage).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          limit: '200',
+          limit: '20',
+          page: '1',
           search: 'bob',
           is_active: 'false',
           is_verified: 'true',
@@ -338,7 +376,7 @@ describe('UsersPage', () => {
     render(<UsersPage />);
 
     await screen.findByText('Bob');
-    await user.type(screen.getByLabelText(/search users by username, email, or role/i), 'bob');
+    await user.type(screen.getByLabelText(/search users by username or email/i), 'bob');
     await user.selectOptions(screen.getByLabelText(/filter by user status/i), 'inactive');
     await user.selectOptions(screen.getByLabelText(/filter by verification state/i), 'verified');
     await user.selectOptions(screen.getByLabelText(/filter by mfa status/i), 'disabled');
@@ -404,7 +442,7 @@ describe('UsersPage', () => {
       });
     });
     await waitFor(() => {
-      expect(apiMock.getUsers).toHaveBeenCalledTimes(2);
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -412,7 +450,7 @@ describe('UsersPage', () => {
     const user = userEvent.setup();
     render(<UsersPage />);
 
-    const searchInput = screen.getByLabelText(/search users by username, email, or role/i) as HTMLInputElement;
+    const searchInput = screen.getByLabelText(/search users by username or email/i) as HTMLInputElement;
 
     await screen.findByText('Bob');
     await user.type(searchInput, 'bob');
@@ -613,13 +651,13 @@ describe('UsersPage', () => {
 
   describe('a locked account (TASK-15699)', () => {
     const withDana = () =>
-      apiMock.getUsers.mockResolvedValue([
+      apiMock.getUsersPage.mockResolvedValue({total: 2, page: 1, limit: 20, pages: 1, items: [
         makeUser({ id: 2, uuid: 'user-2', username: 'Bob', email: 'bob@example.com', role: 'user' }),
         makeUser({
           id: 4, uuid: 'user-4', username: 'Dana', email: 'dana@example.com', role: 'user',
           security_locked_at: '2026-11-28T10:00:00Z',
         }),
-      ]);
+      ]});
     const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
 
     it('shows Locked and Unlock only on a locked account', async () => {
@@ -649,7 +687,7 @@ describe('UsersPage', () => {
         reason: 'Customer requested this change',
         admin_password: 'AdminPass123!',
       });
-      await waitFor(() => expect(apiMock.getUsers).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2));
     });
 
     it('says the account was not locked when the server answers unlocked: false', async () => {
@@ -662,7 +700,7 @@ describe('UsersPage', () => {
 
       await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith('Not locked', 'This account was not locked.'));
       expect(toastSuccessMock).not.toHaveBeenCalled();
-      await waitFor(() => expect(apiMock.getUsers).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2));
     });
 
     it('shows the refusal and keeps the list when the unlock fails', async () => {
@@ -674,7 +712,7 @@ describe('UsersPage', () => {
       await user.click(within(await rowOf('Dana')).getByLabelText('Unlock account'));
 
       await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Unlock failed', 'Reauthentication failed'));
-      expect(apiMock.getUsers).toHaveBeenCalledTimes(1);
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(1);
     });
 
     it('sends nothing when the dialog is cancelled', async () => {
@@ -687,7 +725,7 @@ describe('UsersPage', () => {
 
       await waitFor(() => expect(privilegedActionMock).toHaveBeenCalledTimes(1));
       expect(apiMock.securityUnlockUser).not.toHaveBeenCalled();
-      expect(apiMock.getUsers).toHaveBeenCalledTimes(1);
+      expect(apiMock.getUsersPage).toHaveBeenCalledTimes(1);
     });
   });
 });

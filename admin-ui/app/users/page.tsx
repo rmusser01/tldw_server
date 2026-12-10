@@ -42,12 +42,11 @@ import { Organization, User } from '@/types';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportUsers, ExportFormat } from '@/lib/export';
 import { Skeleton, TableSkeleton } from '@/components/ui/skeleton';
-import { useUrlPagination } from '@/lib/use-url-state';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { useToast } from '@/components/ui/toast';
 import { useOrgContext } from '@/components/OrgContextSwitcher';
-import { useResourceState } from '@/lib/use-resource-state';
+import { usePagedResource } from '@/lib/use-paged-resource';
 import { UserBulkActions } from './components/UserBulkActions';
 import {
   useUserFilters,
@@ -188,8 +187,6 @@ function UsersPageContent() {
   const [directInvitesError, setDirectInvitesError] = useState('');
   const [revokingInviteIds, setRevokingInviteIds] = useState<Set<string>>(new Set());
   const [resendingInviteIds, setResendingInviteIds] = useState<Set<string>>(new Set());
-  const [mfaByUserId, setMfaByUserId] = useState<Record<number, boolean | null>>({});
-  const [mfaLoading, setMfaLoading] = useState(false);
   const [orgInvites, setOrgInvites] = useState<OrgInviteRecord[]>([]);
   const [invitesLoading, setInvitesLoading] = useState(true);
   const [invitesError, setInvitesError] = useState('');
@@ -205,10 +202,12 @@ function UsersPageContent() {
     },
   });
 
-  // URL state for search + filters
-  // URL state for pagination
-  const { page: currentPage, pageSize, setPage: setCurrentPage, setPageSize, resetPagination } = useUrlPagination();
   const {
+    currentPage,
+    pageSize,
+    handlePageChange,
+    handlePageSizeChange,
+    clearSearchAndFilters,
     savedViews,
     showSaveViewDialog,
     saveViewName,
@@ -230,7 +229,7 @@ function UsersPageContent() {
     handleApplySavedView,
     saveCurrentView,
     removeSavedView,
-  } = useUserFilters({ resetPagination });
+  } = useUserFilters();
 
   useEffect(() => {
     if (!showCreateUserDialog) {
@@ -354,7 +353,7 @@ function UsersPageContent() {
   };
 
   const loadUsersResource = useCallback(async () => {
-    const params: Record<string, string> = { limit: '200' };
+    const params: Record<string, string> = { page: String(currentPage), limit: String(pageSize) };
     if (selectedOrg) params.org_id = String(selectedOrg.id);
     if (searchQuery) params.search = searchQuery;
     if (statusFilter === 'active') params.is_active = 'true';
@@ -364,24 +363,24 @@ function UsersPageContent() {
     if (mfaFilter === 'enabled') params.mfa_enabled = 'true';
     if (mfaFilter === 'disabled') params.mfa_enabled = 'false';
     try {
-      return await api.getUsers(params);
+      return await api.getUsersPage(params);
     } catch (err: unknown) {
       logger.error('Failed to load users', { component: 'UsersPage', error: err instanceof Error ? err.message : String(err) });
       throw err instanceof Error
         ? err
         : new Error('Failed to load users');
     }
-  }, [mfaFilter, searchQuery, selectedOrg, statusFilter, verifiedFilter]);
+  }, [currentPage, pageSize, mfaFilter, searchQuery, selectedOrg, statusFilter, verifiedFilter]);
 
   const {
-    value: users,
+    items: users,
+    total: totalItems,
     loading,
     error,
     reload: loadUsers,
-  } = useResourceState<User[]>({
+  } = usePagedResource<User>({
     load: loadUsersResource,
-    deps: [selectedOrg?.id, searchQuery, statusFilter, verifiedFilter, mfaFilter],
-    initialValue: [],
+
     defaultError: 'Failed to load users',
     resetOnError: true,
   });
@@ -461,91 +460,6 @@ function UsersPageContent() {
     });
   }, [currentUserId, users]);
 
-  useEffect(() => {
-    if (mfaFilter === 'all') return;
-    const missingIds = users
-      .map((user) => user.id)
-      .filter((id) => mfaByUserId[id] === undefined);
-    if (missingIds.length === 0) return;
-
-    let cancelled = false;
-    const loadMfaStatus = async () => {
-      try {
-        setMfaLoading(true);
-        // Use bulk endpoint instead of N+1 individual calls
-        const bulkResult = await api.getUserMfaStatusBulk(missingIds);
-        if (cancelled) return;
-        setMfaByUserId((prev) => {
-          const responseEntries = Object.entries(bulkResult.mfa_status ?? {});
-          const returnedIds = new Set<number>();
-          const failedIds = new Set((bulkResult.failed_user_ids ?? []).map((id) => Number(id)));
-          let changed = false;
-          const next = { ...prev };
-          for (const [uid, enabled] of responseEntries) {
-            const userId = Number(uid);
-            if (!Number.isFinite(userId)) continue;
-            returnedIds.add(userId);
-            if (next[userId] === enabled) continue;
-            next[userId] = enabled;
-            changed = true;
-          }
-          for (const userId of missingIds) {
-            if (returnedIds.has(userId)) continue;
-            if (!failedIds.has(userId) && bulkResult.failed_user_ids && bulkResult.failed_user_ids.length > 0) {
-              continue;
-            }
-            if (next[userId] !== null) {
-              next[userId] = null;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      } catch (err) {
-        console.error('Failed to load MFA status for users:', err);
-      } finally {
-        if (!cancelled) {
-          setMfaLoading(false);
-        }
-      }
-    };
-    void loadMfaStatus();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [mfaByUserId, mfaFilter, users]);
-
-
-  const filteredUsers = users.filter((user) => {
-    const query = (searchQuery || '').toLowerCase();
-    if (
-      query
-      && !(
-        user.username?.toLowerCase().includes(query)
-        || user.email?.toLowerCase().includes(query)
-        || user.role?.toLowerCase().includes(query)
-      )
-    ) {
-      return false;
-    }
-
-    if (statusFilter === 'active' && !user.is_active) return false;
-    if (statusFilter === 'inactive' && user.is_active) return false;
-
-    if (verifiedFilter === 'verified' && !user.is_verified) return false;
-    if (verifiedFilter === 'unverified' && user.is_verified) return false;
-
-    if (mfaFilter !== 'all') {
-      const hasMfa = mfaByUserId[user.id];
-      if (hasMfa === undefined || hasMfa === null) return false;
-      if (mfaFilter === 'enabled' && hasMfa !== true) return false;
-      if (mfaFilter === 'disabled' && hasMfa !== false) return false;
-    }
-
-    return true;
-  });
-
   const userDisplayById = useMemo(() => {
     const mapping = new Map<number, string>();
     users.forEach((user) => {
@@ -601,14 +515,10 @@ function UsersPageContent() {
     };
   }, [invitationRows]);
 
-  // Pagination calculations
-  const totalItems = filteredUsers.length;
   const totalPages = Math.ceil(totalItems / pageSize);
-  const startIndex = (currentPage - 1) * pageSize;
-  const paginatedUsers = filteredUsers.slice(startIndex, startIndex + pageSize);
   const selectableUsers = currentUserId
-    ? paginatedUsers.filter((user) => user.id !== currentUserId)
-    : paginatedUsers;
+    ? users.filter((user) => user.id !== currentUserId)
+    : users;
   const allVisibleSelected = selectableUsers.length > 0
     && selectableUsers.every((user) => selectedUserIds.has(user.id));
   const selectedCount = selectedUserIds.size;
@@ -630,15 +540,6 @@ function UsersPageContent() {
     }
   }, [bulkRole, bulkRoleOptions]);
 
-  const handlePageChange = (page: number) => {
-    setCurrentPage(page);
-  };
-
-  const handlePageSizeChange = (size: number) => {
-    setPageSize(size);
-    resetPagination();
-  };
-
   const handleToggleSelectUser = (userId: number, checked: boolean) => {
     if (currentUserId && userId === currentUserId) return;
     setSelectedUserIds((prev) => {
@@ -656,12 +557,12 @@ function UsersPageContent() {
     setSelectedUserIds((prev) => {
       const next = new Set(prev);
       if (checked) {
-        paginatedUsers.forEach((user) => {
+        users.forEach((user) => {
           if (currentUserId && user.id === currentUserId) return;
           next.add(user.id);
         });
       } else {
-        paginatedUsers.forEach((user) => {
+        users.forEach((user) => {
           if (currentUserId && user.id === currentUserId) return;
           next.delete(user.id);
         });
@@ -874,7 +775,7 @@ function UsersPageContent() {
   };
 
   const handleExport = (format: ExportFormat) => {
-    exportUsers(filteredUsers, format);
+    exportUsers(users, format);
   };
 
   const handleSaveView = () => {
@@ -1026,8 +927,9 @@ function UsersPageContent() {
               </div>
               <div className="flex flex-wrap gap-2">
                 <ExportMenu
+                  label="Export current page"
                   onExport={handleExport}
-                  disabled={filteredUsers.length === 0}
+                  disabled={users.length === 0}
                 />
                 <Dialog open={showCreateUserDialog} onOpenChange={setShowCreateUserDialog}>
                   <DialogTrigger asChild>
@@ -1189,11 +1091,11 @@ function UsersPageContent() {
                     <div className="relative max-w-md w-full">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
                       <label htmlFor="users-search" className="sr-only">
-                        Search users by username, email, or role
+                        Search users by username or email
                       </label>
                       <Input
                         id="users-search"
-                        placeholder="Search by username, email, or role..."
+                        placeholder="Search by username or email..."
                         value={searchQuery || ''}
                         onChange={(e) => handleSearchChange(e.target.value)}
                         className="pl-10"
@@ -1527,7 +1429,7 @@ function UsersPageContent() {
                   <div className="py-4">
                     <TableSkeleton rows={5} columns={10} />
                   </div>
-                ) : filteredUsers.length === 0 ? (
+                ) : users.length === 0 ? (
                   <EmptyState
                     icon={UserCheck}
                     title={searchQuery || hasActiveFilters ? 'No users match your filters' : 'No users found'}
@@ -1541,8 +1443,7 @@ function UsersPageContent() {
                         ? {
                             label: 'Clear filters',
                             onClick: () => {
-                              handleSearchChange('');
-                              handleClearFilters();
+                              clearSearchAndFilters();
                             },
                           }
                         : {
@@ -1576,11 +1477,15 @@ function UsersPageContent() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {paginatedUsers.map((user) => {
+                        {users.map((user) => {
                           const storage = formatStorageUsage(
                             user.storage_used_mb || 0,
                             user.storage_quota_mb || 0
                           );
+                          const lastLogin = user.last_login ? Date.parse(user.last_login) : NaN;
+                          const lastLoginLabel = !user.last_login ? 'Never' : Number.isFinite(lastLogin)
+                            ? new Date(lastLogin).toLocaleDateString() : 'Unknown';
+                          const isDormant = Date.now() - lastLogin > 90 * 24 * 60 * 60 * 1000;
                           const isCurrentUser = currentUserId === user.id;
                           const isDeleting = deletingUserIds.has(user.id);
                           return (
@@ -1655,24 +1560,12 @@ function UsersPageContent() {
                               </TableCell>
                               <TableCell className="text-muted-foreground text-sm">
                                 <div className="flex items-center gap-1.5">
-                                  <span>
-                                    {user.last_login
-                                      ? new Date(user.last_login).toLocaleDateString()
-                                      : 'Never'}
-                                  </span>
-                                  {(() => {
-                                    const DORMANT_THRESHOLD_DAYS = 90;
-                                    const now = Date.now();
-                                    const lastLoginMs = user.last_login ? Date.parse(user.last_login) : 0;
-                                    const daysSinceLogin = !user.last_login || !Number.isFinite(lastLoginMs)
-                                      ? Infinity
-                                      : (now - lastLoginMs) / (1000 * 60 * 60 * 24);
-                                    return daysSinceLogin > DORMANT_THRESHOLD_DAYS ? (
-                                      <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
-                                        Dormant
-                                      </Badge>
-                                    ) : null;
-                                  })()}
+                                  <span>{lastLoginLabel}</span>
+                                  {isDormant && (
+                                    <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                                      Dormant
+                                    </Badge>
+                                  )}
                                 </div>
                               </TableCell>
                               <TableCell className="text-right">
