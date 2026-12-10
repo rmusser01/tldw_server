@@ -268,7 +268,7 @@ const extractChildReferences = (job: Record<string, unknown>): string[] => {
 
 export default function JobsPage() {
   const confirm = useConfirm();
-  const { success, error: showError } = useToast();
+  const { success, info, error: showError } = useToast();
   const [jobs, setJobs] = useState<JobItem[]>([]);
   const [stats, setStats] = useState<QueueStats[]>([]);
   const [staleGroups, setStaleGroups] = useState<StaleGroup[]>([]);
@@ -681,10 +681,22 @@ export default function JobsPage() {
     setJobDetailLoading(false);
   };
 
+  const finishJobAction = (affected: number, job: JobItem, title: string, message: string) => {
+    handleCloseDetail();
+    void loadData();
+    if (affected === 0) {
+      info('No change', `Job ${job.id} in ${job.domain} was no longer eligible.`);
+    } else if (affected === 1) {
+      success(title, message);
+    } else {
+      showError('Unexpected job result', `The server did not confirm a single change for job ${job.id}.`);
+    }
+  };
+
   const handleCancelJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Cancel job',
-      message: `Cancel job ${job.id}? This stops any processing immediately.`,
+      message: `Cancel job ${job.id} in ${job.domain}? This stops any processing immediately.`,
       confirmText: 'Cancel job',
       variant: 'danger',
       icon: 'warning',
@@ -692,10 +704,8 @@ export default function JobsPage() {
     if (!confirmed) return;
 
     try {
-      await api.cancelJobs({ domain: job.domain, job_id: job.id, dry_run: false });
-      success('Job cancelled', `Job ${job.id} has been cancelled.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.cancelJobs({ domain: job.domain, job_id: job.id, dry_run: false });
+      finishJobAction(result.affected, job, 'Job cancelled', `Job ${job.id} has been cancelled.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to cancel job';
       showError('Cancel failed', message);
@@ -705,17 +715,15 @@ export default function JobsPage() {
   const handleRetryJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Retry job',
-      message: `Retry job ${job.id}? The job will re-enter the queue immediately.`,
+      message: `Retry job ${job.id} in ${job.domain}? The job will re-enter the queue immediately.`,
       confirmText: 'Retry job',
       variant: 'default',
     });
     if (!confirmed) return;
 
     try {
-      await api.retryJobsNow({ domain: job.domain, job_id: job.id, only_failed: true, dry_run: false });
-      success('Job retried', `Job ${job.id} has been re-queued.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.retryJobsNow({ domain: job.domain, job_id: job.id, only_failed: true, dry_run: false });
+      finishJobAction(result.affected, job, 'Job retried', `Job ${job.id} has been re-queued.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to retry job';
       showError('Retry failed', message);
@@ -725,17 +733,15 @@ export default function JobsPage() {
   const handleRequeueJob = async (job: JobItem) => {
     const confirmed = await confirm({
       title: 'Requeue job',
-      message: `Requeue job ${job.id}? The job will move out of quarantine.`,
+      message: `Requeue job ${job.id} in ${job.domain}? The job will move out of quarantine.`,
       confirmText: 'Requeue job',
       variant: 'default',
     });
     if (!confirmed) return;
 
     try {
-      await api.requeueQuarantinedJobs({ domain: job.domain, job_id: job.id, dry_run: false });
-      success('Job requeued', `Job ${job.id} moved back to queued.`);
-      handleCloseDetail();
-      void loadData();
+      const result = await api.requeueQuarantinedJobs({ domain: job.domain, job_id: job.id, dry_run: false });
+      finishJobAction(result.affected, job, 'Job requeued', `Job ${job.id} moved back to queued.`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to requeue job';
       showError('Requeue failed', message);

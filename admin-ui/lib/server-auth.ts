@@ -132,6 +132,7 @@ export const appendProxyHeaders = (request: NextRequest, headers: Headers): void
     'accept',
     'content-type',
     'idempotency-key',
+    'x-confirm',
     'if-match',
     'if-none-match',
     'if-modified-since',

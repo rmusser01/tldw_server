@@ -1962,16 +1962,16 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/jobs/stale${queryParams ? `?${queryParams}` : ''}`);
   },
-  cancelJobs: (data: Record<string, unknown>) => requestJson('/jobs/batch/cancel', {
+  cancelJobs: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/batch/cancel', {
     method: 'POST',
     headers: { 'X-Confirm': 'true' },
     body: JSON.stringify(data),
   }),
-  retryJobsNow: (data: Record<string, unknown>) => requestJson('/jobs/retry-now', {
+  retryJobsNow: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/retry-now', {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  requeueQuarantinedJobs: (data: Record<string, unknown>) => requestJson('/jobs/batch/requeue_quarantined', {
+  requeueQuarantinedJobs: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/batch/requeue_quarantined', {
     method: 'POST',
     headers: { 'X-Confirm': 'true' },
     body: JSON.stringify(data),

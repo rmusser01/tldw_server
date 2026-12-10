@@ -9,6 +9,7 @@ import { api } from '@/lib/api-client';
 const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastInfoMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/components/PermissionGuard', () => ({
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -29,6 +30,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    info: toastInfoMock,
   }),
 }));
 
@@ -151,6 +153,30 @@ afterEach(() => {
 });
 
 describe('JobsPage', () => {
+  it.each([
+    ['Cancel job', 'queued', 'cancelJobs', 'Job cancelled'],
+    ['Retry job', 'failed', 'retryJobsNow', 'Job retried'],
+    ['Requeue job', 'quarantined', 'requeueQuarantinedJobs', 'Job requeued'],
+  ] as const)('reports only an actual change for %s', async (action, status, method, successTitle) => {
+    const user = userEvent.setup();
+    apiMock.getJobs.mockResolvedValue([{ ...jobsResponse[0], status }]);
+    const mutation = apiMock[method];
+    mutation.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 });
+    confirmMock.mockResolvedValueOnce(false);
+    render(<JobsPage />);
+    const trigger = () => screen.findByRole('button', { name: action });
+    await user.click(await trigger());
+    expect(mutation).not.toHaveBeenCalled();
+    await user.click(await trigger());
+    expect(mutation).toHaveBeenCalledWith(expect.objectContaining({ domain: 'exports', job_id: 101, dry_run: false }));
+    expect(toastSuccessMock).toHaveBeenCalledWith(successTitle, expect.stringContaining('101'));
+    const priorLoads = apiMock.getJobs.mock.calls.length;
+    await user.click(await trigger());
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith('No change', expect.stringContaining('101'));
+    expect(apiMock.getJobs.mock.calls.length).toBeGreaterThan(priorLoads);
+  });
+
   it('renders queue depth chart and queue throughput metrics', async () => {
     render(<JobsPage />);
 
