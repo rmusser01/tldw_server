@@ -962,25 +962,29 @@ Requeue quarantined jobs.
 
 **Header:** `X-Confirm: true`
 
-### GET /admin/jobs/sla/policies
-List job SLA policies.
+### GET /jobs/sla/policies
 
-### POST /admin/jobs/sla/policy
-Create a job SLA policy.
+Returns an array of policies keyed by `domain`, `queue`, and `job_type`. The same three query filters are available for the list and breaches. A scoped Jobs administrator must supply their authorized domain.
 
-### DELETE /admin/jobs/sla/policy
-Delete a job SLA policy.
+### POST /jobs/sla/policy
 
-**Body:** `{ domain: string, queue: string, job_type: string }`
+Creates or updates the matching policy. `max_queue_latency_seconds` and `max_duration_seconds` are optional integer thresholds. A null threshold has no limit. `enabled` controls breach detection.
 
-### GET /admin/jobs/sla/breaches
-List SLA breaches.
+### DELETE /jobs/sla/policy
 
-### GET /admin/jobs/{jobId}/attachments
-List attachments for a job.
+The JSON body identifies the policy by `domain`, `queue`, and `job_type`.
 
-### POST /admin/jobs/{jobId}/attachments
-Upload an attachment (multipart/form-data).
+### GET /jobs/sla/breaches
+
+Lists queued or processing jobs that currently exceed an enabled matching policy. Each row includes `job_id` and `breach_kinds`.
+
+### GET /jobs/{jobId}/attachments
+
+Lists attachment metadata for the selected job in the requested domain. Each row includes `id`, `kind`, `content_text`, `url`, and `created_at`.
+
+### POST /jobs/{jobId}/attachments
+
+Appends JSON metadata with `kind` and optional `content_text` and `url`. Pass the job's domain in the query.
 
 ### POST /admin/jobs/crypto/rotate
 Rotate job encryption keys.

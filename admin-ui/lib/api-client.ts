@@ -26,6 +26,9 @@ import type {
   ByokValidationRunListResponse,
   CompliancePosture,
   ComplianceReportSchedule,
+  JobSlaPolicy,
+  JobSlaBreach,
+  JobAttachment,
   DigestPreference,
   EffectivePermissionsResponse,
   EmailDeliveryListResponse,
@@ -1972,9 +1975,9 @@ export const api = {
       body: JSON.stringify(data),
     }
   ),
-  getMonitoringMetrics: (params?: Record<string, string>) => {
+  getMonitoringMetrics: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/monitoring/metrics${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/monitoring/metrics${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
   getHealth: () => requestJson('/health'),
   getHealthMetrics: () => requestJson('/health/metrics'),
@@ -1989,25 +1992,25 @@ export const api = {
   // ============================================
   // Jobs
   // ============================================
-  getJobs: (params?: Record<string, string>) => {
+  getJobs: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/list${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/list${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobDetail: (jobId: string | number, params?: Record<string, string>) => {
+  getJobDetail: (jobId: string | number, params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/${encodeURIComponent(String(jobId))}${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/${encodeURIComponent(String(jobId))}${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobsThroughput: (params: Record<string, string>) =>
+  getJobsThroughput: (params: Record<string, string>, signal?: AbortSignal) =>
     requestJson<{ completed: number; average_processing_seconds: number | null }>(
-      `/jobs/throughput?${new URLSearchParams(params)}`
+      `/jobs/throughput?${new URLSearchParams(params)}`, { signal }
     ),
-  getJobsStats: (params?: Record<string, string>) => {
+  getJobsStats: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/stats${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/stats${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobsStale: (params?: Record<string, string>) => {
+  getJobsStale: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/stale${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/stale${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
   cancelJobs: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/batch/cancel', {
     method: 'POST',
@@ -2365,30 +2368,30 @@ export const api = {
   // ============================================
   // Job SLA & Attachments
   // ============================================
-  getJobSlaPolicies: () => requestJson('/admin/jobs/sla/policies'),
-  createJobSlaPolicy: (data: Record<string, unknown>) =>
-    requestJson('/admin/jobs/sla/policy', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  deleteJobSlaPolicy: (data: { domain: string; queue: string; job_type: string }) =>
-    requestJson('/admin/jobs/sla/policy', {
-      method: 'DELETE',
-      body: JSON.stringify(data),
-    }),
-  getJobSlaBreaches: (params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/jobs/sla/breaches${queryParams ? `?${queryParams}` : ''}`);
+  getJobSlaPolicies: (scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobSlaPolicy[]>(`/jobs/sla/policies${query ? `?${query}` : ''}`, { signal });
   },
-  getJobAttachments: (jobId: string | number, params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/jobs/${encodeURIComponent(String(jobId))}/attachments${queryParams ? `?${queryParams}` : ''}`);
+  createJobSlaPolicy: (policy: JobSlaPolicy) =>
+    requestJson<{ ok: boolean }>('/jobs/sla/policy', { method: 'POST', body: JSON.stringify(policy) }),
+  deleteJobSlaPolicy: (identity: Pick<JobSlaPolicy, 'domain' | 'queue' | 'job_type'>) =>
+    requestJson<{ ok: boolean }>('/jobs/sla/policy', { method: 'DELETE', body: JSON.stringify(identity) }),
+  getJobSlaBreaches: (scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobSlaBreach[]>(`/jobs/sla/breaches${query ? `?${query}` : ''}`, { signal });
   },
-  addJobAttachment: (jobId: string, data: FormData) =>
-    requestJson(`/admin/jobs/${encodeURIComponent(jobId)}/attachments`, {
-      method: 'POST',
-      body: data,
-    }),
+  getJobAttachments: (jobId: string | number, scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobAttachment[]>(`/jobs/${encodeURIComponent(String(jobId))}/attachments${query ? `?${query}` : ''}`, { signal });
+  },
+  addJobAttachment: (jobId: string | number, data: { kind: string; content_text?: string; url?: string } | FormData, scope?: Record<string, string>) => {
+    const query = buildQueryString(scope ?? {});
+    const metadata = data instanceof FormData ? Object.fromEntries(data.entries()) : data;
+    return requestJson<JobAttachment>(`/jobs/${encodeURIComponent(String(jobId))}/attachments${query ? `?${query}` : ''}`, {
+      method: 'POST', body: JSON.stringify(metadata),
+    });
+  },
+
   rotateJobCrypto: () =>
     requestJson('/admin/jobs/crypto/rotate', {
       method: 'POST',

@@ -727,3 +727,33 @@ export interface DigestPreference {
   enabled: boolean;
   created_at?: string;
 }
+
+export interface JobSlaPolicy {
+  domain: string;
+  queue: string;
+  job_type: string;
+  max_queue_latency_seconds: number | null;
+  max_duration_seconds: number | null;
+  enabled: boolean | 0 | 1;
+}
+
+export interface JobSlaBreach {
+  job_id: number;
+  domain: string;
+  queue: string;
+  job_type: string;
+  status: string;
+  breach_kinds: string[];
+  wait_seconds?: number;
+  max_wait_seconds?: number;
+  processing_seconds?: number;
+  max_processing_seconds?: number;
+}
+
+export interface JobAttachment {
+  id: number;
+  kind: string;
+  content_text: string | null;
+  url: string | null;
+  created_at: string;
+}

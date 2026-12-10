@@ -236,11 +236,13 @@ describe('JobsPage', () => {
     expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(historyCalls);
     await user.click(screen.getByRole('button', { name: 'Apply filters' }));
     await waitFor(() => expect(apiMock.getJobs).toHaveBeenCalledTimes(3));
-    expect(apiMock.getJobs).toHaveBeenLastCalledWith(expect.objectContaining({ queue: 'alpha' }));
+    expect(apiMock.getJobs).toHaveBeenLastCalledWith(expect.objectContaining({ queue: 'alpha' }), expect.any(AbortSignal));
+    const alphaSignal = apiMock.getJobs.mock.calls.at(-1)?.[1];
     await user.clear(input);
     await user.type(input, 'beta');
     await user.click(screen.getByRole('button', { name: 'Apply filters' }));
     await screen.findByText('No jobs found.');
+    expect(alphaSignal?.aborted).toBe(true);
     await act(async () => { oldRefresh(jobsResponse); oldFilter(new Error('obsolete failure')); });
     expect(screen.getByText('No jobs found.')).toBeInTheDocument();
     expect(screen.queryByText('Recent jobs unavailable.')).toBeNull();
@@ -305,7 +307,7 @@ describe('JobsPage', () => {
     await user.click(viewButtons[0]);
 
     await waitFor(() => {
-      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports' });
+      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports' }, expect.any(AbortSignal));
     });
 
     const relatedJobsSection = await screen.findByTestId('job-related-jobs');
@@ -420,14 +422,14 @@ describe('JobsPage', () => {
     });
   });
 
-  it('requires an explicit job type and sends name separately when creating an SLA policy', async () => {
+  it('creates a policy using only the server-supported identity and thresholds', async () => {
     const user = userEvent.setup();
     render(<JobsPage />);
 
     await screen.findByText('SLA Policies');
     await user.click(screen.getByRole('button', { name: 'New Policy' }));
 
-    await user.type(screen.getByLabelText('Policy Name'), 'Standard Export');
+    expect(screen.queryByLabelText('Policy Name')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Create Policy' }));
 
     await waitFor(() => {
@@ -439,10 +441,56 @@ describe('JobsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Create Policy' }));
 
     await waitFor(() => {
-      expect(apiMock.createJobSlaPolicy).toHaveBeenCalledWith(expect.objectContaining({
-        name: 'Standard Export',
-        job_type: 'export_job',
-      }));
+      expect(apiMock.createJobSlaPolicy).toHaveBeenCalledWith({
+        domain: 'default', queue: 'default', job_type: 'export_job', enabled: true,
+        max_queue_latency_seconds: 300, max_duration_seconds: 3600,
+      });
     });
   });
+  it('renders the real attachment metadata scoped to the selected job', async () => {
+    const user = userEvent.setup();
+    apiMock.getJobAttachments.mockResolvedValue([
+      { id: 12, kind: 'log', content_text: 'finished fixture phase', url: null, created_at: '2026-02-17T12:03:00Z' },
+      { id: 13, kind: 'artifact', content_text: null, url: 'https://fixture.invalid/file', created_at: '2026-02-17T12:03:00Z' },
+    ]);
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    expect(await screen.findByText('finished fixture phase')).toBeInTheDocument();
+    expect(screen.getByText('https://fixture.invalid/file')).toBeInTheDocument();
+    expect(apiMock.getJobAttachments).toHaveBeenCalledWith(101, { domain: 'exports' }, expect.any(AbortSignal));
+  });
+
+  it.each([true, false])('distinguishes unavailable attachments from an empty job (outage=%s)', async outage => {
+    if (outage) apiMock.getJobAttachments.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    expect(await screen.findByText(outage ? /attachments unavailable/i : /no attachments for this job/i)).toBeInTheDocument();
+  });
+
+  it('disables SLA creation when policies are unavailable and reports unavailable breaches independently', async () => {
+    apiMock.getJobSlaPolicies.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    apiMock.getJobSlaBreaches.mockRejectedValue(new Error('Unavailable'));
+    render(<JobsPage />);
+    expect(await screen.findByText('SLA policies unavailable.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Policy' })).toBeDisabled();
+    expect(screen.getByText(/SLA breaches unavailable/i)).toBeInTheDocument();
+  });
+
+  it('ignores late attachment results for a job that was closed', async () => {
+    let finishOld: (rows: unknown[]) => void = () => {};
+    apiMock.getJobAttachments.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    apiMock.getJobAttachments.mockResolvedValueOnce([{ id: 2, kind: 'log', content_text: 'current job attachment' }]);
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    await screen.findByText('Loading attachments...');
+    await user.keyboard('{Escape}');
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[1]);
+    await screen.findByText('current job attachment');
+    finishOld([{ id: 1, kind: 'log', content_text: 'obsolete job' }]);
+    await waitFor(() => expect(screen.getByText('current job attachment')).toBeInTheDocument());
+    expect(screen.queryByText('obsolete job')).not.toBeInTheDocument();
+  });
+
 });

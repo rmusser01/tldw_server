@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -432,6 +432,8 @@ async def add_job_attachment_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
+    if not jm.get_job_or_archived(job_id, domain=domain):
+        raise HTTPException(status_code=404, detail="Job not found")
     try:
         rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url)
         items = jm.list_job_attachments(job_id, limit=1_000)
@@ -455,6 +457,8 @@ async def list_job_attachments_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
+    if not jm.get_job_or_archived(job_id, domain=domain):
+        raise HTTPException(status_code=404, detail="Job not found")
     items = jm.list_job_attachments(job_id, limit=500)
     return [_normalize_attachment_item(i) for i in items]
 
@@ -522,9 +526,11 @@ async def delete_sla_policy_endpoint(
     req: SlaPolicyDeleteRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict:
-    _enforce_domain_scope_unified(principal, req.domain)
+    admin_user = _enforce_domain_scope_unified(principal, req.domain)
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin_user, req.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     deleted = jm.delete_sla_policy(
         domain=req.domain,
@@ -568,7 +574,7 @@ async def list_sla_breaches_endpoint(
     # 2. Load active jobs (queued + processing)
     active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     breaches: list[dict] = []
     for job in active_jobs:
         jd = str(job.get("domain", ""))
@@ -625,12 +631,11 @@ def _parse_dt_safe(value: Any) -> datetime | None:
     """Parse a datetime string safely, returning None on failure."""
     if value is None:
         return None
-    if isinstance(value, datetime):
-        return value
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00").replace("+00:00", ""))
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # --- Maintenance: Encryption key rotation ---

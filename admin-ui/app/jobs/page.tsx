@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,47 +21,14 @@ import { ExportMenu } from '@/components/ui/export-menu';
 import { exportJobs, ExportFormat } from '@/lib/export';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api, ApiError } from '@/lib/api-client';
-import { useResourceState } from '@/lib/use-resource-state';
-import { formatBytes, formatDateTime, formatDuration } from '@/lib/format';
+import { useResourceState, type LoadOptions } from '@/lib/use-resource-state';
+import { formatDateTime, formatDuration } from '@/lib/format';
 import {
   normalizeMonitoringMetricsPayload,
   historyIssueForError,
 } from '@/lib/monitoring-metrics';
 
-interface SlaPolicy {
-  id: string;
-  name: string;
-  job_type?: string;
-  domain?: string;
-  queue?: string;
-  max_processing_time_seconds: number;
-  max_wait_time_seconds: number;
-  max_queue_latency_seconds?: number;
-  max_duration_seconds?: number;
-  priority_boost?: number;
-  enabled: boolean;
-}
-
-interface SlaBreach {
-  job_id: number;
-  domain: string;
-  queue: string;
-  job_type: string;
-  status: string;
-  breach_kinds: string[];
-  wait_seconds?: number;
-  max_wait_seconds?: number;
-  processing_seconds?: number;
-  max_processing_seconds?: number;
-}
-
-interface JobAttachment {
-  id: string;
-  name: string;
-  content_type: string;
-  size_bytes: number;
-  created_at?: string;
-}
+import type { JobSlaPolicy as SlaPolicy, JobSlaBreach as SlaBreach, JobAttachment } from '@/types';
 
 interface JobItem {
   id: number;
@@ -236,17 +203,16 @@ const extractChildReferences = (job: Record<string, unknown>): string[] => {
 const defaultFilters = { domain: '', queue: '', status: '', job_type: '', limit: '100' };
 
 function useJobRows<Row>(
-  read: (scope: Record<string, string>) => Promise<unknown>,
+  read: (scope: Record<string, string>, signal?: AbortSignal) => Promise<unknown>,
   scope: Record<string, string>,
-  field?: string,
 ) {
-  const load = useCallback(async () => {
+  const load = useCallback(async (options?: LoadOptions) => {
     try {
-      const result = await read(scope);
+      const result = await read(scope, options?.signal);
       if (Array.isArray(result)) return result as Row[];
       if (result && typeof result === 'object') {
         const record = result as Record<string, unknown>;
-        const rows = (field && record[field]) || record.items;
+        const rows = record.items;
         if (Array.isArray(rows)) return rows as Row[];
       }
       throw new Error('Unexpected Jobs response.');
@@ -254,17 +220,17 @@ function useJobRows<Row>(
       if (err instanceof ApiError && err.status === 404) throw new Error('Jobs endpoint unavailable (404).');
       throw err;
     }
-  }, [read, scope, field]);
+  }, [read, scope]);
   return useResourceState<Row[]>({ load, initialValue: [] });
 }
 
-async function loadQueueHistory(): Promise<QueueDepthPoint[]> {
+async function loadQueueHistory(options?: LoadOptions): Promise<QueueDepthPoint[]> {
   const end = new Date();
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
   try {
     const result = await api.getMonitoringMetrics({
       start: start.toISOString(), end: end.toISOString(), granularity: '1h', series: 'queue_depth',
-    });
+    }, options?.signal);
     return normalizeMonitoringMetricsPayload(result).flatMap(point => point.queueDepth === null ? [] : [{
       timestamp: point.timestamp, label: point.label, depth: point.queueDepth,
     }]);
@@ -299,7 +265,6 @@ function JobsContent() {
   // SLA Policies
   const [showSlaForm, setShowSlaForm] = useState(false);
   const [slaFormSaving, setSlaFormSaving] = useState(false);
-  const [slaFormName, setSlaFormName] = useState('');
   const [slaFormJobType, setSlaFormJobType] = useState('');
   const [slaFormMaxProcessing, setSlaFormMaxProcessing] = useState('3600');
   const [slaFormMaxWait, setSlaFormMaxWait] = useState('300');
@@ -310,13 +275,17 @@ function JobsContent() {
   // Job Attachments
   const [jobAttachments, setJobAttachments] = useState<JobAttachment[]>([]);
   const [attachmentsLoading, setAttachmentsLoading] = useState(false);
+  const [attachmentsError, setAttachmentsError] = useState('');
+  const detailRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => detailRequest.current?.abort(), []);
 
   const [filters, setFilters] = useState(defaultFilters);
   const [applied, setApplied] = useState(defaultFilters);
   function clearJobFilters() {
     setFilters(defaultFilters);
     setApplied(defaultFilters);
-    setSelectedJob(null);
+    handleCloseDetail();
+    setShowSlaForm(false);
   }
 
   const statsParams = useMemo(() => {
@@ -341,10 +310,10 @@ function JobsContent() {
   const jobsRead = useJobRows<JobItem>(api.getJobs, listParams);
   const statsRead = useJobRows<QueueStats>(api.getJobsStats, statsParams);
   const staleRead = useJobRows<StaleGroup>(api.getJobsStale, statsParams);
-  const policiesRead = useJobRows<SlaPolicy>(api.getJobSlaPolicies, statsParams, 'policies');
+  const policiesRead = useJobRows<SlaPolicy>(api.getJobSlaPolicies, statsParams);
   const breachesRead = useJobRows<SlaBreach>(api.getJobSlaBreaches, statsParams);
   const historyRead = useResourceState<QueueDepthPoint[]>({ load: loadQueueHistory, initialValue: [] });
-  const fetchThroughput = useCallback(() => api.getJobsThroughput(statsParams), [statsParams]);
+  const fetchThroughput = useCallback((options?: LoadOptions) => api.getJobsThroughput(statsParams, options?.signal), [statsParams]);
   const throughput = useResourceState({ load: fetchThroughput, initialValue: null });
   const { value: jobs } = jobsRead;
   const { value: stats } = statsRead;
@@ -469,66 +438,56 @@ function JobsContent() {
   }, [dependencyRelationships, jobDetail, jobLookupByRef, selectedJob]);
 
   const handleOpenDetail = async (job: JobItem) => {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    const { signal } = controller;
+    const scope = { domain: job.domain };
     setSelectedJob(job);
     setJobDetail(null);
     setJobDetailError('');
     setJobDetailLoading(true);
     setJobAttachments([]);
+    setAttachmentsError('');
     setAttachmentsLoading(true);
-    try {
-      const [detail, attachments] = await Promise.allSettled([
-        api.getJobDetail(job.id, { domain: job.domain }),
-        api.getJobAttachments(String(job.id), { domain: job.domain }),
-      ]);
-      if (detail.status === 'fulfilled') {
-        setJobDetail(detail.value as JobDetail);
-      } else {
-        const message = detail.reason instanceof Error ? detail.reason.message : 'Failed to load job detail';
-        setJobDetailError(message);
-      }
-      if (attachments.status === 'fulfilled') {
-        const data = attachments.value as { attachments?: JobAttachment[]; items?: JobAttachment[] };
-        setJobAttachments(
-          Array.isArray(data.attachments) ? data.attachments :
-          Array.isArray(data.items) ? data.items :
-          Array.isArray(data) ? data as JobAttachment[] : []
-        );
-      } else {
-        const message = attachments.reason instanceof Error
-          ? attachments.reason.message
-          : 'Failed to load attachments';
-        showError('Attachments unavailable', message);
-      }
-    } finally {
-      setJobDetailLoading(false);
-      setAttachmentsLoading(false);
-    }
+    await Promise.all([
+      api.getJobDetail(job.id, scope, signal).then((data) => {
+        if (!signal.aborted) setJobDetail(data as JobDetail);
+      }).catch((err: unknown) => {
+        if (!signal.aborted) setJobDetailError(err instanceof Error ? err.message : 'Failed to load job detail');
+      }).finally(() => {
+        if (!signal.aborted) setJobDetailLoading(false);
+      }),
+      api.getJobAttachments(job.id, scope, signal).then((data) => {
+        if (!Array.isArray(data)) throw new Error('Unexpected attachment response');
+        if (!signal.aborted) setJobAttachments(data);
+      }).catch((err: unknown) => {
+        if (!signal.aborted) setAttachmentsError(err instanceof Error ? err.message : 'Request failed');
+      }).finally(() => {
+        if (!signal.aborted) setAttachmentsLoading(false);
+      }),
+    ]);
   };
 
   const handleCreateSlaPolicy = async () => {
-    if (!slaFormName.trim()) {
-      showError('Name required', 'Please enter a policy name');
-      return;
-    }
     if (!slaFormJobType.trim()) {
       showError('Job type required', 'Please enter a backend job type');
       return;
     }
-    const maxProcessing = parseInt(slaFormMaxProcessing, 10);
-    const maxWait = parseInt(slaFormMaxWait, 10);
-    if (Number.isNaN(maxProcessing) || maxProcessing < 1) {
-      showError('Invalid value', 'Max processing time must be at least 1 second');
+    const maxProcessing = slaFormMaxProcessing.trim() ? Number(slaFormMaxProcessing) : null;
+    const maxWait = slaFormMaxWait.trim() ? Number(slaFormMaxWait) : null;
+    if (maxProcessing !== null && (!Number.isSafeInteger(maxProcessing) || maxProcessing < 0)) {
+      showError('Invalid value', 'Max processing time must be a non-negative whole number of seconds');
       return;
     }
-    if (Number.isNaN(maxWait) || maxWait < 1) {
-      showError('Invalid value', 'Max wait time must be at least 1 second');
+    if (maxWait !== null && (!Number.isSafeInteger(maxWait) || maxWait < 0)) {
+      showError('Invalid value', 'Max wait time must be a non-negative whole number of seconds');
       return;
     }
 
     try {
       setSlaFormSaving(true);
       await api.createJobSlaPolicy({
-        name: slaFormName.trim(),
         domain: slaFormDomain.trim() || 'default',
         queue: slaFormQueue.trim() || 'default',
         job_type: slaFormJobType.trim(),
@@ -536,9 +495,8 @@ function JobsContent() {
         max_duration_seconds: maxProcessing,
         enabled: slaFormEnabled,
       });
-      success('SLA policy created', `Policy "${slaFormName}" has been created`);
+      success('SLA policy saved', `Saved the policy for ${slaFormJobType.trim()}`);
       setShowSlaForm(false);
-      setSlaFormName('');
       setSlaFormJobType('');
       setSlaFormDomain('');
       setSlaFormQueue('');
@@ -555,9 +513,7 @@ function JobsContent() {
   };
 
   const handleDeleteSlaPolicy = async (policy: SlaPolicy) => {
-    const policyDomain = policy.domain || 'default';
-    const policyQueue = policy.queue || 'default';
-    const policyJobType = policy.job_type || policy.name || '';
+    const { domain: policyDomain, queue: policyQueue, job_type: policyJobType } = policy;
     const confirmed = await confirm({
       title: 'Delete SLA policy',
       message: `Delete SLA policy for ${policyJobType} (${policyDomain}/${policyQueue})?`,
@@ -582,6 +538,7 @@ function JobsContent() {
   };
 
   const handleCloseDetail = () => {
+    detailRequest.current?.abort();
     setSelectedJob(null);
     setJobDetail(null);
     setJobDetailError('');
@@ -824,7 +781,8 @@ function JobsContent() {
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button onClick={() => {
-                  setSelectedJob(null);
+                  handleCloseDetail();
+                  setShowSlaForm(false);
                   setApplied({ ...filters, limit: clampLimit(filters.limit) });
                 }}>
                   Apply filters
@@ -1027,7 +985,15 @@ function JobsContent() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setShowSlaForm(!showSlaForm)}
+                  disabled={Boolean(slaPoliciesError) || slaPoliciesLoading}
+                  onClick={() => {
+                    if (!showSlaForm) {
+                      setSlaFormDomain(statsParams.domain ?? '');
+                      setSlaFormQueue(statsParams.queue ?? '');
+                      setSlaFormJobType(statsParams.job_type ?? '');
+                    }
+                    setShowSlaForm(!showSlaForm);
+                  }}
                 >
                   {showSlaForm ? (
                     <>
@@ -1046,7 +1012,7 @@ function JobsContent() {
             <CardContent>
               {breachesRead.error && <PanelFailure label="SLA breaches" error={breachesRead.error} retry={breachesRead.reload} />}
               {/* Create SLA Policy Form */}
-              {showSlaForm && (
+              {showSlaForm && !slaPoliciesError && (
                 <div className="mb-4 p-4 border rounded-lg space-y-4">
                   <div className="flex items-center justify-between">
                     <span className="font-medium">New SLA Policy</span>
@@ -1058,15 +1024,6 @@ function JobsContent() {
                     />
                   </div>
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <div className="space-y-1">
-                      <Label htmlFor="sla-name">Policy Name</Label>
-                      <Input
-                        id="sla-name"
-                        placeholder="e.g., Standard Export"
-                        value={slaFormName}
-                        onChange={(e) => setSlaFormName(e.target.value)}
-                      />
-                    </div>
                     <div className="space-y-1">
                       <Label htmlFor="sla-domain">Domain</Label>
                       <Input
@@ -1099,7 +1056,7 @@ function JobsContent() {
                       <Input
                         id="sla-max-processing"
                         type="number"
-                        min="1"
+                        min="0"
                         value={slaFormMaxProcessing}
                         onChange={(e) => setSlaFormMaxProcessing(e.target.value)}
                       />
@@ -1109,7 +1066,7 @@ function JobsContent() {
                       <Input
                         id="sla-max-wait"
                         type="number"
-                        min="1"
+                        min="0"
                         value={slaFormMaxWait}
                         onChange={(e) => setSlaFormMaxWait(e.target.value)}
                       />
@@ -1156,16 +1113,16 @@ function JobsContent() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {slaPolicies.map((policy, idx) => (
-                      <TableRow key={policy.id || `sla-${idx}`}>
+                    {slaPolicies.map((policy) => (
+                      <TableRow key={JSON.stringify([policy.domain, policy.queue, policy.job_type])}>
                         <TableCell>{policy.domain || '—'}</TableCell>
                         <TableCell>{policy.queue || '—'}</TableCell>
-                        <TableCell className="font-medium">{policy.job_type || policy.name || 'All'}</TableCell>
+                        <TableCell className="font-medium">{policy.job_type}</TableCell>
                         <TableCell className="text-right">
-                          {formatDurationDisplay(policy.max_duration_seconds ?? policy.max_processing_time_seconds)}
+                          {formatDurationDisplay(policy.max_duration_seconds)}
                         </TableCell>
                         <TableCell className="text-right">
-                          {formatDurationDisplay(policy.max_queue_latency_seconds ?? policy.max_wait_time_seconds)}
+                          {formatDurationDisplay(policy.max_queue_latency_seconds)}
                         </TableCell>
                         <TableCell>
                           <Badge variant={policy.enabled ? 'default' : 'secondary'}>
@@ -1292,33 +1249,6 @@ function JobsContent() {
                         const canRequeue = normalizedStatus === 'quarantined';
                         const isBreaching = breachedJobIds.has(job.id);
                         const breach = breachByJobId.get(job.id);
-
-                        // SLA breach detection
-                        const matchingSla =
-                          slaPolicies.find((policy) => policy.enabled && policy.job_type === job.job_type)
-                          ?? slaPolicies.find((policy) => policy.enabled && !policy.job_type);
-                        const nowMs = Date.now();
-                        const queuedAtMs = parseTimestampMs(job.available_at ?? job.created_at);
-                        const startedAtMs = parseTimestampMs(job.started_at);
-                        const completedAtMs = parseTimestampMs(job.completed_at);
-                        const processingDurationSec = startedAtMs !== null
-                          ? ((completedAtMs ?? nowMs) - startedAtMs) / 1000
-                          : null;
-                        const waitDurationSec = queuedAtMs !== null
-                          ? (((startedAtMs ?? completedAtMs) ?? nowMs) - queuedAtMs) / 1000
-                          : null;
-                        const isSlaBreach = Boolean(
-                          matchingSla && (
-                            (
-                              processingDurationSec !== null
-                              && processingDurationSec > matchingSla.max_processing_time_seconds
-                            )
-                            || (
-                              waitDurationSec !== null
-                              && waitDurationSec > matchingSla.max_wait_time_seconds
-                            )
-                          )
-                        );
 
                         return (
                           <TableRow key={job.id} className={isBreaching ? 'bg-red-50 dark:bg-red-950/30' : ''}>
@@ -1548,7 +1478,11 @@ function JobsContent() {
                   {/* Job Attachments */}
                   {attachmentsLoading ? (
                     <div className="text-sm text-muted-foreground">Loading attachments...</div>
-                  ) : jobAttachments.length > 0 && (
+                  ) : attachmentsError ? (
+                    <p role="status">Attachments unavailable. {attachmentsError}</p>
+                  ) : jobAttachments.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No attachments for this job.</p>
+                  ) : (
                     <div className="space-y-2">
                       <Label className="flex items-center gap-2">
                         <Paperclip className="h-4 w-4" />
@@ -1558,23 +1492,18 @@ function JobsContent() {
                         <Table caption={`Job attachments table with ${jobAttachments.length} rows.`}>
                           <TableHeader>
                             <TableRow>
-                              <TableHead>Name</TableHead>
-                              <TableHead>Type</TableHead>
-                              <TableHead className="text-right">Size</TableHead>
+                              <TableHead>Kind</TableHead>
+                              <TableHead>Content</TableHead>
+                              <TableHead>URL</TableHead>
                               <TableHead>Created</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
                             {jobAttachments.map((attachment) => (
                               <TableRow key={attachment.id}>
-                                <TableCell className="font-medium">{attachment.name}</TableCell>
-                                <TableCell className="text-muted-foreground">{attachment.content_type}</TableCell>
-                                <TableCell className="text-right">
-                                  {formatBytes(attachment.size_bytes, {
-                                    fallback: '—',
-                                    precision: attachment.size_bytes >= 1024 ? 1 : 0,
-                                  })}
-                                </TableCell>
+                                <TableCell className="font-medium">{attachment.kind}</TableCell>
+                                <TableCell className="whitespace-pre-wrap break-words">{attachment.content_text ?? '—'}</TableCell>
+                                <TableCell className="break-all">{attachment.url ?? '—'}</TableCell>
                                 <TableCell className="text-muted-foreground">
                                   {formatJobDateTime(attachment.created_at)}
                                 </TableCell>

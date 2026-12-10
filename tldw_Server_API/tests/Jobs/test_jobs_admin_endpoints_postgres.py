@@ -81,6 +81,13 @@ def test_attachments_and_sla_postgres(monkeypatch, jobs_pg_dsn):
         assert r3.status_code == 200
         r4 = client.get("/api/v1/jobs/sla/policies", params={"domain": "ps", "queue": "default", "job_type": "exp"})
         assert r4.status_code == 200
+        identity = {"domain": "ps", "queue": "default", "job_type": "exp"}
+        breaches = client.get("/api/v1/jobs/sla/breaches", params=identity)
+        assert breaches.status_code == 200, breaches.text
+        assert any(row["job_id"] == j["id"] and "queue_latency" in row["breach_kinds"] for row in breaches.json())
+        deleted = client.request("DELETE", "/api/v1/jobs/sla/policy", json=identity)
+        assert deleted.status_code == 200
+        assert client.get("/api/v1/jobs/sla/policies", params=identity).json() == []
 
 
 def test_reschedule_and_retry_now_postgres(monkeypatch, jobs_pg_dsn):

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -132,6 +132,32 @@ def test_attachments_and_sla_endpoints_sqlite(monkeypatch, tmp_path):
         # List SLA policies
         r4 = client.get("/api/v1/jobs/sla/policies", params={"domain": "ps", "queue": "default", "job_type": "exp"})
         assert r4.status_code == 200 and isinstance(r4.json(), list) and len(r4.json()) == 1
+
+
+@pytest.mark.parametrize("value", [
+    datetime(2026, 1, 2, 13, tzinfo=timezone(timedelta(hours=3))),
+    "2026-01-02T13:00:00+03:00", "2026-01-02T10:00:00Z", "2026-01-02 10:00:00",
+])
+def test_sla_breach_handles_database_timestamp_representations(value):
+    from tldw_Server_API.app.api.v1.endpoints.jobs_admin import _parse_dt_safe
+
+    assert _parse_dt_safe(value) == datetime(2026, 1, 2, 10, tzinfo=timezone.utc)
+
+
+def test_domain_scoped_attachment_checks_parent_job_before_read_or_append(monkeypatch, tmp_path):
+    _setup_env(monkeypatch, tmp_path)
+    app, headers = _client(monkeypatch)
+    monkeypatch.setenv("JOBS_DOMAIN_SCOPED_RBAC", "1")
+    monkeypatch.setenv("JOBS_REQUIRE_DOMAIN_FILTER", "1")
+    jm = JobManager()
+    job = jm.create_job(domain="fixture", queue="default", job_type="render", payload={}, owner_user_id="1")
+    path = f"/api/v1/jobs/{job['id']}/attachments"
+    with TestClient(app, headers=headers) as client:
+        assert client.get(path).status_code == 403
+        assert client.get(path, params={"domain": "fixture"}).json() == []
+        assert client.get(path, params={"domain": "empty-fixture"}).status_code == 404
+        assert client.post(path, params={"domain": "empty-fixture"}, json={"kind": "log"}).status_code == 404
+        assert client.get(path, params={"domain": "fixture"}).json() == []
 
 
 def test_crypto_rotate_endpoint_sqlite(monkeypatch, tmp_path):
