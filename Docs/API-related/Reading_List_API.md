@@ -67,6 +67,21 @@ Notes:
 - Use `content` in the request body to supply inline text (offline/testing).
 - Non-HTML URLs (PDF, EPUB, etc.) are routed into the document ingestion pipeline.
 
+## Manual bookmark sync with Chatbook
+
+A registered Chatbook device can select bookmarks for its authenticated default personal dataset when the home advertises `reading_bookmarks_v1`. The ordinary Reading List API remains the native reader and editor for the home’s copy.
+
+| Method | Endpoint under `/api/v1/sync/reading` | Purpose |
+| --- | --- | --- |
+| GET | `/readiness` | Inspect the device selection and Collections store epoch for the supplied dataset and device. |
+| POST | `/enable` | Select bookmarks for this registered device. |
+| POST | `/scan` | Read a bounded page of native bookmarks using an opaque continuation. A retired identity has a null record. |
+| PUT | `/items/{portable_uuid}` | Conditionally create or edit a bookmark with the observed head, owner epoch and retryable mutation UUID. |
+
+Bookmark exchange preserves submitted and canonical URLs, title, summary, freeform note, reading status, favorite, tags and creation, publication and read dates. The server checks the device and owner on every request. Writes commit the native change with its receipt. A stale head or independent URL collision returns 409 and retains both authors’ work. An owner epoch mismatch returns 412. A received URL does not trigger ingestion or extraction.
+
+Highlights, cross-product links, saved searches and archive bytes have a separate delivery task. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Remaining Reading List work](../../backlog/tasks/task-16152%20-%20Sync-Reading-List-annotations-links-and-kept-copies.md)
+
 ## Highlights
 
 `POST /api/v1/reading/items/{id}/highlight` accepts a required `quote` and an optional body `item_id`. A supplied ID must match the URL or the endpoint returns 422. An item outside the reader’s Reading List returns 404. An existing item with no captured text can still receive a quote.
