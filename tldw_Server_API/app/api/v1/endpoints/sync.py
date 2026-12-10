@@ -128,6 +128,7 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 import tldw_Server_API.app.core.Sync.v2.factory as _factory
+from .reading_bookmark_sync import install as install_reading_bookmarks
 
 #
 #
@@ -167,6 +168,9 @@ def get_sync_v2_profile_service(
     if not sync_v2_storage_exists_for_user(user_id):
         return None
     return _factory.sync_v2_service_for_user(user_id)
+
+
+install_reading_bookmarks(router, get_sync_v2_service, _sync_user_id)
 
 
 def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException:

@@ -31,6 +31,7 @@ from loguru import logger
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
+from tldw_Server_API.app.core.Collections import reading_bookmark_exchange
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
@@ -935,6 +936,10 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "reading_bookmark_store",
+    "reading_bookmark_devices",
+    "reading_bookmark_items",
+    "reading_bookmark_receipts",
     "reading_import_receipts",
     "output_templates",
     "outputs",
@@ -965,6 +970,12 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "reading_bookmark_store": ("singleton generation", "singleton"),
+    "reading_bookmark_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_bookmark_items": ("scan_id user_id portable_id native_id revision", "scan_id"),
+    "reading_bookmark_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -1128,6 +1139,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
 }
 _POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
     "audio_studio_section_audio_stages": ("user_id project_row_id section_id request_key",),
+    "reading_bookmark_items": ["user_id portable_id", "user_id native_id"],
     "file_export_handoffs": ["user_id request_key", "file_id"],
     "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
     "quick_ingest_plan_sources": ["user_id item_id"],
@@ -1646,13 +1658,17 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     if backend.backend_type == BackendType.POSTGRESQL:
         schema = (
             POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+            + reading_bookmark_exchange.ledger_schema(postgres=True)
             + "\n".join(build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql())
         )
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)
     else:
-        backend.create_tables(SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL)
+        backend.create_tables(
+            SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+            + reading_bookmark_exchange.ledger_schema(postgres=False)
+        )
 
 
 @_decorate_collections_public_operations
@@ -3887,9 +3903,9 @@ class CollectionsDatabase:
             SELECT cit.item_id AS item_id, ct.name AS name
             FROM content_item_tags cit
             JOIN collection_tags ct ON ct.id = cit.tag_id
-            WHERE cit.item_id IN ({placeholders})
+            WHERE ct.user_id=? AND cit.item_id IN ({placeholders})
             """.format_map(locals()),  # nosec B608
-            tuple(ids),
+            (self.user_id, *ids),
             connection=connection,
         ).rows
         mapping: dict[int, list[str]] = {item_id: [] for item_id in ids}
@@ -4073,6 +4089,7 @@ class CollectionsDatabase:
             has_previous_entry=previous is not None,
             connection=conn,
         )
+        reading_bookmark_exchange.capture_native(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -5275,6 +5292,7 @@ class CollectionsDatabase:
             return data
 
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
+            reading_bookmark_exchange.writer_barrier(self, conn)
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
@@ -5511,6 +5529,7 @@ class CollectionsDatabase:
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
         with self.transaction() as conn:
+            reading_bookmark_exchange.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
             updates: list[str] = []
             params: list[Any] = []
@@ -5561,12 +5580,14 @@ class CollectionsDatabase:
     def delete_content_item(self, item_id: int) -> None:
         """Hard-delete the owned item, its links and its highlights together."""
         with self.transaction() as connection:
+            reading_bookmark_exchange.writer_barrier(self, connection)
             query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
             if self.backend_type == BackendType.POSTGRESQL:
                 query += " FOR UPDATE"
             row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
             if not row:
                 raise KeyError("content_item_not_found")
+            reading_bookmark_exchange.retire_native(self, connection, item_id)
             existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
             self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
             self.backend.execute(
