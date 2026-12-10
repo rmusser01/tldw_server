@@ -216,7 +216,7 @@ class NativeChatAssetIO:
 
     @contextmanager
     def _guard(
-        self, owner: AuthorizedNativeOwner, candidate_id: str, *, create: bool = True,
+        self, owner: AuthorizedNativeOwner, candidate_id: str, *, create: bool = True, durable: bool = False,
     ) -> Iterator[tuple[int, Callable[[], tuple[int, int]]]]:
         self._require_outermost(owner)
         if not isinstance(candidate_id, str) or not 1 <= len(candidate_id) <= 256:
@@ -226,32 +226,38 @@ class NativeChatAssetIO:
             hashlib.sha256(json.dumps([owner.client_id, candidate_id], separators=(",", ":")).encode()).hexdigest()
             + ".lock"
         )
-        with _open_directory_chain(self._user_root.parent, (), create=False) as parent:
-            with _open_directory_chain(parent, (self._user_root.name,), create=False) as user:
-                with _open_directory_chain(user, ("chat_assets",), create=create) as root:
-                    with _open_directory_chain(root, ("_locks", "native-candidates"), create=create) as locks:
-                        with _lock_file_at(locks, name, timeout=10, create=create) as locked:
+        with (
+            _open_directory_chain(self._user_root.parent, (), create=False) as parent,
+            _open_directory_chain(parent, (self._user_root.name,), create=False) as user,
+            _open_directory_chain(user, ("chat_assets",), create=create) as root,
+            _open_directory_chain(root, ("_locks",), create=create) as lock_parent,
+            _open_directory_chain(lock_parent, ("native-candidates",), create=create) as locks,
+            _lock_file_at(locks, name, timeout=10, create=create) as locked,
+        ):
+            def check_identity() -> tuple[int, int]:
+                self._require_outermost(owner)
+                for entry, directory, descriptor, label in (
+                    (self._user_root.name, parent, user, "user directory"),
+                    ("chat_assets", user, root, "storage root"),
+                    ("_locks", root, lock_parent, "candidate guard directory"),
+                    ("native-candidates", lock_parent, locks, "candidate guard directory"),
+                ):
+                    named = os.stat(entry, dir_fd=directory, follow_symlinks=False)
+                    if not _same_inode(named, os.fstat(descriptor)):
+                        raise SyncBlobStoreError(f"Native {label} identity changed")
+                named_lock = os.stat(name, dir_fd=locks, follow_symlinks=False)
+                pinned = os.fstat(locked)
+                if not stat.S_ISREG(named_lock.st_mode) or not _same_inode(named_lock, pinned):
+                    raise SyncBlobStoreError("Native candidate guard identity changed")
+                return pinned.st_dev, pinned.st_ino
 
-                            def check_identity() -> tuple[int, int]:
-                                self._require_outermost(owner)
-                                named_user = os.stat(self._user_root.name, dir_fd=parent, follow_symlinks=False)
-                                if not stat.S_ISDIR(named_user.st_mode) or not _same_inode(named_user, os.fstat(user)):
-                                    raise SyncBlobStoreError("Native user directory identity changed")
-                                named_root = os.stat("chat_assets", dir_fd=user, follow_symlinks=False)
-                                if not stat.S_ISDIR(named_root.st_mode) or not _same_inode(named_root, os.fstat(root)):
-                                    raise SyncBlobStoreError("Native storage root identity changed")
-                                with _open_directory_chain(
-                                    root, ("_locks", "native-candidates"), create=False
-                                ) as current:
-                                    named_lock = os.stat(name, dir_fd=current, follow_symlinks=False)
-                                    pinned = os.fstat(locked)
-                                    if not stat.S_ISREG(named_lock.st_mode) or not _same_inode(named_lock, pinned):
-                                        raise SyncBlobStoreError("Native candidate guard identity changed")
-                                return pinned.st_dev, pinned.st_ino
-
-                            check_identity()
-                            yield root, check_identity
-                            check_identity()
+            check_identity()
+            if durable:
+                # Terminal replay needs the exact guard to survive a crash as well.
+                for descriptor in (locked, locks, lock_parent, root, user, parent):
+                    os.fsync(descriptor)
+            yield root, check_identity
+            check_identity()
 
     def _seal_erased_asset_anchor(
         self,
@@ -265,7 +271,7 @@ class NativeChatAssetIO:
         if identity.client_id != owner.client_id:
             raise SyncBlobStoreError("native_storage_identity_mismatch")
         try:
-            with self._guard(owner, identity.candidate_id, create=False) as (root, check):
+            with self._guard(owner, identity.candidate_id, create=False, durable=True) as (root, check):
                 root_stat = os.fstat(root)
                 if (root_stat.st_dev, root_stat.st_ino) != expected_root or check() != expected_guard:
                     raise SyncBlobStoreError("native_storage_identity_mismatch")

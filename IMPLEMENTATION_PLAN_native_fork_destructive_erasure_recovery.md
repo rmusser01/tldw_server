@@ -583,7 +583,7 @@ No Jobs/network/physical I/O inside this transaction. Existing sorted operation�
 
 ### Task 10: Verified physical/quota terminal metadata redaction
 
-**December 10 checkpoint.** The guarded asset adapter can verify a terminal anchor under the original storage root and candidate guard. A retry after publication flushes the existing anchor's directories and preserves its inode. The chunk and final publication paths refuse a terminal namespace. The adapter still needs production transfer provenance and the quota and database settlement stages before verified erasure is available.
+**December 10 checkpoint.** The guarded asset adapter verifies a terminal anchor under the original storage root and candidate guard. It flushes the pinned guard chain before publication. A retry flushes the existing anchor's directories and preserves its inode. The chunk and final publication paths refuse a terminal namespace. The adapter still needs production transfer provenance and the quota and database settlement stages before verified erasure is available.
 
 **Files:** `core/Storage/native_asset_types.py`, `core/Chat/native_asset_storage.py:782–798,1012–1538,1542–2010`, `services/storage_quota_service.py`, `core/AuthNZ/repos/native_storage_repo.py:334–387,431–522`, additive AuthNZ settlement schema/versions, `chacha/native_erasure_store.py`, `native_erasure_schema.py`, `native_storage_schema.py` exact catalog/inspection, `native_catalog_convergence.py` qualified current initializer recognition. Tests new `tests/Chat/test_native_asset_erasure_metadata.py`; extend native asset cleanup/inventory/process races and AuthNZ schema/reservation tests.
 

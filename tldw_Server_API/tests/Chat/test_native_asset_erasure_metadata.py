@@ -135,6 +135,56 @@ def test_terminal_anchor_replay_flushes_an_interrupted_publication(native_fork_d
     assert os.path.samestat(original, anchor.stat())
 
 
+def test_terminal_anchor_waits_for_original_guard_durability(native_fork_db, tmp_path, monkeypatch):
+    db = native_fork_db
+    generation = _reserve(db)
+    adapter = _io(db, tmp_path, monkeypatch)
+    identity = _identity(db, generation)
+    with adapter._guard(owner(), identity.candidate_id) as (root, check):
+        root_stat = os.fstat(root)
+        root_identity = (root_stat.st_dev, root_stat.st_ino)
+        guard_identity = check()
+
+    root_path = tmp_path / "chat_assets"
+    lock_parent = root_path / "_locks"
+    lock_dir = lock_parent / "native-candidates"
+    anchor = root_path / ".native" / "erased" / f"{NAMESPACE}.json"
+    expected = [guard_identity]
+    for path in (lock_dir, lock_parent):
+        path_stat = path.stat()
+        expected.append((path_stat.st_dev, path_stat.st_ino))
+    real_fsync = os.fsync
+    flushed = []
+    interrupt = True
+
+    def fsync(fd):
+        pinned = os.fstat(fd)
+        observed = (pinned.st_dev, pinned.st_ino)
+        if observed in expected:
+            assert not anchor.exists()
+            flushed.append(observed)
+            if observed == expected[-1] and interrupt:
+                raise OSError("injected guard parent fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    with pytest.raises(OSError, match="injected guard parent fsync failure"):
+        adapter._seal_erased_asset_anchor(
+            owner(), identity, expected_root=root_identity, expected_guard=guard_identity
+        )
+    assert flushed == expected
+    assert not anchor.exists()
+
+    interrupt = False
+    flushed.clear()
+    adapter._seal_erased_asset_anchor(
+        owner(), identity, expected_root=root_identity, expected_guard=guard_identity
+    )
+
+    assert flushed == expected
+    assert anchor.is_file()
+
+
 def test_terminal_anchor_requires_original_existing_root_and_guard(native_fork_db, tmp_path, monkeypatch):
     db = native_fork_db
     generation = _reserve(db)
