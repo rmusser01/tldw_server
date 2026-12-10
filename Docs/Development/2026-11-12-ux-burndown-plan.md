@@ -875,13 +875,13 @@ follow-ups).
   composer mount adds one auth/me. The side-panel form also mounts the
   default Character, so its total is unchanged; `ComposerStyleSettings` on
   its own is +1.
-- **Repeated unread-count on /notes and /chat (dev, found 2026-12-03):**
+- **Repeated unread-count on /notes and /chat (dev, found 2026-12-03, #4270):**
   `GET /api/v1/notifications/unread-count` now runs twice in the first
   load, 0.2 s apart. The first call finishes before the second starts, so
   `bgRequest` doesn't merge them. The request-budget ratchet fails on dev
   because of it. Fix it rather than add it to the baseline. Suspects: the
   notification subscription changes in 1c50e2b79e and f1651dbe37.
-- **`ViewMediaPage.permalink` fails on dev** (locally, Node 20): "shows
+- **`ViewMediaPage.permalink` fails on dev** (#4271; locally, Node 20): "shows
   failed permalink recovery before any record is selected" never finds
   `media-detail-fetch-error`.
 
@@ -893,5 +893,6 @@ follow-ups).
 | 6 | Landed (#3526, 2026-11-22) |
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
-| 9 | PR #3953; rebased 2026-12-03 after a queue eviction |
-| 10–12 | Planned (see "Waves 9–12") |
+| 9 | Landed (#3953, 2026-12-04) |
+| 10 | In progress |
+| 11–12 | Planned (see "Waves 9–12") |
