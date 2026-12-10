@@ -9,7 +9,7 @@
 
 ## Decision
 
-Audio Studio owns each spoken section's versioned edit manifest, immutable audio artifacts and explicit Ready selection. A pinned AudioMass fork edits and renders one section at a time in the browser. Server Jobs assemble full-project exports from the ordered mix or generated take chosen for each section and captured at admission.
+Audio Studio owns each spoken section's versioned edit manifest, immutable audio artifacts and explicit Ready selection. A pinned AudioMass fork edits and renders one section at a time in the browser. Server Jobs assemble exports from the ordered mixes or generated takes selected for the sections included at admission.
 
 ## Context
 
@@ -28,4 +28,4 @@ Narration, Podcast and Briefing need waveform editing, effects and real multitra
 
 The browser owns interactive audio processing. The editor receives scoped audio bytes through the WebUI, while tldw owns storage, authorization, revision conflicts and lifecycle. Baked effects create derived audio. The version of each section's audio state advances independently of the project revision used by generation. Edits and regeneration preserve selected Ready audio until a user changes it. An untouched section can explicitly use a generated take. A queued export keeps its admitted artifact IDs and ordering. [ADR-003](003-jobs-vs-scheduler-default.md) continues to govern server export jobs.
 
-The first release uses the browser to render edited sections. The server assembles the final WAV from committed mixes and selected generated takes. Qualify browser memory use and playback-to-mix agreement before making the editor the default. The spec covers rollout and compatibility for older project-wide arrangements.
+The first release uses the browser to render edited sections. The server assembles the final WAV from committed mixes and selected generated takes. Inclusion is local to the export. Archived project audio stays accessible to its owner and counts toward quota until explicitly purged. Saved mixes remain available when editing is unavailable. Qualify browser memory use and playback-to-mix agreement before making the editor the default. The spec covers rollout and compatibility for older project-wide arrangements.
