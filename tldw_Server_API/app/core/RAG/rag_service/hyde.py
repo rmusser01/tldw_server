@@ -218,7 +218,7 @@ def _record_embedding_degraded(stage_metadata: dict[str, Any] | None, exc: BaseE
         EmbeddingCredentialError,
         EmbeddingEndpointError,
     )
-    from tldw_Server_API.app.core.Embeddings.provider_runtime import _EmbeddingsRequestRefused
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import embeddings_refusal_code, is_embeddings_refusal
     from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 
     detail = getattr(exc, "detail", None)
@@ -233,9 +233,11 @@ def _record_embedding_degraded(stage_metadata: dict[str, Any] | None, exc: BaseE
         "authentication": "invalid_provider_credentials",
     }.get(code, code)
     status_code = getattr(exc, "status_code", None)
-    if isinstance(exc, EmbeddingCredentialError):
+    if is_embeddings_refusal(exc):  # R7: the runtime's refusal records the code every embeddings caller records
+        code = embeddings_refusal_code(exc)
+    elif isinstance(exc, EmbeddingCredentialError):
         code = "missing_provider_credentials"
-    elif isinstance(exc, (EmbeddingEndpointError, _EmbeddingsRequestRefused)):
+    elif isinstance(exc, EmbeddingEndpointError):
         code = "provider_configuration_invalid"
     elif isinstance(exc, ChatConfigurationError):
         code = str(getattr(exc, "error_code", "") or "provider_configuration_invalid")
@@ -245,6 +247,7 @@ def _record_embedding_degraded(stage_metadata: dict[str, Any] | None, exc: BaseE
         "invalid_provider_credentials",
         "missing_provider_credentials",
         "provider_configuration_invalid",
+        "provider_request_invalid",
         "credential_store_unavailable",
         "credential_scope_revoked",
         *ADMIN_POLICY_CODES,

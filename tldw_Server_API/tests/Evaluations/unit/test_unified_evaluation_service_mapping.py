@@ -240,8 +240,14 @@ async def test_rag_evaluation_never_sends_resolved_llm_key_to_embeddings(
         embedding_calls.append((args, kwargs))
         raise AssertionError("resolved LLM key reached the embedding path")
 
-    monkeypatch.setattr(rag_evaluator, "create_embedding", forbidden_embedding)
-    monkeypatch.setattr(rag_evaluator, "create_embeddings_batch", forbidden_embedding)
+    async def forbidden_runtime_embedding(*args: Any, **kwargs: Any):
+        return forbidden_embedding(*args, **kwargs)
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    # The evaluator embeds through the runtime: its async batch function and, for the probe, the blocking one.
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", forbidden_runtime_embedding)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", forbidden_embedding)
 
     llm_calls: list[dict[str, Any]] = []
 

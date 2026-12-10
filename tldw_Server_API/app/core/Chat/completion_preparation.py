@@ -808,7 +808,9 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall, deps: Any) -> 
 
                 embedding_callback = _embedding_callback
 
-            selected_result = select_character_exemplars(
+            # The embedding callback reaches the runtime's blocking bridge, so the selection runs off the loop.
+            selected_result = await asyncio.to_thread(
+                select_character_exemplars,
                 db=state.chat_db,
                 character_id=state.character_db_id_for_context,
                 user_turn=user_turn_text,

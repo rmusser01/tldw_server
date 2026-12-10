@@ -254,7 +254,7 @@ def _apply_agentic_citation_gate(
                 })
                 if low_confidence_behavior == "ask":
                     result.generated_answer += "\n\n[Note] Some statements lack supporting citations. Please clarify or provide sources."
-                else:
+                elif low_confidence_behavior == "decline":
                     result.generated_answer = "Insufficient evidence: missing citations for some statements."
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
         result.errors.append("hard_citations_failed")
@@ -1086,6 +1086,7 @@ async def agentic_rag_pipeline(
                     "invalid_provider_credentials",
                     "missing_provider_credentials",
                     "provider_configuration_invalid",
+                    "provider_request_invalid",
                     "credential_store_unavailable",
                     "credential_scope_revoked",
                     "provider_unavailable",

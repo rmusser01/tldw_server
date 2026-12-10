@@ -864,6 +864,15 @@ jobs:
         if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
         run: python Helper_Scripts/checks/guard_http_client_patching.py
 
+      - name: Check sync embedding calls stay off the event loop
+        if: inputs.backend_changed == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"
+
       - name: Compile backend modules
         if: inputs.backend_changed == 'true'
         shell: bash

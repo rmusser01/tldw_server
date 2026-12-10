@@ -26,7 +26,7 @@
 **Goal**: Establish all acceptance on the final published head before normal landing and owned cleanup.
 **Success Criteria**: Real required and owning jobs plus the trusted license status and native acceptance pass. Keep the PR unarmed while a requirement is missing. Do not bypass Actions policy or run new native inputs on consumed authorization.
 **Tests**: Check exact-head GitHub runs, actual jobs, review threads, and applicable acceptance records.
-**Status**: In Progress. The trusted license workflow cannot start under the Actions event policy; no manual trusted status or settings change was made. Native acceptance is not established.
+**Status**: In Progress. The original trusted audit failed before starting. The approved single-workflow event policy is active; the exact next published head still needs a genuine audit result. No required ruleset changed and no trusted status was posted manually. Native acceptance is not established.
 
 ### Latest Dev Follow-Up
 
@@ -41,3 +41,14 @@ All 535 workflow contracts passed after removing the duplicate consolidation-tes
 ### GitHub Actions Workflow Size
 
 The published commit's `ci.yml` run 48614409625 stopped before jobs because GitHub rejects workflows over 500 KB. Its file was 527,287 bytes (dev was already 523,426 bytes). Four repeated shard path strings now use existing YAML anchor syntax. The file is 484,784 bytes, and the complete parsed workflow is identical, including every test path, trigger, and permission. The exact byte-limit regression failed on the original file and passed on the compressed version. Normal follow-up preflight and hosted verification are required. The separate trusted audit startup failure remains an Actions policy issue; neither policy nor required status was changed. Native acceptance remains open.
+
+## Stage 5: Latest dev and opted-in hosted E2E
+**Goal**: Preserve both histories while updating the existing PR and triggering its actual trusted audit and both supported hosted E2E lanes.
+**Success Criteria**: Publish the reviewed, qualified union normally with `run-e2e` attached; verify the actual audit, required CI, and owning E2E jobs on the exact new head. Do not arm or land it before native acceptance.
+**Tests**: Check the shard matrix and changed-file routing, reproduce and fix the merge-only fixture and policy issues with finite mocks, verify canonical OpenAPI, and run normal preflight.
+**ADR check**: No new ADR. The update retains the existing credential policy, citation modes, migration catalog, and merge requirements. ADR-059, ADR-063, and ADR-086 govern those boundaries.
+**Status**: In Progress. The staged merge with `abf356d739` combines three paths and takes 76 incoming paths verbatim before scoped corrections. The `run-e2e` label is attached. Policy 29318 targets only `.github/workflows/frontend-license-gate.yml`; GitHub refused replay of the original startup failure, so the audit must run from the real PR update.
+
+The first private tests lacked a Git index and placed SQLite fixtures outside their approved root. The original errors were retained; the corrected environment uses a private index and temporary fixture root. The merged Persona fixture now supplies the ordinary chat state without changing its off-loop assertions. Duplicate full-suite arguments were removed without changing any unique selector, and a backend-path rename now reaches the embedding scanner. Both CI regressions failed on the old code; the corrected 539 contracts and shard coverage passed. Focused RAG checks reproduce and correct warm-cache admission and `continue` citation behavior while retaining the citation report and explicit decline.
+
+Character exemplar mutations keep the existing row and index ordering within a serving loop, scoped to one collection. The worker remains owned through cancellation; unrelated collections can proceed. Three finite tests verify delete ordering, cancellation, and collection independence. This does not claim cross-process serialization. The combined candidate passed 81 mock-bounded runtime cases and 539 CI contracts; OpenAPI matches the committed fingerprint and path union. No frontend build inputs changed, no real services were used for these cases, and hosted/native acceptance remains separate.

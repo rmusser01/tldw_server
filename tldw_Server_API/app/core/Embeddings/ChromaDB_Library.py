@@ -66,11 +66,16 @@ from tldw_Server_API.app.core.Embeddings.chroma_storage import (
 )
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
-# Import embeddings creation lazily/safely to avoid hard dependency at import time
+# Import embeddings creation lazily/safely to avoid hard dependency at import time. The seams run on the embeddings
+# runtime's shared loop thread (TASK-13950.222). Bound by import alias, never by assignment: the call-graph scan
+# (Helper_Scripts/ci/embeddings_call_graph.py) resolves only the alias, and T/lint/test_embeddings_seam_bindings.py
+# pins it.
 try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embedding,
-        create_embeddings_batch,
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embedding_for_config_blocking as create_embedding,
+    )
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embeddings_batch_for_config_blocking as create_embeddings_batch,
     )
 
     _EMBEDDINGS_BACKEND_AVAILABLE = True
@@ -1618,9 +1623,13 @@ class ChromaDBManager:
                       embedding_model_id_override: Optional[str] = None,
                       where_filter: Optional[dict[str, Any]] = None,
                       # Use the Literal type for include_fields
-                      include_fields: Optional[list[ChromaIncludeLiteral]] = None
+                      include_fields: Optional[list[ChromaIncludeLiteral]] = None,
+                      embedding_timeout: Optional[float] = None,
                       ) -> list[dict[str, Any]]:
-        """Performs a vector search in the specified collection."""
+        """Performs a vector search in the specified collection.
+
+        ``embedding_timeout`` bounds the query embedding (the embeddings bridge's deadline); None keeps its default.
+        """
         target_collection = self.get_or_create_collection(collection_name)
 
         query_embedding_model_id = embedding_model_id_override or self.default_embedding_model_id
@@ -1643,11 +1652,12 @@ class ChromaDBManager:
                     f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
                 )
 
-                # Corrected call to create_embedding (from a previous iteration)
+                embedding_kwargs = {} if embedding_timeout is None else {"timeout": embedding_timeout}
                 query_embedding_single: list[float] = create_embedding(
                     text=query,
                     user_app_config=self.user_embedding_config,  # Pass the main app_config
                     model_id_override=query_embedding_model_id,
+                    **embedding_kwargs,
                 )
 
                 if not query_embedding_single or not isinstance(query_embedding_single, list) or \

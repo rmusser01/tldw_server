@@ -236,6 +236,22 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
     assert "mypy tldw_Server_API/" not in run_script
 
 
+def test_backend_required_runs_the_embeddings_call_graph_scan() -> None:
+    workflow = _load(".github/workflows/backend-required.yml")
+    steps = workflow["jobs"]["backend-required"]["steps"]
+    names = [step.get("name") for step in steps]
+    scan = _get_step(steps, "Check sync embedding calls stay off the event loop")
+    position = names.index(scan["name"])
+    assert names[position - 1] == "Check HTTP client patching"
+    assert names[position + 1] == "Compile backend modules"
+    assert scan["if"] == "inputs.backend_changed == 'true'"
+    assert "python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest" in scan["run"]
+    assert (
+        'python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"'
+        in scan["run"]
+    )
+
+
 def test_coverage_required_is_path_conditional() -> None:
     """The orchestrator runs the coverage lane only on main PRs that change a coverage path
     (TASK-15788); both floors then run, and the lane's verdict needs both."""
@@ -968,6 +984,30 @@ def test_full_suite_summaries_follow_the_selected_tier() -> None:
         assert job["needs"] == [shard_job, "changes", "admission", "await_license"]
         wanted = expected_if if summary_job == "full-suite-linux-312-summary" else release_if
         assert _normalize_ws(job["if"]) == _normalize_ws(wanted), summary_job
+
+
+def test_full_suite_regression_selectors_have_one_owner_per_matrix() -> None:
+    expected = {
+        "Chunking/test_code_source_spans.py": "ai-chunking-code-json-xml",
+        "Chunking/test_sentence_fallback.py": "ai-chunking-semantic-security",
+        "Chunking/test_stream_source_units.py": "ai-chunking-semantic-security",
+        "Embeddings/test_dedup_banding.py": "ai-embeddings-core",
+        "RAG_NEW/integration/test_rag_retrieval_owner.py": "rag-new-integration-core",
+        "Character_Chat/test_alias_and_history_window.py": "chat-character-legacy-core",
+        "Workflows/test_pause_wait_backoff.py": "product-workflows-engine",
+        "Workflows/test_schedule_timezone_edits.py": "product-workflows-engine",
+    }
+    for name, job in _load(".github/workflows/ci.yml")["jobs"].items():
+        if not name.startswith("full-suite-") or not name.endswith("-shards"):
+            continue
+        for path, owner in expected.items():
+            owners = [
+                shard["name"]
+                for shard in job["strategy"]["matrix"]["shard"]
+                for selector in shard["paths"].split()
+                if selector == f"tldw_Server_API/tests/{path}"
+            ]
+            assert owners == [owner], (name, path, owners)
 
 
 def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:

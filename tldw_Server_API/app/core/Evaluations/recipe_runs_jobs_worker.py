@@ -196,6 +196,12 @@ def _coerce_media_ids(run_config: dict[str, Any], dataset: list[dict[str, Any]])
 
 
 def _classify_recipe_run_job_error(exc: Exception) -> RecipeRunJobError:
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import embeddings_refusal_code, is_embeddings_refusal
+
+    if is_embeddings_refusal(exc):
+        # The run fails with the refusal's code; only a credential store outage is worth retrying.
+        code = embeddings_refusal_code(exc)
+        return RecipeRunJobError(code, retryable=code == "credential_store_unavailable", backoff_seconds=15)
     if isinstance(exc, RecipeRunJobError):
         return exc
     if hasattr(exc, "retryable"):
@@ -804,7 +810,7 @@ def _score_retrieval_tuning(
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
-        candidate_index = indexes.resolve(plan, candidate)
+        candidate_index = indexes.index_for(plan, candidate)
         serialized_index_plans[candidate_id].update(
             storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
             source_modes={

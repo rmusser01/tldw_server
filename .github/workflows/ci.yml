@@ -1151,7 +1151,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestIntegration
           - name: ai-chunking-code-json-xml
             paths: >-
-              tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
@@ -1159,8 +1158,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
-              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
-              tldw_Server_API/tests/Chunking/test_stream_source_units.py
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
               tldw_Server_API/tests/Chunking/test_hierarchy_*.py
               tldw_Server_API/tests/Chunking/test_offsets_additional.py
@@ -1193,7 +1190,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
-              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -1280,7 +1276,6 @@ jobs:
               tldw_Server_API/tests/RAG
           - name: rag-new-integration-core
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
               tldw_Server_API/tests/RAG_NEW/integration/test_adapter_guards.py
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
@@ -1508,7 +1503,6 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
-              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -1892,8 +1886,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
-              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
-              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -2961,7 +2953,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestIntegration
           - name: ai-chunking-code-json-xml
             paths: >-
-              tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
@@ -2969,8 +2960,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
-              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
-              tldw_Server_API/tests/Chunking/test_stream_source_units.py
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
               tldw_Server_API/tests/Chunking/test_hierarchy_*.py
               tldw_Server_API/tests/Chunking/test_offsets_additional.py
@@ -3003,7 +2992,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
-              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -3090,7 +3078,6 @@ jobs:
               tldw_Server_API/tests/RAG
           - name: rag-new-integration-core
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
               tldw_Server_API/tests/RAG_NEW/integration/test_adapter_guards.py
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
@@ -3296,7 +3283,6 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
-              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -3645,8 +3631,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
-              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
-              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -4496,7 +4480,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestIntegration
           - name: ai-chunking-code-json-xml
             paths: >-
-              tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
@@ -4504,8 +4487,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
-              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
-              tldw_Server_API/tests/Chunking/test_stream_source_units.py
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
               tldw_Server_API/tests/Chunking/test_hierarchy_*.py
               tldw_Server_API/tests/Chunking/test_offsets_additional.py
@@ -4538,7 +4519,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
-              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -4625,7 +4605,6 @@ jobs:
               tldw_Server_API/tests/RAG
           - name: rag-new-integration-core
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
               tldw_Server_API/tests/RAG_NEW/integration/test_adapter_guards.py
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
@@ -4831,7 +4810,6 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
-              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -5174,8 +5152,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
-              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
-              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -5935,7 +5911,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestIntegration
           - name: ai-chunking-code-json-xml
             paths: >-
-              tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
@@ -5943,8 +5918,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
-              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
-              tldw_Server_API/tests/Chunking/test_stream_source_units.py
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
               tldw_Server_API/tests/Chunking/test_hierarchy_*.py
               tldw_Server_API/tests/Chunking/test_offsets_additional.py
@@ -5977,7 +5950,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
-              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -6064,7 +6036,6 @@ jobs:
               tldw_Server_API/tests/RAG
           - name: rag-new-integration-core
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
               tldw_Server_API/tests/RAG_NEW/integration/test_adapter_guards.py
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
@@ -6270,7 +6241,6 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
-              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -6613,8 +6583,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
-              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
-              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
@@ -7365,7 +7333,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestIntegration
           - name: ai-chunking-code-json-xml
             paths: >-
-              tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
@@ -7373,8 +7340,6 @@ jobs:
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
-              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
-              tldw_Server_API/tests/Chunking/test_stream_source_units.py
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
               tldw_Server_API/tests/Chunking/test_hierarchy_*.py
               tldw_Server_API/tests/Chunking/test_offsets_additional.py
@@ -7407,7 +7372,6 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_chromadb_*.py
           - name: ai-embeddings-core
             paths: >-
-              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
               tldw_Server_API/tests/Embeddings/test_chunk_metadata_backfill.py
               tldw_Server_API/tests/Embeddings/test_circuit_breaker_*.py
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
@@ -7494,7 +7458,6 @@ jobs:
               tldw_Server_API/tests/RAG
           - name: rag-new-integration-core
             paths: >-
-              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
               tldw_Server_API/tests/RAG_NEW/integration/test_adapter_guards.py
               tldw_Server_API/tests/RAG_NEW/integration/test_bm25_weights.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_capabilities_styles.py
@@ -7700,7 +7663,6 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW
           - name: chat-character-legacy-core
             paths: >-
-              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
               tldw_Server_API/tests/Character_Chat/property/test_ccv3_parser_properties.py
               tldw_Server_API/tests/Character_Chat/property/test_png_chara_embed_properties.py
@@ -8043,8 +8005,6 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_step_capabilities.py
           - name: product-workflows-engine
             paths: >-
-              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
-              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
