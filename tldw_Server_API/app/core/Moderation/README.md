@@ -12,7 +12,7 @@ allowed.
 - Supervised and governance policy helpers: `supervised_policy.py`,
   `governance_utils.py`, `governance_io.py`, and `conflict_resolution.py`.
 - Reviews: `review_service.py` and `review_store.py`.
-- Taxonomy and matching: `category_taxonomy.py` and `semantic_matcher.py`.
+- Taxonomy: `category_taxonomy.py`.
 - API endpoint: `app/api/v1/endpoints/moderation.py`; family setup endpoint:
   `app/api/v1/endpoints/family_wizard.py`.
 - Tests: moderation tests under `tests/unit/`, chat integration moderation tests,
@@ -33,7 +33,6 @@ allowed.
 - `supervised_policy.py` composes policy decisions and review requirements.
 - `review_service.py` and `review_store.py` own review lifecycle data.
 - `category_taxonomy.py` defines category naming and metadata.
-- `semantic_matcher.py` supports similarity-style policy matching.
 - `family_wizard_materializer.py` converts family wizard input into policy data.
 
 ## How It Connects
