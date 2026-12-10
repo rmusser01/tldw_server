@@ -1736,6 +1736,9 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         type(provenance_version) is not int or not 0 <= provenance_version <= 9_007_199_254_740_991
     ):
         raise InputError("Invalid expected_provenance_version")
+    # A row's `pinned_at` is ignored on purpose (NL-10): JSON exports carry it, but an
+    # imported note starts unpinned and an overwritten note keeps its own pin. Pins move
+    # between devices through POST /notes/pins/import, not through note import.
     return {
         "knowledge_provenance": provenance,
         "expected_provenance_version": provenance_version,
