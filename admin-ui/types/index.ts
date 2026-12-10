@@ -126,6 +126,8 @@ export interface ApiKey {
   created_at: string;
   expires_at?: string;
   revoked_at?: string;
+  status?: string | null;
+  suspended_at?: string | null;
   last_used_at?: string;
 }
 

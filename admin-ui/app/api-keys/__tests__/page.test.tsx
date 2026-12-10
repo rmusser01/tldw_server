@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import ApiKeysPage from '../page';
 import { api } from '@/lib/api-client';
 
+let org: { id: number } | null = null;
 const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
@@ -39,7 +40,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => ({ selectedOrg: org }),
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -94,6 +95,7 @@ type ApiMock = {
 const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
+  org = null;
   confirmMock.mockResolvedValue(true);
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
@@ -120,7 +122,7 @@ beforeEach(() => {
     ],
     total: 2, summary: { active: 2, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
   });
-  apiMock.rotateApiKey.mockResolvedValue({ status: 'stored' });
+  apiMock.rotateApiKey.mockImplementation(async (owner, id) => ({ key: 'fixture-replacement-' + owner + '-' + id }));
   apiMock.createApiKey.mockResolvedValue({ key: 'sk-new-test-key-123' });
   apiMock.getTopApiKeyUsage.mockResolvedValue({ items: [] });
   apiMock.revokeApiKey.mockResolvedValue({ status: 'revoked' });
@@ -150,7 +152,7 @@ describe('ApiKeysPage', () => {
       expect(confirmMock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Rotate selected keys',
-          message: 'Rotate 2 key(s)? Existing keys will stop working immediately.',
+          message: expect.stringMatching(/alice.*101.*bob.*202/i),
         })
       );
     });
@@ -280,4 +282,54 @@ it('retains inventory with an explicit unavailable usage status after a usage re
   expect(await screen.findByText('sk-alice')).toBeInTheDocument();
   expect(screen.getByText(/usage attribution unavailable/i)).toBeInTheDocument();
   expect(screen.queryByText('$0.00')).toBeNull();
+});
+
+it('labels one-time rotation results and retries only the rejected owner', async () => {
+  const user = userEvent.setup();
+  apiMock.rotateApiKey.mockImplementationOnce(async () => ({ key: 'temporary-test-value' }))
+    .mockRejectedValueOnce(new Error('Denied')).mockResolvedValueOnce({ key: 'temporary-retry-value' });
+  render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select all keys'));
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (2)' }));
+  expect(await screen.findByText(/Replacement for alice.*101/)).toBeInTheDocument();
+  expect(screen.getByText(/bob.*202.*Denied/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Select key sk-bob')).toHaveProperty('checked', true);
+  expect(screen.getByLabelText('Select key sk-alice')).toHaveProperty('checked', false);
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (1)' }));
+  expect(await screen.findByText(/Replacement for bob.*202/)).toBeInTheDocument();
+  expect(apiMock.rotateApiKey.mock.calls).toEqual([['1','101'],['2','202'],['2','202']]);
+  await user.click(screen.getByRole('button', { name: /Dismiss replacement for alice/ }));
+  expect(screen.queryByText('temporary-test-value')).toBeNull();
+  expect(screen.getByText('temporary-retry-value')).toBeInTheDocument();
+});
+
+it('clears selections and aborts a pending confirmation when the organization changes', async () => {
+  const user = userEvent.setup();
+  const approval = createDeferred<boolean>();
+  confirmMock.mockReturnValue(approval.promise);
+  org = { id: 1 };
+  const { rerender } = render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select key sk-alice'));
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (1)' }));
+  org = { id: 2 };
+  apiMock.getApiKeyInventory.mockRejectedValueOnce(new Error('Org B unavailable'));
+  rerender(<ApiKeysPage />);
+  await screen.findByText('Org B unavailable');
+  await act(async () => { approval.resolve(true); });
+  expect(apiMock.rotateApiKey).not.toHaveBeenCalled();
+  expect(screen.queryByText('sk-alice')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Rotate Selected (1)' })).toBeNull();
+});
+
+it('keeps suspended keys visible and independently revocable while disabling rotation', async () => {
+  const user = userEvent.setup();
+  apiMock.getApiKeyInventory.mockResolvedValue({ total: 1,
+    items: [{ id: 42, owner_user_id: 4, owner_username: 'suspended-owner', key_prefix: 'prefix-suspended', status: 'suspended' }],
+    summary: { active: 0, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 } });
+  render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select key prefix-suspended'));
+  expect(within(screen.getByText('prefix-suspended').closest('tr')!).getByText('Suspended')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Rotate Selected/ })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: /Revoke Selected/ }));
+  await waitFor(() => expect(apiMock.revokeApiKey).toHaveBeenCalledWith('4', '42'));
 });

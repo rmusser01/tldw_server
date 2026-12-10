@@ -20,7 +20,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateTime } from '@/lib/format';
-import { PageHeaderSkeleton, TableSkeleton, CardSkeleton } from '@/components/ui/skeleton';
+import { PageHeaderSkeleton, TableSkeleton } from '@/components/ui/skeleton';
 import { logger } from '@/lib/logger';
 
 type VirtualApiKey = {
@@ -50,9 +50,13 @@ const formatDate = (dateStr?: string) => formatDateTime(dateStr, { fallback: 'â€
 
 export default function UserApiKeysPage() {
   const params = useParams();
+  const userId = params.id as string;
+  return <PermissionGuard variant="route" requireAuth role="admin"><SubjectKeys key={userId} userId={userId} /></PermissionGuard>;
+}
+
+function SubjectKeys({ userId }: { userId: string }) {
   const router = useRouter();
   const confirm = useConfirm();
-  const userId = params.id as string;
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -61,6 +65,9 @@ export default function UserApiKeysPage() {
   const [creatingKey, setCreatingKey] = useState(false);
   const successTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const mutation = useRef(false);
+  const virtualRequest = useRef(0);
+  const [virtualError, setVirtualError] = useState('');
 
   // Virtual API Keys
   const [virtualKeys, setVirtualKeys] = useState<VirtualApiKey[]>([]);
@@ -75,9 +82,12 @@ export default function UserApiKeysPage() {
   const { user, apiKeys, loading, reload } = useUserApiKeys(userId, { onError: setError });
 
   const loadVirtualKeys = async () => {
+    const version = ++virtualRequest.current;
     try {
+      setVirtualError('');
       setVirtualKeysLoading(true);
       const data = await api.getUserVirtualKeys(userId);
+      if (!isMountedRef.current || version !== virtualRequest.current) return;
       const result = data as { keys?: VirtualApiKey[]; items?: VirtualApiKey[] };
       setVirtualKeys(
         Array.isArray(result.keys) ? result.keys :
@@ -85,10 +95,11 @@ export default function UserApiKeysPage() {
         Array.isArray(result) ? result as VirtualApiKey[] : []
       );
     } catch (err: unknown) {
-      logger.error('Failed to load virtual keys', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      // Don't set error - virtual keys may not be available
+      if (!isMountedRef.current || version !== virtualRequest.current) return;
+      setVirtualKeys([]);
+      setVirtualError(err instanceof Error ? err.message : 'Could not read virtual keys');
     } finally {
-      setVirtualKeysLoading(false);
+      if (isMountedRef.current && version === virtualRequest.current) setVirtualKeysLoading(false);
     }
   };
 
@@ -99,7 +110,7 @@ export default function UserApiKeysPage() {
       confirmText: 'Delete',
       variant: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isMountedRef.current) return;
     try {
       setDeletingVirtualKeyId(keyId);
       await api.deleteUserVirtualKey(userId, keyId);
@@ -119,6 +130,7 @@ export default function UserApiKeysPage() {
   }, [userId]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       if (successTimerRef.current !== null) {
@@ -139,6 +151,7 @@ export default function UserApiKeysPage() {
         expires_in_days: data.expires_days,
       });
 
+      if (!isMountedRef.current) return;
       // The API returns the full key value only on creation
       if (result.key) {
         setNewKeyValue(result.key);
@@ -156,27 +169,26 @@ export default function UserApiKeysPage() {
   };
 
   const handleRotate = async (keyId: string) => {
-    const confirmed = await confirm({
-      title: 'Rotate API Key',
-      message: 'Are you sure you want to rotate this key? The old key will stop working immediately.',
-      confirmText: 'Rotate',
-      variant: 'warning',
-      icon: 'rotate',
-    });
-    if (!confirmed) return;
-
+    if (mutation.current || !user) return;
+    mutation.current = true;
     try {
+      const confirmed = await confirm({
+        title: 'Rotate API Key',
+        message: `Rotate key #${keyId} for ${user.username} (#${userId})? The old key will stop working immediately.`,
+        confirmText: 'Rotate', variant: 'warning', icon: 'rotate',
+      });
+      if (!confirmed || !isMountedRef.current) return;
       setError('');
-      setSuccess('');
       const result = await api.rotateApiKey(userId, keyId);
-      if (result.key) {
-        setNewKeyValue(result.key);
-      }
-      setSuccess('API key rotated successfully');
+      if (!isMountedRef.current) return;
+      setNewKeyValue(result.key ?? null);
+      if (result.key) setSuccess('API key rotated successfully');
+      else setError('The key was rotated, but the server returned no replacement value.');
       void reload();
-    } catch (err: unknown) {
-      logger.error('Failed to rotate API key', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to rotate API key');
+    } catch (error) {
+      if (isMountedRef.current) setError(error instanceof Error ? error.message : 'Failed to rotate API key');
+    } finally {
+      mutation.current = false;
     }
   };
 
@@ -188,7 +200,7 @@ export default function UserApiKeysPage() {
       variant: 'danger',
       icon: 'delete',
     });
-    if (!confirmed) return;
+    if (!confirmed || !isMountedRef.current) return;
 
     try {
       setError('');
@@ -247,6 +259,7 @@ export default function UserApiKeysPage() {
         scopes: selectedScopes,
       });
 
+      if (!isMountedRef.current) return;
       // Handle the key value if returned
       const keyResult = result as { key?: string; virtual_key?: string };
       if (keyResult.key || keyResult.virtual_key) {
@@ -279,8 +292,8 @@ export default function UserApiKeysPage() {
     );
   }
 
+  if (!user) return <ResponsiveLayout><div role="alert" className="p-4">{error || 'User key inventory unavailable.'} <Button onClick={reload}>Retry</Button></div></ResponsiveLayout>;
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
           <div className="p-4 lg:p-8">
             {/* Header */}
@@ -323,7 +336,7 @@ export default function UserApiKeysPage() {
                 <AlertDescription>
                   <div className="space-y-2">
                     <p className="font-semibold text-yellow-800">
-                      Save this API key now - it won&apos;t be shown again!
+                      Save this API key for {user?.username} (#{userId}) now. It will only be shown once.
                     </p>
                     <div className="flex items-center gap-2">
                       <code className="flex-1 bg-yellow-100 p-2 rounded font-mono text-sm break-all">
@@ -472,7 +485,7 @@ export default function UserApiKeysPage() {
                 {/* Virtual Keys List */}
                 {virtualKeysLoading ? (
                   <TableSkeleton rows={3} columns={5} />
-                ) : virtualKeys.length === 0 ? (
+                ) : virtualError ? <div role="alert">Virtual keys unavailable. {virtualError} <Button variant="outline" onClick={loadVirtualKeys}>Retry</Button></div> : virtualKeys.length === 0 ? (
                   <div className="text-center text-muted-foreground py-8">
                     <KeyRound className="h-12 w-12 mx-auto mb-2 opacity-50" />
                     <p>No virtual keys created yet.</p>
@@ -547,7 +560,6 @@ export default function UserApiKeysPage() {
             </Card>
           </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }
 

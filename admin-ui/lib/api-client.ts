@@ -1434,6 +1434,7 @@ export const api = {
   }),
   rotateApiKey: (userId: string, keyId: string) => requestJson<ApiKeyMutationResponse>(`/admin/users/${userId}/api-keys/${keyId}/rotate`, {
     method: 'POST',
+    body: JSON.stringify({}),
   }),
   revokeApiKey: (userId: string, keyId: string) => requestJson(`/admin/users/${userId}/api-keys/${keyId}`, {
     method: 'DELETE',

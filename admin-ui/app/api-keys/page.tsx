@@ -46,13 +46,19 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
   const [usage, setUsage] = useState<Record<string, ApiKeyUsageLike>>();
   const [filterOwner, setFilterOwner] = useState<User | null>(null);
   const request = useRef(0);
+  const mounted = useRef(false);
+  const actionLock = useRef(false);
+  const [replacements, setReplacements] = useState<{ owner: string; value: string }[]>([]);
+  const [mutationIssues, setMutationIssues] = useState<string[]>([]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [usageAvailable, setUsageAvailable] = useState<boolean>();
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
-  const [bulkRotating, setBulkRotating] = useState(false);
-  const [bulkRevoking, setBulkRevoking] = useState(false);
-  const [bulkMutating, setBulkMutating] = useState(false);
+  const [bulkAction, setBulkAction] = useState<'rotate' | 'revoke' | null>(null);
 
   // Create Key dialog state
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -78,7 +84,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
     resetPagination,
   } = useUrlPagination();
 
-  const normalizedStatusFilter = ['active', 'revoked', 'expired', 'suspended', 'unknown'].includes(statusFilter ?? '') ? statusFilter as UnifiedApiKeyStatus : 'all';
+  const normalizedStatusFilter = ['active', 'revoked', 'expired', 'suspended', 'rotated', 'unknown'].includes(statusFilter ?? '') ? statusFilter as UnifiedApiKeyStatus : 'all';
   const loadUnifiedApiKeys = useCallback(async () => {
     const version = ++request.current;
     setLoading(true);
@@ -190,84 +196,54 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
     setSelectedRowIds(new Set());
   };
 
-  const handleRotateSelected = async () => {
-    if (selectedRows.length === 0 || bulkMutating) return;
+  const rotatable = selectedRows.filter(row => row.status === 'active');
+  const revocable = selectedRows.filter(row => row.status === 'active' || row.status === 'suspended');
 
-    const confirmed = await confirm({
-      title: 'Rotate selected keys',
-      message: `Rotate ${selectedRows.length} key(s)? Existing keys will stop working immediately.`,
-      confirmText: 'Rotate',
-      variant: 'warning',
-      icon: 'rotate',
-    });
-    if (!confirmed) return;
-
+  async function mutateSelected(action: 'rotate' | 'revoke') {
+    const targets = action === 'rotate' ? rotatable : revocable;
+    if (loading || actionLock.current || !targets.length) return;
+    actionLock.current = true;
+    setBulkAction(action);
+    const verb = action === 'rotate' ? 'Rotate' : 'Revoke';
+    const ownerLabel = (row: typeof targets[number]) => `${row.ownerUsername} (#${row.ownerUserId}), key #${row.keyId}`;
     try {
-      setBulkMutating(true);
-      setBulkRotating(true);
-      const results = await Promise.allSettled(
-        selectedRows.map((row) => api.rotateApiKey(String(row.ownerUserId), row.keyId))
-      );
-      const successCount = results.filter((result) => result.status === 'fulfilled').length;
-      const failureCount = results.length - successCount;
-
-      if (successCount > 0) {
-        toastSuccess('Bulk rotation complete', `${successCount} key(s) rotated successfully.`);
-      }
-      if (failureCount > 0) {
-        toastError('Some rotations failed', `${failureCount} key(s) failed to rotate.`);
-      }
-
-      clearSelection();
+      const approved = await confirm({
+        title: `${verb} selected keys`,
+        message: `${verb} ${targets.map(ownerLabel).join(', ')}? Existing keys will stop working immediately.`,
+        confirmText: verb, variant: action === 'rotate' ? 'warning' : 'danger', icon: action === 'rotate' ? 'rotate' : 'warning',
+      });
+      if (!approved || !mounted.current) return;
+      const results = await Promise.allSettled(targets.map(async row => {
+        if (action === 'rotate') return (await api.rotateApiKey(String(row.ownerUserId), row.keyId)).key;
+        await api.revokeApiKey(String(row.ownerUserId), row.keyId);
+      }));
+      if (!mounted.current) return;
+      const failures = new Set<string>();
+      const issues: string[] = [];
+      const handoff: typeof replacements = [];
+      results.forEach((result, index) => {
+        const row = targets[index];
+        const owner = ownerLabel(row);
+        if (result.status === 'rejected') {
+          failures.add(`${row.ownerUserId}:${row.keyId}`);
+          issues.push(`${owner}: ${result.reason instanceof Error ? result.reason.message : 'Request failed'}`);
+        } else if (action === 'rotate') {
+          if (result.value) handoff.push({ owner, value: result.value });
+          else issues.push(`${owner}: Rotated, but no replacement value was returned.`);
+        }
+      });
+      setReplacements(previous => [...previous, ...handoff]);
+      setMutationIssues(issues);
+      setSelectedRowIds(failures);
+      const succeeded = targets.length - failures.size;
+      if (succeeded) toastSuccess(action === 'rotate' ? 'Bulk rotation complete' : 'Bulk revocation complete',
+        `${succeeded} key(s) ${action === 'rotate' ? 'rotated' : 'revoked'} successfully.`);
       await loadUnifiedApiKeys();
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Bulk rotation failed';
-      toastError('Bulk rotation failed', message);
     } finally {
-      setBulkRotating(false);
-      setBulkMutating(false);
+      actionLock.current = false;
+      if (mounted.current) setBulkAction(null);
     }
-  };
-
-  const handleRevokeSelected = async () => {
-    const revokeableRows = selectedRows.filter((row) => row.status === 'active');
-    if (revokeableRows.length === 0 || bulkRevoking) return;
-
-    const confirmed = await confirm({
-      title: 'Revoke selected keys',
-      message: `Permanently revoke ${revokeableRows.length} active key(s)? This action cannot be undone.`,
-      confirmText: 'Revoke',
-      variant: 'danger',
-      icon: 'warning',
-    });
-    if (!confirmed) return;
-
-    try {
-      setBulkMutating(true);
-      setBulkRevoking(true);
-      const results = await Promise.allSettled(
-        revokeableRows.map((row) => api.revokeApiKey(String(row.ownerUserId), row.keyId))
-      );
-      const successCount = results.filter((result) => result.status === 'fulfilled').length;
-      const failureCount = results.length - successCount;
-
-      if (successCount > 0) {
-        toastSuccess('Bulk revocation complete', `${successCount} key(s) revoked successfully.`);
-      }
-      if (failureCount > 0) {
-        toastError('Some revocations failed', `${failureCount} key(s) failed to revoke.`);
-      }
-
-      clearSelection();
-      await loadUnifiedApiKeys();
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Bulk revocation failed';
-      toastError('Bulk revocation failed', message);
-    } finally {
-      setBulkRevoking(false);
-      setBulkMutating(false);
-    }
-  };
+  }
 
   const handleOpenCreateDialog = () => {
     setCreateOwner(null);
@@ -287,12 +263,14 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
         scope: createKeyScope,
         expires_in_days: parseInt(createKeyExpiresDays) || 90,
       });
+      if (!mounted.current) return;
       if (result.key) {
         setNewKeyValue(result.key);
       }
       toastSuccess('API key created', `Key created for ${createOwner?.username || createUserId}.`);
       await loadUnifiedApiKeys();
     } catch (err: unknown) {
+      if (!mounted.current) return;
       const message = err instanceof Error && err.message ? err.message : 'Failed to create API key';
       toastError('Create key failed', message);
     } finally {
@@ -348,6 +326,18 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
             </Alert>
           )}
 
+          {mutationIssues.length > 0 && <Alert variant="destructive" className="mb-4"><AlertDescription>
+            {mutationIssues.map(issue => <p key={issue}>{issue}</p>)}
+          </AlertDescription></Alert>}
+          {replacements.map(item => (
+            <Alert className="mb-4" key={item.owner}><AlertDescription>
+              <p>Replacement for {item.owner}. Save it before dismissing.</p>
+              <code className="break-all">{item.value}</code>
+              <Button variant="outline" size="sm" aria-label={`Copy replacement for ${item.owner}`} onClick={() => copyToClipboard(item.value)}>Copy</Button>
+              <Button variant="outline" size="sm" aria-label={`Dismiss replacement for ${item.owner}`}
+                onClick={() => setReplacements(previous => previous.filter(result => result !== item))}>Dismiss</Button>
+            </AlertDescription></Alert>
+          ))}
           {error && (
             <Alert variant="destructive" className="mb-6">
               <AlertDescription>{error}</AlertDescription>
@@ -457,6 +447,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                   <option value="revoked">Revoked</option>
                   <option value="expired">Expired</option>
                   <option value="suspended">Suspended</option>
+                  <option value="rotated">Rotated</option>
                   <option value="unknown">Unknown</option>
                 </Select>
 
@@ -488,23 +479,23 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                     Clear Selection
                   </Button>
                   <Button
-                    onClick={handleRotateSelected}
-                    disabled={selectedRowIds.size === 0 || bulkRotating || bulkRevoking || bulkMutating}
-                    loading={bulkRotating}
+                    onClick={() => mutateSelected('rotate')}
+                    disabled={loading || !rotatable.length || Boolean(bulkAction)}
+                    loading={bulkAction === 'rotate'}
                     loadingText="Rotating..."
                   >
                     <RotateCw className="mr-2 h-4 w-4" />
-                    Rotate Selected ({selectedRowIds.size})
+                    Rotate Selected ({rotatable.length})
                   </Button>
                   <Button
                     variant="destructive"
-                    onClick={handleRevokeSelected}
-                    disabled={selectedRowIds.size === 0 || bulkRevoking || bulkRotating || bulkMutating}
-                    loading={bulkRevoking}
+                    onClick={() => mutateSelected('revoke')}
+                    disabled={loading || !revocable.length || Boolean(bulkAction)}
+                    loading={bulkAction === 'revoke'}
                     loadingText="Revoking..."
                   >
                     <ShieldOff className="mr-2 h-4 w-4" />
-                    Revoke Selected ({selectedRowIds.size})
+                    Revoke Selected ({revocable.length})
                   </Button>
                 </div>
               </div>
@@ -582,7 +573,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                   <Alert className="border-yellow-300 bg-yellow-50">
                     <AlertDescription>
                       <p className="mb-2 font-semibold text-yellow-800">
-                        Save this API key now — it will not be shown again.
+                        Save the API key for {createOwner?.username} (#{createUserId}) now. It will only be shown once.
                       </p>
                       <div className="flex items-center gap-2">
                         <code className="flex-1 rounded bg-yellow-100 p-2 font-mono text-sm break-all">
@@ -603,6 +594,7 @@ function ScopedKeyInventory({ orgId }: { orgId?: number }) {
                         variant: 'warning',
                       });
                       if (confirmed) {
+                        setNewKeyValue(null);
                         setCreateDialogOpen(false);
                       }
                     }}>Done</Button>

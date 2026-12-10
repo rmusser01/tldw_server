@@ -57,7 +57,7 @@ class APIKeyMetadata(BaseModel):
     suspended_at: Optional[UtcDatetime] = None
 
 
-ApiKeyInventoryStatus = Literal["active", "revoked", "expired", "suspended", "unknown"]
+ApiKeyInventoryStatus = Literal["active", "revoked", "expired", "suspended", "rotated", "unknown"]
 ApiKeyHygieneFilter = Literal["needs-rotation", "expiring-soon", "inactive"]
 
 

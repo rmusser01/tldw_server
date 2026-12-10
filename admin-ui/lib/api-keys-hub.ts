@@ -1,11 +1,12 @@
 import type { UserWithKeyCount } from '@/types';
 
-export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired' | 'suspended' | 'unknown';
+export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired' | 'suspended' | 'rotated' | 'unknown';
 
 export interface ApiKeyMetadataLike {
   id: number | string;
   key_prefix?: string | null;
   status?: string | null;
+  suspended_at?: string | null;
   created_at?: string | null;
   expires_at?: string | null;
   last_used_at?: string | null;
@@ -78,19 +79,19 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 export const resolveUnifiedApiKeyStatus = (
   status: string | null | undefined,
-  expiresAt: string | null | undefined
+  expiresAt: string | null | undefined,
+  suspendedAt?: string | null,
 ): UnifiedApiKeyStatus => {
   const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
   if (normalized === 'revoked' || normalized === 'inactive' || normalized === 'disabled') {
     return 'revoked';
   }
 
+  if (normalized === 'rotated') return 'rotated';
+  if (suspendedAt || normalized === 'suspended') return 'suspended';
   const expiresAtMs = toTimestamp(expiresAt);
-  if (expiresAtMs !== null && expiresAtMs < Date.now()) {
-    return 'expired';
-  }
-
-  return 'active';
+  if (normalized === 'expired' || (expiresAtMs !== null && expiresAtMs < Date.now())) return 'expired';
+  return normalized === 'active' ? 'active' : 'unknown';
 };
 
 export interface ApiKeyUsageLike {
@@ -136,7 +137,7 @@ export const buildUnifiedApiKeyRows = (
   users.forEach((user) => {
     const userKeys = keysByUserId[user.id] ?? [];
     userKeys.forEach((key) => {
-      rows.push(keyRow(user, key, usageByKeyId, resolveUnifiedApiKeyStatus(key.status, key.expires_at)));
+      rows.push(keyRow(user, key, usageByKeyId, resolveUnifiedApiKeyStatus(key.status, key.expires_at, key.suspended_at)));
     });
   });
 

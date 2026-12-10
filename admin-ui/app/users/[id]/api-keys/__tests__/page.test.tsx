@@ -1,0 +1,91 @@
+/* @vitest-environment jsdom */
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import UserApiKeysPage from '../page';
+import { api } from '@/lib/api-client';
+
+let owner = '1';
+const confirm = vi.hoisted(() => vi.fn());
+vi.mock('next/navigation', () => ({ useParams: () => ({ id: owner }), useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('@/components/PermissionGuard', () => ({ PermissionGuard: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ResponsiveLayout', () => ({ ResponsiveLayout: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => confirm }));
+vi.mock('@/lib/api-client', () => ({ api: {
+  getUser: vi.fn(), getUserApiKeys: vi.fn(), getUserVirtualKeys: vi.fn(), rotateApiKey: vi.fn(), revokeApiKey: vi.fn(),
+} }));
+const mock = vi.mocked(api);
+beforeEach(() => {
+  owner = '1';
+  confirm.mockResolvedValue(true);
+  mock.getUser.mockImplementation(async id => ({ id: Number(id), username: 'owner-' + id }) as never);
+  mock.getUserApiKeys.mockImplementation(async id => ([
+    { id: '11', name: 'active-' + id, status: 'active', key_prefix: 'prefix-a' },
+    { id: '12', name: 'suspended-' + id, status: 'active', suspended_at: '2026-01-03', key_prefix: 'prefix-s' },
+    { id: '13', name: 'expired-' + id, status: 'active', expires_at: '2000-01-01', key_prefix: 'prefix-e' },
+    { id: '14', name: 'revoked-' + id, status: 'revoked', key_prefix: 'prefix-r' },
+  ]) as never);
+  mock.getUserVirtualKeys.mockImplementation(async id => ([{ id, name: 'virtual-' + id, scopes: [] }]) as never);
+  mock.rotateApiKey.mockResolvedValue({ key: 'fixture-value' });
+  mock.revokeApiKey.mockResolvedValue({});
+});
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+it('labels the replacement owner and distinguishes suspended, expired and revoked keys', async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(<UserApiKeysPage />);
+  const active = (await screen.findByText('active-1')).closest('tr')!;
+  const held = screen.getByText('suspended-1').closest('tr')!;
+  expect(within(held).getByText('Suspended')).toBeInTheDocument();
+  expect(within(held).getByTitle('Rotate key')).toBeDisabled();
+  expect(within(held).getByTitle('Revoke key')).not.toBeDisabled();
+  expect(within(screen.getByText('expired-1').closest('tr')!).getByText('Expired')).toBeInTheDocument();
+  expect(within(screen.getByText('revoked-1').closest('tr')!).getByText('Revoked')).toBeInTheDocument();
+  await user.click(within(active).getByTitle('Rotate key'));
+  expect(await screen.findByText(/Save.*owner-1.*#1/)).toBeInTheDocument();
+  expect(mock.rotateApiKey).toHaveBeenCalledWith('1', '11');
+  expect(screen.getByText('fixture-value')).toBeInTheDocument();
+  owner = '2'; rerender(<UserApiKeysPage />);
+  await screen.findByText('active-2');
+  expect(screen.queryByText('fixture-value')).toBeNull();
+  expect(screen.queryByText('virtual-1')).toBeNull();
+});
+
+it('never submits a previous subject confirmation or restores its virtual metadata', async () => {
+  const user = userEvent.setup();
+  let finish!: (allow: boolean) => void;
+  let virtual!: (data: unknown) => void;
+  confirm.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  mock.getUserVirtualKeys.mockReturnValueOnce(new Promise(resolve => { virtual = resolve; }) as never);
+  const { rerender } = render(<UserApiKeysPage />);
+  const row = (await screen.findByText('active-1')).closest('tr')!;
+  await user.click(within(row).getByTitle('Rotate key'));
+  owner = '2';
+  mock.getUserApiKeys.mockRejectedValueOnce(new Error('Target B unavailable'));
+  rerender(<UserApiKeysPage />);
+  await screen.findByText('Target B unavailable');
+  await act(async () => { finish(true); virtual([{ id: 'hidden', name: 'previous virtual', scopes: [] }]); });
+  expect(mock.rotateApiKey).not.toHaveBeenCalled();
+  expect(screen.queryByText('active-1')).toBeNull();
+  expect(screen.queryByText('previous virtual')).toBeNull();
+});
+
+it('ignores late metadata and a replacement delivered after a subject change', async () => {
+  let finish!: (value: unknown) => void;
+  mock.getUserApiKeys.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }) as never);
+  const { rerender } = render(<UserApiKeysPage />);
+  await waitFor(() => expect(mock.getUserApiKeys).toHaveBeenCalled());
+  owner = '2'; rerender(<UserApiKeysPage />);
+  await screen.findByText('active-2');
+  await act(async () => { finish([{ id: 'old', name: 'Old row', status: 'active' }]); });
+  expect(screen.queryByText('Old row')).toBeNull();
+  expect(screen.getByText('active-2')).toBeInTheDocument();
+  const user = userEvent.setup();
+  mock.rotateApiKey.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }) as never);
+  await user.click(within(screen.getByText('active-2').closest('tr')!).getByTitle('Rotate key'));
+  owner = '3'; rerender(<UserApiKeysPage />);
+  await screen.findByText('active-3');
+  await act(async () => { finish({ key: 'old-fixture-value' }); });
+  expect(screen.queryByText('old-fixture-value')).toBeNull();
+});

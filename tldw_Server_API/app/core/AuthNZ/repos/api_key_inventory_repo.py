@@ -42,6 +42,7 @@ async def inventory_page(conn: Any, *, is_postgres: bool, org_ids: list[int] | N
                    {days("k.created_at")} AS created_day, {days("k.expires_at")} AS expiry_day,
                    {days("k.last_used_at")} AS used_day,
                    CASE WHEN LOWER(k.status) IN ('revoked','inactive','disabled') THEN 'revoked'
+                        WHEN LOWER(k.status) = 'rotated' THEN 'rotated'
                         WHEN k.suspended_at IS NOT NULL OR LOWER(k.status) = 'suspended' THEN 'suspended'
                         WHEN LOWER(k.status) = 'expired' OR {days("k.expires_at")} < ? THEN 'expired'
                         WHEN LOWER(k.status) = 'active' THEN 'active' ELSE 'unknown' END AS status
