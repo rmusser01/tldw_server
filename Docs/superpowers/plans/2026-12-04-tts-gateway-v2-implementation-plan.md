@@ -561,8 +561,9 @@ attest which internal OpenRouter endpoint generated the audio.
   Deferred one minor first-use issue: a new backend selection during
   static-only discovery may require choosing its model manually.
 
-**Upstream integration pending.** A dry run against verified `dev` at
-5dc32728de found conflicts in the ADR index, PlaygroundChat, and watchlists.
+**Upstream integration pending.** A post-review dry run against verified `dev`
+at 5dc32728de found four conflicts: the ADR index, PlaygroundChat, TldwAuth,
+and watchlists.
 Upstream also uses ADR number 121 for another decision. Refresh and test the
 branch on `dev` before claiming merge readiness; a future PR still requires
 the requester's Change summary and the normal protected merge flow.
