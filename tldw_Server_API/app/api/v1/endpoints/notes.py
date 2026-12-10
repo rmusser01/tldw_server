@@ -2903,6 +2903,17 @@ class NotePurgeResponse(BaseModel):
 
 class NotesTrashEmptyResponse(BaseModel):
     purged_count: int
+    skipped_count: int = Field(
+        0,
+        description=(
+            "Notes left in Trash because they changed while Trash was being emptied "
+            "(restored, edited on a synced device, or already deleted)."
+        ),
+    )
+    failed_count: int = Field(
+        0,
+        description="Notes left in Trash because their permanent delete failed; emptying Trash again retries them.",
+    )
     sync_retention_active: bool = Field(
         False,
         description=_SYNC_RETENTION_ACTIVE_DESCRIPTION,
@@ -2920,13 +2931,18 @@ def _purge_sync_service(current_user: User) -> SyncV2Service | None:
     return _purge_sync_service_for_user(current_user.id)
 
 
-def _purge_message(purged_count: int, *, published: bool) -> str:
-    if purged_count == 0:
+def _empty_trash_message(purged_count: int, *, published: bool, skipped_count: int, failed_count: int) -> str:
+    """Say what Empty Trash did, including the notes it left in Trash."""
+    if purged_count == 0 and skipped_count == 0 and failed_count == 0:
         return "Trash is already empty."
-    text = f"Permanently deleted {purged_count} note(s) from Trash."
+    parts = [f"Permanently deleted {purged_count} note(s) from Trash." if purged_count else "No notes were deleted."]
     if published:
-        text += " Synced devices will delete their copies."
-    return text
+        parts.append("Synced devices will delete their copies.")
+    if skipped_count:
+        parts.append(f"{skipped_count} note(s) changed while Trash was being emptied and were left in Trash.")
+    if failed_count:
+        parts.append(f"{failed_count} note(s) could not be deleted; try again.")
+    return " ".join(parts)
 
 
 @router.post(
@@ -2946,7 +2962,9 @@ async def empty_notes_trash(
     With Sync v2 active, each note is purged under decision 28 of #3101: a note
     Sync never saw is published as an id-only tombstone, a note the log already
     tombstoned publishes nothing, and Sync never makes the purge fail. Earlier
-    revisions stay in the Sync log (ADR-142 §5).
+    revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
+    is left in Trash (`skipped_count`), and so is one whose delete failed
+    (`failed_count`); the others are still deleted.
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -2958,13 +2976,19 @@ async def empty_notes_trash(
             )
         sync_service = _purge_sync_service(current_user)
         result = _empty_notes_trash(db, user_id=str(current_user.id), sync_service=sync_service)
-        purged_count = len(result.purged_ids)
         published = bool(result.published_ids)
         return NotesTrashEmptyResponse(
-            purged_count=purged_count,
+            purged_count=len(result.purged_ids),
+            skipped_count=len(result.skipped_ids),
+            failed_count=len(result.failed_ids),
             sync_retention_active=sync_service is not None,
             sync_tombstone_published=published,
-            message=_purge_message(purged_count, published=published),
+            message=_empty_trash_message(
+                len(result.purged_ids),
+                published=published,
+                skipped_count=len(result.skipped_ids),
+                failed_count=len(result.failed_ids),
+            ),
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "notes trash")

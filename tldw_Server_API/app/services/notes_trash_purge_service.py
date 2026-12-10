@@ -43,6 +43,7 @@ class NotesTrashPurgePassResult:
     purged: int
     published: int
     failed_owners: int
+    failed_notes: int = 0
 
 
 def trash_cutoff(now: datetime, retention_days: int) -> str:
@@ -62,26 +63,28 @@ def purge_owner_trash(
 ) -> NotesTrashPurgeResult:
     """Purge one owner's expired Trash, a batch at a time, until none is left.
 
-    A batch that purges nothing ends the run, so a note that keeps failing waits
-    for the next pass instead of looping.
+    Batches page by ``(last_modified, id)``, so a note left in Trash (skipped, or
+    failed and logged) is not listed again in this run and the notes after it
+    still go. It is tried again on the next pass.
     """
     total = NotesTrashPurgeResult()
+    after: tuple[Any, str] | None = None
     while not stop_requested():
-        candidates = db.note_store.list_trash_purge_candidates(older_than=cutoff, limit=batch_size)
+        candidates = db.note_store.list_trash_purge_candidates(older_than=cutoff, limit=batch_size, after=after)
         if not candidates:
             break
-        result = purge_trashed_notes(
-            db,
-            user_id=owner_id,
-            candidates=candidates,
-            reason="retention_purged",
-            sync_service=sync_service,
+        total.extend(
+            purge_trashed_notes(
+                db,
+                user_id=owner_id,
+                candidates=candidates,
+                reason="retention_purged",
+                sync_service=sync_service,
+            )
         )
-        total.purged_ids.extend(result.purged_ids)
-        total.published_ids.extend(result.published_ids)
-        total.skipped_ids.extend(result.skipped_ids)
-        if len(candidates) < batch_size or not result.purged_ids:
+        if len(candidates) < batch_size:
             break
+        after = (candidates[-1]["last_modified"], str(candidates[-1]["id"]))
     return total
 
 
@@ -102,7 +105,7 @@ async def run_notes_trash_purge_pass(
     could leave synced devices holding a note the server no longer has.
     """
     cutoff = trash_cutoff(now, retention_days)
-    owners = purged = published = failed = 0
+    owners = purged = published = failed = failed_notes = 0
     after_id: int | None = None
 
     def stop_requested() -> bool:
@@ -134,10 +137,13 @@ async def run_notes_trash_purge_pass(
                 continue
             purged += len(result.purged_ids)
             published += len(result.published_ids)
+            failed_notes += len(result.failed_ids)
         if len(page) < _OWNER_PAGE_SIZE:
             break
         after_id = page[-1]
-    return NotesTrashPurgePassResult(owners=owners, purged=purged, published=published, failed_owners=failed)
+    return NotesTrashPurgePassResult(
+        owners=owners, purged=purged, published=published, failed_owners=failed, failed_notes=failed_notes
+    )
 
 
 async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
@@ -166,13 +172,14 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
                 resolve_sync_service=get_active_server_origin_sync_service_for_user,
                 stop_event=stop_event,
             )
-            if result.purged or result.failed_owners:
+            if result.purged or result.failed_owners or result.failed_notes:
                 logger.info(
-                    "Notes Trash retention purged={} published={} owners={} failed_owners={}",
+                    "Notes Trash retention purged={} published={} owners={} failed_owners={} failed_notes={}",
                     result.purged,
                     result.published,
                     result.owners,
                     result.failed_owners,
+                    result.failed_notes,
                 )
         except Exception as exc:  # noqa: BLE001 - retry AuthNZ and database outages on the next pass
             logger.bind(error_type=type(exc).__name__).warning("notes_trash_purge: pass failed")

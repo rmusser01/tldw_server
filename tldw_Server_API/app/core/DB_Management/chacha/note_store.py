@@ -3246,8 +3246,9 @@ class NoteStore:
         self,
         older_than: str | None = None,
         limit: int | None = None,
+        after: tuple[Any, str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return ``{"id", "version"}`` for the current owner's notes in Trash, oldest first.
+        """Return ``{"id", "version", "last_modified"}`` for the current owner's notes in Trash, oldest first.
 
         Trash keeps no ``deleted_at``. A soft delete stamps ``last_modified``, and
         a note in Trash changes again only when it is restored or a Sync tombstone
@@ -3261,10 +3262,14 @@ class NoteStore:
                 sides go through ``julianday``. On PostgreSQL the column is
                 ``timestamptz``.
             limit: Maximum number of notes; ``None`` returns them all.
+            after: ``(last_modified, id)`` of the last note of the previous page,
+                as this method returned them. Only notes after it in this order
+                are returned, so a caller paging through Trash moves past notes it
+                left in place.
 
         Returns:
-            One dict per note with its ``id`` and current ``version``, the version
-            a guarded purge expects.
+            One dict per note with its ``id``, its current ``version`` (the
+            version a guarded purge expects) and its ``last_modified``.
         """
         is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
         params: list[Any] = [self._deleted_value(True)]
@@ -3276,6 +3281,18 @@ class NoteStore:
                 else " AND julianday(last_modified) < julianday(?)"
             )
             params.append(str(older_than))
+        if after is not None:
+            after_modified, after_id = after
+            if is_postgres:
+                age_clause += " AND (last_modified, id) > (CAST(? AS TIMESTAMPTZ), ?)"
+                modified_text = after_modified.isoformat() if hasattr(after_modified, "isoformat") else after_modified
+                params.extend([str(modified_text), str(after_id)])
+            else:
+                age_clause += (
+                    " AND (julianday(last_modified) > julianday(?)"
+                    " OR (julianday(last_modified) = julianday(?) AND id > ?))"
+                )
+                params.extend([str(after_modified), str(after_modified), str(after_id)])
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         params.extend(owner_params)
         order_column = "last_modified" if is_postgres else "julianday(last_modified)"
@@ -3284,11 +3301,14 @@ class NoteStore:
             limit_clause = " LIMIT ?"
             params.append(max(0, int(limit)))
         query = (
-            f"SELECT id, version FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
+            f"SELECT id, version, last_modified FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
             f"ORDER BY {order_column} ASC, id ASC{limit_clause}"
         )
         cursor = self._ctx.execute_query(query, tuple(params))
-        return [{"id": str(row["id"]), "version": int(row["version"])} for row in cursor.fetchall()]
+        return [
+            {"id": str(row["id"]), "version": int(row["version"]), "last_modified": row["last_modified"]}
+            for row in cursor.fetchall()
+        ]
 
     def restore_note(
         self,

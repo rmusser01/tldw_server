@@ -92,3 +92,23 @@ def test_postgres_trash_purge_candidates_respect_owner_and_age_cutoff(
     assert mine.get_note_by_id(recent, include_deleted=True) is not None
     assert mine.get_note_by_id(live) is not None
     assert len(theirs.note_store.list_trash_purge_candidates()) == 1
+
+
+def test_postgres_trash_purge_candidates_page_past_notes_left_in_trash(
+    owner_dbs: tuple[CharactersRAGDB, CharactersRAGDB],
+) -> None:
+    mine, theirs = owner_dbs
+    same_instant = sorted(_trashed(mine, f"Same {index}", "2026-01-01T08:00:00Z") for index in range(2))
+    later = _trashed(mine, "Later", "2026-01-01T09:00:00Z")
+    _trashed(theirs, "Theirs", "2026-01-01T08:30:00Z")
+
+    pages: list[str] = []
+    after = None
+    while True:
+        page = mine.note_store.list_trash_purge_candidates(older_than="2026-06-01T00:00:00Z", limit=1, after=after)
+        if not page:
+            break
+        pages.extend(item["id"] for item in page)
+        after = (page[-1]["last_modified"], page[-1]["id"])
+
+    assert pages == [*same_instant, later]

@@ -108,6 +108,30 @@ def test_db_trash_purge_candidates_compare_mixed_timestamp_formats_by_instant(tm
     assert [item["id"] for item in db.note_store.list_trash_purge_candidates(limit=1)] == [old_plain]
 
 
+def test_db_trash_purge_candidates_page_past_notes_left_in_trash(tmp_path):
+    """A job that leaves a note in place (failed, skipped) pages past it instead of listing it again."""
+    db = _make_notes_db(tmp_path)
+    same_instant = [db.add_note(title=f"Same {index}", content="x") for index in range(2)]
+    later = db.add_note(title="Later", content="y")
+    for note_id in (*same_instant, later):
+        db.soft_delete_note(note_id=note_id, expected_version=1)
+    _set_last_modified(db, same_instant[0], "2026-01-01 08:00:00")
+    _set_last_modified(db, same_instant[1], "2026-01-01T08:00:00.000Z")
+    _set_last_modified(db, later, "2026-01-01T09:00:00.000Z")
+    ordered = sorted(same_instant) + [later]
+
+    pages: list[str] = []
+    after = None
+    while True:
+        page = db.note_store.list_trash_purge_candidates(older_than="2026-06-01T00:00:00.000Z", limit=1, after=after)
+        if not page:
+            break
+        pages.extend(item["id"] for item in page)
+        after = (page[-1]["last_modified"], page[-1]["id"])
+
+    assert pages == ordered
+
+
 def _bypass_rbac(app: FastAPI) -> None:
     for route in app.routes:
         if hasattr(route, "dependant"):
@@ -190,6 +214,82 @@ def test_api_purge_never_fails_because_of_sync(tmp_path, monkeypatch):
     assert body_empty["sync_retention_active"] is True
     assert body_empty["sync_tombstone_published"] is False
     assert db.get_note_by_id(n2, include_deleted=True) is None
+
+
+def _trash(db: CharactersRAGDB, title: str) -> str:
+    note_id = db.add_note(title=title, content=f"{title} body")
+    db.soft_delete_note(note_id=note_id, expected_version=1)
+    return note_id
+
+
+def test_api_empty_trash_reports_the_notes_it_skipped_and_the_ones_that_failed(tmp_path, monkeypatch):
+    """Each note is purged on its own; one that changed is skipped and one that fails is reported, not hidden."""
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    db = _make_notes_db(tmp_path)
+    app = _make_test_app(db)
+    client = TestClient(app)
+    _bypass_rbac(app)
+    _set_sync_service(monkeypatch, _BrokenSyncService())
+    purged, changed, broken = _trash(db, "Purged"), _trash(db, "Changed"), _trash(db, "Broken")
+    real_list, real_purge = NoteStore.list_trash_purge_candidates, NoteStore.purge_deleted_note
+
+    def list_with_a_stale_version(self, *args, **kwargs):
+        rows = real_list(self, *args, **kwargs)
+        return [{**row, "version": row["version"] + 1} if row["id"] == changed else row for row in rows]
+
+    def purge_failing_one(self, note_id, expected_version, **kwargs):
+        if note_id == broken:
+            raise CharactersRAGDBError("disk I/O error")
+        return real_purge(self, note_id, expected_version, **kwargs)
+
+    monkeypatch.setattr(NoteStore, "list_trash_purge_candidates", list_with_a_stale_version)
+    monkeypatch.setattr(NoteStore, "purge_deleted_note", purge_failing_one)
+
+    resp = client.post("/api/v1/notes/trash/empty")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (1, 1, 1)
+    assert body["message"] == (
+        "Permanently deleted 1 note(s) from Trash. 1 note(s) changed while Trash was being emptied "
+        "and were left in Trash. 1 note(s) could not be deleted; try again."
+    )
+    assert db.get_note_by_id(purged, include_deleted=True) is None
+    assert db.get_note_by_id(changed, include_deleted=True) is not None
+    assert db.get_note_by_id(broken, include_deleted=True) is not None
+
+
+def test_api_empty_trash_says_nothing_was_deleted_when_every_note_was_skipped(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+
+    db = _make_notes_db(tmp_path)
+    app = _make_test_app(db)
+    client = TestClient(app)
+    _bypass_rbac(app)
+    _set_sync_service(monkeypatch, _BrokenSyncService())
+    changed = _trash(db, "Changed")
+    real_list = NoteStore.list_trash_purge_candidates
+
+    def list_with_a_stale_version(self, *args, **kwargs):
+        return [{**row, "version": row["version"] + 1} for row in real_list(self, *args, **kwargs)]
+
+    monkeypatch.setattr(NoteStore, "list_trash_purge_candidates", list_with_a_stale_version)
+
+    body = client.post("/api/v1/notes/trash/empty").json()
+
+    assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (0, 1, 0)
+    assert body["message"] == (
+        "No notes were deleted. 1 note(s) changed while Trash was being emptied and were left in Trash."
+    )
+    assert db.get_note_by_id(changed, include_deleted=True) is not None
+
+    monkeypatch.setattr(NoteStore, "list_trash_purge_candidates", real_list)
+    db.note_store.purge_deleted_note(note_id=changed, expected_version=2)
+    empty = client.post("/api/v1/notes/trash/empty").json()
+    assert (empty["purged_count"], empty["skipped_count"], empty["failed_count"]) == (0, 0, 0)
+    assert empty["message"] == "Trash is already empty."
 
 
 def test_api_purge_answers_404_for_an_unknown_note(tmp_path, monkeypatch):

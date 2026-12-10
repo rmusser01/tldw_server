@@ -378,7 +378,7 @@ def test_the_retention_job_skips_a_note_a_device_edits_while_it_is_purged(
         chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
     )
 
-    assert (result.purged_ids, result.skipped_ids) == ([], [note_id])
+    assert (result.purged_ids, result.skipped_ids, result.failed_ids) == ([], [note_id], [])
     _assert_phone_edit_kept(sync_service, chacha_db, note_id)
 
 
@@ -427,7 +427,7 @@ def test_two_purges_of_a_note_the_log_holds_live_publish_one_tombstone(
     )
 
     assert first == [NotePurgeResult(purged=True, tombstone_published=True)]
-    assert (second.purged_ids, second.skipped_ids) == ([], [note_id])
+    assert (second.purged_ids, second.skipped_ids, second.failed_ids) == ([], [note_id], [])
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert [entry[1] for entry in _note_entries(sync_service, note_id)] == ["upsert", "tombstone"]
     assert _blocker(sync_service) is None

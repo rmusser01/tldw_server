@@ -14,12 +14,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.notes import (
     load_notes_trash_purge_config,
     notes_trash_retention_days,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.services import notes_trash_purge_service as service
 
 pytestmark = pytest.mark.unit
@@ -182,6 +184,43 @@ async def test_an_owner_whose_sync_lookup_fails_is_left_for_the_next_pass(tmp_pa
 
     assert (result.purged, result.failed_owners) == (0, 1)
     assert db.get_note_by_id(kept, include_deleted=True) is not None
+
+
+def _fail_purge_of(monkeypatch: pytest.MonkeyPatch, failing_id: str) -> None:
+    """The guarded purge of one note raises a database error every time."""
+    real = NoteStore.purge_deleted_note
+
+    def purge(self: NoteStore, note_id: str, expected_version: int, **kwargs: Any) -> bool:
+        if note_id == failing_id:
+            raise CharactersRAGDBError("disk I/O error near 'secret note body'")
+        return real(self, note_id, expected_version, **kwargs)
+
+    monkeypatch.setattr(NoteStore, "purge_deleted_note", purge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_size", [200, 1])
+async def test_a_note_whose_purge_fails_does_not_stop_the_later_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch_size: int
+) -> None:
+    """Candidates come oldest first; a failure at the head used to fail the owner on every pass."""
+    db = _db(tmp_path, 1)
+    broken = _trashed(db, "Oldest, breaks", "2026-01-01T00:00:00.000Z")
+    later = [_trashed(db, f"Later {index}", f"2026-02-0{index + 1}T00:00:00.000Z") for index in range(3)]
+    _fail_purge_of(monkeypatch, broken)
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(str(message)), format="{message}", level="WARNING")
+    try:
+        result = await _pass({1: db}, batch_size=batch_size)
+    finally:
+        logger.remove(sink)
+
+    assert (result.purged, result.failed_notes, result.failed_owners) == (3, 1, 0)
+    assert db.get_note_by_id(broken, include_deleted=True) is not None
+    assert all(db.get_note_by_id(note_id, include_deleted=True) is None for note_id in later)
+    (logged,) = [message for message in messages if broken in message]
+    assert "owner 1" in logged and "CharactersRAGDBError" in logged
+    assert "secret note body" not in logged
 
 
 @pytest.mark.asyncio

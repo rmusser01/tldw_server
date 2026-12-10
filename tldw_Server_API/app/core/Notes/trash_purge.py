@@ -75,11 +75,21 @@ class NotesTrashPurgeResult:
         published_ids: Purged notes whose Sync tombstone was published.
         skipped_ids: Notes left alone: gone, restored, or changed since they
             were listed.
+        failed_ids: Notes left in Trash because their purge raised. Each is
+            logged with the owner and the error type, and the others go on.
     """
 
     purged_ids: list[str] = field(default_factory=list)
     published_ids: list[str] = field(default_factory=list)
     skipped_ids: list[str] = field(default_factory=list)
+    failed_ids: list[str] = field(default_factory=list)
+
+    def extend(self, other: NotesTrashPurgeResult) -> None:
+        """Add another run's note ids to this one."""
+        self.purged_ids.extend(other.purged_ids)
+        self.published_ids.extend(other.published_ids)
+        self.skipped_ids.extend(other.skipped_ids)
+        self.failed_ids.extend(other.failed_ids)
 
 
 class _NoteGone(Exception):
@@ -182,8 +192,10 @@ def purge_trashed_notes(
         sync_service: The owner's active Sync v2 service, or ``None``.
 
     Returns:
-        The purged, published and skipped note ids. A note restored or changed
-        since it was listed is skipped, not an error.
+        The purged, published, skipped and failed note ids. A note restored or
+        changed since it was listed is skipped, not an error. A note whose purge
+        raises anything else is recorded as failed and logged (its id, the owner
+        and the error type, never its content), and the next note goes on.
     """
 
     result = NotesTrashPurgeResult()
@@ -200,6 +212,15 @@ def purge_trashed_notes(
             )
         except ConflictError:
             result.skipped_ids.append(note_id)
+            continue
+        except Exception as exc:  # noqa: BLE001 - one note's failure must not stop the others
+            result.failed_ids.append(note_id)
+            logger.warning(
+                "Notes purge: note {} of owner {} failed and stays in Trash ({}).",
+                note_id,
+                user_id,
+                type(exc).__name__,
+            )
             continue
         if not outcome.purged:
             result.skipped_ids.append(note_id)
