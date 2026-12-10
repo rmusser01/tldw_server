@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidInputError
 
@@ -93,3 +93,44 @@ def describe_kokoro_voice(voice_id: str) -> dict[str, str]:
         "language": "en-gb" if british else "en-us",
         "description": f"{accent} {gender} voice",
     }
+
+
+MIX_WEIGHT_MAX = 100.0  # keeps format_recipe's "{w:g}" out of exponent form
+MIX_SPEED_MIN = 0.5
+MIX_SPEED_MAX = 2.0
+
+
+def _finite_number(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+    return float(value)
+
+
+def normalize_voice_mix_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate a saved-mix preset config; returns only the known keys. Raises ValueError."""
+    if not isinstance(config, dict):
+        raise ValueError("voice_mix config must be an object")
+    if config.get("provider", "kokoro") != "kokoro":
+        raise ValueError("voice_mix provider must be 'kokoro'")
+    raw = config.get("voices")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_MIX_VOICES:
+        raise ValueError(f"voice_mix needs 1 to {MAX_MIX_VOICES} voices")
+    voices: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("each voice must be an object with id and weight")
+        voice_id = item.get("id")
+        weight = _finite_number(item.get("weight", 1), f"Weight for voice '{voice_id}'")
+        if not 0 < weight <= MIX_WEIGHT_MAX:
+            raise ValueError(f"Weight for voice '{voice_id}' must be above 0 and at most {MIX_WEIGHT_MAX:g}")
+        voices.append({"id": voice_id, "weight": weight})
+    try:  # reuse the recipe rules: known voice, no duplicates
+        parse_recipe(
+            "+".join(f"{v['id']}({v['weight']:g})" for v in voices), KOKORO_ENGLISH_VOICES
+        )
+    except TTSInvalidInputError as exc:
+        raise ValueError(str(exc)) from exc
+    speed = _finite_number(config.get("speed", 1.0), "speed")
+    if not MIX_SPEED_MIN <= speed <= MIX_SPEED_MAX:
+        raise ValueError(f"speed must be between {MIX_SPEED_MIN:g} and {MIX_SPEED_MAX:g}")
+    return {"provider": "kokoro", "voices": voices, "speed": speed}
