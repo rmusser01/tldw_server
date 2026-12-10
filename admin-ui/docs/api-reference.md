@@ -408,6 +408,9 @@ Optional time-windowed rate-limit events endpoint. On deployments without this r
 ### GET /admin/users/{userId}/byok-keys
 List BYOK keys for a user.
 
+### GET /admin/byok/usage
+Returns a bounded page of per-user, per-provider requests, tokens and USD costs recorded with `credential_source=user`. The default window is 30 days. Use `org_id` to restrict the report to recorded billing organization IDs, and `limit` and `offset` to page through matching groups. Missing source or user/provider attribution is reported in `unattributed_requests`. No current key details are used. Process counters displayed on the BYOK dashboard are platform-wide.
+
 ### GET /admin/keys/users/{userId}
 Admin view of user BYOK keys.
 

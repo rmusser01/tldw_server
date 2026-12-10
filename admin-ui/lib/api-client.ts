@@ -55,6 +55,7 @@ import type {
   SecurityHealthData,
   Subscription,
   HostedBillingCapabilities,
+  ByokUsagePage,
   DependencyUptimeStats,
   SystemDependenciesResponse,
   Team,
@@ -1576,6 +1577,8 @@ export const api = {
   // Provider Secrets (BYOK)
   // ============================================
   getUserByokKeys: (userId: string) => requestJson(`/admin/users/${userId}/byok-keys`),
+  getByokUsagePage: (params: Record<string, QueryParamValue>, signal?: AbortSignal) =>
+    requestJson<ByokUsagePage>(`/admin/byok/usage?${buildQueryString(params)}`, { signal }),
   getAdminUserByokKeys: (userId: string) => requestJson(`/admin/keys/users/${userId}`),
   createUserByokKey: (userId: string, data: Record<string, unknown>) => requestJson(`/admin/users/${userId}/byok-keys`, {
     method: 'POST',
@@ -1789,9 +1792,9 @@ export const api = {
   // ============================================
   // Audit Logs
   // ============================================
-  getAuditLogs: async (params?: Record<string, string>) => {
+  getAuditLogs: async (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    const response = await requestJson(`/admin/audit-log${queryParams ? `?${queryParams}` : ''}`);
+    const response = await requestJson(`/admin/audit-log${queryParams ? `?${queryParams}` : ''}`, { signal });
     const { items, total, limit, offset } = normalizePagedResponse(
       response,
       ['entries', 'items']

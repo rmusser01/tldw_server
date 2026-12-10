@@ -230,3 +230,22 @@ class ByokValidationRunListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class ByokUsageItem(BaseModel):
+    """Recorded personal-key usage for one user/provider pair."""
+
+    user_id: int
+    username: str | None
+    provider: str
+    requests: int
+    total_tokens: int
+    total_cost_usd: float
+
+
+class ByokUsagePage(BaseModel):
+    """Bounded page plus source coverage for the entire selected window."""
+
+    items: list[ByokUsageItem]
+    total: int
+    unattributed_requests: int

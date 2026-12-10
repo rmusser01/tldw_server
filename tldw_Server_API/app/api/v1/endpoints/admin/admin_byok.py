@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal, Protocol
 
@@ -19,6 +20,7 @@ from tldw_Server_API.app.api.v1.utils.pagination import (
 )
 from tldw_Server_API.app.api.v1.schemas.user_keys import (
     AdminUserKeysResponse,
+    ByokUsagePage,
     ByokValidationRunCreateRequest,
     ByokValidationRunItem,
     ByokValidationRunListResponse,
@@ -28,7 +30,8 @@ from tldw_Server_API.app.api.v1.schemas.user_keys import (
     SharedProviderKeyTestResponse,
     SharedProviderKeyUpsertRequest,
 )
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.exceptions import (
     ByokValidationActiveRunError,
@@ -38,7 +41,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_repo import (
     AuthnzByokValidationRunsRepo,
 )
-from tldw_Server_API.app.services import admin_byok_service
+from tldw_Server_API.app.services import admin_byok_service, admin_scope_service
 from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
 from tldw_Server_API.app.services.admin_byok_validation_service import (
     AdminByokValidationService,
@@ -95,6 +98,27 @@ def get_byok_validation_job_enqueuer() -> Callable[[dict[str, Any]], Awaitable[s
     )
 
     return enqueue_byok_validation_run
+
+
+@router.get("/byok/usage", response_model=ByokUsagePage)
+async def get_byok_usage(
+    org_id: int | None = Query(None, ge=1),
+    days: int = Query(30, ge=1, le=90),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    pool: DatabasePool = Depends(get_db_pool),
+) -> ByokUsagePage:
+    """Report only usage originally recorded as paid by the user's provider key."""
+    admin_scope_service.require_platform_admin(principal)
+    until = datetime.now(timezone.utc)
+    try:
+        result = await AuthnzUsageRepo(pool).list_personal_key_usage(
+            since=until - timedelta(days=days), until=until, org_id=org_id, limit=limit, offset=offset,
+        )
+        return ByokUsagePage(**result)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Personal-key usage unavailable.") from exc
 
 
 @router.get(

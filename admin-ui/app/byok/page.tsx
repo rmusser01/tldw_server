@@ -18,7 +18,9 @@ import { Select } from '@/components/ui/select';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { KeyRound, RefreshCw, Plus, Trash2, Send, Server, X } from 'lucide-react';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
-import type { AuditLog, ByokValidationRunItem } from '@/types';
+import { Pagination } from '@/components/ui/pagination';
+import { useResourceState, type LoadOptions } from '@/lib/use-resource-state';
+import type { AuditLog, ByokUsagePage, ByokValidationRunItem } from '@/types';
 
 type SharedProviderKey = {
   scope_type: 'org' | 'team';
@@ -32,31 +34,6 @@ type MetricSample = {
   name: string;
   labels: Record<string, string>;
   value: number;
-};
-
-type AdminByokUserKeyItem = {
-  provider: string;
-  key_hint?: string;
-  last_used_at?: string;
-  allowed?: boolean;
-};
-
-type LlmUsageLogItem = {
-  user_id?: number | null;
-  provider?: string | null;
-  total_tokens?: number | null;
-  total_cost_usd?: number | null;
-};
-
-type ByokUserUsageRow = {
-  user_id: number;
-  username: string;
-  provider: string;
-  key_hint?: string;
-  last_used_at?: string;
-  requests: number;
-  total_tokens: number;
-  total_cost_usd: number;
 };
 
 type ResolutionSummary = {
@@ -185,9 +162,166 @@ const PROVIDER_OPTIONS = [
   'zai',
 ] as const;
 
+function ByokUsagePanel({ orgId }: { orgId?: number }) {
+  const [page, setPage] = useState(1);
+  const load = useCallback((options?: LoadOptions) => api.getByokUsagePage({
+    org_id: orgId, days: 30, limit: 20, offset: (page - 1) * 20,
+  }, options?.signal), [orgId, page]);
+  const { value, loading: byokUsageLoading, error: byokUsageError } =
+    useResourceState<ByokUsagePage | null>({ load, initialValue: null });
+  const byokUsageRows = value?.items ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Per-User BYOK Usage</CardTitle>
+        <CardDescription>Last 30 days of requests recorded with a personal provider key.
+          {orgId != null && ' Only requests with this recorded billing organization are included.'}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {byokUsageError && (
+          <Alert variant="destructive" className="mb-3">
+            <AlertDescription>{byokUsageError}</AlertDescription>
+          </Alert>
+        )}
+        {!byokUsageLoading && value && value.unattributed_requests > 0 && (
+          <p className="mb-3 text-sm">Partial attribution. {value.unattributed_requests} requests lack a recorded source, user, or provider.</p>
+        )}
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>User</TableHead>
+              <TableHead>Provider</TableHead>
+              <TableHead>Requests</TableHead>
+              <TableHead>Tokens</TableHead>
+              <TableHead>Cost (USD)</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {byokUsageLoading && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground">
+                  Loading per-user BYOK usage...
+                </TableCell>
+              </TableRow>
+            )}
+            {!byokUsageLoading && !byokUsageError && byokUsageRows.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground">
+                  No user BYOK usage data found.
+                </TableCell>
+              </TableRow>
+            )}
+            {!byokUsageLoading && !byokUsageError && byokUsageRows.map((row) => (
+              <TableRow key={`${row.user_id}:${row.provider}`}>
+                <TableCell>{row.username ?? `User ${row.user_id} (name unavailable)`}</TableCell>
+                <TableCell className="capitalize">{row.provider}</TableCell>
+                <TableCell>{formatCount(row.requests)}</TableCell>
+                <TableCell>{formatCount(row.total_tokens)}</TableCell>
+                <TableCell>{formatUsd(row.total_cost_usd)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {!byokUsageLoading && value && value.total > 0 && (
+          <Pagination currentPage={page} totalItems={value.total} totalPages={Math.ceil(value.total / 20)}
+            pageSize={20} onPageChange={setPage} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ByokAuditPanel({ orgId }: { orgId?: number }) {
+  const load = useCallback(async (options?: LoadOptions) => {
+    const params: Record<string, string> = { limit: '200', offset: '0' };
+    if (orgId != null) params.org_id = String(orgId);
+    const { entries } = await api.getAuditLogs(params, options?.signal);
+    return (entries || []).filter((entry) => {
+        const haystack = [
+          entry.action,
+          entry.resource,
+          JSON.stringify(entry.details || {}),
+        ]
+          .join(' ')
+          .toLowerCase();
+        return (
+          haystack.includes('byok')
+          || haystack.includes('provider_secret')
+          || haystack.includes('user_provider')
+          || haystack.includes('org_provider')
+          || haystack.includes('shared_key')
+        );
+      }).slice(0, 12);
+  }, [orgId]);
+  const { value: auditEntries, loading: auditLoading, error: auditError } =
+    useResourceState<AuditLog[]>({ load, initialValue: [] });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">BYOK Audit Activity</CardTitle>
+        <CardDescription>BYOK activity among the latest 200 audit entries for this scope.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {auditError && (
+          <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            {auditError}
+          </div>
+        )}
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>When</TableHead>
+              <TableHead>Actor</TableHead>
+              <TableHead>Action</TableHead>
+              <TableHead>Scope</TableHead>
+              <TableHead>Provider</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {auditLoading && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground">
+                  Loading audit activity…
+                </TableCell>
+              </TableRow>
+            )}
+            {!auditLoading && !auditError && auditEntries.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground">
+                  No BYOK audit events found yet.
+                </TableCell>
+              </TableRow>
+            )}
+            {!auditLoading && !auditError && auditEntries.map((entry) => {
+              const details = entry.details || {};
+              const provider = typeof details.provider === 'string' ? details.provider : '—';
+              const scope =
+                typeof details.scope_type === 'string'
+                  ? details.scope_type
+                  : typeof details.scope === 'string'
+                    ? details.scope
+                    : '—';
+              return (
+                <TableRow key={entry.id}>
+                  <TableCell className="text-muted-foreground">{entry.timestamp || '—'}</TableCell>
+                  <TableCell>{entry.username || entry.user_id || '—'}</TableCell>
+                  <TableCell>{entry.action || '—'}</TableCell>
+                  <TableCell>{scope}</TableCell>
+                  <TableCell>{provider}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function ByokDashboardPage() {
   const { selectedOrg } = useOrgContext();
   const { user } = usePermissions();
+  const scopeKey = `${user?.id ?? 'guest'}:${selectedOrg?.id ?? 'all'}`;
   const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success: toastSuccess, error: showError } = useToast();
   const [metricsLoading, setMetricsLoading] = useState(false);
@@ -195,12 +329,6 @@ export default function ByokDashboardPage() {
   const [resolutionBySource, setResolutionBySource] = useState<Record<string, number>>({});
   const [resolutionByProvider, setResolutionByProvider] = useState<Record<string, number>>({});
   const [missingByProvider, setMissingByProvider] = useState<Record<string, number>>({});
-  const [auditEntries, setAuditEntries] = useState<AuditLog[]>([]);
-  const [auditError, setAuditError] = useState<string | null>(null);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [byokUsageRows, setByokUsageRows] = useState<ByokUserUsageRow[]>([]);
-  const [byokUsageLoading, setByokUsageLoading] = useState(false);
-  const [byokUsageError, setByokUsageError] = useState<string | null>(null);
   const [validationRuns, setValidationRuns] = useState<ByokValidationRunItem[]>([]);
   const [validationLoading, setValidationLoading] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -279,7 +407,9 @@ export default function ByokDashboardPage() {
         const source = sample.labels.source || 'unknown';
         const provider = sample.labels.provider || 'unknown';
         sourceTotals[source] = (sourceTotals[source] || 0) + sample.value;
-        providerTotals[provider] = (providerTotals[provider] || 0) + sample.value;
+        if (['user', 'team', 'org'].includes(source) && sample.value > 0) {
+          providerTotals[provider] = (providerTotals[provider] || 0) + sample.value;
+        }
       });
 
       const missingProviderTotals: Record<string, number> = {};
@@ -299,163 +429,6 @@ export default function ByokDashboardPage() {
       setMetricsLoading(false);
     }
   }, [showError]);
-
-  const loadAudit = useCallback(async () => {
-    setAuditLoading(true);
-    setAuditError(null);
-    try {
-      const params: Record<string, string> = { limit: '200', offset: '0' };
-      if (selectedOrg?.id) params.org_id = String(selectedOrg.id);
-      const { entries } = await api.getAuditLogs(params);
-      const byokEntries = (entries || []).filter((entry) => {
-        const haystack = [
-          entry.action,
-          entry.resource,
-          JSON.stringify(entry.details || {}),
-        ]
-          .join(' ')
-          .toLowerCase();
-        return (
-          haystack.includes('byok')
-          || haystack.includes('provider_secret')
-          || haystack.includes('user_provider')
-          || haystack.includes('org_provider')
-          || haystack.includes('shared_key')
-        );
-      });
-      setAuditEntries(byokEntries.slice(0, 12));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to load audit activity.';
-      setAuditError(message);
-    } finally {
-      setAuditLoading(false);
-    }
-  }, [selectedOrg?.id]);
-
-  const loadByokUsage = useCallback(async () => {
-    setByokUsageLoading(true);
-    setByokUsageError(null);
-    try {
-      const users: Array<{ id: number; username: string }> = [];
-      let page = 1;
-      let pages = 1;
-      do {
-        const usersPage = await api.getUsersPage({
-          page: String(page),
-          limit: '100',
-          ...(selectedOrg?.id ? { org_id: String(selectedOrg.id) } : {}),
-        });
-        users.push(...usersPage.items.map((user) => ({ id: user.id, username: user.username })));
-        pages = usersPage.pages > 0
-          ? usersPage.pages
-          : Math.max(1, Math.ceil(usersPage.total / Math.max(usersPage.limit, 1)));
-        if (usersPage.items.length === 0) {
-          break;
-        }
-        page += 1;
-      } while (page <= pages);
-
-      const byokKeyResults = await Promise.allSettled(
-        users.map(async (user) => ({
-          userId: user.id,
-          username: user.username,
-          response: await api.getAdminUserByokKeys(String(user.id)) as {
-            items?: AdminByokUserKeyItem[];
-          },
-        }))
-      );
-
-      const userProviderKeyMap = new Map<
-      string,
-      {
-        user_id: number;
-        username: string;
-        provider: string;
-        key_hint?: string;
-        last_used_at?: string;
-      }
-      >();
-
-      byokKeyResults.forEach((result) => {
-        if (result.status !== 'fulfilled') {
-          return;
-        }
-        const keyItems = Array.isArray(result.value.response.items)
-          ? result.value.response.items
-          : [];
-        keyItems.forEach((item) => {
-          const provider = (item.provider || '').trim().toLowerCase();
-          if (!provider) return;
-          const key = `${result.value.userId}:${provider}`;
-          userProviderKeyMap.set(key, {
-            user_id: result.value.userId,
-            username: result.value.username,
-            provider,
-            key_hint: item.key_hint,
-            last_used_at: item.last_used_at,
-          });
-        });
-      });
-
-      const usageItems: LlmUsageLogItem[] = [];
-      let usagePage = 1;
-      let usagePages = 1;
-      do {
-        const usageResponse = await api.getLlmUsage({
-          page: String(usagePage),
-          limit: '500',
-          ...(selectedOrg?.id ? { org_id: String(selectedOrg.id) } : {}),
-        }) as {
-          items?: LlmUsageLogItem[];
-          total?: number;
-          page?: number;
-          limit?: number;
-        };
-        const items = Array.isArray(usageResponse.items) ? usageResponse.items : [];
-        usageItems.push(...items);
-
-        const total = typeof usageResponse.total === 'number' ? usageResponse.total : items.length;
-        const limit = typeof usageResponse.limit === 'number' ? usageResponse.limit : 500;
-        usagePages = Math.min(10, Math.max(1, Math.ceil(total / Math.max(limit, 1))));
-        if (items.length === 0) {
-          break;
-        }
-        usagePage += 1;
-      } while (usagePage <= usagePages);
-
-      const usageByUserProvider = new Map<string, { requests: number; total_tokens: number; total_cost_usd: number }>();
-
-      usageItems.forEach((item) => {
-        if (!item.user_id || !item.provider) return;
-        const key = `${item.user_id}:${item.provider.toLowerCase()}`;
-        if (!userProviderKeyMap.has(key)) {
-          return;
-        }
-        const current = usageByUserProvider.get(key) || { requests: 0, total_tokens: 0, total_cost_usd: 0 };
-        current.requests += 1;
-        current.total_tokens += Number(item.total_tokens || 0);
-        current.total_cost_usd += Number(item.total_cost_usd || 0);
-        usageByUserProvider.set(key, current);
-      });
-
-      const rows = [...userProviderKeyMap.entries()].map(([key, metadata]) => {
-        const usage = usageByUserProvider.get(key) || { requests: 0, total_tokens: 0, total_cost_usd: 0 };
-        return {
-          ...metadata,
-          requests: usage.requests,
-          total_tokens: usage.total_tokens,
-          total_cost_usd: usage.total_cost_usd,
-        } satisfies ByokUserUsageRow;
-      }).sort((a, b) => b.total_cost_usd - a.total_cost_usd);
-
-      setByokUsageRows(rows);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to load per-user BYOK usage.';
-      setByokUsageError(message);
-    } finally {
-      setByokUsageLoading(false);
-    }
-  }, [selectedOrg?.id]);
 
   const loadValidationRuns = useCallback(async () => {
     const scope = credentialScopeVersion.current;
@@ -727,12 +700,10 @@ export default function ByokDashboardPage() {
 
   useEffect(() => {
     loadMetrics();
-    loadAudit();
     loadSharedKeys();
-    loadByokUsage();
     loadValidationRuns();
     loadOpenAIOAuthStatus();
-  }, [loadMetrics, loadAudit, loadSharedKeys, loadByokUsage, loadValidationRuns, loadOpenAIOAuthStatus]);
+  }, [loadMetrics, loadSharedKeys, loadValidationRuns, loadOpenAIOAuthStatus]);
 
   const summaryCards = useMemo(() => {
     const byokTotal = sumValues(
@@ -741,15 +712,15 @@ export default function ByokDashboardPage() {
         .map(([, value]) => value)
     );
     const missingTotal = sumValues(Object.values(missingByProvider));
-    const providersWithByok = Object.keys(resolutionByProvider).length || null;
+    const providersWithByok = Object.keys(resolutionByProvider).length;
     const topProvider = Object.entries(resolutionByProvider)
       .sort((a, b) => b[1] - a[1])[0]?.[0];
 
     return [
-      { title: 'BYOK Requests', value: formatCount(byokTotal), detail: 'Resolved via user/team/org keys' },
-      { title: 'Missing Credentials', value: formatCount(missingTotal), detail: 'Missing key events' },
-      { title: 'Providers Used', value: providersWithByok ? String(providersWithByok) : '—', detail: 'Providers with BYOK traffic' },
-      { title: 'Top Provider', value: topProvider || '—', detail: 'Highest BYOK volume' },
+      { title: 'BYOK Requests', value: formatCount(byokTotal), detail: 'Platform-wide user, team and organization keys' },
+      { title: 'Missing Credentials', value: formatCount(missingTotal), detail: 'Platform-wide missing key events' },
+      { title: 'Providers Used', value: String(providersWithByok), detail: 'Platform-wide providers with BYOK traffic' },
+      { title: 'Top Provider', value: topProvider || '—', detail: 'Highest platform-wide BYOK volume' },
     ];
   }, [resolutionByProvider, resolutionBySource, missingByProvider]);
 
@@ -876,71 +847,19 @@ export default function ByokDashboardPage() {
                   <CardDescription>{card.detail}</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-semibold">{card.value}</div>
+                  <div className="text-3xl font-semibold">{metricsLoading ? 'Loading…' : metricsError ? 'Unavailable' : card.value}</div>
                 </CardContent>
               </Card>
             ))}
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Per-User BYOK Usage</CardTitle>
-              <CardDescription>
-                Aggregated from recent LLM usage logs and cross-referenced with configured user BYOK providers.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {byokUsageError && (
-                <Alert variant="destructive" className="mb-3">
-                  <AlertDescription>{byokUsageError}</AlertDescription>
-                </Alert>
-              )}
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>User</TableHead>
-                    <TableHead>Provider</TableHead>
-                    <TableHead>Key Hint</TableHead>
-                    <TableHead>Requests</TableHead>
-                    <TableHead>Tokens</TableHead>
-                    <TableHead>Cost (USD)</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {byokUsageLoading && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-muted-foreground">
-                        Loading per-user BYOK usage...
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {!byokUsageLoading && byokUsageRows.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-muted-foreground">
-                        No user BYOK usage data found.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {byokUsageRows.map((row) => (
-                    <TableRow key={`${row.user_id}:${row.provider}`}>
-                      <TableCell>{row.username}</TableCell>
-                      <TableCell className="capitalize">{row.provider}</TableCell>
-                      <TableCell className="text-muted-foreground">{row.key_hint || '—'}</TableCell>
-                      <TableCell>{formatCount(row.requests)}</TableCell>
-                      <TableCell>{formatCount(row.total_tokens)}</TableCell>
-                      <TableCell>{formatUsd(row.total_cost_usd)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+          <ByokUsagePanel key={`usage:${scopeKey}`} orgId={selectedOrg?.id} />
 
           <div className="grid gap-4 lg:grid-cols-3">
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Resolution Mix</CardTitle>
-                <CardDescription>Share of requests by credential source.</CardDescription>
+                <CardDescription>Platform-wide share of requests by credential source.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
                 {resolutionMix.map((row) => (
@@ -1309,65 +1228,7 @@ export default function ByokDashboardPage() {
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">BYOK Audit Activity</CardTitle>
-              <CardDescription>Recent BYOK-related audit events captured by the backend.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {auditError && (
-                <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                  {auditError}
-                </div>
-              )}
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>When</TableHead>
-                    <TableHead>Actor</TableHead>
-                    <TableHead>Action</TableHead>
-                    <TableHead>Scope</TableHead>
-                    <TableHead>Provider</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {auditLoading && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">
-                        Loading audit activity…
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {!auditLoading && auditEntries.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-muted-foreground">
-                        No BYOK audit events found yet.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                  {auditEntries.map((entry) => {
-                    const details = entry.details || {};
-                    const provider = typeof details.provider === 'string' ? details.provider : '—';
-                    const scope =
-                      typeof details.scope_type === 'string'
-                        ? details.scope_type
-                        : typeof details.scope === 'string'
-                          ? details.scope
-                          : '—';
-                    return (
-                      <TableRow key={entry.id}>
-                        <TableCell className="text-muted-foreground">{entry.timestamp || '—'}</TableCell>
-                        <TableCell>{entry.username || entry.user_id || '—'}</TableCell>
-                        <TableCell>{entry.action || '—'}</TableCell>
-                        <TableCell>{scope}</TableCell>
-                        <TableCell>{provider}</TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+          <ByokAuditPanel key={`audit:${scopeKey}`} orgId={selectedOrg?.id} />
         </div>
       </ResponsiveLayout>
     </PermissionGuard>

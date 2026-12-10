@@ -592,6 +592,13 @@ export type { EmailDeliveryStatus, EmailDeliveryItem, EmailDeliveryListResponse 
 // Billing & Subscription Types
 // ============================================
 
+export interface ByokUsagePage {
+  items: { user_id: number; username: string | null; provider: string;
+    requests: number; total_tokens: number; total_cost_usd: number }[];
+  total: number;
+  unattributed_requests: number;
+}
+
 export interface HostedBillingCapabilities {
   plans_read: boolean;
   plans_create: boolean;

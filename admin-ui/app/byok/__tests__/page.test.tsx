@@ -7,13 +7,13 @@ import ByokDashboardPage from '../page';
 import { api } from '@/lib/api-client';
 import { logout } from '@/lib/auth';
 
+const identity = vi.hoisted(() => ({ org: null as null | { id: number; name: string }, user: 1 as number | null }));
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
-const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null }));
 
 vi.mock('@/components/PermissionGuard', () => ({
-  usePermissions: () => ({ user: { id: 3, username: 'fixture-admin' } }),
-  PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
+  PermissionGuard: ({ children }: { children: ReactNode }) => identity.user !== null ? <>{children}</> : null,
+  usePermissions: () => ({ user: identity.user === null ? null : { id: identity.user, username: 'fixture-admin' } }),
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
@@ -24,7 +24,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => orgContext,
+  useOrgContext: () => ({ selectedOrg: identity.org }),
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -47,6 +47,7 @@ vi.mock('@/lib/api-client', () => ({
   api: {
     getMetricsText: vi.fn(),
     getAuditLogs: vi.fn(),
+    getByokUsagePage: vi.fn(),
     getSharedProviderKeys: vi.fn(),
     getUsersPage: vi.fn(),
     getAdminUserByokKeys: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock('@/lib/api-client', () => ({
 type ApiMock = {
   getMetricsText: ReturnType<typeof vi.fn>;
   getAuditLogs: ReturnType<typeof vi.fn>;
+  getByokUsagePage: ReturnType<typeof vi.fn>;
   getSharedProviderKeys: ReturnType<typeof vi.fn>;
   getUsersPage: ReturnType<typeof vi.fn>;
   getAdminUserByokKeys: ReturnType<typeof vi.fn>;
@@ -107,7 +109,14 @@ const completedValidationRun = {
 } as const;
 
 beforeEach(() => {
-  orgContext.selectedOrg = null;
+  identity.org = null;
+  identity.user = 1;
+  apiMock.getByokUsagePage.mockResolvedValue({
+    items: [
+      { user_id: 1, username: 'alice', provider: 'openai', requests: 2, total_tokens: 200, total_cost_usd: 0.4 },
+      { user_id: 2, username: 'bob', provider: 'anthropic', requests: 1, total_tokens: 50, total_cost_usd: 0.5 },
+    ], total: 2, unattributed_requests: 1,
+  });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
@@ -242,11 +251,11 @@ describe('ByokDashboardPage', () => {
   });
 
   it('discards an organization draft on scope change and identifies the new write target', async () => {
-    orgContext.selectedOrg = alpha;
+    identity.org = alpha;
     const page = render(<ByokDashboardPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'fixture-for-alpha' } });
-    orgContext.selectedOrg = beta;
+    identity.org = beta;
     page.rerender(<ByokDashboardPage />);
     expect(screen.queryByLabelText('API Key')).not.toBeInTheDocument();
     expect(apiMock.createSharedProviderKey).not.toHaveBeenCalled();
@@ -263,7 +272,7 @@ describe('ByokDashboardPage', () => {
   });
 
   it('discards an unsubmitted draft on sign-out while the page is still mounted', async () => {
-    orgContext.selectedOrg = alpha;
+    identity.org = alpha;
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
     render(<ByokDashboardPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
@@ -276,13 +285,13 @@ describe('ByokDashboardPage', () => {
   it('ignores an earlier write completion after switching organizations', async () => {
     let finishWrite!: () => void;
     apiMock.createSharedProviderKey.mockReturnValue(new Promise<void>((done) => { finishWrite = done; }));
-    orgContext.selectedOrg = alpha;
+    identity.org = alpha;
     const page = render(<ByokDashboardPage />);
     fireEvent.click(screen.getByRole('button', { name: 'Add Key' }));
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'fixture-for-alpha' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Add Key' }).at(-1)!);
     expect(apiMock.createSharedProviderKey).toHaveBeenCalledTimes(1);
-    orgContext.selectedOrg = beta;
+    identity.org = beta;
     page.rerender(<ByokDashboardPage />);
     await waitFor(() => expect(apiMock.getSharedProviderKeys).toHaveBeenLastCalledWith({
       scope_type: 'org', scope_id: beta.id,
@@ -291,6 +300,62 @@ describe('ByokDashboardPage', () => {
     await act(async () => { finishWrite(); });
     expect(apiMock.getSharedProviderKeys).toHaveBeenCalledTimes(reads);
     expect(toastSuccessMock).not.toHaveBeenCalledWith('Key added', expect.anything());
+  });
+
+  it('updates usage and audit together on org changes and cancels ownership on sign-out', async () => {
+    let finishUsage!: (value: unknown) => void;
+    let finishAudit!: (value: unknown) => void;
+    const lateUsage = new Promise(resolve => { finishUsage = resolve; });
+    const lateAudit = new Promise(resolve => { finishAudit = resolve; });
+    const summary = (name: string) => ({ total: 1, unattributed_requests: 0, items: [
+      { user_id: 8, username: name, provider: 'openai', requests: 1, total_tokens: 5, total_cost_usd: 0.2 },
+    ] });
+    const audit = (name: string) => ({ entries: [{ id: 2, action: 'byok.changed', username: name }] });
+    apiMock.getByokUsagePage.mockImplementation(({ org_id }) => Number(org_id) === 1 ? lateUsage : Promise.resolve(summary('Current user')));
+    apiMock.getAuditLogs.mockImplementation(({ org_id }) => Number(org_id) === 1 ? lateAudit : Promise.resolve(audit('Current actor')));
+    identity.org = { id: 1, name: 'A' };
+    const view = render(<ByokDashboardPage />);
+    identity.org = { id: 2, name: 'B' };
+    view.rerender(<ByokDashboardPage />);
+    await screen.findByText('Current user');
+    expect(await screen.findByText('Current actor')).toBeInTheDocument();
+    await act(async () => { finishUsage(summary('Former user')); finishAudit(audit('Former actor')); });
+    expect(screen.queryByText('Former user')).toBeNull();
+    expect(screen.queryByText('Former actor')).toBeNull();
+    identity.org = { id: 3, name: 'C' };
+    apiMock.getByokUsagePage.mockReturnValue(new Promise(() => {}));
+    view.rerender(<ByokDashboardPage />);
+    identity.user = null;
+    view.rerender(<ByokDashboardPage />);
+    expect(screen.queryByText('Current user')).toBeNull();
+    expect(screen.queryByText('Current actor')).toBeNull();
+  });
+
+  it('labels platform counters and ranks only providers with personal/shared key resolutions', async () => {
+    apiMock.getMetricsText.mockResolvedValue(
+      'byok_resolution_total{provider="server-large",source="server_default"} 1000\n'+
+      'byok_resolution_total{provider="personal-small",source="user"} 2'
+    );
+    render(<ByokDashboardPage />);
+    const card = (await screen.findByText('Top Provider')).closest('[data-slot="card"]') || screen.getByText('Top Provider').parentElement!.parentElement!;
+    expect(await within(card as HTMLElement).findByText('personal-small')).toBeInTheDocument();
+    expect(screen.getAllByText(/platform-wide/i).length).toBeGreaterThan(0);
+  });
+
+  it('distinguishes empty, incomplete attribution, and a failed usage source', async () => {
+    apiMock.getByokUsagePage.mockRejectedValueOnce(new Error('Usage store unavailable'));
+    const view = render(<ByokDashboardPage />);
+    expect(await screen.findByText('Usage store unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('No user BYOK usage data found.')).toBeNull();
+    view.unmount();
+    apiMock.getByokUsagePage.mockResolvedValue({ items: [], total: 0, unattributed_requests: 5 });
+    const partial = render(<ByokDashboardPage />);
+    expect(await screen.findByText(/5 requests lack a recorded source/i)).toBeInTheDocument();
+    partial.unmount();
+    apiMock.getByokUsagePage.mockResolvedValue({ items: [], total: 0, unattributed_requests: 0 });
+    render(<ByokDashboardPage />);
+    expect(await screen.findByText('No user BYOK usage data found.')).toBeInTheDocument();
+    expect(screen.queryByText(/Partial attribution/)).toBeNull();
   });
 
   it('renders per-user BYOK usage with backend-backed validation history', async () => {
@@ -302,7 +367,11 @@ describe('ByokDashboardPage', () => {
     const aliceRow = aliceRowLabel.closest('tr');
     expect(aliceRow).not.toBeNull();
     expect(within(aliceRow as HTMLElement).getByText('openai')).toBeInTheDocument();
-    expect(within(aliceRow as HTMLElement).getByText('sk-a1')).toBeInTheDocument();
+    expect(screen.queryByText('sk-a1')).toBeNull();
+    expect(apiMock.getByokUsagePage).toHaveBeenCalledTimes(1);
+    expect(api.getUsersPage).not.toHaveBeenCalled();
+    expect(api.getAdminUserByokKeys).not.toHaveBeenCalled();
+    expect(api.getLlmUsage).not.toHaveBeenCalled();
     expect(within(aliceRow as HTMLElement).getByText('2')).toBeInTheDocument();
     expect(within(aliceRow as HTMLElement).getByText('200')).toBeInTheDocument();
     expect(within(aliceRow as HTMLElement).getByText(/\$0\.4/)).toBeInTheDocument();
@@ -311,7 +380,7 @@ describe('ByokDashboardPage', () => {
     const bobRow = bobRowLabel.closest('tr');
     expect(bobRow).not.toBeNull();
     expect(within(bobRow as HTMLElement).getByText('anthropic')).toBeInTheDocument();
-    expect(within(bobRow as HTMLElement).getByText('sk-b2')).toBeInTheDocument();
+    expect(screen.queryByText('sk-b2')).toBeNull();
     expect(within(bobRow as HTMLElement).getByText('1')).toBeInTheDocument();
     expect(within(bobRow as HTMLElement).getByText('50')).toBeInTheDocument();
     expect(within(bobRow as HTMLElement).getByText(/\$0\.5/)).toBeInTheDocument();
@@ -466,14 +535,14 @@ describe('ByokDashboardPage', () => {
   });
 
   it('discards a pending approval when the selected organization changes', async () => {
-    orgContext.selectedOrg = alpha;
+    identity.org = alpha;
     apiMock.getSharedProviderKeys.mockResolvedValue({ items: [{ scope_type: 'org', scope_id: alpha.id, provider: 'groq' }] });
     const page = render(<ByokDashboardPage />);
     fireEvent.click(await screen.findByRole('button', { name: /delete/i }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Delete Shared Key' }));
     fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Retire scoped fixture' } });
     fireEvent.change(dialog.getByLabelText('Current password'), { target: { value: 'fixture-password' } });
-    orgContext.selectedOrg = beta;
+    identity.org = beta;
     page.rerender(<ByokDashboardPage />);
     fireEvent.click(dialog.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
