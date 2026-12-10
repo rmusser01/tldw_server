@@ -28,6 +28,7 @@ import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as _ChromaDB_Library
 import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.Embeddings.provider_runtime as _runtime
 import tldw_Server_API.app.core.Embeddings.request_policy as _policy
+import tldw_Server_API.app.core.Embeddings.sync_loop_thread as _sync_bridge
 import tldw_Server_API.app.core.Infrastructure.redis_factory as _redis_factory
 import tldw_Server_API.app.core.Streaming.streams as _streams
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -231,6 +232,8 @@ async def _embeddings_router_lifespan(app):
         logger.info("Shutting down embeddings service")
         await _runtime.embedding_cache.stop_cleanup_task()
         await _runtime.connection_manager.close_all()
+        # Stop, never latch: a restarted app (or an in-process worker during a graceful stop) can start it again.
+        await asyncio.to_thread(_sync_bridge.stop, timeout=10)
         logger.info("Embeddings service shutdown complete")
 
 router = APIRouter(

@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
     BoundedDaemonPool,
     DaemonCapacityError,
 )
+from tldw_Server_API.app.core.Embeddings import provider_resolution
 from tldw_Server_API.app.core.RAG.rag_service import hyde
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
@@ -551,7 +552,7 @@ def test_runtime_local_embedding_call_kwargs_preserves_in_process_local() -> Non
         }
     }
 
-    assert hyde._runtime_local_embedding_call_kwargs(config, "local") == {
+    assert provider_resolution._runtime_local_embedding_call_kwargs(config, "local") == {
         "api_key_override": None,
         "credentials_resolved": True,
     }
@@ -595,7 +596,7 @@ def test_embedding_provider_resolution_matches_sync_ambiguous_bare_model_precede
         }
     }
 
-    assert hyde._embedding_provider_from_config(config) == "openai"
+    assert provider_resolution._embedding_provider_from_config(config) == "openai"
 
 
 @pytest.mark.unit

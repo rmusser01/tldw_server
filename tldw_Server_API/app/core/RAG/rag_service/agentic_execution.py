@@ -24,6 +24,12 @@ from loguru import logger
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_from_config,
+    _embedding_model_spec_from_config,
+    _embedding_provider_from_config,
+    _runtime_local_embedding_call_kwargs,
+)
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     BoundedDaemonPool,
@@ -43,12 +49,8 @@ from .agentic_tools import make_default_registry
 from .evidence_models import DerivedEvidence, RetrievedEvidence
 from .hyde import (
     _credential_base_url,
-    _embedding_model_from_config,
-    _embedding_model_spec_from_config,
-    _embedding_provider_from_config,
     _record_embedding_degraded,
     _resolve_runtime_embedding_call,
-    _runtime_local_embedding_call_kwargs,
 )
 from .types import Document
 

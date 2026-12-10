@@ -50,17 +50,17 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     append_sqlite_media_visibility,
 )
+from tldw_Server_API.app.core.Embeddings.provider_resolution import (
+    _embedding_model_from_config,
+    _embedding_model_spec_from_config,
+    _embedding_provider_from_config,
+)
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
-from .hyde import (
-    _embed_texts_via_runtime,
-    _embedding_model_from_config,
-    _embedding_model_spec_from_config,
-    _embedding_provider_from_config,
-)
+from .hyde import _embed_texts_via_runtime
 from .retrieval_plan import RetrievalPlan
 from .types import DataSource, Document
 from .utils import get_float_env as _get_float_env, normalize_scores as _normalize_scores
