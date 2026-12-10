@@ -71,6 +71,13 @@ class WorkflowsSchemaError(RuntimeError):
 DEFAULT_DB_PATH = DatabasePaths.get_workflows_db_path(DatabasePaths.get_single_user_id())
 
 
+_INSERT_STEP_ATTEMPT = """
+    INSERT INTO workflow_step_attempts(
+        attempt_id, tenant_id, run_id, step_run_id, step_id, attempt_number, status, metadata_json, started_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
 WORKFLOWS_POSTGRES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflows (
     id SERIAL PRIMARY KEY,
@@ -534,13 +541,6 @@ class WorkflowRun:
     tokens_output: int | None = None
     cost_usd: float | None = None
     validation_mode: str | None = "block"
-
-
-_INSERT_STEP_ATTEMPT = """
-    INSERT INTO workflow_step_attempts(
-        attempt_id, tenant_id, run_id, step_run_id, step_id, attempt_number, status, metadata_json, started_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-"""
 
 
 class WorkflowsDatabase:
