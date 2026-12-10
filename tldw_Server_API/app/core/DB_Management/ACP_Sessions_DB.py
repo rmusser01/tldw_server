@@ -977,7 +977,7 @@ class ACPSessionsDB:
         where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         # Safe dynamic SQL: column names are fixed above; values remain bound parameters.
         count_query = f"SELECT COUNT(*) FROM sessions{where_sql}"  # nosec B608
-        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"  # nosec B608
+        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC, session_id ASC LIMIT ? OFFSET ?"  # nosec B608
 
         count_row = conn.execute(count_query, filter_params).fetchone()
         total = count_row[0] if count_row else 0

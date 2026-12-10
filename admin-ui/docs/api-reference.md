@@ -489,7 +489,7 @@ Update a budget. `budgets.provider_budgets` maps a provider to optional `day_usd
 ## 12. ACP (Agent Client Protocol)
 
 ### GET /admin/acp/sessions
-List ACP sessions.
+List ACP sessions. The standalone Sessions view pages through the filtered results and exports the current page. It resolves the distinct owners displayed on that page through `GET /admin/users/{userId}`.
 
 **Query:** `agent_type`, `status`, `limit`, `offset`
 

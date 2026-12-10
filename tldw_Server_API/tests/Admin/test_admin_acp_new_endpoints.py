@@ -127,6 +127,35 @@ class TestACPAdminSessionsList:
         assert body["has_more"] is True
         assert body["next_offset"] == 3
 
+    def test_session_pages_have_a_stable_order_for_identical_creation_times(self, monkeypatch, tmp_path):
+        """Filtering and offset paging must handle ties without merging distinct records."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_acp_agents
+
+        store = _make_store(tmp_path)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB._utcnow_iso",
+            lambda: "2026-03-01T00:00:00+00:00",
+        )
+        for number in range(100, -1, -1):
+            store._db.register_session(f"session-{number:03}", user_id=201)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+            mock.AsyncMock(return_value=store),
+        )
+        app = FastAPI()
+        app.include_router(admin_acp_agents.router)
+        client = TestClient(app)
+        ids = []
+        for offset in range(0, 101, 20):
+            response = client.get("/acp/sessions", params={"user_id": 201, "offset": offset, "limit": 20})
+            assert response.status_code == 200
+            page = response.json()
+            assert page["total"] == 101
+            ids.extend(record["session_id"] for record in page["sessions"])
+        assert ids == [f"session-{number:03}" for number in range(101)]
+
 
 # ===========================================================================
 # 2. GET /admin/acp/agents/metrics
