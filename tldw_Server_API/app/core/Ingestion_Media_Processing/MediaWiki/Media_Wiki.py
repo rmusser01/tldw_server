@@ -22,12 +22,11 @@ from urllib.parse import quote
 import mwparserfromhell
 import mwxml
 import yaml
+from fastapi import HTTPException
 
 #
 # 3rd-Party Imports
 from loguru import logger as _base_logger
-
-from fastapi import HTTPException
 
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database

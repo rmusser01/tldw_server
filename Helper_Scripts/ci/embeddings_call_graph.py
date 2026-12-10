@@ -46,7 +46,7 @@ from __future__ import annotations
 import ast
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 - git with a fixed argv, no shell
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
@@ -73,7 +73,7 @@ OFFLOAD = {"to_thread", "run_in_executor", "run_sync", "submit", "Thread", "Proc
 
 
 def git(*a: str, inp: bytes | None = None) -> bytes:
-    return subprocess.run(["git", *a], input=inp, capture_output=True, check=True).stdout
+    return subprocess.run(["git", *a], input=inp, capture_output=True, check=True).stdout  # nosec B603 B607
 
 
 def load_worktree() -> dict[str, str]:
@@ -840,11 +840,15 @@ def selftest() -> None:
     want = {"bad_direct", "bad_module_attr", "bad_via_helper", "bad_partial_called",
             "bad_nested_call_in_offload", "bad_alias_chain", "bad_lambda_called_here",
             "bad_generator_iterated_here", "bad_import_alias_seam"}
-    assert want <= frames, f"missing: {sorted(want - frames)}"
-    assert not {f for f in frames if f.startswith("good_")}, f"false positive: {sorted(frames)}"
     handed_frames = {k.split(" hands ", 1)[0].split(":", 1)[1] for k in handed}
     want_handed = {"good_lambda_to_async_helper", "good_generator_handed_on"}
-    assert want_handed <= handed_frames, f"not handed off: {sorted(want_handed - handed_frames)}"
+    # Explicit checks, not asserts: the control must hold under python -O too.
+    if not want <= frames:
+        sys.exit(f"SELFTEST FAILED: missing: {sorted(want - frames)}")
+    if any(f.startswith("good_") for f in frames):
+        sys.exit(f"SELFTEST FAILED: false positive: {sorted(frames)}")
+    if not want_handed <= handed_frames:
+        sys.exit(f"SELFTEST FAILED: not handed off: {sorted(want_handed - handed_frames)}")
     print(f"SELFTEST OK: {len(want)} bad frames reported, 0 good frames reported, {len(want_handed)} hand-offs listed")
 
 

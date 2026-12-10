@@ -73,6 +73,8 @@ from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 try:
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embedding_for_config_blocking as create_embedding,
+    )
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_for_config_blocking as create_embeddings_batch,
     )
 
