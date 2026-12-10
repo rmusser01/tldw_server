@@ -36,9 +36,9 @@ from tldw_Server_API.app.core.Chat.chat_exceptions import ChatDatabaseError, Cha
 from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,
     resolve_input_moderation_chat_type,
-    write_mandatory_moderation_audit,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import get_default_provider
+from tldw_Server_API.app.core.Chat.moderation_pipeline import write_mandatory_moderation_audit
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError, MacroValidationError
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config

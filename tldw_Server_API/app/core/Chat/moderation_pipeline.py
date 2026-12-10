@@ -222,11 +222,10 @@ async def write_mandatory_moderation_audit(
         raise
     except Exception as exc:
         logger.error(
-            "Mandatory moderation audit write failed for {} ({}): {}",
+            "Mandatory moderation audit write failed for {} ({}) error_type={}",
             action,
             result,
-            exc,
-            exc_info=True,
+            type(exc).__name__,
         )
         raise MandatoryAuditWriteError("Mandatory audit persistence unavailable") from exc
 
@@ -700,7 +699,7 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
                 cst.metrics.track_moderation_stream_block(str(cst.req_user_id or cst.client_id), category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
-                    cs.write_mandatory_moderation_audit(
+                    write_mandatory_moderation_audit(
                         audit_service=cst.audit_service,
                         audit_context=cst.audit_context,
                         audit_event_type=cs.AuditEventType.SECURITY_VIOLATION,
@@ -728,7 +727,7 @@ async def _out_transform_scoped(cst: "StreamCall", s: str) -> str:
                 cst.metrics.track_moderation_output(str(cst.req_user_id or cst.client_id), "redact", streaming=True, category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
-                    cs.write_mandatory_moderation_audit(
+                    write_mandatory_moderation_audit(
                         audit_service=cst.audit_service,
                         audit_context=cst.audit_context,
                         audit_event_type=cs.AuditEventType.SECURITY_VIOLATION,
