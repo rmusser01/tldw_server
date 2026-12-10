@@ -244,6 +244,12 @@ def test_postgres_store_blocks_cross_recipient_select_claim_update_and_delete(
                 f"TO {ident(role_name)}",
                 connection=conn,
             )
+            # Claiming a valid receipt initializes settings with ON CONFLICT DO NOTHING.
+            backend.execute(
+                "GRANT SELECT (conversation_id), INSERT (conversation_id, settings_json, last_modified) "
+                f"ON conversation_settings TO {ident(role_name)}",
+                connection=conn,
+            )
             authority_tables = (
                 *NATIVE_CHAT_TABLES, *NATIVE_OWNERSHIP_TABLES, *NATIVE_ERASURE_TABLES,
                 "native_chat_transfers", "workspace_chat_startup_receipts",
