@@ -146,7 +146,7 @@
   "api/v1/endpoints/quizzes.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/quizzes_osce.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/rag_health.py": {"monkeypatch": 17, "other": 0, "reason": null},
-  "api/v1/endpoints/rag_unified.py": {"monkeypatch": 94, "other": 0, "reason": null},
+  "api/v1/endpoints/rag_unified.py": {"monkeypatch": 82, "other": 0, "reason": null},
   "api/v1/endpoints/reading.py": {"monkeypatch": 44, "other": 0, "reason": null},
   "api/v1/endpoints/reading_highlights.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/realtime_compat.py": {"monkeypatch": 2, "other": 0, "reason": null},
