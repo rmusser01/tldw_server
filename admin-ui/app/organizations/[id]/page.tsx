@@ -14,7 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { useDeleteOrganizations } from '../use-delete-organizations';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
@@ -85,6 +85,8 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
   const [byokProvider, setByokProvider] = useState('');
   const [byokApiKey, setByokApiKey] = useState('');
   const [showByokApiKey, setShowByokApiKey] = useState(false);
+  const [addingByok, setAddingByok] = useState(false);
+  const changingByok = useRef(false);
   const [deletingByokProvider, setDeletingByokProvider] = useState<string | null>(null);
 
   // Billing / Subscription
@@ -295,52 +297,46 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
   };
 
   const handleAddByokKey = async () => {
-    if (!byokProvider || !byokApiKey) {
-      setError('Provider and API key are required');
-      return;
-    }
-
+    if (changingByok.current || sectionErrors.keys || !byokProvider.trim() || !byokApiKey.trim()) return;
+    changingByok.current = true;
+    setAddingByok(true);
     try {
       setError('');
-      await api.createOrgByokKey(orgId, {
-        provider: byokProvider,
-        api_key: byokApiKey,
-      });
-      setSuccess('Provider key added successfully');
-      setShowAddByok(false);
-      setByokProvider('');
+      await api.createOrgByokKey(orgId, { provider: byokProvider.trim(), api_key: byokApiKey.trim() });
       setByokApiKey('');
+      setByokProvider('');
       setShowByokApiKey(false);
+      setShowAddByok(false);
+      setSuccess('Provider key added successfully');
       void loadData();
-    } catch (err: unknown) {
-      logger.error('Failed to add BYOK key', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to add provider key');
+    } catch {
+      setError('Could not save the provider key for this organization.');
+    } finally {
+      changingByok.current = false;
+      setAddingByok(false);
     }
   };
 
   const handleDeleteByokKey = async (provider: string) => {
-    if (deletingByokProvider === provider) return;
+    if (changingByok.current || sectionErrors.keys) return;
+    changingByok.current = true;
     const generation = loadRequestRef.current;
-    const confirmed = await confirm({
-      title: 'Remove API Key',
-      message: `Remove the API key for ${provider}?`,
-      confirmText: 'Remove',
-      variant: 'danger',
-      icon: 'key',
-    });
-    if (!confirmed || loadRequestRef.current !== generation) return;
-
     try {
+      const confirmed = await confirm({
+        title: 'Remove API Key', message: `Remove ${provider} for ${org?.name} (#${orgId})?`,
+        confirmText: 'Remove', variant: 'danger', icon: 'key',
+      });
+      if (!confirmed || loadRequestRef.current !== generation) return;
       setError('');
       setDeletingByokProvider(provider);
       await api.deleteOrgByokKey(orgId, provider);
       setSuccess('Provider key removed');
       void loadData();
-    } catch (err: unknown) {
-      logger.error('Failed to delete BYOK key', { component: 'OrganizationDetailPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error && err.message ? err.message : 'Failed to delete provider key');
+    } catch {
+      setError('Could not remove the provider key for this organization.');
     } finally {
-      setDeletingByokProvider((prev) => (prev === provider ? null : prev));
+      changingByok.current = false;
+      setDeletingByokProvider(null);
     }
   };
 
@@ -915,8 +911,8 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
                             </div>
                           </div>
                           <DialogFooter>
-                            <Button variant="outline" onClick={() => setShowAddByok(false)}>Cancel</Button>
-                            <Button onClick={handleAddByokKey}>Add Key</Button>
+                            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+                            <Button onClick={handleAddByokKey} disabled={addingByok || !byokProvider.trim() || !byokApiKey.trim()}>Add Key</Button>
                           </DialogFooter>
                         </DialogContent>
                       </Dialog>
@@ -931,8 +927,8 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
                           <TableHeader>
                             <TableRow>
                               <TableHead>Provider</TableHead>
-                              <TableHead>Added</TableHead>
-                              <TableHead>Last Updated</TableHead>
+                              <TableHead>Key hint</TableHead>
+                              <TableHead>Last used</TableHead>
                               <TableHead className="text-right">Actions</TableHead>
                             </TableRow>
                           </TableHeader>
@@ -947,10 +943,10 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
                                   </Badge>
                                 </TableCell>
                                 <TableCell className="text-sm text-muted-foreground">
-                                  {new Date(key.created_at).toLocaleDateString()}
+                                  {key.key_hint || '—'}
                                 </TableCell>
                                 <TableCell className="text-sm text-muted-foreground">
-                                  {new Date(key.updated_at).toLocaleDateString()}
+                                  {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : '—'}
                                 </TableCell>
                                 <TableCell className="text-right">
                                   <Button

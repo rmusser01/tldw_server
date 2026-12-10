@@ -387,3 +387,14 @@ it('uses the same named owner confirmation and preserves a rejected organization
   expect(await screen.findByText(/Org 1 \(#1\).*Requires owner/)).toBeInTheDocument();
   expect(pushMock).not.toHaveBeenCalled();
 });
+
+it('forgets an unsaved provider credential when the organization dialog is cancelled', async () => {
+  const user = userEvent.setup();
+  render(<OrganizationDetailPage />);
+  await user.click(await screen.findByRole('tab', { name: /Keys & Settings/i }));
+  await user.click(await screen.findByRole('button', { name: 'Add Key' }));
+  await user.type(screen.getByLabelText('API Key', { exact: true }), 'disposable-fixture');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await user.click(screen.getByRole('button', { name: 'Add Key' }));
+  expect((screen.getByLabelText('API Key', { exact: true }) as HTMLInputElement).value).toBe('');
+});

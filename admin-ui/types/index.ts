@@ -351,8 +351,8 @@ export interface RetentionPolicyPreviewResponse {
 
 export interface ProviderSecret {
   provider: string;
-  created_at: string;
-  updated_at: string;
+  key_hint?: string | null;
+  last_used_at?: string | null;
 }
 
 export interface LLMProviderOverride {

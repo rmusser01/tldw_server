@@ -1265,6 +1265,23 @@ export async function removeTeamMember(teamId: string, memberId: string | number
   });
 }
 
+function providerKeyMetadata(response: unknown, kind: 'org' | 'user', id: number): ProviderSecret[] {
+  const envelope = response as { user_id?: number; items?: Record<string, unknown>[] } | null;
+  if (!Array.isArray(envelope?.items) || (kind === 'user' && envelope.user_id !== id)) {
+    throw new Error('Provider key scope unavailable');
+  }
+  return envelope.items.map(row => {
+    if (!row || typeof row.provider !== 'string' || (kind === 'org' && (row.scope_type !== 'org' || row.scope_id !== id))) {
+      throw new Error('Unexpected provider key scope');
+    }
+    return {
+      provider: row.provider,
+      key_hint: typeof row.key_hint === 'string' ? row.key_hint : null,
+      last_used_at: typeof row.last_used_at === 'string' ? row.last_used_at : null,
+    };
+  });
+}
+
 /**
  * API client for tldw_server admin operations
  */
@@ -1583,25 +1600,21 @@ export const api = {
   // ============================================
   // Provider Secrets (BYOK)
   // ============================================
-  getUserByokKeys: (userId: string) => requestJson(`/admin/users/${userId}/byok-keys`),
   getByokUsagePage: (params: Record<string, QueryParamValue>, signal?: AbortSignal) =>
     requestJson<ByokUsagePage>(`/admin/byok/usage?${buildQueryString(params)}`, { signal }),
-  getAdminUserByokKeys: (userId: string) => requestJson(`/admin/keys/users/${userId}`),
-  createUserByokKey: (userId: string, data: Record<string, unknown>) => requestJson(`/admin/users/${userId}/byok-keys`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  }),
-  deleteUserByokKey: (userId: string, provider: string) => requestJson(`/admin/users/${userId}/byok-keys/${provider}`, {
-    method: 'DELETE',
-  }),
-  getOrgByokKeys: (orgId: string) => requestJson<ProviderSecret[]>(`/admin/orgs/${orgId}/byok-keys`),
-  createOrgByokKey: (orgId: string, data: Record<string, unknown>) => requestJson(`/admin/orgs/${orgId}/byok-keys`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  }),
-  deleteOrgByokKey: (orgId: string, provider: string) => requestJson(`/admin/orgs/${orgId}/byok-keys/${provider}`, {
-    method: 'DELETE',
-  }),
+  getUserByokKeys: async (userId: string) =>
+    providerKeyMetadata(await api.getAdminUserByokKeys(userId), 'user', Number(userId)),
+  getAdminUserByokKeys: (userId: string) => requestJson(`/admin/keys/users/${encodeURIComponent(userId)}`),
+  deleteUserByokKey: (userId: string, provider: string) =>
+    requestJson(`/admin/keys/users/${encodeURIComponent(userId)}/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+  getOrgByokKeys: async (orgId: string) =>
+    providerKeyMetadata(await requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared`), 'org', Number(orgId)),
+  getPlatformOrgByokKeys: async (orgId: number) =>
+    providerKeyMetadata(await api.getSharedProviderKeys({ scope_type: 'org', scope_id: orgId }), 'org', orgId),
+  createOrgByokKey: (orgId: string, data: { provider: string; api_key: string }) =>
+    requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteOrgByokKey: (orgId: string, provider: string) =>
+    requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
   getOpenAIOAuthStatus: () => requestJson('/users/keys/openai/oauth/status'),
   startOpenAIOAuth: (data?: { credential_fields?: Record<string, unknown>; return_path?: string }) =>
     requestJson('/users/keys/openai/oauth/authorize', {
