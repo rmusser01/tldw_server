@@ -1,9 +1,10 @@
 import React from 'react'
 import { Button } from 'antd'
+import type { AnnouncedMessageOptions } from '@/hooks/useAntdMessage'
 
 type ToastApi = {
   success: (content: React.ReactNode) => unknown
-  open?: (config: { key: string; type: 'success'; duration: number; content: React.ReactNode }) => unknown
+  open?: (config: AnnouncedMessageOptions) => unknown
   destroy?: (key?: string) => unknown
 }
 
@@ -21,7 +22,7 @@ type NoteRestoredToastOptions = {
  * user in Trash, so they can restore several notes in a row; the toast's
  * Open note takes them to the restored note when they want it.
  */
-export const showNoteRestoredToast = (message: ToastApi, { noteId, label, openLabel, onOpen }: NoteRestoredToastOptions) => {
+export const showNoteRestoredToast = (message: ToastApi, { label, openLabel, onOpen }: NoteRestoredToastOptions) => {
   if (typeof message.open !== 'function') {
     message.success(label)
     return
@@ -32,6 +33,7 @@ export const showNoteRestoredToast = (message: ToastApi, { noteId, label, openLa
     key,
     type: 'success',
     duration: 8,
+    announcement: `${label}. ${openLabel}`,
     content: (
       <span className="inline-flex items-center gap-2">
         <span>{label}</span>

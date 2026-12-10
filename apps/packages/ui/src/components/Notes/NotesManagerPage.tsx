@@ -1361,6 +1361,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
 
   const showDeleteUndo = React.useCallback(
     (noteId: string, original: MutationOwner, offerMessage: string, initiator?: Element | null) => {
+      const restoredMessage = t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' })
       const handleUndo = async (): Promise<boolean> => {
         if (!original.isOwnerCurrent()) return false
         const operation = beginNoteMutation(original)
@@ -1380,7 +1381,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             method: 'POST' as any
           })
           operation.requireCurrent()
-          message.success('Note restored')
+          message.success(restoredMessage)
           list.setListMode('active')
           list.setPage(1)
           await operation.refetch()
@@ -1398,7 +1399,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       showNotesUndo({
         key: noteId,
         message: offerMessage,
-        restoredMessage: t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' }),
+        // The toast reports completion even if the offer was dismissed mid-restore.
+        restoredMessage: '',
         onUndo: handleUndo,
         initiator
       })
@@ -1726,10 +1728,21 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       if (restoredIds.size > 0) {
         const count = restoredIds.size
-        message.success(t('option:notesSearch.bulkRestoreSuccess', {
+        const restoredCopy = t('option:notesSearch.bulkRestoreSuccess', {
           count,
           defaultValue: count === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
-        }).replace('{{count}}', String(count)))
+        }).replace('{{count}}', String(count))
+        if (action === 'undoDelete' && count < targets.length) {
+          const total = targets.length
+          const announcement = t('option:notesSearch.bulkRestorePartial', {
+            restored: count,
+            total,
+            defaultValue: 'Restored {{restored}} of {{total}} notes.'
+          }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
+          message.success({ content: restoredCopy, announcement })
+        } else {
+          message.success(restoredCopy)
+        }
         list.setBulkSelectedIds((current) => current.filter((id) => !restoredIds.has(id)))
         await operation.refetch()
         operation.requireCurrent()
@@ -1831,24 +1844,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             defaultValue: total === 1 ? 'Moved {{count}} note to Trash.' : 'Moved {{count}} notes to Trash.'
           }).replace('{{count}}', String(total)),
           initiator,
-          // Says what actually came back; failures stay listed with Retry.
-          onUndo: async () => {
-            const restored = await restoreSelectedBulk(
-              offerNotes.map((note) => ({ ...note, version: undefined })),
-              { action: 'undoDelete', original: operation }
-            )
-            if (!restored) return false
-            return restored === total
-              ? t('option:notesSearch.bulkRestoreSuccess', {
-                  count: total,
-                  defaultValue: total === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
-                }).replace('{{count}}', String(total))
-              : t('option:notesSearch.bulkRestorePartial', {
-                  restored,
-                  total,
-                  defaultValue: 'Restored {{restored}} of {{total}} notes.'
-                }).replace('{{restored}}', String(restored)).replace('{{total}}', String(total))
-          }
+          restoredMessage: '',
+          onUndo: async () => Boolean(await restoreSelectedBulk(
+            offerNotes.map((note) => ({ ...note, version: undefined })),
+            { action: 'undoDelete', original: operation }
+          ))
         })
         const editor = latestEditorRef.current
         editor.removeRecentNotes(Array.from(deletedIds))
@@ -3393,6 +3393,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         editorKeywords={kw.editorKeywords}
         keywordOptions={kw.keywordOptions}
         saveIndicator={ed.saveIndicator}
+        announceSavedStatus={ed.announceSavedStatus}
         saveIssue={ed.saveIssue}
         saveStatusDetail={ed.saveStatusDetail}
         selectedLastSavedAt={ed.selectedLastSavedAt}
