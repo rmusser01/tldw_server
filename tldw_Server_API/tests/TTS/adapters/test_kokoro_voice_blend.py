@@ -4,7 +4,6 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-import torch
 
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.kokoro_adapter import KokoroAdapter
@@ -69,7 +68,7 @@ async def test_pytorch_pipeline_receives_blended_tensor_and_base_language(monkey
             seen["lang"] = lang_code
 
         def load_voice(self, ref):
-            return torch.full((510, 1, 256), 1.0 if "af_bella" in ref else 4.0)
+            return np.full((510, 1, 256), 1.0 if "af_bella" in ref else 4.0, np.float32)
 
         def __call__(self, text, voice, speed, model):
             seen["voice"] = voice
@@ -81,4 +80,5 @@ async def test_pytorch_pipeline_receives_blended_tensor_and_base_language(monkey
     a.kokoro_pt_model = object()
     req = TTSRequest(text="hi", voice=RECIPE, format=AudioFormat.WAV, speed=1.0)
     _ = [c async for c in a._stream_audio_kokoro("hi", RECIPE, "en-us", req)]
-    assert seen["lang"] == "a" and torch.allclose(seen["voice"], torch.tensor(2.0))
+    assert seen["lang"] == "a"
+    assert np.allclose(seen["voice"], 2.0)
