@@ -3,8 +3,10 @@
 
 import asyncio
 import importlib
+import sqlite3
 import threading
 import time
+from dataclasses import replace
 from typing import Callable
 from unittest.mock import patch
 
@@ -843,7 +845,7 @@ class TestPersistentStore:
                 return None
             return self._state, self._version
 
-        def upsert(self, name: str, state: CircuitBreakerStoredState, *, expected_version: int):
+        def upsert(self, name: str, state: CircuitBreakerStoredState, *, expected_version: int, clear_probe_leases=False):
             self.upsert_calls += 1
             if name != self._name:
                 raise CircuitBreakerOptimisticLockError(
@@ -1154,6 +1156,190 @@ class TestPersistentStore:
         assert "error" not in result
         assert result.get("value") == "ok"
         assert db.count_active_probe_leases(name) == 0
+
+    @pytest.mark.parametrize("async_call", [False, True], ids=["sync", "async"])
+    @pytest.mark.asyncio
+    async def test_replacement_worker_finishes_half_open_recovery(self, tmp_path, async_call):
+        path = tmp_path / "recovery.db"
+        name = "restarted"
+        cfg = CircuitBreakerConfig(success_threshold=2, half_open_max_calls=1)
+        first = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path)).get_or_create(name, config=cfg)
+        first.force_half_open()
+        assert first.call(_succeed) == "ok"
+        db = CircuitBreakerRegistryDB(path)
+        stored, version = db.load(name)
+        assert stored.success_count == 1
+        # Older workers saved the in-flight count before releasing the lease.
+        db.upsert(name, replace(stored, half_open_calls=1), expected_version=version)
+        assert db.count_active_probe_leases(name) == 0
+        registry = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path))
+        detached_active = registry.get_all_status()[name]["half_open_calls"]
+        second = registry.get_or_create(name, config=cfg)
+        assert second.can_attempt()
+        result = await second.call_async(_async_succeed) if async_call else second.call(_succeed)
+        assert result == "ok"
+        assert detached_active == 0
+        assert second.is_closed and first.is_closed
+
+    @pytest.mark.asyncio
+    async def test_cancelled_probe_releases_live_slot_without_recording_outcome(self, tmp_path):
+        path = tmp_path / "cancel.db"
+        name = "cancelled"
+        cfg = CircuitBreakerConfig(success_threshold=2, half_open_max_calls=1)
+        first = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path)).get_or_create(name, config=cfg)
+        other_registry = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path))
+        first.force_half_open()
+        entered = asyncio.Event()
+
+        async def wait_for_cancellation():
+            entered.set()
+            await asyncio.Event().wait()
+
+        running = asyncio.create_task(first.call_async(wait_for_cancellation))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert other_registry.get_all_status()[name]["half_open_calls"] == 1
+            second = other_registry.get_or_create(name, config=cfg)
+            assert second.half_open_calls == second.get_status()["half_open_calls"] == 1
+            assert not second.can_attempt()
+            with pytest.raises(CircuitBreakerOpenError):
+                await second.call_async(_async_succeed)
+        finally:
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        assert second.half_open_calls == 0 and second.can_attempt()
+        assert second.get_status()["success_count"] == 0
+        assert second.call(_succeed) == "ok" and second.is_half_open
+        assert first.call(_succeed) == "ok" and first.is_closed
+
+    def test_replacement_can_probe_after_abandoned_lease_expires(self, tmp_path, monkeypatch):
+        path = tmp_path / "abandoned.db"
+        db = CircuitBreakerRegistryDB(path)
+        cfg = CircuitBreakerConfig(success_threshold=2, half_open_max_calls=1)
+        name = "abandoned"
+        first = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path)).get_or_create(name, config=cfg)
+        first.force_half_open()
+        now = time.time()
+        monkeypatch.setattr(_cb_registry_db_module.time, "time", lambda: now)
+        assert db.acquire_probe_lease(name, max_calls=1, ttl_seconds=10, owner_id="departed") is not None
+        second = CircuitBreakerRegistry(persistence_enabled=True, db_path=str(path)).get_or_create(name, config=cfg)
+        assert not second.can_attempt()
+        with pytest.raises(CircuitBreakerOpenError):
+            second.call(_succeed)
+        now += 11
+        assert second.can_attempt() and second.half_open_calls == 0
+        with pytest.raises(TransientError):
+            second.call(_fail_transient)
+        assert second.is_open and first.is_open
+        assert db.count_active_probe_leases(name) == 0
+
+    @pytest.mark.parametrize("failed", [False, True], ids=["success", "failure"])
+    @pytest.mark.parametrize("expired", [False, True], ids=["active", "expired"])
+    @pytest.mark.asyncio
+    async def test_probe_result_belongs_to_its_live_lease(self, tmp_path, monkeypatch, failed, expired):
+        name = "lease-outcome"
+        path = tmp_path / "lease-outcome.db"
+        now = time.time()
+        monkeypatch.setattr(_cb_registry_db_module.time, "time", lambda: now)
+        monkeypatch.setenv("CIRCUIT_BREAKER_HALF_OPEN_LEASE_TTL_SECONDS", "10")
+        cfg = CircuitBreakerConfig(success_threshold=2, half_open_max_calls=2)
+        db = CircuitBreakerRegistryDB(path)
+        transitions = []
+
+        def changed(_breaker, old, new):
+            # A separate connection must already see the notified transition.
+            transitions.append((old, new, CircuitState(db.load(name)[0].state)))
+
+        first = CircuitBreaker(name, config=cfg, state_store=db, on_state_change=[changed])
+        second = CircuitBreaker(name, config=cfg, state_store=CircuitBreakerRegistryDB(path), on_state_change=[changed])
+        first.force_half_open()
+        transitions.clear()
+        first_entered, second_entered, finish_first, finish_second = (asyncio.Event() for _ in range(4))
+        metrics = []
+        monkeypatch.setattr(_infra_cb_module, "_increment_counter", lambda metric, **_: metrics.append(metric))
+
+        async def work(entered, finish, fail=False):
+            entered.set()
+            await finish.wait()
+            if fail:
+                raise TransientError("provider result")
+            return "provider result"
+
+        one = asyncio.create_task(first.call_async(work, first_entered, finish_first, failed))
+        await asyncio.wait_for(first_entered.wait(), 2)
+        if expired:
+            now += 11
+        two = asyncio.create_task(second.call_async(work, second_entered, finish_second))
+        try:
+            await asyncio.wait_for(second_entered.wait(), 2)
+            finish_first.set()
+            if failed:
+                with pytest.raises(TransientError, match="provider result"):
+                    await one
+            else:
+                assert await one == "provider result"
+            current, _ = db.load(name)
+            if expired:
+                assert current.state == CircuitState.HALF_OPEN and current.success_count == 0
+                assert db.count_active_probe_leases(name) == 1
+                assert not transitions
+            elif failed:
+                assert current.state == CircuitState.OPEN
+                assert db.count_active_probe_leases(name) == 0
+            finish_second.set()
+            assert await two == "provider result"
+            assert metrics.count("circuit_breaker_failures_total") == int(failed)
+            assert metrics.count("circuit_breaker_successes_total") == 2 - int(failed)
+            current, _ = db.load(name)
+            if expired:
+                assert current.state == CircuitState.HALF_OPEN and current.success_count == 1
+                assert not transitions
+            else:
+                final = CircuitState.OPEN if failed else CircuitState.CLOSED
+                assert current.state == final
+                assert transitions == [(CircuitState.HALF_OPEN, final, final)]
+        finally:
+            finish_first.set()
+            finish_second.set()
+            await asyncio.gather(one, two, return_exceptions=True)
+
+    def test_probe_retries_version_conflict_without_losing_its_lease(self, tmp_path, monkeypatch):
+        path = tmp_path / "overlap.db"
+        db = CircuitBreakerRegistryDB(path)
+        cfg = CircuitBreakerConfig(success_threshold=2, half_open_max_calls=2)
+        first = CircuitBreaker("shared", config=cfg, state_store=db)
+        peer = CircuitBreaker("shared", config=cfg, state_store=CircuitBreakerRegistryDB(path))
+        first.force_half_open()
+        upsert = db.upsert
+        versions = []
+
+        def overlap(name, state, **kwargs):
+            versions.append(kwargs["expected_version"])
+            if len(versions) == 1:
+                assert peer.call(_succeed) == "ok"
+            return upsert(name, state, **kwargs)
+
+        monkeypatch.setattr(db, "upsert", overlap)
+        assert first.call(_succeed) == "ok"
+        assert len(versions) == 2 and versions[1] == versions[0] + 1
+        assert first.is_closed and peer.is_closed
+        assert db.count_active_probe_leases("shared") == 0
+
+    def test_rejected_transition_keeps_other_workers_probe_lease(self, tmp_path):
+        db = CircuitBreakerRegistryDB(tmp_path / "rollback.db")
+        cb = CircuitBreaker("shared", state_store=db)
+        cb.force_half_open()
+        assert db.acquire_probe_lease("shared", max_calls=1, ttl_seconds=30, owner_id="peer")
+        original = db.load("shared")
+        with db._connect() as conn:
+            conn.execute("CREATE TRIGGER reject_transition BEFORE UPDATE ON circuit_breaker_registry "
+                         "BEGIN SELECT RAISE(ABORT, 'controlled write failure'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="controlled write failure"):
+            cb.reset()
+        assert db.load("shared") == original
+        assert cb.state == CircuitState.HALF_OPEN
+        assert db.count_active_probe_leases("shared") == 1
 
     def test_expired_probe_lease_allows_later_acquisition(self, tmp_path):
         db = CircuitBreakerRegistryDB(tmp_path / "cb_probe_leases_expiry.db")

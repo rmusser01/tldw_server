@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 from functools import wraps
 from typing import Any, Callable, TypeVar
@@ -37,6 +38,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
     CircuitBreakerOptimisticLockError as _StoreOptimisticLockError,
+)
+from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
+    CircuitBreakerProbeLeaseLost as _ProbeLeaseLost,
 )
 from tldw_Server_API.app.core.DB_Management.Circuit_Breaker_Registry_DB import (
     CircuitBreakerRegistryDB as _RegistryDB,
@@ -334,6 +338,7 @@ class CircuitBreaker:
         self._failure_count: int = 0
         self._success_count: int = 0
         self._last_failure_time: float | None = None
+        # Process-local slots. Shared registries use the lease table for admission and status.
         self._half_open_calls: int = 0
         self._last_trip_failure_count: int = 0
 
@@ -446,7 +451,12 @@ class CircuitBreaker:
         """Number of currently active half-open probe calls."""
         with self._lock:
             self._sync_from_store_locked()
-            return self._half_open_calls
+            return self._active_half_open_calls_locked()
+
+    def _active_half_open_calls_locked(self) -> int:
+        if self._state == CircuitState.HALF_OPEN and self._state_store is not None:
+            return self._state_store.count_active_probe_leases(self.name)
+        return self._half_open_calls
 
     def _to_stored_state_locked(self) -> _StoredState:
         return _StoredState(
@@ -475,7 +485,6 @@ class CircuitBreaker:
         self._success_count = int(stored.success_count)
         self._last_failure_time = stored.last_failure_time
         self._last_state_change_time = float(stored.last_state_change_time)
-        self._half_open_calls = int(stored.half_open_calls)
         self._current_recovery_timeout = float(stored.current_recovery_timeout)
         self._last_trip_failure_count = int(stored.last_trip_failure_count)
         self._state_store_version = int(version)
@@ -688,9 +697,11 @@ class CircuitBreaker:
     def _persist_state_locked(
         self,
         mutation_kind: PersistMutationKind = PersistMutationKind.SNAPSHOT_SYNC,
-    ) -> None:
+        *,
+        clear_probe_leases: bool = False,
+    ) -> bool:
         if self._state_store is None:
-            return
+            return True
 
         pending_state = self._to_stored_state_locked()
         mutation = PersistMutation(
@@ -708,10 +719,11 @@ class CircuitBreaker:
                     self.name,
                     pending_state,
                     expected_version=expected_version,
+                    clear_probe_leases=clear_probe_leases and pending_state.state != CircuitState.HALF_OPEN,
                 )
                 self._state_store_version = new_version
                 self._last_store_sync = time.time()
-                return
+                return True
             except _StoreOptimisticLockError as exc:
                 self._emit_persist_conflict(
                     mutation=mutation,
@@ -736,7 +748,7 @@ class CircuitBreaker:
                         self.name,
                         latest_version,
                     )
-                    return
+                    return False
 
                 merged_state = self._merge_persist_conflict_locked(
                     latest=latest_state,
@@ -747,7 +759,17 @@ class CircuitBreaker:
                     merged_state,
                     version=latest_version,
                 )
+                if latest_state.state == CircuitState.HALF_OPEN and merged_state.state != CircuitState.HALF_OPEN:
+                    clear_probe_leases = True
                 pending_state = merged_state
+            except sqlite3.Error:
+                # Local transition fields were prepared before the failed write. A
+                # same-version reload restores them when the transaction rolls back.
+                latest = self._state_store.load(self.name)
+                if latest is not None:
+                    self._apply_stored_state_locked(latest[0], version=latest[1])
+                raise
+        return False
 
     def _attach_state_store(self, state_store: _RegistryDB, *, sync_interval: float = 0.0) -> None:
         with self._lock:
@@ -779,17 +801,11 @@ class CircuitBreaker:
             if self._state == CircuitState.OPEN:
                 return False
             if self._state == CircuitState.HALF_OPEN:
-                if self._state_store is not None:
-                    try:
-                        active = self._state_store.count_active_probe_leases(self.name)
-                        return active < self.config.half_open_max_calls
-                    except Exception as exc:  # noqa: BLE001
-                        logger.debug(
-                            "Circuit breaker '{}' failed reading distributed probe leases: {}",
-                            self.name,
-                            exc,
-                        )
-                return self._half_open_calls < self.config.half_open_max_calls
+                try:
+                    return self._active_half_open_calls_locked() < self.config.half_open_max_calls
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Circuit breaker '{}' failed reading distributed probe leases: {}", self.name, exc)
+                    return False
             return True
 
     def record_success(self) -> None:
@@ -828,11 +844,11 @@ class CircuitBreaker:
                 exc, self.config.ignored_exceptions
             ):
                 with self._lock:
-                    self._on_failure(exc)
+                    self._on_failure(exc, lease_id=lease_id)
             raise
         else:
             with self._lock:
-                self._on_success()
+                self._on_success(lease_id=lease_id)
             return result
         finally:
             if acquired_slot:
@@ -867,7 +883,7 @@ class CircuitBreaker:
                 result = await func(*args, **kwargs)
         except asyncio.TimeoutError:
             with self._lock:
-                self._on_failure(None)
+                self._on_failure(None, lease_id=lease_id)
                 self._emit_timeout()
             raise
         except BaseException as exc:
@@ -875,11 +891,11 @@ class CircuitBreaker:
                 exc, self.config.ignored_exceptions
             ):
                 with self._lock:
-                    self._on_failure(exc)
+                    self._on_failure(exc, lease_id=lease_id)
             raise
         else:
             with self._lock:
-                self._on_success()
+                self._on_success(lease_id=lease_id)
             return result
         finally:
             if acquired_slot:
@@ -903,11 +919,10 @@ class CircuitBreaker:
             self._current_recovery_timeout = self.config.recovery_timeout
             if self._window is not None:
                 self._window.clear()
-            self._clear_probe_leases_locked()
-            self._emit_state_gauge()
-            if old != CircuitState.CLOSED:
-                self._fire_callbacks(old, CircuitState.CLOSED)
-            self._persist_state_locked(PersistMutationKind.RESET)
+            if self._persist_state_locked(PersistMutationKind.RESET, clear_probe_leases=True):
+                self._emit_state_gauge()
+                if old != self._state:
+                    self._fire_callbacks(old, self._state)
             logger.info("Circuit breaker '{}' manually reset", self.name)
 
     def force_open(self) -> None:
@@ -953,18 +968,73 @@ class CircuitBreaker:
 
     def get_status(self) -> dict[str, Any]:
         """Return a JSON-serialisable snapshot of the breaker's state."""
+        return self._get_status(snapshot=None)
+
+    def _listed_state_locked(self, snapshot: dict[str, tuple[_StoredState, int]]) -> _StoredState:
+        """Use the listed version or absence as the precondition for a due recovery transition."""
+        row = snapshot.get(self.name)
+        if row is None:
+            stored, version = self._to_stored_state_locked(), 0
+        else:
+            stored, version = row
+            if version > self._state_store_version:
+                self._apply_stored_state_locked(stored, version=version)
+            elif version == self._state_store_version and stored.last_state_change_time == self._last_state_change_time:
+                # update_config() can adjust the local recovery timeout without a store mutation.
+                stored = replace(stored, current_recovery_timeout=self._current_recovery_timeout)
+
+        now = time.time()
+        if (
+            self._state_store is None
+            or stored.state != CircuitState.OPEN
+            or stored.last_failure_time is None
+            or now - stored.last_failure_time < stored.current_recovery_timeout
+        ):
+            return stored
+
+        half_open = replace(
+            stored, state=CircuitState.HALF_OPEN.value, last_state_change_time=now,
+            failure_count=0, success_count=0, half_open_calls=0,
+        )
+        try:
+            # Versions restart at one after deletion. Compare the observed OPEN
+            # episode too, so this listing cannot advance a replacement row.
+            new_version = self._state_store.upsert(
+                self.name, half_open, expected_version=version, expected_open=row[0] if row else stored,
+            )
+        except _StoreOptimisticLockError:
+            # Report the original snapshot. A replacement can reuse or restart
+            # the version sequence, so the next caller must reload its state.
+            self._state_store_version = 0
+            self._last_store_sync = 0.0
+            return stored
+
+        self._apply_stored_state_locked(half_open, version=new_version)
+        snapshot[self.name] = (half_open, new_version)
+        self._emit_state_gauge()
+        self._fire_callbacks(CircuitState.OPEN, CircuitState.HALF_OPEN)
+        return half_open
+
+    def _get_status(self, snapshot: dict[str, tuple[_StoredState, int]] | None) -> dict[str, Any]:
+        """Use the registry's bulk read when producing a listing."""
         with self._lock:
-            self._sync_from_store_locked()
-            self._maybe_transition_to_half_open()
+            if snapshot is None:
+                self._sync_from_store_locked()
+                self._maybe_transition_to_half_open()
+                stored = self._to_stored_state_locked()
+                active_probes = self._active_half_open_calls_locked()
+            else:
+                stored = self._listed_state_locked(snapshot)
+                active_probes = stored.half_open_calls if stored.state == CircuitState.HALF_OPEN else 0
             result: dict[str, Any] = {
                 "name": self.name,
-                "state": self._state.name,
-                "failure_count": self._failure_count,
-                "success_count": self._success_count,
-                "last_failure_time": self._last_failure_time,
-                "last_state_change_time": self._last_state_change_time,
-                "half_open_calls": self._half_open_calls,
-                "current_recovery_timeout": self._current_recovery_timeout,
+                "state": CircuitState(stored.state).name,
+                "failure_count": stored.failure_count,
+                "success_count": stored.success_count,
+                "last_failure_time": stored.last_failure_time,
+                "last_state_change_time": stored.last_state_change_time,
+                "half_open_calls": active_probes,
+                "current_recovery_timeout": stored.current_recovery_timeout,
                 "settings": {
                     "failure_threshold": self.config.failure_threshold,
                     "recovery_timeout": self.config.recovery_timeout,
@@ -1003,7 +1073,7 @@ class CircuitBreaker:
             self._transition(CircuitState.HALF_OPEN)
 
     def _guard_or_raise(self) -> None:
-        """Raise :class:`CircuitBreakerOpenError` if the call should be rejected.
+        """Reject an OPEN breaker before attempting to reserve a probe slot.
 
         Must be called while ``self._lock`` is held.
         """
@@ -1022,22 +1092,6 @@ class CircuitBreaker:
                 failure_count=self._last_trip_failure_count,
                 recovery_at=recovery_at,
             )
-        if self._state == CircuitState.HALF_OPEN:
-            if self._half_open_calls >= self.config.half_open_max_calls:
-                self._emit_rejection()
-                recovery_at = (
-                    self._last_failure_time + self._current_recovery_timeout
-                    if self._last_failure_time else None
-                )
-                raise CircuitBreakerOpenError(
-                    f"Circuit breaker '{self.name}' HALF_OPEN probe limit reached",
-                    breaker_name=self.name,
-                    category=self._category,
-                    service=self._service,
-                    recovery_timeout=self._current_recovery_timeout,
-                    failure_count=self._failure_count,
-                    recovery_at=recovery_at,
-                )
 
     def _raise_half_open_probe_limit_locked(self) -> None:
         """Raise a standard HALF_OPEN probe-limit rejection error.
@@ -1059,58 +1113,42 @@ class CircuitBreaker:
             recovery_at=recovery_at,
         )
 
-    def _clear_probe_leases_locked(self) -> None:
-        """Best-effort cleanup of distributed HALF_OPEN probe leases."""
-        if self._state_store is None:
-            return
-        try:
-            self._state_store.clear_probe_leases(self.name)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(
-                "Circuit breaker '{}' failed clearing probe leases: {}",
-                self.name,
-                exc,
-            )
-
     def _acquire_half_open_slot(self) -> tuple[bool, str | None]:
         """Try to acquire a half-open probe slot.
 
         Returns ``(acquired, lease_id)`` where ``lease_id`` is only set when
         distributed lease coordination is enabled.
         """
-        if self._state == CircuitState.HALF_OPEN:
+        if self._state != CircuitState.HALF_OPEN:
+            return False, None
+        if self._state_store is None:
             if self._half_open_calls >= self.config.half_open_max_calls:
                 return False, None
-
-            lease_id: str | None = None
-            if self._state_store is not None:
-                try:
-                    lease = self._state_store.acquire_probe_lease(
-                        self.name,
-                        max_calls=self.config.half_open_max_calls,
-                        ttl_seconds=self._half_open_lease_ttl_seconds,
-                        owner_id=self._lease_owner_id,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Circuit breaker '{}' failed to acquire distributed probe lease: {}",
-                        self.name,
-                        exc,
-                    )
-                    return False, None
-                if lease is None:
-                    return False, None
-                lease_id = lease.lease_id
-
             self._half_open_calls += 1
-            return True, lease_id
-        return False, None
+            return True, None
+
+        try:
+            lease = self._state_store.acquire_probe_lease(
+                self.name,
+                max_calls=self.config.half_open_max_calls,
+                ttl_seconds=self._half_open_lease_ttl_seconds,
+                owner_id=self._lease_owner_id,
+                required_state=CircuitState.HALF_OPEN,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Circuit breaker '{}' failed to acquire distributed probe lease: {}", self.name, exc)
+            return False, None
+        if lease is None:
+            self._sync_from_store_locked(force=True)
+            self._guard_or_raise()
+            return False, None
+        return True, lease.lease_id
 
     def _release_half_open_slot_locked(self, lease_id: str | None) -> None:
         """Release a local and distributed half-open probe slot."""
-        if self._half_open_calls > 0:
-            self._half_open_calls -= 1
         if lease_id is None or self._state_store is None:
+            if self._half_open_calls > 0:
+                self._half_open_calls -= 1
             return
         try:
             self._state_store.release_probe_lease(self.name, lease_id)
@@ -1122,9 +1160,64 @@ class CircuitBreaker:
                 exc,
             )
 
-    def _on_success(self) -> None:
+    def _record_probe_result(self, lease_id: str, *, succeeded: bool) -> None:
+        """Apply a probe to the current recovery only while its exact lease is live."""
+        store = self._state_store
+        if store is None:
+            return
+        kind = PersistMutationKind.SUCCESS if succeeded else PersistMutationKind.FAILURE
+        for attempt in range(1, self._persist_retry_attempts + 1):
+            row = store.load(self.name)
+            if row is None:
+                return
+            current, version = row
+            self._apply_stored_state_locked(current, version=version)
+            if current.state != CircuitState.HALF_OPEN:
+                return
+            now = time.time()
+            if succeeded and current.success_count + 1 < self.config.success_threshold:
+                updated = replace(current, success_count=current.success_count + 1, half_open_calls=0)
+            elif succeeded:
+                updated = replace(
+                    current, state=CircuitState.CLOSED, success_count=0, failure_count=0, half_open_calls=0,
+                    last_state_change_time=now, current_recovery_timeout=self.config.recovery_timeout,
+                )
+            else:
+                timeout = current.current_recovery_timeout
+                if self.config.backoff_factor > 1.0:
+                    timeout = min(timeout * self.config.backoff_factor, self.config.max_recovery_timeout)
+                updated = replace(
+                    current, state=CircuitState.OPEN, success_count=0, failure_count=0, half_open_calls=0,
+                    last_state_change_time=now, last_failure_time=now, current_recovery_timeout=timeout,
+                    last_trip_failure_count=current.failure_count + 1,
+                )
+            try:
+                new_version = store.upsert(
+                    self.name, updated, expected_version=version, probe_lease_id=lease_id,
+                    clear_probe_leases=updated.state != CircuitState.HALF_OPEN,
+                )
+            except _ProbeLeaseLost:
+                self._sync_from_store_locked(force=True)
+                return
+            except _StoreOptimisticLockError as exc:
+                self._emit_persist_conflict(
+                    mutation=PersistMutation(kind, version, CircuitState.HALF_OPEN, now),
+                    attempt=attempt, current_version=exc.current_version,
+                )
+                continue
+            self._apply_stored_state_locked(updated, version=new_version)
+            if self._state != CircuitState.HALF_OPEN:
+                self._notify_transition(CircuitState.HALF_OPEN, reason="half_open_failure")
+            return
+        self._sync_from_store_locked(force=True)
+        logger.warning("Circuit breaker '{}' probe outcome exceeded its persistence retry budget", self.name)
+
+    def _on_success(self, *, lease_id: str | None = None) -> None:
         """Record a successful call.  Must be called while ``self._lock`` is held."""
         self._emit_success()
+        if lease_id is not None:
+            self._record_probe_result(lease_id, succeeded=True)
+            return
         transitioned = False
 
         if self._window is not None:
@@ -1142,9 +1235,12 @@ class CircuitBreaker:
         if not transitioned:
             self._persist_state_locked(PersistMutationKind.SUCCESS)
 
-    def _on_failure(self, error: Exception | None = None) -> None:
+    def _on_failure(self, error: Exception | None = None, *, lease_id: str | None = None) -> None:
         """Record a failed call.  Must be called while ``self._lock`` is held."""
         self._emit_failure(error)
+        if lease_id is not None:
+            self._record_probe_result(lease_id, succeeded=False)
+            return
         self._last_failure_time = time.time()
         transitioned = False
 
@@ -1195,8 +1291,6 @@ class CircuitBreaker:
             self._current_recovery_timeout = self.config.recovery_timeout
             if self._window is not None:
                 self._window.clear()
-            self._clear_probe_leases_locked()
-            logger.info("Circuit breaker '{}' CLOSED", self.name)
 
         elif new_state == CircuitState.OPEN:
             if old == CircuitState.HALF_OPEN and self.config.backoff_factor > 1.0:
@@ -1209,23 +1303,25 @@ class CircuitBreaker:
             self._success_count = 0
             self._half_open_calls = 0
             self._last_failure_time = time.time()
-            self._clear_probe_leases_locked()
-            self._emit_trip(reason)
-            logger.warning(
-                "Circuit breaker '{}' OPEN — retry in {:.1f}s",
-                self.name,
-                self._current_recovery_timeout,
-            )
-
         elif new_state == CircuitState.HALF_OPEN:
             self._success_count = 0
             self._failure_count = 0
             self._half_open_calls = 0
-            logger.info("Circuit breaker '{}' HALF_OPEN (probing)", self.name)
 
+        if self._persist_state_locked(PersistMutationKind.TRANSITION, clear_probe_leases=True) and old != self._state:
+            self._notify_transition(old, reason=reason)
+
+    def _notify_transition(self, old: CircuitState, *, reason: str) -> None:
+        """Publish side effects after the new state and its lease changes commit."""
+        if self._state == CircuitState.OPEN:
+            self._emit_trip(reason)
+            logger.warning("Circuit breaker '{}' OPEN — retry in {:.1f}s", self.name, self._current_recovery_timeout)
+        elif self._state == CircuitState.CLOSED:
+            logger.info("Circuit breaker '{}' CLOSED", self.name)
+        else:
+            logger.info("Circuit breaker '{}' HALF_OPEN (probing)", self.name)
         self._emit_state_gauge()
-        self._fire_callbacks(old, new_state)
-        self._persist_state_locked(PersistMutationKind.TRANSITION)
+        self._fire_callbacks(old, self._state)
 
     # -- callbacks ----------------------------------------------------------
 
@@ -1419,15 +1515,23 @@ class CircuitBreakerRegistry:
                 self._db.delete(name)
             return removed
 
-    def get_all_status(self) -> dict[str, dict[str, Any]]:
-        """Return ``{name: status_dict}`` for every registered breaker."""
+    def get_all_status(self, *, include_sources: bool = False) -> dict[str, dict[str, Any]]:
+        """List local and persisted breakers using one versioned snapshot of the shared store."""
         with self._lock:
-            statuses = {
-                name: breaker.get_status()
-                for name, breaker in self._breakers.items()
-            }
-            if self._db is not None:
-                for breaker_name, (stored, _) in self._db.load_all().items():
+            snapshot = self._db.load_all() if self._db is not None else None
+            statuses = {}
+            for name, breaker in self._breakers.items():
+                status = breaker._get_status(snapshot)
+                if include_sources:
+                    status.update(
+                        source="mixed" if snapshot is not None and name in snapshot else "memory",
+                        category=breaker.config.category,
+                        service=breaker.config.service or name,
+                        operation=breaker.config.operation,
+                    )
+                statuses[name] = status
+            if snapshot is not None:
+                for breaker_name, (stored, _) in snapshot.items():
                     if breaker_name in statuses:
                         continue
                     state_name = CircuitState(int(stored.state)).name
@@ -1442,6 +1546,8 @@ class CircuitBreakerRegistry:
                         "current_recovery_timeout": stored.current_recovery_timeout,
                         "settings": {},
                     }
+                    if include_sources:
+                        statuses[breaker_name].update(source="persistent", service=breaker_name, operation="call")
             return statuses
 
     def reset_all(self) -> None:
