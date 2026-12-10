@@ -2678,6 +2678,8 @@ async def unified_batch_pipeline(
     Returns:
         List of results in the same order as queries
     """
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
     if credential_runtime is not None:
         kwargs["credential_runtime"] = credential_runtime
     semaphore = asyncio.Semaphore(max_concurrent)
@@ -2865,7 +2867,7 @@ async def unified_batch_pipeline(
                         result = await task
                         head_results[head_idx] = result
                     except BaseException as exc:  # noqa: BLE001 - surface as error
-                        if isinstance(exc, _RAG_PROVIDER_FAILURES):
+                        if isinstance(exc, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(exc):
                             raise
                         err = exc
                         head_results[head_idx] = exc
@@ -2924,7 +2926,7 @@ async def unified_batch_pipeline(
             head_results = await asyncio.gather(*fallback_coroutines, return_exceptions=True)
 
     for head_result in head_results:
-        if isinstance(head_result, _RAG_PROVIDER_FAILURES):
+        if isinstance(head_result, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(head_result):
             raise head_result
 
     # Build final results in original order, reusing unique results

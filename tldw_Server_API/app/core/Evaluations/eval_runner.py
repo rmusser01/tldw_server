@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime
+from http import HTTPStatus
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
@@ -97,6 +98,25 @@ _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     ChatConfigurationError,
 ) + _OPTIONAL_HTTP_EXCEPTIONS
+
+
+class _EphemeralIndexEmbeddingError(RuntimeError):
+    """The evaluation index could not be embedded: the run fails instead of scoring against the wrong corpus."""
+
+
+_EPHEMERAL_INDEX_EMBEDDING_FAILED = "embedding_index_failed: The evaluation index could not be built."
+
+
+def _http_failure_message(exc: HTTPException) -> str:
+    """``<code>: <message>`` for a run that failed on an HTTP error, without the raw detail of an unknown one."""
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("error_code"):
+        return f"{detail['error_code']}: {detail.get('message') or ''}".rstrip()
+    try:
+        phrase = HTTPStatus(exc.status_code).phrase
+    except ValueError:
+        phrase = "HTTP error"
+    return f"http_{exc.status_code}: {phrase}"
 
 
 def _call_adapter_text(
@@ -520,6 +540,18 @@ class EvaluationRunner:
             logger.info(f"Evaluation run {run_id} completed in {duration:.2f}s")
             return results
 
+        except HTTPException as e:
+            # An embeddings refusal (or any HTTP error) fails the run with its code instead of leaving it running.
+            error_message = _http_failure_message(e)
+            logger.error(f"Evaluation run {run_id} failed: {error_message}")
+            if not self.db.update_run_status(run_id, "failed", error_message=error_message):
+                raise asyncio.CancelledError("Run retired before failure") from e
+
+            webhook_url = eval_config.get("webhook_url")
+            if webhook_url:
+                await self._send_webhook(webhook_url, run_id, eval_id, "failed", {"error": error_message})
+
+            raise
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Evaluation run {run_id} failed: {e}")
             if not self.db.update_run_status(run_id, "failed", error_message=str(e)):
@@ -1146,6 +1178,14 @@ class EvaluationRunner:
                     )
                 except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as re:
                     logger.warning(f"Failed to register ephemeral collection {collection_name}: {re}")
+        except (HTTPException, _EphemeralIndexEmbeddingError):
+            # The build created the collection before embedding, and no TTL row or end-of-run cleanup covers it yet.
+            if collection_name is not None:
+                await self._cleanup_ephemeral_collections(
+                    built_collections=[collection_name],
+                    resolved_user_id=resolved_user_id,
+                )
+            raise
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Ephemeral indexing skipped for {cfg_id}: {e}")
         return collection_name, chunk_index_stats
@@ -1268,9 +1308,14 @@ class EvaluationRunner:
                 m.update({"media_id": doc["id"], "chunk_index": i})
                 metas.append(m)
             # Embeddings, through the runtime: admin policy applies to the index build (TASK-13950.222)
-            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+            # A refusal (HTTPException) propagates as itself; any other embedding failure fails the run (I4, R-I3).
+            try:
+                from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
 
-            vectors = await _embed_texts_via_runtime(docs_text, get_embedding_config())
+                vectors = await _embed_texts_via_runtime(docs_text, get_embedding_config())
+            except (*_EVAL_RUNNER_NONCRITICAL_EXCEPTIONS, ImportError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Evaluation index embedding failed")
+                raise _EphemeralIndexEmbeddingError(_EPHEMERAL_INDEX_EMBEDDING_FAILED) from None
             # Convert numpy arrays to lists if needed
             vecs = []
             for v in vectors:

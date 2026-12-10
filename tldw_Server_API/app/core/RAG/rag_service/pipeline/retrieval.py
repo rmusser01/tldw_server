@@ -771,7 +771,9 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
             asyncio.TimeoutError,
             sqlite3.Error,
         ) as e:
-            if rcfg.runtime.evaluation_fixed_base or (
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+            if is_embeddings_refusal(e) or rcfg.runtime.evaluation_fixed_base or (
                 rcfg.runtime.credential_runtime is not None and isinstance(e, up._RAG_PROVIDER_FAILURES)
             ):
                 raise

@@ -134,6 +134,13 @@ def classify_rag_provider_error(exc: BaseException) -> tuple[str, int, str] | No
         else:
             code, status_code = "provider_unavailable", 502
         return code, status_code, _RAG_PROVIDER_ERROR_MESSAGES[code]
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
+    if is_embeddings_refusal(exc):  # the embeddings runtime refused the request (admin policy, bad configuration)
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return str(detail["error_code"]), exc.status_code, str(detail["message"])[:_MAX_TERMINAL_MESSAGE_LENGTH]
+        return "provider_request_invalid", 400, str(detail)[:_MAX_TERMINAL_MESSAGE_LENGTH]
     return None
 
 

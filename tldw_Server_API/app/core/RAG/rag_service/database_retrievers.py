@@ -57,6 +57,7 @@ from tldw_Server_API.app.core.testing import is_production_like_env
 
 from .hyde import (
     _embed_texts_via_runtime,
+    _embedding_model_from_config,
     _embedding_model_spec_from_config,
     _embedding_provider_from_config,
 )
@@ -2391,6 +2392,13 @@ class MediaDBRetriever(BaseRetriever):
             dimension=dimension,
         )
         if cached_vector is not None:
+            # The memo must not outlive an admin denial: check the policy the runtime would apply before its cache.
+            from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+            if provider:
+                canonical = "local_api" if provider == "local" else provider
+                model = _embedding_model_from_config(user_app_config, model_id_override)
+                _refuse_admin_denied_provider(canonical, f"{canonical}:{model}" if model else None)
             return [cached_vector]
         embeddings = await embed()
         if embeddings and embeddings[0]:
@@ -5266,12 +5274,15 @@ class MultiDatabaseRetriever:
         # Filter out failures, keeping each source's results in their own list. The
         # grouping is what makes rank-based fusion possible below; flattening first
         # throws away the only information that tells the two scales apart.
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
+
         per_source: list[list[Document]] = []
         for source, res in zip(task_sources, results):
             if (
                 getattr(self, "credential_runtime", None) is not None
                 and isinstance(res, (ByokResolutionError, ChatAPIError))
-            ):
+            ) or is_embeddings_refusal(res):
+                # An embeddings refusal (admin policy, bad configuration) is the request's answer, not a source outage.
                 raise res
             if isinstance(res, Exception):
                 if config is not None and config.require_existing_index:
