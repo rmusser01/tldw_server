@@ -28,6 +28,7 @@ Reproduced on unchanged dev with the stock native regression test. PostgreSQL re
 ADR required: no. This fixes native source catalog selection and retains the existing Media migration and PostgreSQL target definitions.
 Dev reproduced the real PostgreSQL transfer failure and the isolated SQLite classification test saw generated FTS tables slated for copy. Using the native SQLite catalog fixed both. All 47 selected tests passed on Python 3.12 and 3.14, including native PostgreSQL transfer, with zero skips. Existing name and explicit exclusions remain available. Older SQLite engines without table-list metadata still use the historical name filters. The Media guide describes catalog-based exclusion. Differential Ruff and Bandit found no new diagnostics.
 All 47 selected cases passed on each Python runtime with native PostgreSQL and SQLite, with no skips.
+Published the verified follow-up against dev. https://github.com/rmusser01/tldw_server/pull/4515 remains In Progress pending merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
