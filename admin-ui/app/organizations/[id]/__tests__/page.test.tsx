@@ -76,6 +76,7 @@ vi.mock('@/lib/billing', async (importOriginal) => {
 vi.mock('@/lib/api-client', () => ({
   api: {
     getOrganization: vi.fn(),
+    deleteOrganization: vi.fn(),
     createOrgInvite: vi.fn(),
     getOrgMembers: vi.fn(),
     getTeams: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  deleteOrganization: ReturnType<typeof vi.fn>;
   getOrganization: ReturnType<typeof vi.fn>;
   createOrgInvite: ReturnType<typeof vi.fn>;
   getOrgMembers: ReturnType<typeof vi.fn>;
@@ -370,4 +372,18 @@ describe('organization read ownership', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Retry organization' }));
     expect(await screen.findByRole('heading', { name: 'Org 2' })).toBeInTheDocument();
   });
+});
+
+it('uses the same named owner confirmation and preserves a rejected organization', async () => {
+  const user = userEvent.setup();
+  apiMock.deleteOrganization.mockRejectedValueOnce(new Error('Requires owner'));
+  confirmMock.mockResolvedValueOnce(false);
+  render(<OrganizationDetailPage />);
+  const button = await screen.findByRole('button', { name: 'Delete Organization' });
+  await user.click(button);
+  expect(confirmMock.mock.calls[0][0].message).toContain('Org 1 (#1)');
+  expect(apiMock.deleteOrganization).not.toHaveBeenCalled();
+  await user.click(button);
+  expect(await screen.findByText(/Org 1 \(#1\).*Requires owner/)).toBeInTheDocument();
+  expect(pushMock).not.toHaveBeenCalled();
 });

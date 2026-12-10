@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { useDeleteOrganizations } from '../use-delete-organizations';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import {
   ArrowLeft, Building2, Users, UserPlus, Trash2, Key, Shield, Plus, Eye, EyeOff, ListChecks, Pencil
@@ -102,7 +103,7 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
   const [editOrgSlug, setEditOrgSlug] = useState('');
   const [editOrgError, setEditOrgError] = useState('');
   const [updatingOrg, setUpdatingOrg] = useState(false);
-  const [deletingOrg, setDeletingOrg] = useState(false);
+  const deletion = useDeleteOrganizations();
 
   const loadData = useCallback(async () => {
     const requestId = loadRequestRef.current + 1;
@@ -406,26 +407,10 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
 
   const handleDeleteOrganization = async () => {
     if (!org) return;
-    const memberCount = members.length;
     const generation = loadRequestRef.current;
-    const confirmed = await confirm({
-      title: 'Delete Organization',
-      message: `Delete "${org.name}"? This organization has ${memberCount} member${memberCount === 1 ? '' : 's'}.`,
-      confirmText: 'Delete',
-      variant: 'danger',
-      icon: 'delete',
-    });
-    if (!confirmed || loadRequestRef.current !== generation) return;
-    try {
-      setDeletingOrg(true);
-      await api.deleteOrganization(orgId);
-      router.push('/organizations');
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to delete organization';
-      setError(message);
-    } finally {
-      setDeletingOrg(false);
-    }
+    const result = await deletion.remove([org], () => loadRequestRef.current === generation);
+    if (result?.removed.length) router.push('/organizations');
+    if (result?.failed.length) setError(result.failed[0].message);
   };
 
   if (loading) {
@@ -506,8 +491,8 @@ function OrganizationDetailPageInner({ orgId }: { orgId: string }) {
                 <Button
                   variant="outline"
                   onClick={handleDeleteOrganization}
-                  disabled={deletingOrg}
-                  loading={deletingOrg}
+                  disabled={deletion.busy}
+                  loading={deletion.busy}
                   loadingText="Deleting..."
                 >
                   <Trash2 className="mr-2 h-4 w-4" />
