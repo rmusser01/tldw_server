@@ -34,7 +34,7 @@ const MAX_ENTRIES = 64
 const MAX_RECORD_BYTES = 256 * 1024
 const MAX_ID_LENGTH = 512
 const bucket = createLocalRegistryBucket<unknown>({ prefix: "tts-backend-preferences:" })
-const session = new Map<TtsPreferenceSurface, LocalRegistryRecord<unknown>>()
+const session = new Map<string, LocalRegistryRecord<unknown>>()
 let sessionRevision = -1
 let removalEpoch = 0
 
@@ -192,6 +192,11 @@ export async function captureTtsPreferenceScope(): Promise<TtsPreferenceScope> {
 }
 
 const scopeKey = (ownerId: string, surface: TtsPreferenceSurface) => JSON.stringify([ownerId, surface])
+const sessionKey = (scope: TtsPreferenceScope, surface: TtsPreferenceSurface) => JSON.stringify([scope, surface])
+
+/** Durable conditional writes need Web Locks; HTTP LAN pages can use memory instead. */
+export const supportsTtsPreferencePersistence = () =>
+  typeof navigator !== "undefined" && typeof navigator.locks?.request === "function"
 
 export async function loadTtsBackendPreferences(
   scope: TtsPreferenceScope, surface: TtsPreferenceSurface
@@ -199,9 +204,9 @@ export async function loadTtsBackendPreferences(
   const epoch = removalEpoch
   assertCurrent(scope, epoch)
   const ownerId = scope[1]
-  const expected = ownerId
+  const expected = ownerId && supportsTtsPreferencePersistence()
     ? await bucket.get(scopeKey(ownerId, surface), { failClosed: true })
-    : session.get(surface) ?? null
+    : session.get(sessionKey(scope, surface)) ?? null
   assertCurrent(scope, epoch)
   return { scope, surface, record: normalizeTtsBackendPreferences(expected?.value), expected, removalEpoch: epoch }
 }
@@ -216,25 +221,33 @@ export async function saveTtsBackendPreferences(
   const next = normalizeTtsBackendPreferences(record)
   if (!next) throw new Error("The TTS preferences are too large or invalid.")
   const ownerId = scope[1]
+  const durable = ownerId !== null && supportsTtsPreferencePersistence()
+  const stored = { value: next, updatedAt: Date.now() }
   let saved: boolean
-  const updatedAt = Date.now()
   if (ownerId) {
-    // Credential rotation for the same owner does not invalidate a saved selection.
     const owner = await resolveRecipePersistenceOwnerView()
-    if (owner?.ownerId !== ownerId) throw new Error("The TTS account or server changed.")
+    // A durable record survives credential rotation; the session is scoped to the current authority.
+    if (owner?.ownerId !== ownerId || (!durable && owner.authorizationRevision !== scope[2])) {
+      throw new Error("The TTS account or server changed.")
+    }
     assertCurrent(scope, epoch)
-    saved = await bucket.set(scopeKey(ownerId, surface), next, updatedAt, expected,
+  }
+  if (durable) {
+    saved = await bucket.set(scopeKey(ownerId, surface), next, stored.updatedAt, expected,
       () => scope[0] === getAuthConnectionRevision() && epoch === removalEpoch)
   } else {
-    saved = (session.get(surface) ?? null) === expected
-    if (saved) session.set(surface, { value: next, updatedAt })
+    const key = sessionKey(scope, surface)
+    const current = session.get(key)
+    // Query caching can copy snapshots; compare their revisions, not object identity.
+    saved = current?.updatedAt === expected?.updatedAt
+    if (saved) {
+      if (current) stored.updatedAt = Math.max(stored.updatedAt, current.updatedAt + 1)
+      session.set(key, stored)
+    }
   }
   assertCurrent(scope, epoch)
   if (!saved) throw new Error("Could not save speech preferences. Storage may be unavailable or another tab may have saved newer choices.")
-  return {
-    ...snapshot, record: next,
-    expected: ownerId ? { value: next, updatedAt } : session.get(surface) ?? null
-  }
+  return { ...snapshot, record: next, expected: stored }
 }
 
 export async function readSavedTtsSelection(

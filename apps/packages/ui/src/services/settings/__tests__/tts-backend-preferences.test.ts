@@ -43,6 +43,9 @@ const capability = {
 }
 
 const changeAuthority = () => window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+const disableWebLocks = () => vi.stubGlobal("navigator", Object.create(window.navigator, {
+  locks: { configurable: true, value: undefined }
+}))
 const deferred = () => {
   let release!: () => void
   const promise = new Promise<void>((resolve) => { release = resolve })
@@ -232,6 +235,75 @@ describe("TTS preference persistence", () => {
     const pendingSave = await secondTab.set(key, rememberTtsBackendSelection(null, saved), Date.now(), expected)
     expect(pendingSave).toBe(false)
     expect((await loadTtsBackendPreferences(outgoing, "settings")).record).toBeNull()
+  })
+
+  it("saves a verified owner's choices for the session without touching a durable record when Web Locks are absent", async () => {
+    const scope = await captureTtsPreferenceScope()
+    const original = rememberTtsBackendSelection(null, saved)
+    await saveTtsBackendPreferences(await loadTtsBackendPreferences(scope, "playground"), original)
+
+    disableWebLocks()
+    const snapshot = await loadTtsBackendPreferences(scope, "playground")
+    await saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(null, legacy))
+
+    expect((await loadTtsBackendPreferences(scope, "playground")).record?.active).toEqual(legacy)
+    expect(snapshot.record).toBeNull()
+    expect((await createLocalRegistryBucket({ prefix }).get(JSON.stringify([ownerA.ownerId, "playground"])))?.value).toEqual(original)
+  })
+
+  it("rejects a stale same-session Save without changing the winning selection", async () => {
+    disableWebLocks()
+    const scope = await captureTtsPreferenceScope()
+    const first = await loadTtsBackendPreferences(scope, "settings")
+    const second = await loadTtsBackendPreferences(scope, "settings")
+    await saveTtsBackendPreferences(first, rememberTtsBackendSelection(null, saved))
+
+    await expect(saveTtsBackendPreferences(second, rememberTtsBackendSelection(null, legacy))).rejects.toThrow()
+    expect((await loadTtsBackendPreferences(scope, "settings")).record?.active).toEqual(saved)
+    expect((await createLocalRegistryBucket({ prefix }).list()).records).toEqual({})
+  })
+
+  it("honors copied session snapshots without letting two saves in one tick share a revision", async () => {
+    disableWebLocks()
+    vi.spyOn(Date, "now").mockReturnValue(1000)
+    const scope = await captureTtsPreferenceScope()
+    const value = rememberTtsBackendSelection(null, saved)
+    const first = await saveTtsBackendPreferences(await loadTtsBackendPreferences(scope, "playground"), value)
+
+    await saveTtsBackendPreferences(structuredClone(first), value)
+
+    await expect(saveTtsBackendPreferences(first, rememberTtsBackendSelection(null, legacy))).rejects.toThrow()
+    expect((await loadTtsBackendPreferences(scope, "playground")).record?.active).toEqual(saved)
+  })
+
+  it("keeps session choices separate across surfaces and verified owners", async () => {
+    disableWebLocks()
+    const a = await captureTtsPreferenceScope()
+    await saveTtsBackendPreferences(await loadTtsBackendPreferences(a, "settings"), rememberTtsBackendSelection(null, saved))
+
+    expect((await loadTtsBackendPreferences(a, "playground")).record).toBeNull()
+    vi.mocked(resolveRecipePersistenceOwnerView).mockResolvedValue(ownerB)
+    const b = await captureTtsPreferenceScope()
+    expect((await loadTtsBackendPreferences(b, "settings")).record).toBeNull()
+  })
+
+  it("rejects a session Save waiting for owner verification when the connection changes", async () => {
+    disableWebLocks()
+    const scope = await captureTtsPreferenceScope()
+    const snapshot = await loadTtsBackendPreferences(scope, "playground")
+    const release = deferred()
+    vi.mocked(resolveRecipePersistenceOwnerView).mockImplementationOnce(async () => {
+      await release.promise
+      return ownerA
+    })
+    const operation = saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(null, saved))
+    const retired = expect(operation).rejects.toThrow("The TTS account or server changed.")
+
+    changeAuthority()
+    release.release()
+
+    await retired
+    expect((await loadTtsBackendPreferences(await captureTtsPreferenceScope(), "playground")).record).toBeNull()
   })
 
   it("keeps ownerless choices in memory only until an authority change", async () => {

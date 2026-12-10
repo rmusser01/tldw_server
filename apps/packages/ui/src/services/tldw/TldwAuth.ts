@@ -396,8 +396,12 @@ export class TldwAuthService {
     }
     const outgoing = await captureTtsPreferenceScope().catch(() => null)
     if (revision !== getAuthConnectionRevision()) return
+    // An unverified self-hosted owner can still have durable preferences.
     const speechPreferencesCleared = outgoing
-      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(
+          () => outgoing[1] !== null || this.isHostedMode(),
+          () => false
+        )
       : false
     const outcome = (remoteLogoutConfirmed: boolean): LogoutOutcome => {
       if (!speechPreferencesCleared) return { speechPreferencesCleared: false, remoteLogoutConfirmed }

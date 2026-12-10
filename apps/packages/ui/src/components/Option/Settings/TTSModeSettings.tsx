@@ -1,7 +1,7 @@
 import { SaveButton } from "@/components/Common/SaveButton"
 import { speakBrowserUtterance } from "@/services/browser-speech"
 import { GatewayVoiceField } from "@/components/Common/GatewayVoiceField"
-import { readTtsCatalog, runTtsCatalogAction, useTtsCatalogRevision, useTtsCatalogScope, useTtsProvidersCatalog } from "@/hooks/useTtsCatalogScope"
+import { readTtsCatalog, runTtsCatalogAction, useTtsCatalogScope, useTtsProvidersCatalog } from "@/hooks/useTtsCatalogScope"
 import { generateSpeech, getModels, getVoices } from "@/services/elevenlabs"
 import { generateOpenAITTS } from "@/services/openai-tts"
 import {
@@ -51,7 +51,7 @@ import { describeTtsPrice, useTtsPricingClock } from "@/utils/tts-pricing"
 import {
   chooseTtsBackendSelection, isCanonicalTtsGateway, LEGACY_TTS_SELECTION,
   loadTtsBackendPreferences, rememberTtsBackendSelection, resolveTtsSelectionFormat,
-  restoreTtsBackendSelection, saveTtsBackendPreferences, ttsPlaygroundPreferencesKey, ttsSelectionFields, ttsSelectionFromFields,
+  restoreTtsBackendSelection, saveTtsBackendPreferences, supportsTtsPreferencePersistence, ttsPlaygroundPreferencesKey, ttsSelectionFields, ttsSelectionFromFields,
   type TtsBackendPreferences, type TtsPreferenceSnapshot
 } from "@/services/settings/tts-backend-preferences"
 
@@ -82,11 +82,14 @@ const isAbortError = (error: unknown) =>
     : error instanceof Error && error.name === "AbortError"
 
 export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
-  const revision = useTtsCatalogRevision()
-  return <TTSModeSettingsForm key={revision} hideBorder={hideBorder} />
+  const catalogScope = useTtsCatalogScope(true)
+  return <TTSModeSettingsForm key={JSON.stringify(catalogScope.key)} hideBorder={hideBorder} catalogScope={catalogScope} />
 }
 
-const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
+const TTSModeSettingsForm = ({ hideBorder, catalogScope }: {
+  hideBorder?: boolean
+  catalogScope: ReturnType<typeof useTtsCatalogScope>
+}) => {
   const { t, i18n } = useTranslation(["settings", "playground"])
   const message = useAntdMessage()
   const { setTTSEnabled } = useWebUI()
@@ -186,10 +189,9 @@ const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
     setValues: setFormValues
   } = form
 
-  const catalogScope = useTtsCatalogScope(true)
   const preferenceSnapshot = React.useRef<TtsPreferenceSnapshot | null>(null)
   const history = React.useRef<TtsBackendPreferences | null>(null)
-  const { status, data, refetch } = useQuery({
+  const { status, data, isFetchedAfterMount, refetch } = useQuery({
     queryKey: ["fetchTTSSettings", "form", ...catalogScope.key],
     queryFn: () => readTtsCatalog(catalogScope.revision, async () => {
       const [settings, snapshot] = await Promise.all([
@@ -198,18 +200,21 @@ const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
       return { ...settings, preferenceSnapshot: snapshot }
     }),
     enabled: catalogScope.ready,
+    staleTime: 0,
+    refetchOnMount: "always",
     placeholderData: undefined
   })
 
   React.useEffect(() => {
-    if (!data || preferenceSnapshot.current) return
+    // Reopening the form must capture the current revision, not the old query cache.
+    if (!data || !isFetchedAfterMount || preferenceSnapshot.current) return
     const { preferenceSnapshot: loaded, ...settings } = data
     preferenceSnapshot.current = loaded
     history.current = loaded.record
     const initial = { ...getFormValues(), ...settings, ...ttsSelectionFields(loaded.record?.active ?? LEGACY_TTS_SELECTION) }
     setFormValues(initial)
     form.resetDirty(initial)
-  }, [data, form, getFormValues, setFormValues])
+  }, [data, form, getFormValues, isFetchedAfterMount, setFormValues])
 
   React.useEffect(() => {
     const key = String(form.values.elevenLabsApiKey || "").trim()
@@ -1061,7 +1066,7 @@ const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
     }
   }, [awaitingBackendCatalog, catalogScope.revision, form.values, selectedBackend, selectedBackendCaps, selectedModelCaps, stopPreview, t])
 
-  if (status === "pending") {
+  if (status === "pending" || (status === "success" && !isFetchedAfterMount)) {
     return <Skeleton active />
   }
   if (status === "error") {
@@ -1795,6 +1800,11 @@ const TTSModeSettingsForm = ({ hideBorder }: { hideBorder?: boolean }) => {
           </div>
         </div>
 
+        {form.values.ttsProvider === "tldw" && (!catalogScope.key[1] || !supportsTtsPreferencePersistence()) && (
+          <p className="text-sm text-text-subtle">
+            {t("playground:tts.preferences.sessionOnly", "Speech selections are saved only for this session.")}
+          </p>
+        )}
         <div className="flex justify-end">
           <SaveButton
             btnType="submit"

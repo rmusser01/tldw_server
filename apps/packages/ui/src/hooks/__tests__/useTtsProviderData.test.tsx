@@ -117,6 +117,39 @@ describe("useTtsProviderData", () => {
     }
   })
 
+  it("retries an unverified catalog owner on reconnect without an auth revision change", async () => {
+    const owner = { ownerId: "verified-owner", authorizationRevision: "verified-authority" }
+    vi.mocked(resolveRecipePersistenceOwnerView).mockResolvedValueOnce(null).mockResolvedValue(owner)
+    const { result } = renderHook(() => useTtsProviderData({ provider: "tldw" }), { wrapper: buildHarness().wrapper })
+
+    await waitFor(() => expect(result.current.catalogScope.ready).toBe(true))
+    const revision = result.current.catalogScope.revision
+    expect(result.current.catalogScope.key).toEqual([revision, null, null])
+
+    try {
+      act(() => onlineManager.setOnline(false))
+      act(() => onlineManager.setOnline(true))
+      await waitFor(() => expect(result.current.catalogScope.key).toEqual([
+        revision, owner.ownerId, owner.authorizationRevision
+      ]))
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it("reports a failed provider load and clears the error after a retry", async () => {
+    const unavailable = new Error("Server unavailable")
+    const recovered = { providers: { openrouter: { models: ["Vendor/Model"] } }, voices: {} }
+    vi.mocked(fetchTtsProviders).mockRejectedValueOnce(unavailable).mockResolvedValue(recovered)
+    const { result } = renderHook(() => useTtsProviderData({ provider: "tldw" }), { wrapper: buildHarness().wrapper })
+
+    await waitFor(() => expect(result.current.providersError).toBe(unavailable))
+    expect(result.current.providersLoading).toBe(false)
+    await act(async () => { await result.current.refetchTtsProviders() })
+    await waitFor(() => expect(result.current.providersInfo).toEqual(recovered))
+    expect(result.current.providersError).toBeNull()
+  })
+
   it("loads ElevenLabs metadata with a bounded timeout", async () => {
     vi.mocked(getVoices).mockResolvedValue([
       { voice_id: "voice-1", name: "Voice 1" }

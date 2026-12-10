@@ -161,10 +161,21 @@ describe("TldwAuthService session identity", () => {
   it("removes the outgoing owner's speech settings before discarding credentials on explicit logout", async () => {
     const outgoing = [0, "opaque-owner", "auth-revision"] as const
     mocks.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
-    await (await makeAuth()).logout()
+    await expect((await makeAuth()).logout()).resolves.toBeUndefined()
     expect(mocks.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
     expect(mocks.removeCurrentTtsBackendPreferences.mock.invocationCallOrder[0])
       .toBeLessThan(mocks.updateConfig.mock.invocationCallOrder[0])
+  })
+
+  it("reports incomplete speech cleanup when it cannot verify the outgoing owner", async () => {
+    const outgoing = [0, null, null] as const
+    mocks.captureTtsPreferenceScope.mockResolvedValueOnce(outgoing)
+
+    const outcome = await (await makeAuth()).logout()
+
+    expect(mocks.removeCurrentTtsBackendPreferences).toHaveBeenCalledWith(outgoing)
+    expect(mocks.updateConfig).toHaveBeenCalledWith({ accessToken: undefined, refreshToken: undefined })
+    expect(outcome).toEqual({ speechPreferencesCleared: false, remoteLogoutConfirmed: true })
   })
 
   it.each([true, false])("reports incomplete speech cleanup separately from remote sign-out confirmation (%s)", async (remoteLogoutConfirmed) => {

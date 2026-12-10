@@ -580,3 +580,19 @@ its mock before the request began.
 
 A future PR still requires the requester's Change summary and the normal
 protected merge flow.
+
+**Follow-up on draft PR #4474.** On reconnect, retry an unavailable owner and
+retire drafts and previews from the old scope when a verified owner becomes
+available. Reopening Settings captures a fresh save snapshot rather than
+initializing from an older query-cache entry. Speech Playground offers a
+retry after a failed initial catalog load without dropping the narration.
+Browsers without Web Locks keep choices for the current session only;
+durable writes still require the same conditional update. Sign-out and reset
+warn when they could not verify durable cleanup. [ADR-152](../../ADR/152-browser-tts-selection-ownership.md)
+still governs ownership and durable storage. No new ADR is needed for these
+recovery fixes.
+
+Verification: 662 UI tests passed; the one remaining failure reproduced
+on clean `dev`. The mocked Chromium preference flow, production and strict
+WebUI typechecks, scoped and shared UI lint, Backlog checks, and runtime Bandit
+passed. No live provider probe was rerun.
