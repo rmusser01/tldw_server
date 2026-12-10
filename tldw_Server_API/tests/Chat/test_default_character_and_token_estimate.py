@@ -7,14 +7,16 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+
 pytestmark = pytest.mark.unit
 
+from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_helpers import (
     get_or_create_character_context,
     invalidate_default_character_id_cache,
 )
-from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 
 
 class _CountingChatDB:
@@ -171,7 +173,7 @@ async def _enqueue_with_non_stream(
         "moderation_getter": lambda: None,
     }
     base.update(kwargs_extra)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     with pytest.raises(HTTPException) as excinfo:
         await chat_service.execute_non_stream_call(**base)
@@ -215,7 +217,7 @@ async def test_streaming_token_estimate_threaded(monkeypatch):
     """Streaming queue admission receives the threaded estimate without recompute."""
     calls = _estimate_counter(monkeypatch)
     queue = _AdmissionRejectQueue()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     with pytest.raises(HTTPException) as excinfo:
         await chat_service.execute_streaming_call(

@@ -472,6 +472,7 @@ import tldw_Server_API.app.core.Chat.completion_execution as _completion_executi
 import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
@@ -1354,7 +1355,7 @@ async def _select_auto_chat_llm_router_choice(
         try:
             with llm_call_context(records_itself=True):
                 response = await await_owned_worker(
-                    _chat_service.perform_chat_api_call_async(
+                    _gateway.perform_chat_api_call_async(
                         api_endpoint=router_model.provider,
                         messages_payload=router_messages,
                         api_key=handle.api_key,

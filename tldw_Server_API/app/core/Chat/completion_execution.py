@@ -20,6 +20,7 @@ import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetr
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
@@ -367,7 +368,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
                 or (state.target_api_provider in {"openai", "groq", "mistral"})
             )
         )
-        and _chat_service.perform_chat_api_call is deps._ORIGINAL_PERFORM_CHAT_API_CALL
+        and _gateway.perform_chat_api_call is deps._ORIGINAL_PERFORM_CHAT_API_CALL
     )
 
     def _mock_chat_call(**kwargs):
@@ -426,7 +427,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
     if use_mock_provider and state.provider in {"openai", "groq", "mistral"}:
         state.llm_call_func = partial(_mock_chat_call, **state.cleaned_args)
     else:
-        state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+        state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
 
     def _active_provider_uses_openai_oauth() -> bool:
         active_handle = state.active_credential.get("handle")
@@ -515,7 +516,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
                 try:
                     # Checked at the call on its own handle. The usage row keeps the first handle's
                     # source, which differs only if the user's OAuth key was deleted mid-request (TASK-13955).
-                    refreshed_response = _chat_service.perform_chat_api_call(**refreshed_args, llm_surface=llm_surface)
+                    refreshed_response = _gateway.perform_chat_api_call(**refreshed_args, llm_surface=llm_surface)
                     _record_openai_oauth_retry("success")
                     return refreshed_response
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as retry_exc:
@@ -840,7 +841,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                 raise deps._provider_credential_http_exception_for_code("missing_provider_credentials")
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
-            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+            state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
             continue
 
         if replay_certified and stream_error_code == "provider_unavailable":
@@ -879,7 +880,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                 state.cleaned_args = state.refreshed_args
                 state.model = state.refreshed_model or state.model
                 state.selected_provider = fallback_provider
-                state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+                state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
                 continue
 
         if state.oauth_retry_state["attempted"]:
@@ -966,7 +967,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
                 )
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
-            state.llm_call_func = partial(_chat_service.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+            state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
     persona_telemetry: dict[str, Any] | None = None
     assistant_reply_text = (
         _extract_assistant_text_from_completion_payload(encoded_payload)
