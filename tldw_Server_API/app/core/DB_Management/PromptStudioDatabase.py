@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from configparser import ConfigParser
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -44,14 +44,16 @@ from .backends.query_utils import (
     replace_insert_or_ignore,
 )
 from .prompt_studio_db.prompt_fields import _prepare_prompt_record_fields  # noqa: F401 - re-exported for endpoints
+from .prompt_studio_db.repositories.bootstrap import BootstrapRepository, ensure_bootstrap_columns
 from .prompt_studio_db.repositories.evaluations import EvaluationsRepository
 from .prompt_studio_db.repositories.jobs import JobsRepository
+from .prompt_studio_db.repositories.lineage import backfill_lineage, ensure_lineage_columns
 from .prompt_studio_db.repositories.optimizations import OptimizationsRepository
 from .prompt_studio_db.repositories.projects import ProjectsRepository
 from .prompt_studio_db.repositories.prompt_versions import PromptVersionsRepository
 from .prompt_studio_db.repositories.prompts import PromptsRepository
 from .prompt_studio_db.repositories.signatures import SignaturesRepository
-from .prompt_studio_db.repositories.test_cases import TestCasesRepository
+from .prompt_studio_db.repositories.test_cases import TestCasesRepository, ensure_review_columns
 from .prompt_studio_db.repositories.test_runs import TestRunsRepository
 from .prompt_studio_db.session import PromptStudioSessionOps
 
@@ -721,6 +723,10 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     "ALTER TABLE prompt_studio_test_cases ADD COLUMN IF NOT EXISTS tag_list_json TEXT",
                     connection=conn,
                 )
+            migration_conn = PromptStudioBackendConnectionWrapper(self, conn)
+            ensure_lineage_columns(migration_conn, postgres=True)
+            ensure_review_columns(migration_conn, postgres=True)
+            ensure_bootstrap_columns(migration_conn, postgres=True)
             # Ensure auxiliary tables exist even on existing DBs (idempotency mapping)
             try:
                 self.backend.execute(
@@ -1069,9 +1075,9 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         "006_prompt_studio_structured_prompts.sql",
     )
 
-    def get_connection(self) -> sqlite3.Connection:
+    def _get_thread_connection(self) -> sqlite3.Connection:
         """Keep another async task from observing or joining the current writer."""
-        conn = super().get_connection()
+        conn = super()._get_thread_connection()
         if (
             conn.in_transaction
             and hasattr(self._local, "write_task")
@@ -1142,6 +1148,10 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                 with self.transaction() as upgrade:
                     if not upgrade.execute(tag_column).fetchone():
                         upgrade.execute("ALTER TABLE prompt_studio_test_cases ADD COLUMN tag_list_json TEXT")
+            with self.transaction() as upgrade:
+                ensure_lineage_columns(upgrade, postgres=False)
+                ensure_review_columns(upgrade, postgres=False)
+                ensure_bootstrap_columns(upgrade, postgres=False)
             # Ensure auxiliary tables exist even on existing DBs
             try:
                 cursor.execute(
@@ -1391,6 +1401,7 @@ class PromptStudioDatabase:
             self.tenant_user_id = str(tenant_user_id)
             self._impl.tenant_user_id = str(tenant_user_id)
         PromptsRepository(self._impl).repair_generated_uuids()
+        backfill_lineage(self._impl)
 
     def __getattr__(self, item):
         return getattr(self._impl, item)
@@ -1679,6 +1690,15 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def create_reviewed_case(self, project_id: int, case: dict[str, Any], capture: dict[str, Any],
+                            *, creator: str, limit: int) -> dict[str, Any]:
+        """Save one confirmed case and its evidence in a transaction."""
+        return TestCasesRepository(self._impl).create_reviewed(project_id, case, capture, creator=creator, limit=limit)
+
+    def get_reviewed_case_detail(self, test_case_id: int) -> Optional[dict[str, Any]]:
+        """Read evidence after the caller authorizes the project."""
+        return TestCasesRepository(self._impl).reviewed_detail(test_case_id)
+
     def get_test_case(self, test_case_id: int, *, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return TestCasesRepository(self._impl).get(test_case_id, include_deleted=include_deleted)
 
@@ -1700,6 +1720,7 @@ class PromptStudioDatabase:
         page: int = 1,
         per_page: int = 20,
         return_pagination: bool = False,
+        family_uuid: str | None = None,
     ) -> Union[dict[str, Any], list[dict[str, Any]]]:
         return TestCasesRepository(self._impl).list(
             project_id,
@@ -1711,6 +1732,7 @@ class PromptStudioDatabase:
             page=page,
             per_page=per_page,
             return_pagination=return_pagination,
+            family_uuid=family_uuid,
         )
 
     def update_test_case(self, test_case_id: int, updates: dict[str, Any]) -> dict[str, Any]:
@@ -1830,6 +1852,12 @@ class PromptStudioDatabase:
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).revert(prompt_id, target_version, client_id=client_id)
 
+    def list_prompt_family(
+        self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List live summaries of an authorized project and family in stable ID order."""
+        return PromptsRepository(self._impl).list_family(project_id, family_uuid, page=page, per_page=per_page)
+
     def list_prompt_versions(
         self, project_id: int, prompt_name: str, *, include_deleted: bool = False
     ) -> list[dict[str, Any]]:
@@ -1893,6 +1921,36 @@ class PromptStudioDatabase:
         )
 
     # Optimization delegation --------------------------------------------
+
+    @property
+    def bootstrap(self) -> BootstrapRepository:
+        """Repository for private bootstrap admissions and fenced worker operations."""
+        return BootstrapRepository(self)
+
+    def get_bootstrap_state(self, optimization_id: int) -> dict | None:
+        return self.bootstrap.state(optimization_id)
+
+    def claim_bootstrap_attempt(
+        self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Fence a new worker attempt against the authoritative Jobs lease."""
+        return self.bootstrap.claim(optimization_id, attempt=attempt, lease=lease, validate_lease=validate_lease)
+
+    def ensure_bootstrap_candidate(
+        self, optimization_id: int, *, attempt: int, lease: str, demonstrations: list, create: Callable[[], dict],
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> int:
+        """Create or recover the one measured candidate for this optimization."""
+        return self.bootstrap.candidate(optimization_id, attempt=attempt, lease=lease, demonstrations=demonstrations,
+                                        create=create, validate_lease=validate_lease)
+
+    def checkpoint_bootstrap_side(
+        self, optimization_id: int, *, attempt: int, lease: str, case_id: int, side: str, outcome: dict,
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Persist a side and its partial report under the active lease."""
+        return self.bootstrap.checkpoint(optimization_id, attempt=attempt, lease=lease, case_id=case_id, side=side,
+                                         outcome=outcome, validate_lease=validate_lease)
 
     def create_optimization(
         self,

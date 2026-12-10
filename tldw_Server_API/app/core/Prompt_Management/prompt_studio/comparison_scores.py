@@ -49,8 +49,14 @@ def report_evaluation_failures(
     return wrapped
 
 
+def reviewed_grading_mode(result: Mapping[str, Any]) -> str | None:
+    """Read the grading contract carried by a reviewed case's execution result."""
+    scores = result.get("scores")
+    return scores.get("grading_mode") if isinstance(scores, Mapping) else None
+
+
 class CaseScores:
-    """Give each selected test case equal weight, including failed or unscored cases."""
+    """Give each automatically evaluated case equal weight, including failed attempts."""
 
     def __init__(self, prompt_id: int) -> None:
         self.prompt_id = prompt_id
@@ -68,7 +74,12 @@ class CaseScores:
     def add(
         self, case_id: int, result: dict[str, Any], metric: str = "aggregate_score", *, fallback: bool = False
     ) -> None:
-        """Preserve each strategy's metric selection and count every attempted case."""
+        """Apply the case's grading contract before the strategy's ordinary metric selection."""
+        grading_mode = reviewed_grading_mode(result)
+        if grading_mode == "human_review":
+            return
+        if grading_mode == "exact_response" and metric == "accuracy":
+            metric = "aggregate_score"
         scores = result.get("scores")
         if not result.get("success"):
             actual = result.get("actual")
@@ -97,5 +108,91 @@ class CaseScores:
 
     @property
     def mean(self) -> float:
-        """Return the arithmetic mean over the original selected cases."""
+        """Return the arithmetic mean over automatically evaluated cases."""
         return self.total / self.attempted if self.attempted else 0.0
+
+
+def side_outcome(result: dict[str, Any], metric: str = "aggregate_score") -> dict[str, Any]:
+    """Preserve scored zeroes and distinguish inference/evaluation failures from grades."""
+    actual = result.get("actual") or {}
+    run_id = result.get("id")
+    program = result.get("program_eval") or {}
+    program_mode = (program.get("metrics") or {}).get("mode")
+    evaluated = result.get("success") or program_mode == "sandbox"
+    reason = "case_failed"
+    if actual.get("error") or actual.get("error_code"):
+        code = actual.get("error_code")
+        if code in PROVIDER_STREAM_ERROR_MESSAGES or code == "timeout":
+            reason = code
+    elif evaluated and program_mode != "heuristic":
+        scores = result.get("scores") or {}
+        # The Studio runner exposes accuracy for these graders as aggregate_score.
+        value = scores.get("aggregate_score" if metric == "accuracy" else metric)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
+            return {"outcome": "graded", "score": value, "reason": None, "run_id": run_id}
+        reason = "invalid_score"
+    return {"outcome": "failed", "score": None, "reason": reason, "run_id": run_id}
+
+
+def held_out_report(snapshot: dict, sides: dict, candidate_id: int | None = None,
+                    reason: str | None = None) -> dict:
+    """Summarize complete pairs and recommend only from full, strictly improving evidence."""
+    preview = snapshot["preview"]
+    baseline_id = snapshot["prompt"]["id"]
+    report = {key: preview[key] for key in ("protocol", "eligible_count", "target_metric", "model_config")}
+    report.update(held_out_count=len(preview["held_out_ids"]), pairs=[], graded_pair_count=0, gained=0,
+                  regressed=0, unchanged=0, incomplete=0, failed_side_count=0, not_run_side_count=0,
+                  baseline_mean=None, candidate_mean=None, candidate_prompt_id=candidate_id,
+                  recommended_prompt_id=baseline_id)
+    baseline_scores, candidate_scores = [], []
+    missing = {"outcome": "not_run", "score": None, "run_id": None, "reason": reason or "pending"}
+    for case_id in preview["held_out_ids"]:
+        key = str(case_id)
+        pair = {"case_id": case_id, "grader": snapshot["graders"][key]}
+        for name in ("baseline", "candidate"):
+            side = sides.get(key, {}).get(name, missing)
+            if side["outcome"] == "not_run" and reason:
+                side = {**side, "reason": reason}
+            pair[name] = side
+            if side["outcome"] in ("failed", "not_run"):
+                report[f"{side['outcome']}_side_count"] += 1
+        report["pairs"].append(pair)
+        if all(pair[name]["outcome"] == "graded" for name in ("baseline", "candidate")):
+            left, right = pair["baseline"]["score"], pair["candidate"]["score"]
+            baseline_scores.append(left)
+            candidate_scores.append(right)
+            report["graded_pair_count"] += 1
+            report["gained" if right > left else "regressed" if right < left else "unchanged"] += 1
+        else:
+            report["incomplete"] += 1
+
+    if not preview["ready"]:
+        decision = "insufficient_groups"
+    elif report["incomplete"] or not candidate_id:
+        decision = reason or ("incomplete_evidence" if candidate_id else "no_usable_examples")
+    else:
+        report["baseline_mean"] = sum(baseline_scores) / len(baseline_scores)
+        report["candidate_mean"] = sum(candidate_scores) / len(candidate_scores)
+        if report["candidate_mean"] > report["baseline_mean"]:
+            decision = "candidate_improved"
+            report["recommended_prompt_id"] = candidate_id
+        else:
+            decision = "tie" if report["candidate_mean"] == report["baseline_mean"] else "candidate_regressed"
+    report["decision_reason"] = decision
+    return report
+
+
+def matches_checkpointed_report(state: dict | None, report: dict) -> bool:
+    """Validate a redelivery's result from durable work when no new inference was needed."""
+    if not state:
+        return False
+    candidate = state["candidate_id"]
+    if candidate is None and not state.get("training_exhausted"):
+        return False
+    expected = held_out_report(
+        state["snapshot"], state["sides"], candidate_id=candidate,
+        reason="no_usable_demonstrations" if candidate is None else None,
+    )
+    if candidate is not None and expected["not_run_side_count"]:
+        return False
+    return report == expected

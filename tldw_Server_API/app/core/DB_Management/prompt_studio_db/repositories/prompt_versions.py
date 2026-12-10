@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._commo
     is_unique_violation,
     json_or_none,
 )
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.lineage import inherited_family
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -22,8 +23,8 @@ _INSERT_VERSION_SQL = """
         uuid, project_id, signature_id, version_number, name,
         system_prompt, user_prompt, prompt_format, prompt_schema_version,
         prompt_definition, few_shot_examples, modules_config,
-        parent_version_id, change_description, client_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        parent_version_id, change_description, client_id, family_uuid
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING *
 """
 
@@ -112,6 +113,7 @@ class PromptVersionsRepository:
                 parent_id,
                 change_description,
                 client_id,
+                inherited_family(db, conn, source["project_id"], parent_id),
             ),
         )
         return db._row_to_dict(cursor, cursor.fetchone()) or {}

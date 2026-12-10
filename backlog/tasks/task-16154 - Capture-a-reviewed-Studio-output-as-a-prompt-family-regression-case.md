@@ -1,7 +1,7 @@
 ---
 id: TASK-16154
 title: Capture a reviewed Studio output as a prompt-family regression case
-status: To Do
+status: In Progress
 labels:
 - prompt-studio
 - chatbook
@@ -40,6 +40,7 @@ Turn a specific bad Studio answer into a reusable case for later saved revisions
 Extend the comparison's editable case draft. Store the source prompt version in the owning project and identify family membership using the source version’s immutable family_uuid. The current test-case create contract accepts project_id and optional signature_id. Prompt names can change or match other prompts. Retain the reviewer note separately from the checkable expectation. For meeting notes with no assigned owner, a reviewer could supply the expected response “Unassigned”. ADR required: yes for durable case provenance. ADR-055 governs the Studio repository.
 Design and implementation plan drafted on 2026-12-10. Stage 2 specifies reviewed evidence, atomic save replay, family lookup and rerun. ADR required: yes. Proposed ADR-153 records the project-scoped persistence contract. Implementation is pending.
 Stage 2 reads the inherited family_uuid from the source version. Route reviewed HTTP batch and optimizer single-case execution through one grade-and-persist path. Add the Unassigned, Sam and manual-case endpoint/history tests. ADR required: yes. Proposed Docs/ADR/153-prompt-studio-reviewed-case-provenance.md covers family identity and reviewed outcomes.
+Verified one capture under lost-response replay and quota, family lookup after hard deletion, and exact and manual reruns through the HTTP entry. Public synchronous/background evaluation, history and optimizer aggregation preserve manual-only null grades.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
