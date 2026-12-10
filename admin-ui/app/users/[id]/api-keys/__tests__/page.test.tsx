@@ -33,6 +33,41 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
+it.each([
+  ['chat.completions', 'embeddings'],
+  ['embeddings', 'chat.completions'],
+])('submits only the checked %s endpoint for a new virtual key', async (checked, omitted) => {
+  const user = userEvent.setup();
+  mock.createUserVirtualKey.mockResolvedValue({ key: 'fixture-restricted' });
+  render(<UserApiKeysPage />);
+  await user.click(await screen.findByRole('button', { name: 'Create Virtual Key' }));
+  await user.type(screen.getByPlaceholderText('e.g., Chat-only Access'), 'Restricted');
+  const submit = screen.getAllByRole('button', { name: 'Create Virtual Key' }).at(-1)!;
+  expect(submit).toBeDisabled();
+  const endpoints = within(screen.getByRole('group', { name: 'Allowed LLM endpoints' }));
+  expect(endpoints.getAllByRole('checkbox')).toHaveLength(2);
+  await user.click(endpoints.getByRole('checkbox', { name: checked }));
+  await user.click(endpoints.getByRole('checkbox', { name: omitted }));
+  await user.click(endpoints.getByRole('checkbox', { name: omitted }));
+  await user.click(submit);
+  await screen.findByText('fixture-restricted');
+  expect(mock.createUserVirtualKey).toHaveBeenCalledWith('1', { name: 'Restricted', allowed_endpoints: [checked] });
+});
+
+it('displays the general scope and last use that the virtual-key list returns', async () => {
+  mock.getUserVirtualKeys.mockResolvedValue([
+    { id: 75, name: 'Chat access', scope: 'write', last_used_at: '2023-06-02T03:04:05Z' },
+    { id: 76, name: 'Scoped access', scope: ['read', 'write'] },
+  ]);
+  render(<UserApiKeysPage />);
+  const first = (await screen.findByText('Chat access')).closest('tr')!;
+  expect(within(first).getByText('write')).toBeInTheDocument();
+  expect(within(first).getByText(/2023/)).toBeInTheDocument();
+  const second = screen.getByText('Scoped access').closest('tr')!;
+  expect(within(second).getByText('read')).toBeInTheDocument();
+  expect(within(second).getByText('write')).toBeInTheDocument();
+});
+
 it('retains each ordinary, virtual and replacement value until its own dismissal', async () => {
   const user = userEvent.setup();
   mock.createApiKey.mockResolvedValue({ key: 'fixture-ordinary' });
@@ -46,7 +81,7 @@ it('retains each ordinary, virtual and replacement value until its own dismissal
   for (const name of ['Chat', 'Notes']) {
     await user.click(screen.getByRole('button', { name: 'Create Virtual Key' }));
     await user.type(screen.getByPlaceholderText('e.g., Chat-only Access'), name);
-    await user.click(screen.getByRole('checkbox', { name: 'read:chat' }));
+    await user.click(screen.getByRole('checkbox', { name: 'chat.completions' }));
     await user.click(screen.getAllByRole('button', { name: 'Create Virtual Key' }).at(-1)!);
     await waitFor(() => expect(screen.queryByPlaceholderText('e.g., Chat-only Access')).toBeNull());
   }

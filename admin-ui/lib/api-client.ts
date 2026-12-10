@@ -2314,7 +2314,7 @@ export const api = {
   // ============================================
   getUserVirtualKeys: (userId: string) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/virtual-keys`),
-  createUserVirtualKey: (userId: string, data: { name: string; scopes: string[] }) =>
+  createUserVirtualKey: (userId: string, data: { name: string; allowed_endpoints: string[] }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/virtual-keys`, {
       method: 'POST',
       body: JSON.stringify(data),

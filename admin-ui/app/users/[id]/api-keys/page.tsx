@@ -24,29 +24,19 @@ import { PageHeaderSkeleton, TableSkeleton } from '@/components/ui/skeleton';
 import { logger } from '@/lib/logger';
 
 type VirtualApiKey = {
-  id: string;
-  name: string;
-  scopes: string[];
+  id: string | number;
+  name?: string | null;
+  scope?: string | string[];
+  scopes?: string[];
   created_at?: string;
+  last_used_at?: string;
   last_used?: string;
   expires_at?: string;
 };
 
 type KeyReceipt = { id: number; owner: string; label: string; value: string; missing: string };
 
-const AVAILABLE_SCOPES = [
-  'read:media',
-  'write:media',
-  'read:chat',
-  'write:chat',
-  'read:notes',
-  'write:notes',
-  'read:rag',
-  'write:rag',
-  'read:embeddings',
-  'admin:users',
-  'admin:org',
-] as const;
+const VIRTUAL_KEY_ENDPOINTS = ['chat.completions', 'embeddings'];
 
 const formatDate = (dateStr?: string) => formatDateTime(dateStr, { fallback: '—' });
 
@@ -77,7 +67,7 @@ function SubjectKeys({ userId }: { userId: string }) {
   const [virtualKeysLoading, setVirtualKeysLoading] = useState(false);
   const [showVirtualKeyForm, setShowVirtualKeyForm] = useState(false);
   const [virtualKeyName, setVirtualKeyName] = useState('');
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
+  const [selectedEndpoints, setSelectedEndpoints] = useState<string[]>([]);
   const [creatingVirtualKey, setCreatingVirtualKey] = useState(false);
   const [deletingVirtualKeyId, setDeletingVirtualKeyId] = useState<string | null>(null);
 
@@ -249,8 +239,8 @@ function SubjectKeys({ userId }: { userId: string }) {
       setError('Key name is required');
       return;
     }
-    if (selectedScopes.length === 0) {
-      setError('At least one scope is required');
+    if (selectedEndpoints.length === 0) {
+      setError('Select at least one LLM endpoint');
       return;
     }
 
@@ -260,7 +250,7 @@ function SubjectKeys({ userId }: { userId: string }) {
       setSuccess('');
       const result = await api.createUserVirtualKey(userId, {
         name: virtualKeyName.trim(),
-        scopes: selectedScopes,
+        allowed_endpoints: selectedEndpoints,
       });
 
       if (!isMountedRef.current) return;
@@ -270,7 +260,7 @@ function SubjectKeys({ userId }: { userId: string }) {
       if (value) setSuccess('Virtual API key created successfully');
       setShowVirtualKeyForm(false);
       setVirtualKeyName('');
-      setSelectedScopes([]);
+      setSelectedEndpoints([]);
       void loadVirtualKeys();
     } catch (err: unknown) {
       logger.error('Failed to create virtual API key', { component: 'UserApiKeysPage', error: err instanceof Error ? err.message : String(err) });
@@ -428,23 +418,18 @@ function SubjectKeys({ userId }: { userId: string }) {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Scopes (select permissions)</Label>
+                      <Label>Allowed LLM endpoints</Label>
                       <ToggleBadgeGroup
-                        options={[...AVAILABLE_SCOPES]}
-                        selected={selectedScopes}
-                        onChange={setSelectedScopes}
-                        label="Select API key permission scopes"
+                        options={VIRTUAL_KEY_ENDPOINTS}
+                        selected={selectedEndpoints}
+                        onChange={setSelectedEndpoints}
+                        label="Allowed LLM endpoints"
                       />
-                      {selectedScopes.length > 0 && (
-                        <p className="text-xs text-muted-foreground">
-                          Selected: {selectedScopes.join(', ')}
-                        </p>
-                      )}
                     </div>
                     <div className="flex gap-2">
                       <Button
                         onClick={handleCreateVirtualKey}
-                        disabled={creatingVirtualKey || !virtualKeyName.trim() || selectedScopes.length === 0}
+                        disabled={creatingVirtualKey || !virtualKeyName.trim() || selectedEndpoints.length === 0}
                         loading={creatingVirtualKey}
                         loadingText="Creating..."
                       >
@@ -471,7 +456,7 @@ function SubjectKeys({ userId }: { userId: string }) {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Name</TableHead>
-                        <TableHead>Scopes</TableHead>
+                        <TableHead>Key scope</TableHead>
                         <TableHead>Created</TableHead>
                         <TableHead>Last Used</TableHead>
                         <TableHead>Expires</TableHead>
@@ -479,55 +464,61 @@ function SubjectKeys({ userId }: { userId: string }) {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {virtualKeys.map((key) => (
-                        <TableRow key={key.id}>
-                          <TableCell className="font-medium">
-                            <div className="flex items-center gap-2">
-                              <ShieldCheck className="h-4 w-4 text-muted-foreground" />
-                              {key.name}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-1">
-                              {key.scopes.slice(0, 3).map((scope) => (
-                                <Badge key={scope} variant="secondary" className="text-xs">
-                                  {scope}
-                                </Badge>
-                              ))}
-                              {key.scopes.length > 3 && (
-                                <Badge variant="outline" className="text-xs">
-                                  +{key.scopes.length - 3} more
-                                </Badge>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.created_at)}
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.last_used)}
-                          </TableCell>
-                          <TableCell className="text-sm text-muted-foreground">
-                            {formatDate(key.expires_at)}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                void handleDeleteVirtualKey(key.id, key.name);
-                              }}
-                              disabled={deletingVirtualKeyId === key.id}
-                              loading={deletingVirtualKeyId === key.id}
-                              aria-label={`Delete virtual key ${key.name}`}
-                              title="Delete virtual key"
-                              className="text-destructive hover:text-destructive"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {virtualKeys.map(key => {
+                        const keyId = String(key.id);
+                        const name = key.name || `Key #${keyId}`;
+                        const scopes = typeof key.scope === 'string' ? [key.scope] : key.scope ?? key.scopes ?? [];
+                        return (
+                          <TableRow key={key.id}>
+                            <TableCell className="font-medium">
+                              <div className="flex items-center gap-2">
+                                <ShieldCheck className="h-4 w-4 text-muted-foreground" />
+                                {name}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex flex-wrap gap-1">
+                                {!scopes.length && 'Unavailable'}
+                                {scopes.slice(0, 3).map((scope) => (
+                                  <Badge key={scope} variant="secondary" className="text-xs">
+                                    {scope}
+                                  </Badge>
+                                ))}
+                                {scopes.length > 3 && (
+                                  <Badge variant="outline" className="text-xs">
+                                    +{scopes.length - 3} more
+                                  </Badge>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.created_at)}
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.last_used_at ?? key.last_used)}
+                            </TableCell>
+                            <TableCell className="text-sm text-muted-foreground">
+                              {formatDate(key.expires_at)}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  void handleDeleteVirtualKey(keyId, name);
+                                }}
+                                disabled={deletingVirtualKeyId === keyId}
+                                loading={deletingVirtualKeyId === keyId}
+                                aria-label={`Delete virtual key ${name}`}
+                                title="Delete virtual key"
+                                className="text-destructive hover:text-destructive"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 )}

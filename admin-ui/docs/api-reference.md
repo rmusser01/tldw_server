@@ -1247,9 +1247,7 @@ List workflow templates.
 List virtual keys for a user.
 
 ### POST /admin/users/{userId}/virtual-keys
-Create a virtual key.
-
-**Body:** `{ name: string, scopes: string[] }`
+The user detail form creates an LLM virtual key for the selected endpoints. It sends `name` and an explicit, nonempty `allowed_endpoints` array containing `chat.completions`, `embeddings`, or both. The response includes the one-time key. The list returns general key `scope` and `last_used_at` metadata.
 
 ### DELETE /admin/users/{userId}/virtual-keys/{keyId}
 Delete a virtual key.

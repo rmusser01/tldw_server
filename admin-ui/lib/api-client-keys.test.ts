@@ -31,3 +31,12 @@ it('uses real org-manager and personal admin routes and filters to safe scoped m
   await api.deleteOrgByokKey('9', 'openai');
   expect(read.mock.calls.at(-1)?.[0]).toBe('/orgs/9/keys/shared/openai');
 });
+
+it('serializes the exact allowed endpoints when issuing a virtual key', async () => {
+  const request = vi.spyOn(http, 'requestJson').mockResolvedValue({ id: 75, key: 'fixture-issued' });
+  await api.createUserVirtualKey('7', { name: 'Chat only', allowed_endpoints: ['chat.completions'] });
+  expect(request).toHaveBeenCalledWith('/admin/users/7/virtual-keys', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Chat only', allowed_endpoints: ['chat.completions'] }),
+  });
+});

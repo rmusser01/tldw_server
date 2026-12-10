@@ -1,5 +1,6 @@
-"""Verify the standalone clients' rotation payload against the real key lifecycle."""
+"""Verify standalone admin credential handoffs against the real key lifecycle."""
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -15,8 +16,8 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
 
-@pytest.mark.asyncio
-async def test_rotation_requires_json_and_returns_replacement_only_once(tmp_path, monkeypatch, fresh_services):
+@pytest.fixture
+async def admin_key_client(tmp_path, monkeypatch, fresh_services):
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'keys.db'}")
     reset_settings()
@@ -29,16 +30,42 @@ async def test_rotation_requires_json_and_returns_replacement_only_once(tmp_path
     app.include_router(admin_api_keys.router, prefix="/admin")
     app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=ids[0], roles=["admin"])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        for owner_id in ids:
-            collection = f"/admin/users/{owner_id}/api-keys"
-            created = await client.post(collection, json={"name": "Fixture", "scope": "read"})
-            assert created.status_code == 200
-            key_id = created.json()["id"]
-            url = f"{collection}/{key_id}/rotate"
-            assert (await client.post(url)).status_code == 422
-            rotated = await client.post(url, json={})
-            assert rotated.status_code == 200
-            assert bool(rotated.json().get("key"))
-            public_rows = (await client.get(collection, params={"include_revoked": True})).json()
-            assert all("key" not in row for row in public_rows)
-            assert {row["status"] for row in public_rows} == {"active", "rotated"}
+        yield client, ids, pool.db_path
+
+
+@pytest.mark.asyncio
+async def test_rotation_requires_json_and_returns_replacement_only_once(admin_key_client):
+    client, ids, _ = admin_key_client
+    for owner_id in ids:
+        collection = f"/admin/users/{owner_id}/api-keys"
+        created = await client.post(collection, json={"name": "Fixture", "scope": "read"})
+        assert created.status_code == 200
+        key_id = created.json()["id"]
+        url = f"{collection}/{key_id}/rotate"
+        assert (await client.post(url)).status_code == 422
+        rotated = await client.post(url, json={})
+        assert rotated.status_code == 200
+        assert bool(rotated.json().get("key"))
+        public_rows = (await client.get(collection, params={"include_revoked": True})).json()
+        assert all("key" not in row for row in public_rows)
+        assert {row["status"] for row in public_rows} == {"active", "rotated"}
+
+
+@pytest.mark.asyncio
+async def test_virtual_key_creation_persists_only_the_selected_llm_endpoints(admin_key_client):
+    client, owners, db_path = admin_key_client
+    collection = f"/admin/users/{owners[0]}/virtual-keys"
+    for endpoint in ("chat.completions", "embeddings"):
+        response = await client.post(collection, json={"name": endpoint, "allowed_endpoints": [endpoint]})
+        assert response.status_code == 200
+        issued = response.json()
+        assert bool(issued["key"])
+        with sqlite3.connect(db_path) as db:
+            row = db.execute("SELECT llm_allowed_endpoints FROM api_keys WHERE id = ? AND user_id = ?",
+                             (issued["id"], owners[0])).fetchone()
+        assert json.loads(row[0]) == [endpoint]
+    listed = await client.get(collection)
+    assert listed.status_code == 200
+    rows = listed.json()
+    assert {row["name"] for row in rows} == {"chat.completions", "embeddings"}
+    assert all(row["scope"] and "last_used_at" in row and "key" not in row for row in rows)
