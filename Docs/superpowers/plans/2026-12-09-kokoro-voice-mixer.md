@@ -27,7 +27,7 @@
 
 ## Review Focus
 
-1. **A mix naming a voice this server lacks** (for example a PyTorch install with fewer `.pt` files) gets a 400 that names the missing voice, not a 500 and not a silent Bella. The test lives in Task 3.
+1. **A mix naming a voice this server lacks** (for example a PyTorch install with fewer `.pt` files) gets a 400, not a 500 and not a silent Bella. The adapter's `TTSInvalidInputError` names the voice. The HTTP body does not: `tts_service_v2._safe_tts_failure` replaces every error message with a fixed one. The test lives in Task 3.
 2. **Another user's `mix:<id>`** gets the same 400 as a nonexistent ID, so it doesn't reveal that the ID exists. The test lives in Task 6.
 3. **A `mix:` voice sent with a non-Kokoro model** (for example `tts-1`) resolves to a recipe, then fails that provider's strict validation with a 400 and is never sent upstream. The test lives in Task 7.
 4. **A server without Kokoro configured** shows no mix entries in the catalog or providers response and doesn't error. The test lives in Task 8.
@@ -172,6 +172,12 @@ def test_process_voice_keeps_discovered_ids_and_recipes(tmp_path):
     assert adapter._process_voice("af_nicole") == "af_nicole"
     assert adapter._process_voice("af_bella+af_sky") == "af_bella+af_sky"
 
+def test_loading_twice_keeps_discovered_voices(tmp_path):
+    bundle = tmp_path / "v.bin"; _write_bundle(bundle, ["af_nicole"])
+    adapter = KokoroAdapter({"kokoro_use_onnx": True, "kokoro_voices_json": str(bundle)})
+    adapter._load_dynamic_voices(); adapter._load_dynamic_voices()
+    assert "af_nicole" in adapter.known_voice_ids()
+
 def test_process_voice_unknown_name_still_falls_back_and_warns(monkeypatch):
     warnings = []
     monkeypatch.setattr("tldw_Server_API.app.core.TTS.adapters.kokoro_adapter.logger.warning",
@@ -188,6 +194,7 @@ def test_process_voice_unknown_name_still_falls_back_and_warns(monkeypatch):
     - (b) The existing directory branch keeps only IDs matching `^[ab][fm]_[a-z]+$`.
     - (c) In PyTorch mode, if nothing was discovered, add `KOKORO_ENGLISH_VOICES`.
     - In all branches, build entries as `VoiceInfo(id=vid, **describe_kokoro_voice(vid))` and skip IDs already in `VOICES`.
+    - Rebuild the list from scratch on every call, skipping only `VOICES`. Today the method also skips IDs already in `_dynamic_voices` and then overwrites that list, so a second call empties it.
   - **`_process_voice`:** pass `is_recipe(voice)` through unchanged. For an unknown name, `logger.warning(...)` before `map_voice`.
   - **`known_voice_ids()`:** return `set(self.VOICES) | {v.id for v in self._dynamic_voices}`.
 
@@ -271,7 +278,7 @@ async def test_pytorch_pipeline_receives_blended_tensor_and_base_language(monkey
 
 - [ ] **Step 2: Run and confirm it fails.** Run `../../.venv/bin/python -m pytest tldw_Server_API/tests/TTS/adapters/test_kokoro_voice_blend.py -q`. Expected: FAIL, because the raw recipe string reaches `create`.
 
-- [ ] **Step 3: Implement `_resolve_voice_style` and use it at the three call sites.**
+- [ ] **Step 3: Implement `_resolve_voice_style` and use it at the three call sites.** These three cover all of `generate()`'s paths. The alignment path delegates to the complete path (ONNX) or the stream path (PyTorch). In ONNX mode, `generate()` always takes the complete path, but keep `create_stream` covered for direct callers.
   - **ONNX:** `load_style=lambda vid: self.kokoro_instance.voices[vid]`, then wrap the result with `np.asarray(..., dtype=np.float32)`.
   - **PyTorch:** `load_style=lambda vid: pipeline.load_voice(<voice_dir>/<vid>.pt if it exists else vid)`.
   - Choose the KPipeline language from the base voice: `parse_recipe(voice)[0].voice_id` when `is_recipe(voice)`.
@@ -374,7 +381,8 @@ def test_voice_mix_rename_to_existing_name_conflicts(preset_client):
   - Add `"voice_mix"` to `AudioPresetKind`.
   - In `_normalize_audio_preset_config`, when `kind == "voice_mix"`, return `normalize_voice_mix_config(config)` and map `ValueError` to 422.
   - Reject `is_default=True` for `voice_mix` (422) on create and patch. On patch, look up the stored row's kind.
-  - `_validation_warnings_for_preset`: when the `voice_mix` config no longer passes `normalize_voice_mix_config`, return a `voice_mix_invalid` warning. Don't run the gateway preflight for this kind.
+  - `_validation_warnings_for_preset`: when the `voice_mix` config no longer passes `normalize_voice_mix_config`, return a `voice_mix_invalid` warning. The gateway preflight only runs for `kind == "tts"` with a `backend`, so `voice_mix` never reaches it.
+  - Already true, nothing to build: the spec's "keep mixes out of preset lists". Both UI preset pickers (`AudioPresetControls`, which is `kind="tts"` in the Speech Playground and `kind="stt"` in the STT Playground) filter by kind.
 
 - [ ] **Step 4: Run and confirm it passes.** Run the whole `test_audio_presets_endpoint.py`. Expected: all pass, including the existing tests.
 
@@ -395,7 +403,10 @@ def test_voice_mix_rename_to_existing_name_conflicts(preset_client):
   - `def mix_catalog_entries(user_id: int | None, available_voice_ids: Collection[str]) -> list[dict[str, Any]]`. Each entry is `{"id", "name", "language", "description", "kind": "mix", "starter": bool, "recipe": str, "speed": float}`.
     - Starter mixes whose voices aren't all in `available_voice_ids` are dropped. A starter's name is `f"{name} · starter"`.
     - User mixes are active `voice_mix` presets. Their `language` comes from `describe_kokoro_voice(base)`.
-- Media DB access outside a request follows `tts_jobs_worker._open_media_db_for_history`: `managed_media_database("tts_voice_mix", db_path=str(DatabasePaths.get_media_db_path(user_id)))`. In async code, run it via `asyncio.to_thread`.
+- Media DB access outside a request follows `tts_jobs_worker._open_media_db_for_history`: `managed_media_database("tts_voice_mix", db_path=str(DatabasePaths.get_media_db_path(user_id)), existing_only=True)`. In async code, run it via `asyncio.to_thread`.
+  - `existing_only=True` skips the schema bootstrap that would otherwise run on every catalog GET, and avoids creating a DB for a user who has none. If the DB doesn't exist, the user has no mixes: resolution raises the usual "not found", and the catalog lists starters only. Find the exception `existing_only` raises for a missing DB and catch only that.
+  - The factory selects the Postgres backend from config on its own. `audio_presets` has no row-level-security policy, so a handle opened outside a request sees the same rows.
+  - Preset rows store `user_id` as a string (`audio_presets._user_id` is `str(request_user.id)`), so call the DB with `str(user_id)`.
 
   Starter data (slug, name, recipe, speed, sample text):
   - `grace`, Grace, `af_nicole+af_aoede(0.2)`, 0.9: "Hi, I'm Grace. Today we're making pasta with fresh basil, oregano, and a very ripe tomato. Don't tell anyone, but I can't cook at all."
@@ -463,6 +474,8 @@ def test_catalog_entries_filter_starters_by_available_voices(db_with_mix):
 
 - [ ] **Step 1: Write the failing tests.**
   - Build a `TTSServiceV2` with a fake Kokoro adapter that records the `TTSRequest` it receives. Copy the fake-adapter setup from an existing `tests/TTS_NEW` service unit test that stubs `_get_adapter`.
+  - Set `_stream_errors_as_audio = False` on the service. Otherwise a validation error is yielded as `b"ERROR: ..."` audio instead of being raised.
+  - The service keeps the exception class but replaces its message (`_safe_tts_exception`). Assert on the class, not the text.
 
 ```python
 async def test_mix_voice_reaches_adapter_as_recipe(service_with_fake_kokoro):
@@ -484,7 +497,8 @@ async def test_workflow_tts_adapter_forwards_user_id(monkeypatch):
         async def generate_speech(self, req, **kw):
             calls.update(kw)
             yield b"x"
-    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+    # The adapter imports get_tts_service_v2 at module load, so patch it where it is used.
+    monkeypatch.setattr("tldw_Server_API.app.core.Workflows.adapters.audio.tts.get_tts_service_v2",
                         AsyncMock(return_value=FakeService()))
     await run_tts_adapter({"input": "hi", "model": "kokoro", "voice": "mix:starter-grace"},
                           {"user_id": "7", "step_run_id": "s1"})
@@ -512,9 +526,13 @@ async def test_workflow_tts_adapter_forwards_user_id(monkeypatch):
 
 **Interfaces:**
 - Consumes: `mix_catalog_entries` (Task 6); `_tts_catalog_user_id(principal)` (existing, ~221).
-- Produces: `_with_kokoro_mixes(voices: dict[str, list[dict]], user_id: int | None) -> dict[str, list[dict]]` in `audio_tts.py`. It returns `voices` unchanged when it has no `"kokoro"` key. Otherwise it appends `mix_catalog_entries(user_id, {v["id"] for v in voices["kokoro"]})`, running the DB part via `asyncio.to_thread` because the endpoints are async.
+- Produces: `async def _with_kokoro_mixes(voices: dict[str, list[dict]], user_id: int | None) -> dict[str, list[dict]]` in `audio_tts.py`. It returns `voices` unchanged when it has no `"kokoro"` key. Otherwise it appends `await asyncio.to_thread(mix_catalog_entries, user_id, {v["id"] for v in voices["kokoro"]})`. It must not mutate the dict `list_voices()` returned; copy the Kokoro list.
 
-- [ ] **Step 1: Write the failing tests.** Use a minimal app like the `preset_client` fixture (audio router plus `get_request_user` override), and patch `TTSServiceV2.list_voices` to return `{"kokoro": [{"id": "af_nicole"}, {"id": "af_aoede"}], "openai": [{"id": "alloy"}]}`. Seed one `voice_mix` for user 1 via the presets API.
+- [ ] **Step 1: Write the failing tests.**
+  - Use a minimal app like the `preset_client` fixture (audio router plus `get_request_user` override), and patch `TTSServiceV2.list_voices` to return `{"kokoro": [{"id": "af_nicole"}, {"id": "af_aoede"}], "openai": [{"id": "alloy"}]}`.
+  - Seed one `voice_mix` for user 1 directly with `db.create_audio_preset(...)`.
+  - The overlay opens the DB through `DatabasePaths.get_media_db_path`, not through the `get_media_db_for_user` dependency. Monkeypatch that function to return the fixture's DB path.
+  - `client.as_user(n)` is a fixture helper you write: it swaps the `get_request_user` override to a user with id `n`.
 
 ```python
 def test_catalog_lists_starters_and_only_own_mixes(client):
@@ -614,14 +632,15 @@ describe("voice-mix", () => {
 
 **Interfaces:**
 - Consumes: Task 9 helpers. `tldwClient.synthesizeSpeechDetailed(text, { model, voice, speed, responseFormat: "mp3" })`, and `createAudioPreset`, `updateAudioPreset`, `deleteAudioPreset` (from `@/services/tldw/TldwApiClient`).
-- Produces: `export function VoiceMixer(props: { model: string; voices: TldwTtsVoiceInfo[]; onUseVoice: (voiceId: string) => void }): JSX.Element`, plus `export const VOICE_LIST_QUERY_ROOTS = ["tldw-tts-providers", "tldw-tts-providers-picker", "fetchTldwTtsProviders", "tldw-voice-catalog", "fetchTldwVoices", "audio-voices", "audio-studio"]`.
+- Produces: `export function VoiceMixer(props: { model: string; voices: TldwTtsVoiceInfo[]; onUseVoice: (voiceId: string) => void }): JSX.Element`, plus `export const VOICE_LIST_QUERY_ROOTS = ["tldw-tts-providers", "tldw-tts-providers-picker", "fetchTldwTtsProviders", "tldw-voice-catalog", "fetchTldwVoices", "audio-voices"]`.
+  - Audio Studio's keys share the `"audio-studio"` root with its project queries (`useAudioStudioProjects`). Match those only when `queryKey[1]` is `"voices"` or `"speech-providers"`, so a save doesn't refetch every project.
 
 Behavior:
 - **Base voices** are `voices` without `isMixVoiceId` entries. **Starter mixes** have `starter: true`; **My mixes** are the other mix entries, with `recipe` and `speed` from the catalog. The preset ID is `id.slice(4)`.
 - **Editor:** a name input; per-voice rows with a share slider, percentage (`percentages`), a "make base" star, and remove; an "Add voice" select (disabled at 5); a speed slider (0.6–1.3, step 0.05, default 0.9); Surprise me; Preview; Save; Save as new.
 - **Preview** calls `synthesizeSpeechDetailed` with `voice: formatRecipe(voices)` and plays it through an `<audio>` element (same pattern as `VoiceCloningManager.handlePreview`). The text is the loaded starter's sample text, or a fixed default line.
 - **Save** calls `createAudioPreset({ kind: "voice_mix", name, config: { provider: "kokoro", voices, speed } })`, or `updateAudioPreset` when editing your own mix. **Delete** asks for confirmation in an antd `Modal.confirm` whose text includes `tts.mixer.deleteWarning`: "Screens using this mix may switch to another voice."
-- After a save or delete: `queryClient.invalidateQueries({ predicate: (q) => VOICE_LIST_QUERY_ROOTS.includes(String(q.queryKey[0])) })`.
+- After a save or delete: `queryClient.invalidateQueries({ predicate })`. The predicate matches `VOICE_LIST_QUERY_ROOTS.includes(String(q.queryKey[0]))`, plus the two Audio Studio keys above.
 - **Lists:** Starter mixes offer Use and Duplicate (Duplicate loads the recipe into the editor as a new mix). My mixes offer Use, Edit and Delete. Use calls `onUseVoice(entry.id)`.
 - Sliders and icon buttons have `aria-label`s.
 
@@ -654,7 +673,7 @@ Behavior:
 - Produces:
   - `TtsAdvancedTab` gets the prop `voiceMixerContent?: React.ReactNode`, rendered under a "Voice mixer" heading above Voice Cloning.
   - `TtsVoiceTab` gets the prop `onOpenVoiceMixer?: () => void`. When set, it renders a "Mix a voice" link button.
-  - In the page: `const isKokoro = isTldw && normalizeTtsProviderKey(activeProviderCaps?.key ?? inferredProviderKey) === "kokoro"`. Pass `voiceMixerContent={isKokoro ? <VoiceMixer model={tldwModel ?? "kokoro"} voices={providerVoices} onUseVoice={setTldwVoice} /> : undefined}` and `onOpenVoiceMixer={isKokoro ? () => openInspectorAt("advanced") : undefined}`.
+  - In the page: `const isKokoro = isTldw && normalizeTtsProviderKey(activeProviderCaps?.key ?? inferredProviderKey) === "kokoro"`. Pass `voiceMixerContent={isKokoro ? <VoiceMixer model={tldwModel || ttsSettings?.tldwTtsModel || "kokoro"} voices={providerVoices} onUseVoice={setTldwVoice} /> : undefined}`. That is the page's effective model expression (`SpeechPlaygroundPage.tsx` ~:939); `tldwModel` alone is often unset. and `onOpenVoiceMixer={isKokoro ? () => openInspectorAt("advanced") : undefined}`.
 
 - [ ] **Step 1: Write the failing tests** in `TtsInspectorTabs.test.tsx`:
   - `advanced tab renders voice mixer content when provided`: render `TtsAdvancedTab` with `voiceMixerContent={<div>mixer-here</div>}`, then expect the text.
