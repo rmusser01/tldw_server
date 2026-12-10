@@ -846,6 +846,7 @@ Paginated system logs.
 Get maintenance mode status.
 
 ### PUT /admin/maintenance
+The optional `reason` field records the operator’s explanation on the maintenance audit event.
 Enable or disable maintenance mode.
 
 ### GET /admin/feature-flags
@@ -855,6 +856,7 @@ List feature flags.
 Create or update a feature flag.
 
 ### DELETE /admin/feature-flags/{flagKey}
+Scope and target IDs select the override. An optional JSON body containing `reason` records the operator’s explanation alongside that scope.
 Delete a feature flag.
 
 ---

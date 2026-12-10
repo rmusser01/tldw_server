@@ -1731,10 +1731,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteFeatureFlag: (flagKey: string, params: Record<string, string>) => {
+  deleteFeatureFlag: (flagKey: string, params: Record<string, string>, reason?: string) => {
     const queryParams = new URLSearchParams(params).toString();
     return requestJson(`/admin/feature-flags/${encodeURIComponent(flagKey)}?${queryParams}`, {
       method: 'DELETE',
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
     });
   },
   getIncidents: (params?: Record<string, string>, options?: RequestInit) => {

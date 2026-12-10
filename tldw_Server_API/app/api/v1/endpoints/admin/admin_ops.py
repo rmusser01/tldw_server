@@ -18,6 +18,7 @@ from tldw_Server_API.app.api.v1.utils.pagination import (
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     EmailDeliveryItem,
     EmailDeliveryListResponse,
+    FeatureFlagDeleteRequest,
     FeatureFlagItem,
     FeatureFlagsResponse,
     FeatureFlagUpsertRequest,
@@ -249,7 +250,7 @@ async def update_maintenance_mode(
         resource_type="maintenance",
         resource_id="maintenance_mode",
         action="maintenance.update",
-        metadata={"enabled": payload.enabled},
+        metadata={"enabled": payload.enabled, **({"reason": payload.reason} if payload.reason else {})},
     )
     return MaintenanceState(**state)
 
@@ -485,6 +486,7 @@ async def delete_feature_flag(
     org_id: int | None = Query(None),
     user_id: int | None = Query(None),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    payload: FeatureFlagDeleteRequest | None = None,
 ) -> MessageResponse:
     _require_platform_admin(principal)
     try:
@@ -505,7 +507,8 @@ async def delete_feature_flag(
             resource_type="feature_flag",
             resource_id=flag_key,
             action="feature_flag.delete",
-            metadata={"scope": scope, "org_id": org_id, "user_id": user_id},
+            metadata={"scope": scope, "org_id": org_id, "user_id": user_id,
+                      **({"reason": payload.reason} if payload else {})},
         )
     return MessageResponse(message="feature_flag_deleted")
 

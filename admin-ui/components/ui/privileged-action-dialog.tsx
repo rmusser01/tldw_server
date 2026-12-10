@@ -123,7 +123,7 @@ export function PrivilegedActionDialogProvider({ children }: ProviderProps) {
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  Single-user mode requires an audit reason but does not prompt for password reauthentication.
+                  This action requires an operator reason.
                 </p>
               )}
             </div>

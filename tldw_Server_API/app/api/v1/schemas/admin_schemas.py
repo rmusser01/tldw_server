@@ -7,11 +7,11 @@ from datetime import date, datetime
 
 # Imports
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, NonNegativeInt, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, NonNegativeInt, SecretStr, StringConstraints, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta, PagePaginationMeta
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
@@ -1405,10 +1405,21 @@ class HostedBillingCapabilities(BaseModel):
     checkout: bool = False
 
 
+OperatorAuditReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=500)]
+
+
+class FeatureFlagDeleteRequest(BaseModel):
+    """Optional request body for a scoped flag deletion with an operator reason."""
+
+    reason: OperatorAuditReason
+    model_config = ConfigDict(extra="forbid")
+
+
 class MaintenanceUpdateRequest(BaseModel):
     """Request to update maintenance mode."""
 
     enabled: bool
+    reason: OperatorAuditReason | None = None
     message: str | None = None
     allowlist_user_ids: list[int] | None = None
     allowlist_emails: list[str] | None = None
