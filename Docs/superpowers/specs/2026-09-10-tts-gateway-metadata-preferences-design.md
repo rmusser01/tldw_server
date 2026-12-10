@@ -251,7 +251,7 @@ before its first code edit.
 
 ## ADR check
 
-ADR required: yes. [ADR-121](../../ADR/121-browser-tts-selection-ownership.md)
+ADR required: yes. [ADR-152](../../ADR/152-browser-tts-selection-ownership.md)
 records the durable ownership and atomic save rule for active browser TTS defaults
 and history. [ADR-011](../../ADR/011-audio-api-semantics.md),
 [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), and

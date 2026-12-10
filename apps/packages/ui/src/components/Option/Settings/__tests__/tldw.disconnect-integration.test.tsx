@@ -116,6 +116,7 @@ it.each([false, true])("settles cookie logout with remote failure=%s", async (fa
   const logout = await screen.findByRole("button", { name: "Logout" })
   fireEvent.click(logout)
   await waitFor(() => expect(logout).toHaveAttribute("aria-busy", "true"))
+  await waitFor(() => expect(release).toBeDefined())
   expect(await storage.get(COOKIE_SESSION_CONFIG_KEY)).toBeDefined()
   await act(async () => release())
   await screen.findByText(fail ? "Logout failed" : "Logged out successfully", { exact: true })
