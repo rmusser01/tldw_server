@@ -39,6 +39,8 @@ Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the
 Stage 1 uses the indexed family_uuid read and parent_version_id only to preselect the live parent. Exercise backfill, every version writer and deletions on SQLite and PostgreSQL. Existing execution is reused. ADR required: yes for the shared durable family identity in proposed Docs/ADR/153-prompt-studio-reviewed-case-provenance.md.
 Implemented the Library comparison and editable review draft. Chatbook commits a9a6f5d27e and 494f8894b8. Verified with 74 focused client tests and a loopback Studio journey at 80x24 and 140x45.
 Server 7ad81426a0; Chatbook a9a6f5d27e and 494f8894b8. Verification is recorded in Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md. The scoped server and client scans introduced no new Ruff or Bandit findings. The broader Library fixture and runtime audit also fail on the original client branch. The 74 focused client tests passed.
+Ready-for-review CI on the linked Chatbook PR found unguarded Textual lookups after server calls in the compare, family-case and scoring dialogs. Track the shared dialog repair and mounted-screen regression here across TASK-16159 through TASK-16161.
+Chatbook commit 3623a510c5 fixes asynchronous updates to removed Studio controls. The new mounted-screen test first reproduced NoMatches and then passed with the rest of the focused suite (41 tests). The repository-wide Textual worker contract, Ruff and production Bandit all passed locally.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
