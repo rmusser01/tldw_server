@@ -1497,7 +1497,9 @@ export const api = {
   // Teams
   // ============================================
   getTeam,
-  getTeams: (orgId: string) => requestJson<Team[]>(`/admin/orgs/${orgId}/teams`),
+  getTeams: (orgId: string, page?: { limit: number; offset: number }) => requestJson<Team[]>(
+    `/admin/orgs/${orgId}/teams${page ? `?limit=${page.limit}&offset=${page.offset}` : ''}`
+  ),
   createTeam: (orgId: string, data: Record<string, unknown>) => requestJson(`/admin/orgs/${orgId}/teams`, {
     method: 'POST',
     body: JSON.stringify(data),
