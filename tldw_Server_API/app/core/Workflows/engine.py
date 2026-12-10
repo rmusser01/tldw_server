@@ -17,7 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
 from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database, get_content_backend_instance
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun, WorkflowsDatabase
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.testing import is_truthy
@@ -891,7 +891,7 @@ class WorkflowEngine:
                             with _start_span("workflows.step", attributes={"run_id": run_id, "step_id": step_id, "type": step_type, "attempt": attempt}):
                                 _set_attr("workflows.step.timeout_seconds", step_timeout)
                                 outputs = await asyncio.wait_for(
-                                    self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run_id, step_run_id=step_run_id),
+                                    self._run_step_adapter(step_type, step_cfg_eff, context, last_outputs, run, step_run_id=step_run_id),
                                     timeout=step_timeout,
                                 )
                             # If a prompt renders to explicit bad token, treat as failure (test-friendly)
@@ -1481,7 +1481,7 @@ class WorkflowEngine:
                     step_cfg_eff = _resolve_step_config_templates(stype, dict(scfg), context)
                     step_cfg_eff.setdefault("timeout_seconds", step_timeout)
                     outputs = await asyncio.wait_for(
-                        self._run_step_adapter(stype, step_cfg_eff, context, last, run_id, step_run_id=step_run_id),
+                        self._run_step_adapter(stype, step_cfg_eff, context, last, run, step_run_id=step_run_id),
                         timeout=step_timeout,
                     )
                     err = None
@@ -1982,10 +1982,11 @@ class WorkflowEngine:
         step_cfg: dict[str, Any],
         context: dict[str, Any],
         last_outputs: dict[str, Any],
-        run_id: str,
+        run: WorkflowRun,
         step_run_id: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch to the proper adapter with cancel/heartbeat hooks in context."""
+        run_id = run.run_id
         if self.db.is_cancel_requested(run_id):  # a step that has not started when the run is cancelled never starts
             return {"__status__": "cancelled"}
         # Inject helper hooks
@@ -2054,7 +2055,9 @@ class WorkflowEngine:
         adapter = get_adapter(step_type)
         if adapter is None:
             raise RuntimeError(f"Unsupported step type: {step_type}")
-        result = await adapter(step_cfg, ctx)
+        # The stored run is authoritative even if the early accounting lookup failed.
+        with llm_call_root(run.user_id):
+            result = await adapter(step_cfg, ctx)
         if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
