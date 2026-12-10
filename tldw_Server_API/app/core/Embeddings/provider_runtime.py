@@ -967,17 +967,27 @@ def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPExcep
     )
 
 
+def _embeddings_provider_name(provider: str) -> str:
+    """The runtime's spelling of a provider: lower case, with ``local`` naming local_api (as the RAG helpers map it)."""
+    name = (provider or "").strip().lower()
+    return "local_api" if name == "local" else name
+
+
 def _refuse_admin_denied_provider(provider: str, model: str | None, *, allowlist: bool = True) -> None:
     """Refuse a provider the admin disabled or a model the override denies, as POST /embeddings does (ADR-086).
 
     ``allowed_models`` applies unless ``allowlist`` is False, which only a call on the user's own key passes (the
     rule its credential was resolved under). An override store that cannot be read fails closed with 503
     ``credential_store_unavailable``.
+
+    The policy is always ``provider``'s. A ``provider:`` prefix on ``model`` is dropped only when it names that same
+    provider; any other colon is part of the model id (``nomic-embed-text:latest``), which is checked whole. A
+    mismatched prefix cannot run another provider's model: the batch function refuses it with a 400 first.
     """
     if model:
         prefix_provider, stripped_model = _split_provider_model(model)
-        if prefix_provider:
-            provider, model = prefix_provider, stripped_model
+        if prefix_provider and _embeddings_provider_name(prefix_provider) == _embeddings_provider_name(provider):
+            model = stripped_model
     try:
         _overrides.capture_provider_override_call_snapshot(provider).enforce(model, allowlist=allowlist)
     except ByokResolutionError as exc:

@@ -264,6 +264,55 @@ async def test_denied_model_is_a_403_on_a_users_own_key(engine, source):
     assert engine == []
 
 
+
+TAGGED = "nomic-embed-text:latest"  # an Ollama-style local_api model id: the tag follows a colon
+LOCAL_URL = "http://127.0.0.1:9/v1/embeddings"  # never reached: the engine runs local_api and it is stubbed
+
+
+def _local_store(**override: Any) -> None:
+    set_llm_provider_overrides_cache_for_tests(
+        {"local_api": LLMProviderOverride(provider="local_api", **override)}, healthy=True
+    )
+
+
+async def _embed_tagged(text: str) -> list[list[float]]:
+    # A text of its own per test: the runtime's shared cache keys on it, and a hit would skip the engine.
+    return await provider_runtime.create_embeddings_batch_async(
+        [text], "local_api", f"local_api:{TAGGED}", api_url=LOCAL_URL
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("override", "code"),
+    [({"is_enabled": False}, "provider_disabled"), ({"denied_models": [TAGGED]}, "model_denied")],
+    ids=["provider_disabled", "denied_models"],
+)
+async def test_a_tagged_model_is_checked_against_its_own_provider(engine, override, code):
+    """The tag is part of the model id: the policy never moves to a provider named by the model."""
+    _local_store(**override)
+
+    with pytest.raises(HTTPException) as exc:
+        await _embed_tagged(f"tagged {code}")
+
+    assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, code)
+    assert engine == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("allowed", "runs"), [([TAGGED], True), (["other-embed:latest"], False)], ids=["on", "off"])
+async def test_a_tagged_model_follows_allowed_models_on_the_server_key(engine, allowed, runs):
+    _local_store(allowed_models=allowed)
+
+    if runs:
+        assert await _embed_tagged("tagged on allowed_models") == [[1.0, 0.0]]
+        assert [call["provider"] for call in engine] == ["local_api"]
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await _embed_tagged("tagged off allowed_models")
+        assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, "model_not_allowed")
+        assert engine == []
+
 @pytest.mark.asyncio
 async def test_an_upstream_400_is_not_a_refusal(monkeypatch):
     class _Rejecting:

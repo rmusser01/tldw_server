@@ -511,8 +511,22 @@ async def test_media_vector_search_refuses_an_admin_denied_model(denied):
     assert denied == []
 
 
+@pytest.fixture
+def rt_spy(monkeypatch):
+    """The real runtime batch function, counting the calls that reach it."""
+    calls: list[str | None] = []
+    real = provider_runtime.create_embeddings_batch_async
+
+    async def spy(texts, provider, model_id=None, *args, **kwargs):
+        calls.append(model_id)
+        return await real(texts, provider, model_id, *args, **kwargs)
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", spy)
+    return calls
+
+
 @pytest.mark.asyncio
-async def test_a_memo_hit_does_not_skip_an_admin_denial(recorders):
+async def test_a_memo_hit_does_not_skip_an_admin_denial(recorders, rt_spy):
     media = _media()
     first = await media._retrieve_vector("memo query for the denial test", index_namespace="memo-index")
     assert [document.id for document in first] == ["media-1"]
@@ -520,6 +534,37 @@ async def test_a_memo_hit_does_not_skip_an_admin_denial(recorders):
     with pytest.raises(HTTPException) as exc:
         await media._retrieve_vector("memo query for the denial test", index_namespace="memo-index")
     assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+    assert rt_spy == [QUALIFIED]  # the second call was a memo hit: only the first reached the runtime
+
+
+TAGGED = "nomic-embed-text:latest"  # an Ollama-style local_api model id: the tag follows a colon
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [False, True], ids=["miss", "memo_hit"])
+async def test_a_tagged_model_is_refused_on_the_memo_and_the_miss_path(recorders, rt_spy, monkeypatch, warm):
+    """The memo check and the runtime apply the policy to the same provider and model id (local_api, the tag kept)."""
+    monkeypatch.setitem(
+        settings,
+        "EMBEDDING_CONFIG",
+        {"embedding_provider": "local_api", "embedding_model": TAGGED, "embedding_api_url": "http://127.0.0.1:9/v1"},
+    )
+    query = f"tagged model query, {'memo hit' if warm else 'miss'}"
+    media = _media()
+    if warm:
+        await media._retrieve_vector(query, index_namespace="tagged-index")
+    runtime_calls, model_runs = len(rt_spy), len(recorders)
+    set_llm_provider_overrides_cache_for_tests(
+        {"local_api": LLMProviderOverride(provider="local_api", denied_models=[TAGGED])}, healthy=True
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await media._retrieve_vector(query, index_namespace="tagged-index")
+
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+    assert len(recorders) == model_runs  # the denied model did not run
+    # A memo hit is refused before the runtime; a miss reaches the runtime, which refuses it.
+    assert rt_spy[runtime_calls:] == ([] if warm else [f"local_api:{TAGGED}"])
 
 
 @pytest.mark.asyncio
