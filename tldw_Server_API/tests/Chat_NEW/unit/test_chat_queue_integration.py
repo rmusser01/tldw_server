@@ -159,7 +159,7 @@ def test_queue_admit_allows_request(
                 return_value=_QueueStubAdmit(),
             ),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=mock_response,
             ),
         ):
@@ -211,11 +211,11 @@ def test_queue_enabled_skips_admission(
                 return_value=queue_stub,
             ),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.get_request_queue",
+                'tldw_Server_API.app.core.Chat.request_queue.get_request_queue',
                 return_value=queue_stub,
             ),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=mock_response,
             ),
         ):
