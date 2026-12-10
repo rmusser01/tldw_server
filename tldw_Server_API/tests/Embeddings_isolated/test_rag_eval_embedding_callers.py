@@ -258,6 +258,39 @@ async def test_media_vector_search_runs_through_the_runtime(rt_calls):
     assert runtime.marked == [runtime.handle]
 
 
+class _ScopedStore(_VectorStore):
+    """A collection whose chunk metadata names the model they were embedded with; users can write that metadata."""
+
+    def __init__(self, provider: str, model: str) -> None:
+        super().__init__()
+        metadatas = [{"media_id": "5", "embedding_provider": provider, "embedding_model": model}]
+        collection = SimpleNamespace(get=lambda **_kwargs: {"metadatas": metadatas})
+        self.manager = SimpleNamespace(get_collection=lambda _name: collection)
+
+    async def search(self, **kwargs):
+        self.searches.append(kwargs)
+        return [SimpleNamespace(id="media_5_chunk_0", content="scoped media", metadata={"media_id": "5"}, score=0.9)]
+
+
+@pytest.mark.asyncio
+async def test_media_vector_search_never_embeds_with_an_unconfigured_scoped_model(rt_calls):
+    store = _ScopedStore("huggingface", "evil/stella-x")
+    documents = await _media(store)._retrieve_vector("unconfigured scoped model", index_namespace="store", allowed_media_ids=[5])
+    assert documents == []
+    assert rt_calls == []
+    assert store.searches == []
+
+
+@pytest.mark.asyncio
+async def test_media_vector_search_embeds_with_a_configured_scoped_model(rt_calls):
+    store = _ScopedStore("huggingface", "sentence-transformers/all-MiniLM-L6-v2")
+    documents = await _media(store)._retrieve_vector("configured scoped model", index_namespace="store", allowed_media_ids=[5])
+    assert [document.id for document in documents] == ["5"]
+    assert [(c["provider"], c["model_id"]) for c in rt_calls] == [
+        ("huggingface", "huggingface:sentence-transformers/all-MiniLM-L6-v2")
+    ]
+
+
 @pytest.mark.asyncio
 async def test_batch_clustering_runs_through_the_runtime(rt_calls, clustering):
     runtime = Runtime()

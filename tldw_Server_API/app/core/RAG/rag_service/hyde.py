@@ -409,6 +409,10 @@ async def _embed_texts_via_runtime(
     from tldw_Server_API.app.core.Embeddings import provider_runtime as _rt
     from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError
 
+    if model_id_override and _embedding_model_spec_from_config(user_app_config, model_id_override) is None:
+        # An override can come from user-writable collection metadata: only a configured model may run (as the engine
+        # required before), so no request can name a model, repository or provider the server never configured.
+        raise ValueError("The selected embedding model is not configured")
     configured = _embedding_provider_from_config(user_app_config, model_id_override) or ""
     provider = "local_api" if configured == "local" else configured
     model = _embedding_model_from_config(user_app_config, model_id_override)

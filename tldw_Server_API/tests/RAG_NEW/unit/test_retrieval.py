@@ -70,6 +70,14 @@ class TestRetrievalConfig:
         assert cfg.tags_filter == ["tag-a"]
 
 
+_SCOPED_MODEL_CONFIG = {
+    "huggingface:sentence-transformers/all-MiniLM-L6-v2": {
+        "provider": "huggingface",
+        "model_name_or_path": "sentence-transformers/all-MiniLM-L6-v2",
+    }
+}
+
+
 @pytest.mark.unit
 class TestMediaDBRetriever:
     def test_initializes_vector_store_from_default_factory_when_type_is_unset(self, monkeypatch):
@@ -178,7 +186,8 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
@@ -297,7 +306,8 @@ class TestMediaDBRetriever:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
-            lambda: {"embedding_config": {"default_model_id": None, "models": {}}},
+            # The scoped model must be a configured one, or the search embeds nothing.
+            lambda: {"embedding_config": {"default_model_id": None, "models": _SCOPED_MODEL_CONFIG}},
             raising=True,
         )
         monkeypatch.setattr(
