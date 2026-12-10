@@ -1,13 +1,14 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup, within } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, within, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import UsersPage from '../page';
 import { api } from '@/lib/api-client';
 import { formatAxeViolations, getCriticalAndSeriousAxeViolations } from '@/test-utils/axe';
 import { getScopedItem } from '@/lib/scoped-storage';
 
+const orgScope = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null }));
 const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
@@ -81,7 +82,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => orgScope,
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -134,6 +135,7 @@ const makeUser = (overrides: Partial<Record<string, unknown>> = {}) => ({
 });
 
 beforeEach(() => {
+  orgScope.selectedOrg = null;
   confirmMock.mockResolvedValue(true);
   privilegedActionMock.mockResolvedValue({
     reason: 'Customer requested this change',
@@ -254,6 +256,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  document.cookie = 'admin_auth_mode=; max-age=0; path=/';
   vi.resetAllMocks();
 });
 
@@ -386,6 +389,66 @@ describe('UsersPage', () => {
       expect(screen.queryByRole('checkbox', { name: /select user alice/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('checkbox', { name: /select user carol/i })).not.toBeInTheDocument();
     });
+  });
+
+  it.each(['jwt', 'single_user'])('retains each failed target and retries only that user in %s mode', async (mode) => {
+    document.cookie = `admin_auth_mode=${mode}; path=/`;
+    const rows = ['Adele', 'Bea', 'Cora', 'Dina', 'Ester'].map((username, i) => makeUser({ username, role: 'user', id: i + 2 }));
+    apiMock.getUsersPage.mockImplementation(async () => ({ items: [...rows], total: 5, page: 1, limit: 20, pages: 1 }));
+    let denied = true;
+    apiMock.updateUser.mockImplementation(async (id, data) => {
+      if (id === '6' && denied) throw new Error('Role change denied');
+      const row = rows.find((item) => item.id === Number(id))!;
+      row.role = String(data.role);
+      return {};
+    });
+    render(<UsersPage />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select all visible users' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Bulk role selection' }), 'admin');
+    const assign = screen.getByRole('button', { name: 'Assign Role' });
+    fireEvent.click(assign);
+    fireEvent.click(assign);
+    expect(await screen.findByText(/Ester.*Role change denied/)).toBeInTheDocument();
+    expect(apiMock.updateUser).toHaveBeenCalledTimes(5);
+    expect(apiMock.updateUser).toHaveBeenCalledWith('6', {
+      role: 'admin', reason: 'Customer requested this change', ...(mode === 'jwt' ? { admin_password: 'AdminPass123!' } : {}),
+    });
+    expect(privilegedActionMock).toHaveBeenCalledWith(expect.objectContaining({ requirePassword: mode === 'jwt' }));
+    expect(await screen.findByText('1 selected')).toBeInTheDocument();
+    for (const subject of rows.slice(0, 4)) {
+      const check = screen.getByRole('checkbox', { name: `Select user ${subject.username}` });
+      expect((check as HTMLInputElement).checked).toBe(false);
+      expect(within(check.closest('tr')!).getByText('admin')).toBeInTheDocument();
+    }
+    expect((screen.getByRole('checkbox', { name: 'Select user Ester' }) as HTMLInputElement).checked).toBe(true);
+    denied = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Assign Role' }));
+    expect(apiMock.updateUser.mock.calls.map(([id]) => id)).toEqual(['2','3','4','5','6','6']);
+    await waitFor(() => expect(screen.queryByText(/Role change denied/)).toBeNull());
+  });
+
+  it('drops an outstanding confirmation after the organization changes', async () => {
+    let finish!: (value: { reason: string; adminPassword: string }) => void;
+    privilegedActionMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    orgScope.selectedOrg = { id: 12, name: 'First' };
+    const tree = render(<UsersPage />);
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Select user Bob' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    orgScope.selectedOrg = { id: 13, name: 'Second' };
+    tree.rerender(<UsersPage />);
+    await act(async () => finish({ reason: 'Confirmed change', adminPassword: 'Password1!' }));
+    expect(apiMock.updateUser).not.toHaveBeenCalled();
+    expect(((await screen.findByRole('checkbox', { name: 'Select user Bob' })) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('preserves the selection and performs no write after a cancelled bulk action', async () => {
+    privilegedActionMock.mockResolvedValue(null);
+    render(<UsersPage />);
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select user Bob' });
+    await userEvent.click(checkbox);
+    await userEvent.click(screen.getByRole('button', { name: 'Activate' }));
+    expect(apiMock.updateUser).not.toHaveBeenCalled();
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
   });
 
   it('supports bulk role assignment from the selected role dropdown', async () => {

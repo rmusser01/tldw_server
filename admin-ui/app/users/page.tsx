@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, Suspense } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import { useForm, FormProvider } from 'react-hook-form';
 import { z } from 'zod';
@@ -158,6 +158,13 @@ function UsersPageContent() {
   const requirePasswordReauth = !isSingleUserMode();
   const currentUserId = currentUser?.id;
   const [bulkAction, setBulkAction] = useState<BulkActionType>(null);
+  const [bulkFailures, setBulkFailures] = useState<string[]>([]);
+  const bulkPending = useRef(false);
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [selectedUserIds, setSelectedUserIds] = useState<Set<number>>(new Set());
   const [bulkRole, setBulkRole] = useState('user');
   const [showCreateUserDialog, setShowCreateUserDialog] = useState(false);
@@ -573,185 +580,70 @@ function UsersPageContent() {
 
   const handleClearSelection = () => {
     setSelectedUserIds(new Set());
+    setBulkFailures([]);
   };
 
-  const handleBulkToggleActive = async (nextState: boolean) => {
-    const ids = Array.from(selectedUserIds);
-    if (ids.length === 0) return;
-    const approval = await promptPrivilegedAction({
-      title: nextState ? 'Activate selected users' : 'Deactivate selected users',
-      message: `${nextState ? 'Activate' : 'Deactivate'} ${ids.length} selected user${ids.length !== 1 ? 's' : ''}? Reauthentication is required.`,
-      confirmText: nextState ? 'Activate' : 'Deactivate',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
-    try {
-      setBulkAction(nextState ? 'activate' : 'deactivate');
-      const results = await Promise.allSettled(
-        ids.map((id) => api.updateUser(id.toString(), {
-          is_active: nextState,
-          reason: approval.reason,
-          admin_password: approval.adminPassword,
-        }))
-      );
-      const failures = results.filter((result) => result.status === 'rejected').length;
-      if (failures > 0) {
-        showError(
-          'Bulk update incomplete',
-          `${ids.length - failures} updated, ${failures} failed.`
-        );
-      } else {
-        success(
-          'Users updated',
-          `${ids.length} user${ids.length !== 1 ? 's' : ''} ${nextState ? 'activated' : 'deactivated'}.`
-        );
-      }
-      handleClearSelection();
-      void loadUsers();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to update users';
-      showError('Bulk update failed', message);
-    } finally {
-      setBulkAction(null);
+  const handleBulkAction = async (action: Exclude<BulkActionType, null>) => {
+    const ids = [...selectedUserIds].filter((id) => id !== currentUserId);
+    if (bulkPending.current || !ids.length) return;
+    const labels = {
+      activate: 'Activate',
+      deactivate: 'Deactivate',
+      delete: 'Delete',
+      'assign-role': 'Assign role',
+      'mfa-require': 'Require MFA',
+      'mfa-clear': 'Clear MFA requirement',
+    };
+    const label = labels[action];
+    const subjects = `${ids.length} selected user${ids.length === 1 ? '' : 's'}`;
+    let title = `${label} selected users`;
+    let message = `${label} ${subjects}?`;
+    if (action === 'assign-role') {
+      title = 'Assign role to selected users';
+      message = `Assign "${bulkRole}" to ${subjects}?`;
+    } else if (action === 'mfa-require' || action === 'mfa-clear') {
+      title = `${label} for selected users`;
+      message = `${label} for ${subjects}?`;
+    } else if (action === 'delete') {
+      message += ' This cannot be undone.';
     }
-  };
 
-  const handleBulkDelete = async () => {
-    const ids = Array.from(selectedUserIds);
-    if (ids.length === 0) return;
-    if (currentUser && ids.includes(currentUser.id)) {
-      showError('Cannot delete yourself', 'Remove your account from the selection to continue.');
-      return;
-    }
-    const approval = await promptPrivilegedAction({
-      title: 'Delete selected users',
-      message: `Delete ${ids.length} selected user${ids.length !== 1 ? 's' : ''}? This cannot be undone.`,
-      confirmText: 'Delete',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
+    bulkPending.current = true;
+    setBulkAction(action);
     try {
-      setBulkAction('delete');
-      const results = await Promise.allSettled(
-        ids.map((id) => api.deleteUser(id.toString(), {
-          reason: approval.reason,
-          admin_password: approval.adminPassword,
-        }))
-      );
-      const failures = results.filter((result) => result.status === 'rejected').length;
-      if (failures > 0) {
-        showError(
-          'Bulk delete incomplete',
-          `${ids.length - failures} deleted, ${failures} failed.`
-        );
-      } else {
-        success(
-          'Users deleted',
-          `${ids.length} user${ids.length !== 1 ? 's' : ''} removed.`
-        );
-      }
-      handleClearSelection();
-      void loadUsers();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to delete users';
-      showError('Bulk delete failed', message);
-    } finally {
-      setBulkAction(null);
-    }
-  };
-
-  const handleBulkAssignRole = async () => {
-    const ids = Array.from(selectedUserIds);
-    if (ids.length === 0 || !bulkRole) return;
-    const approval = await promptPrivilegedAction({
-      title: 'Assign role to selected users',
-      message: `Assign "${bulkRole}" role to ${ids.length} selected user${ids.length !== 1 ? 's' : ''}? Reauthentication is required.`,
-      confirmText: 'Assign role',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
-    try {
-      setBulkAction('assign-role');
-      const results = await Promise.allSettled(
-        ids.map((id) => api.updateUser(id.toString(), {
-          role: bulkRole,
-          reason: approval.reason,
-          admin_password: approval.adminPassword,
-        }))
-      );
-      const failures = results.filter((result) => result.status === 'rejected').length;
-      if (failures > 0) {
-        showError(
-          'Role assignment incomplete',
-          `${ids.length - failures} updated, ${failures} failed.`
-        );
-      } else {
-        success(
-          'Roles assigned',
-          `${ids.length} user${ids.length !== 1 ? 's' : ''} updated to ${bulkRole}.`
-        );
-      }
-      handleClearSelection();
-      void loadUsers();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to assign role';
-      showError('Role assignment failed', message);
-    } finally {
-      setBulkAction(null);
-    }
-  };
-
-  const handleBulkSetMfaRequirement = async (requireMfa: boolean) => {
-    const ids = Array.from(selectedUserIds);
-    if (ids.length === 0) return;
-    const approval = await promptPrivilegedAction({
-      title: requireMfa ? 'Require MFA for selected users' : 'Clear MFA requirement for selected users',
-      message: `${requireMfa ? 'Require MFA for' : 'Clear MFA requirement for'} ${ids.length} selected user${ids.length !== 1 ? 's' : ''}?`,
-      confirmText: requireMfa ? 'Require MFA' : 'Clear requirement',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
-    try {
-      setBulkAction(requireMfa ? 'mfa-require' : 'mfa-clear');
-      const results = await Promise.allSettled(
-        ids.map((id) => api.setUserMfaRequirement(id.toString(), {
-          require_mfa: requireMfa,
-          reason: approval.reason,
-          admin_password: approval.adminPassword,
-        }))
-      );
-      const failures = results.filter((result) => result.status === 'rejected').length;
-      const successIds: number[] = [];
-      results.forEach((result, index) => {
-        if (result.status === 'fulfilled') {
-          successIds.push(ids[index]);
+      const approval = await promptPrivilegedAction({ title, message, confirmText: label, requirePassword: requirePasswordReauth });
+      if (!approval || !active.current) return;
+      const audit = {
+        reason: approval.reason,
+        ...(requirePasswordReauth ? { admin_password: approval.adminPassword } : {}),
+      };
+      const results = await Promise.allSettled(ids.map(async (id) => {
+        const target = String(id);
+        if (action === 'delete') return api.deleteUser(target, audit);
+        if (action === 'assign-role') return api.updateUser(target, { role: bulkRole, ...audit });
+        if (action === 'mfa-require' || action === 'mfa-clear') {
+          return api.setUserMfaRequirement(target, { require_mfa: action === 'mfa-require', ...audit });
         }
+        return api.updateUser(target, { is_active: action === 'activate', ...audit });
+      }));
+      if (!active.current) return;
+      const failed = new Set<number>();
+      const reasons: string[] = [];
+      results.forEach((result, i) => {
+        if (result.status !== 'rejected') return;
+        const id = ids[i];
+        failed.add(id);
+        const reason = result.reason instanceof Error ? result.reason.message : 'Request failed';
+        reasons.push(`${userDisplayById.get(id) || 'User'} (#${id}): ${reason}`);
       });
-
-      if (failures > 0) {
-        showError(
-          'Bulk MFA update incomplete',
-          `${ids.length - failures} updated, ${failures} failed.`
-        );
-      } else {
-        success(
-          'MFA requirements updated',
-          `${ids.length} user${ids.length !== 1 ? 's' : ''} ${requireMfa ? 'now require' : 'no longer require'} MFA.`
-        );
-      }
-      handleClearSelection();
-      if (successIds.length > 0) {
-        void loadUsers();
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to update MFA requirement';
-      showError('Bulk MFA update failed', message);
+      setSelectedUserIds(failed);
+      setBulkFailures(reasons);
+      if (failed.size === 0) success(`${label} completed`, `${ids.length} updated.`);
+      else showError(`${label} incomplete`, `${ids.length - failed.size} succeeded, ${failed.size} failed.`);
+      if (failed.size < ids.length) await loadUsers();
     } finally {
-      setBulkAction(null);
+      bulkPending.current = false;
+      if (active.current) setBulkAction(null);
     }
   };
 
@@ -1383,6 +1275,14 @@ function UsersPageContent() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {bulkFailures.length > 0 && (
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      <p>These updates failed. The affected users remain selected for retry.</p>
+                      <ul>{bulkFailures.map((failure) => <li key={failure}>{failure}</li>)}</ul>
+                    </AlertDescription>
+                  </Alert>
+                )}
                 <UserBulkActions
                   selectedCount={selectedCount}
                   bulkRole={bulkRole}
@@ -1390,12 +1290,12 @@ function UsersPageContent() {
                   bulkBusy={bulkBusy}
                   bulkAction={bulkAction}
                   onBulkRoleChange={setBulkRole}
-                  onAssignRole={handleBulkAssignRole}
-                  onActivate={() => handleBulkToggleActive(true)}
-                  onDeactivate={() => handleBulkToggleActive(false)}
-                  onRequireMfa={() => handleBulkSetMfaRequirement(true)}
-                  onClearMfa={() => handleBulkSetMfaRequirement(false)}
-                  onDelete={handleBulkDelete}
+                  onAssignRole={() => handleBulkAction('assign-role')}
+                  onActivate={() => handleBulkAction('activate')}
+                  onDeactivate={() => handleBulkAction('deactivate')}
+                  onRequireMfa={() => handleBulkAction('mfa-require')}
+                  onClearMfa={() => handleBulkAction('mfa-clear')}
+                  onDelete={() => handleBulkAction('delete')}
                   onClearSelection={handleClearSelection}
                 />
                 {loading ? (
@@ -1434,6 +1334,7 @@ function UsersPageContent() {
                             <Checkbox
                               checked={allVisibleSelected}
                               onCheckedChange={handleToggleSelectAllVisible}
+                              disabled={bulkBusy}
                               aria-label="Select all visible users"
                             />
                           </TableHead>
@@ -1468,7 +1369,7 @@ function UsersPageContent() {
                                   checked={selectedUserIds.has(user.id)}
                                   onCheckedChange={(checked) => handleToggleSelectUser(user.id, checked)}
                                   aria-label={`Select user ${user.username || user.email || user.id}`}
-                                  disabled={isCurrentUser}
+                                  disabled={isCurrentUser || bulkBusy}
                                 />
                               </TableCell>
                               <TableCell className="font-mono text-sm">{user.id}</TableCell>
@@ -1605,6 +1506,8 @@ function UsersPageContent() {
 
 // Wrap with Suspense for useSearchParams
 export default function UsersPage() {
+  const { selectedOrg } = useOrgContext();
+  const { user } = usePermissions();
   return (
     <Suspense fallback={
       <PermissionGuard variant="route" requireAuth role="admin">
@@ -1619,7 +1522,7 @@ export default function UsersPage() {
         </ResponsiveLayout>
       </PermissionGuard>
     }>
-      <UsersPageContent />
+      <UsersPageContent key={`${user?.id}:${selectedOrg?.id ?? 'all'}`} />
     </Suspense>
   );
 }
