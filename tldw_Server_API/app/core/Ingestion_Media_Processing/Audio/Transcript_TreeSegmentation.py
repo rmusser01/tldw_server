@@ -330,42 +330,44 @@ class TreeSegmenter:
         async def run_embed() -> list[list[float]]:
             return await self.embedder(chunks)
 
-        # Simple retry loop to be resilient to transient embedding failures
+        # Simple retry loop to be resilient to transient embedding failures. Every attempt runs on the same loop, which
+        # is closed once after the last one (closing it per attempt left the retry on a closed loop).
         retries = 2
-        for attempt in range(1, retries + 1):
-            try:
-                if in_running_loop:
-                    # Cannot block a running loop; advise callers to use create_async() in async contexts.
-                    raise RuntimeError("TreeSegmenter: use create_async() in async contexts")
-                if loop is None:
-                    provider, model = self._default_target()
-                    embs: list[list[float]] = create_embeddings_batch_blocking(chunks, provider, model)
-                else:
-                    # Run the coroutine to completion on our temporary loop
-                    with contextlib.suppress(Exception):
-                        asyncio.set_event_loop(loop)
-                    embs = loop.run_until_complete(run_embed())
-                if len(embs) != len(chunks):
-                    raise ValueError(
-                        f"Embedding count mismatch: got {len(embs)} for {len(chunks)} chunks"
-                    )
-                for block, emb in zip(self.blocks, embs):
-                    block["embedding"] = emb
-                logger.info(f"Collected {len(embs)} embeddings for TreeSeg")
-                return
-            except Exception as e:
-                if attempt < retries:
-                    logger.warning(f"Embedding failed (attempt {attempt}/{retries}): {e}; retrying...")
-                    continue
-                logger.error(f"Embedding failed after {retries} attempts: {e}")
-                raise
-            finally:
-                if loop is not None:
-                    try:
-                        asyncio.set_event_loop(None)
-                        loop.close()
-                    except Exception as loop_close_error:
-                        logger.debug("Transcript segmentation loop close failed", exc_info=loop_close_error)
+        try:
+            for attempt in range(1, retries + 1):
+                try:
+                    if in_running_loop:
+                        # Cannot block a running loop; advise callers to use create_async() in async contexts.
+                        raise RuntimeError("TreeSegmenter: use create_async() in async contexts")
+                    if loop is None:
+                        provider, model = self._default_target()
+                        embs: list[list[float]] = create_embeddings_batch_blocking(chunks, provider, model)
+                    else:
+                        # Run the coroutine to completion on our temporary loop
+                        with contextlib.suppress(Exception):
+                            asyncio.set_event_loop(loop)
+                        embs = loop.run_until_complete(run_embed())
+                    if len(embs) != len(chunks):
+                        raise ValueError(
+                            f"Embedding count mismatch: got {len(embs)} for {len(chunks)} chunks"
+                        )
+                    for block, emb in zip(self.blocks, embs):
+                        block["embedding"] = emb
+                    logger.info(f"Collected {len(embs)} embeddings for TreeSeg")
+                    return
+                except Exception as e:
+                    if attempt < retries:
+                        logger.warning(f"Embedding failed (attempt {attempt}/{retries}): {e}; retrying...")
+                        continue
+                    logger.error(f"Embedding failed after {retries} attempts: {e}")
+                    raise
+        finally:
+            if loop is not None:
+                try:
+                    asyncio.set_event_loop(None)
+                    loop.close()
+                except Exception as loop_close_error:
+                    logger.debug("Transcript segmentation loop close failed", exc_info=loop_close_error)
 
     def segment_meeting(self, K: int) -> list[int]:
         """Segment the meeting into up to K segments.
