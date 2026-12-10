@@ -180,6 +180,11 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-150](150-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
 | [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
+| [ADR-152](152-converge-native-notes-chat-sync-histories.md) | Accepted | Reconcile the deployed SQLite and PostgreSQL Notes and Chat histories and preserve native access controls. |
+| [ADR-153](153-permanent-notes-purge-barriers.md) | Proposed | Preserve a permanent Notes identity barrier across replica restores. |
+| [ADR-154](154-personal-chat-first-link.md) | Accepted | # ADR-123. Explicit first link for retained personal Chat history. |
+| [ADR-155](155-personal-chat-message-attachments.md) | Accepted | # ADR-124. Original attachments on personal Chat messages. |
+| [ADR-156](156-managed-library-originals.md) | Proposed | # ADR-125 · Native Library original exchange. |
 | [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |

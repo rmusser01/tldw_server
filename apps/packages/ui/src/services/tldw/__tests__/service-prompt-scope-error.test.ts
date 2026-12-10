@@ -657,3 +657,13 @@ describe("ADR-143 scoped Media Library endpoints", () => {
   ])("bounds %s %s", (path, method, allowed) =>
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
 })
+
+it.each([
+  ["/api/v1/chats/c/messages/m/attachments/0?scope_type=global", "GET", true],
+  ["/api/v1/chats/c/messages/m/attachments/15", "GET", true],
+  ["/api/v1/chats/c/messages/m/attachments/16", "GET", false],
+  ["/api/v1/chats/c/messages/m/attachments/0", "POST", false],
+  ["/api/v1/chats/c/messages/a%2fb/attachments/0", "GET", false]
+])("bounds saved Chat original download %s %s", (path, method, allowed) => {
+  expect(isServicePromptRequestPath(path, method)).toBe(allowed)
+})

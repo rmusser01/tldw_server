@@ -21,6 +21,7 @@ from tldw_profile_core import SERIALIZED_SCHEMA_VERSION
 from tldw_profile_core.canonical import canonical_json_bytes
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import available as reading_available
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NoteAttachmentPolicyError,
     canonicalize_note_attachment_file_name,
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     validate_note_attachment_original_file_name,
 )
 
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 
 from .adapters import (
@@ -51,6 +53,7 @@ from .errors import (
     SyncInvalidDomainError,
     SyncMaterializationBusyError,
     SyncMaterializationPredecessorError,
+    SyncNotePurgedError,
     SyncStoreError,
 )
 from .materializers import MaterializationResult, SyncMaterializer
@@ -194,6 +197,7 @@ from .security import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
         AuthorityStageReceipt,
         CanonicalApplyReceipt,
@@ -209,6 +213,7 @@ SYNC_PULL_TOKEN_MAX_STREAMS = 800
 SYNC_PULL_TOKEN_VERSION = 1
 SYNC_PULL_TOKEN_CLOCK_SKEW_SECONDS = 300
 SYNC_RETENTION_BINDING_PAGE_SIZE = 1000
+SYNC_BLOB_MAX_CHUNKS = 65_536
 
 SYNC_DATASET_RECOVERY_KEY_PURPOSE = "dataset_recovery"
 SYNC_KEY_RECOVERY_MAX_WRAPPED_KEY_BYTES = 64 * 1024
@@ -566,9 +571,9 @@ def _redact_private_sync_server_metadata(
     metadata: Mapping[str, object],
 ) -> dict[str, object]:
     """Remove private server readiness metadata from public dataset views."""
-    return redact_notes_moodboard_studio_server_metadata(
-        redact_notes_task_server_metadata(metadata)
-    )
+    visible = redact_notes_moodboard_studio_server_metadata(redact_notes_task_server_metadata(metadata))
+    visible.pop(PRODUCT_SELECTIONS, None)
+    return visible
 
 
 def _sha256_bytes(payload: bytes) -> str:
@@ -722,6 +727,9 @@ def _validated_device_capabilities(
         for field_name in ("requested_domains", "supported_adapter_versions"):
             if field_name not in patch and field_name in existing_capabilities:
                 patch[field_name] = existing_capabilities[field_name]
+    from .notes_purge_receipts import protect_replica_binding
+
+    protect_replica_binding(existing, incoming, updated)
     if not patch:
         return updated
     return _normalize_device_capability_patch(
@@ -918,6 +926,7 @@ class SyncV2Capabilities:
         default_factory=sync_v2_dataset_writable_adapter_versions
     )
     quota: dict[str, object] = field(default_factory=dict)
+    features: dict[str, dict[str, object]] = field(default_factory=dict)
     supports_restore_manifest: bool = True
     supports_conflicts: bool = True
     supports_attachments: bool = True
@@ -1327,6 +1336,11 @@ class SyncRestorePreview:
     metadata_only_allowed: bool = True
 
 
+def _chat_only_pull(domains: Sequence[SyncDomain] | None) -> bool:
+    """The pull scanner strictly limits these independent Chat envelopes to requested domains."""
+    return bool(domains) and set(domains) <= {"chat.conversation", "chat.message"}
+
+
 def _safe_pull_boundary(
     *,
     raw_envelopes: Sequence[Any],
@@ -1412,6 +1426,7 @@ class SyncV2Service:
         personal_context_relay: object | None = None,
         recovery_clock_ns: Callable[[], int] | None = None,
         outbox_drainer: Callable[..., None] | None = None,
+        notes_deletion_home: NotesDeletionHome | None = None,
     ) -> None:
         self.store = store
         self.adapters = adapters
@@ -1425,6 +1440,10 @@ class SyncV2Service:
         self.id_factory = id_factory or (lambda prefix: f"{prefix}-{uuid4().hex}")
         self.blob_store = blob_store
         self.settings = settings or SyncV2Settings()
+        from .materializers.chat import ChatMessageMaterializer
+        chat_materializer = self.materializers.get("chat.message")
+        if isinstance(chat_materializer, ChatMessageMaterializer):
+            chat_materializer.file_service = self
         self.workspace_access_checker = workspace_access_checker
         self.dataset_bootstrapper = dataset_bootstrapper
         self.notes_link_bootstrapper = notes_link_bootstrapper
@@ -1441,6 +1460,7 @@ class SyncV2Service:
         self._recovery_clock_ns = recovery_clock_ns
         # Called as outbox_drainer(service, user_id=...) at the start of a push or pull (#3182).
         self.outbox_drainer = outbox_drainer
+        self.notes_deletion_home = notes_deletion_home
 
     def shred_authorized_personal_context_history(
         self,
@@ -2563,6 +2583,97 @@ class SyncV2Service:
             raise SyncStoreError("Personal Context authority cancellation raced")
         return outcome
 
+    def _first_link_notes_binding(
+        self, *, user_id: str, dataset_id: str, device_id: str,
+    ) -> tuple[SyncDataset, CharactersRAGDB]:
+        """Authenticate the active Chatbook device and the exact product and dataset owners."""
+        device = self._require_registered_device(user_id, device_id)
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        if (
+            dataset.scope_type != "personal"
+            or dataset.owner_user_id != user_id
+            or dataset.metadata.get("default_personal") is not True
+            or dataset.metadata.get("client_family") != "chatbook"
+            or dataset.encryption_policy != "server_trusted_v1"
+            or "notes.note" not in dataset.domains
+            or device.client_type != "chatbook"
+            or "notes.note" not in device.capabilities.get("requested_domains", [])
+            or not selected_for_device(dataset.metadata, device.device_id, ("notes.note",))
+        ):
+            raise SyncStoreError("Notes inventory was not found or is not accessible")
+        db = getattr(self.materializers.get("notes.note"), "note_db", None)
+        if db is None or str(db.client_id) != user_id:
+            raise SyncStoreError("notes_inventory_unavailable")
+        default = self._profile_manager()._default_personal_dataset(user_id)
+        if default is None or default.dataset_id != dataset_id:
+            raise SyncStoreError("Notes inventory was not found or is not accessible")
+        if self.notes_deletion_home is not None:
+            # Notes product rows are shared by the owner's personal datasets.
+            from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+
+            require_owner_notes_reads(user_id)
+        return dataset, db
+
+    def _first_link_cursor_receipt(
+        self, page: dict[str, object], owner_id: str, dataset_id: str, include_retired_cursor: bool,
+    ) -> dict[str, object]:
+        if include_retired_cursor and self.notes_deletion_home is not None:
+            retired = self.notes_deletion_home.retired_notes_cursor(owner_id, dataset_id)
+            if retired is not None:
+                if self.store.get_notes_first_link_frontier(dataset_id) != page["through_server_cursor"]:
+                    raise SyncStoreError("notes_first_link_source_changed")
+                page["retired_through_server_cursor"] = retired
+        return page
+
+    def notes_first_link_inventory(
+        self, *, user_id: str, dataset_id: str, device_id: str, offset: int, limit: int,
+        include_retired_cursor: bool = False,
+    ) -> dict[str, object]:
+        """Observe one page in the owner's trusted personal Notes library."""
+        from .notes_first_link import observe_notes_page
+
+        _, db = self._first_link_notes_binding(user_id=user_id, dataset_id=dataset_id, device_id=device_id)
+        page = observe_notes_page(self.store, db, dataset_id, device_id, offset=offset, limit=limit)
+        return self._first_link_cursor_receipt(page, user_id, dataset_id, include_retired_cursor)
+
+    def capture_notes_first_link_page(
+        self, *, user_id: str, dataset_id: str, device_id: str, after_note_id: str | None, limit: int,
+        include_retired_cursor: bool = False,
+    ) -> dict[str, object]:
+        """Capture current full rows after the supplied Note ID, checking the current head on every retry."""
+        from .notes_first_link import capture_existing_note_head
+
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 100
+            or (after_note_id is not None and (not isinstance(after_note_id, str) or not after_note_id))
+        ):
+            raise ValueError("invalid Notes capture page")
+        dataset, db = self._first_link_notes_binding(user_id=user_id, dataset_id=dataset_id, device_id=device_id)
+        keys = db.note_store.list_note_ids_page(after_note_id=after_note_id, limit=limit + 1)
+        counts = dict.fromkeys(("captured", "projected", "held", "divergent", "trashed"), 0)
+        for note_id in keys[:limit]:
+            note = db.get_note_by_id(note_id, include_deleted=True)
+            if note is None:
+                raise SyncStoreError("notes_first_link_source_changed")
+            outcome = capture_existing_note_head(service=self, note_db=db, dataset=dataset, user_id=user_id, note=note)
+            counts[outcome] += 1
+            counts["trashed"] += int(bool(note["deleted"]))
+            # Each Note commits independently. Recheck admission before reading
+            # the next row or disclosing the result of the final row.
+            dataset, current_db = self._first_link_notes_binding(
+                user_id=user_id, dataset_id=dataset_id, device_id=device_id
+            )
+            if current_db is not db:
+                raise SyncStoreError("notes_first_link_source_changed")
+        complete = len(keys) <= limit
+        page = {
+            "dataset_id": dataset_id, "device_id": device_id, "counts": counts,
+            "through_server_cursor": self.store.get_notes_first_link_frontier(dataset_id),
+            "next_after_note_id": None if complete else keys[limit - 1], "scan_complete": complete,
+        }
+        return self._first_link_cursor_receipt(page, user_id, dataset_id, include_retired_cursor)
+
     def prepare_notes_suggestion_authority(
         self,
         *,
@@ -2774,7 +2885,21 @@ class SyncV2Service:
                     )
                 ),
             )
-        compatibility_flags: dict[str, bool] = {READING_BOOKMARKS: reading_available(self.settings, dataset)}
+        from .media_originals import available as media_originals_available
+        from .chat_first_link import available as chat_first_link_available
+        from .notes_purge_receipts import capability as notes_purge_capability
+
+        from .chat_files import available as chat_files_available
+
+        files_ready = chat_files_available(self, dataset)
+        compatibility_flags: dict[str, bool] = {
+            READING_BOOKMARKS: reading_available(self.settings, dataset),
+            "manual_profile_reservation_v1": reading_available(self.settings, dataset),
+            "media_managed_originals_v1": media_originals_available(self, dataset),
+            "notes_purge_device_proof_v1": True,
+            "chat_message_attachments_v2": files_ready,
+            "chat_first_link_capture_v1": chat_first_link_available(self, dataset),
+        }
         if "client_private_v1" in self.settings.encryption_policies:
             compatibility_flags["server_frontend_client_private_mutation"] = False
             warnings = _append_warning_once(
@@ -2804,16 +2929,17 @@ class SyncV2Service:
             supported_adapter_versions=sync_v2_server_supported_adapter_versions(
                 notes_task_sync_ready=notes_task_ready,
                 personal_context_sync_ready=personal_context_transport_ready,
-            ),
+            ) | ({"chat.message": [1, 2]} if files_ready else {}),
             writable_adapter_versions=sync_v2_dataset_writable_adapter_versions(
                 dataset,
                 notes_attachment_sync_enabled=attachment_v2_writes_enabled,
                 supports_attachments=self.settings.supports_attachments,
                 notes_task_sync_ready=notes_task_ready,
                 personal_context_sync_ready=personal_context.available,
-            ),
+            ) | ({"chat.message": [1, 2]} if files_ready and dataset is not None else {}),
             quota=quota,
             supports_attachments=self.settings.supports_attachments,
+            features=notes_purge_capability(self, dataset),
             compatibility_flags=compatibility_flags,
             server_time=self.clock() or None,
             warnings=warnings,
@@ -3555,7 +3681,7 @@ class SyncV2Service:
 
         remaining = scan_limit - len(envelopes) if "attachment.ref" in selected_domains else 0
         bindings = self._retention_unreleased_bindings(dataset, remaining)
-        blobs = self._retention_blob_page(dataset.dataset_id, remaining - len(bindings))
+        blobs = self._retention_blob_page(dataset, remaining - len(bindings))
         acknowledgments = self.store.retention_acknowledgments(
             dataset,
             domain_versions={
@@ -3682,9 +3808,12 @@ class SyncV2Service:
         workspace_id: str | None = None,
         metadata: dict[str, object] | None = None,
     ) -> SyncDatasetEnrollment:
+        if self.notes_deletion_home is not None and dataset_id is not None and scope_type == "personal":
+            self.notes_deletion_home.require_ready(user_id, dataset_id)
         requested_domains = set(domains or ())
         requested_metadata = dict(metadata or {})
         reserved_metadata = {
+            PRODUCT_SELECTIONS,
             "notes_organization_v1",
             "notes_link_v1",
             "notes_provenance_v1",
@@ -4740,6 +4869,11 @@ class SyncV2Service:
                     )
                 )
                 continue
+            if not selected_for_device(dataset.metadata, device_id, (envelope.domain,)):
+                rejected.append(SyncPushRejected(client_envelope_id=envelope.client_envelope_id,
+                                                 error_code="sync_device_domain_not_supported",
+                                                 message="This device has not selected this product on the home."))
+                continue
             if envelope.dataset_id != dataset_id:
                 rejected.append(
                     SyncPushRejected(
@@ -4894,11 +5028,17 @@ class SyncV2Service:
                 existing = self.store.get_existing_envelope_for_idempotency(
                     replace(envelope, status="accepted")
                 )
+            except SyncNotePurgedError:
+                rejected.append(SyncPushRejected(envelope.client_envelope_id, "note_purged", "Note was permanently deleted."))
+                continue
             except SyncIdempotencyConflictError:
                 try:
                     existing = self.store.get_existing_envelope_for_idempotency(
                         replace(envelope, status="conflict")
                     )
+                except SyncNotePurgedError:
+                    rejected.append(SyncPushRejected(envelope.client_envelope_id, "note_purged", "Note was permanently deleted."))
+                    continue
                 except SyncIdempotencyConflictError:
                     rejected.append(
                         SyncPushRejected(
@@ -4907,6 +5047,13 @@ class SyncV2Service:
                             message="Sync envelope ID was reused with different content",
                         )
                     )
+                    continue
+            if self.notes_deletion_home is not None and envelope.domain.startswith("notes."):
+                from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import replica_hold
+
+                hold = replica_hold(self.store.db, dataset_id, device)
+                if hold:
+                    rejected.append(SyncPushRejected(envelope.client_envelope_id, hold, "Install Notes deletion barriers before syncing.", True))
                     continue
             if (
                 existing is not None
@@ -4963,19 +5110,23 @@ class SyncV2Service:
                 if stop_on_conflict and conflicts:
                     stopped_after_conflict = True
                 continue
+            # The store already matched this device's immutable request under the
+            # dataset lock. An accepted restore is now the head itself; admitting
+            # it again as a new mutation would reject its original tombstone base.
+            replaying_note = existing is not None and existing.domain == "notes.note" and existing.status == "accepted"
             try:
-                outcome = self._evaluate_envelope(
-                    dataset,
-                    envelope,
-                    context=(
-                        self._task_client_adapter_context(
-                            dataset=dataset,
-                            device=device,
-                        )
-                        if envelope.domain == "notes.task_activity"
-                        else None
-                    ),
-                )
+                if replaying_note:
+                    outcome = AdapterAccepted(client_envelope_id=envelope.client_envelope_id)
+                else:
+                    outcome = self._evaluate_envelope(
+                        dataset,
+                        envelope,
+                        context=(
+                            self._task_client_adapter_context(dataset=dataset, device=device)
+                            if envelope.domain == "notes.task_activity"
+                            else None
+                        ),
+                    )
             except KeyError:
                 rejected.append(
                     SyncPushRejected(
@@ -4994,8 +5145,15 @@ class SyncV2Service:
                     )
                 )
                 continue
-            if isinstance(outcome, AdapterAccepted):
-                outcome = self._foreign_device_tombstone_conflict(envelope) or outcome
+            if isinstance(outcome, AdapterAccepted) and not replaying_note:
+                from .chat_first_link import qualify_peer_chat_write
+
+                outcome = (
+                    self._unadopted_notes_create(dataset, envelope, existing)
+                    or qualify_peer_chat_write(self, dataset, device, envelope, replay=existing is not None)
+                    or self._foreign_device_tombstone_conflict(envelope)
+                    or outcome
+                )
 
             if isinstance(outcome, AdapterRejected):
                 rejected.append(
@@ -5022,6 +5180,8 @@ class SyncV2Service:
                     conflicts.append(
                         self._store_preflight_conflict(dataset, envelope, outcome, exchange=verified_exchange)
                     )
+                except SyncNotePurgedError:
+                    rejected.append(SyncPushRejected(envelope.client_envelope_id, "note_purged", "Note was permanently deleted."))
                 except SyncIdempotencyConflictError:
                     rejected.append(
                         SyncPushRejected(
@@ -5072,6 +5232,9 @@ class SyncV2Service:
 
             try:
                 inserted = self.store.insert_envelope(storage_envelope)
+            except SyncNotePurgedError:
+                rejected.append(SyncPushRejected(envelope.client_envelope_id, "note_purged", "Note was permanently deleted."))
+                continue
             except SyncInvalidDomainError:
                 rejected.append(
                     SyncPushRejected(
@@ -5112,6 +5275,8 @@ class SyncV2Service:
                     conflicts.append(
                         self._store_preflight_conflict(dataset, envelope, outcome, exchange=verified_exchange)
                     )
+                except SyncNotePurgedError:
+                    rejected.append(SyncPushRejected(envelope.client_envelope_id, "note_purged", "Note was permanently deleted."))
                 except SyncIdempotencyConflictError:
                     rejected.append(
                         SyncPushRejected(
@@ -5210,7 +5375,7 @@ class SyncV2Service:
     ) -> SyncPullResult:
         if page_size is not None and page_size < 1:
             raise SyncStoreError("Sync pull page_size must be greater than zero")
-        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
+        dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id, explicit_pull_domains=domains)
 
         candidate_device = self.store.get_device(user_id, device_id)
         candidate_is_active = bool(
@@ -5244,7 +5409,19 @@ class SyncV2Service:
         device = self._require_registered_device(user_id, device_id)
         self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
         verified_exchange = preverified_exchange
+        if self.notes_deletion_home is not None and any(domain.startswith("notes.") for domain in selected_domains):
+            from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import replica_hold
+
+            from .notes_purge_receipts import PurgeError
+
+            hold = replica_hold(self.store.db, dataset_id, device)
+            if hold:
+                raise PurgeError(hold)
         streams = self._pull_adapter_streams(device, selected_domains)
+        if "chat.message" in selected_domains and ("chat.message", 2) not in streams and self.store.list_envelopes_after(
+            dataset_id, 0, domains=["chat.message"], adapter_versions=[2], status="accepted", limit=1
+        ):
+            raise SyncStoreError("chat_attachment_upgrade_required")
         versioned_mode = any(adapter_version != 1 for _domain, adapter_version in streams) or (
             isinstance(cursor, str) and "." in cursor
         )
@@ -5421,7 +5598,7 @@ class SyncV2Service:
         )
 
         page = [
-            self._restore_personal_context_from_storage(dataset, envelope)
+            self._envelope_for_pull(dataset, envelope)
             for envelope in visible[:page_limit]
         ]
         has_visible_lookahead = len(visible) > page_limit
@@ -6239,6 +6416,7 @@ class SyncV2Service:
         scope = json.dumps([user_id, dataset_id, attachment_id, payload_hash]).encode()
         upload_id = "inline-" + hashlib.sha256(scope).hexdigest()
         with self.store.blob_write_guard(dataset_id, domain, entity_id) as guarded:
+            guarded.require_attachment_writable(dataset_id, attachment_id, domain, entity_id, metadata, payload_hash)
             blob = guarded.complete_blob_upload(
                 SyncBlobObjectCreate(
                     blob_id=blob_id,
@@ -6324,6 +6502,8 @@ class SyncV2Service:
         )
         self._validate_sha256_hash(payload_hash, field_name="payload_hash")
         normalized_metadata = dict(metadata or {})
+        if not size_bytes and (domain not in {"chat.message", "media.item"} or payload_hash != _sha256_bytes(b"")):
+            raise SyncStoreError("Empty Sync blob requires a verified product file")
         if domain == "attachment.ref":
             normalized_metadata = self._normalize_notes_attachment_upload_metadata(
                 dataset=dataset,
@@ -6788,6 +6968,8 @@ class SyncV2Service:
             )
         self._validate_blob_storage_metadata(blob_store=blob_store, blob=blob)
         normalized_chunk_size = self._normalize_download_chunk_size(chunk_size)
+        if blob.size_bytes > normalized_chunk_size * SYNC_BLOB_MAX_CHUNKS:
+            raise SyncStoreError("Sync blob chunk count exceeds the server limit")
         hasher = hashlib.sha256()
         chunks: list[SyncBlobDownloadChunk] = []
         offset = 0
@@ -6851,12 +7033,27 @@ class SyncV2Service:
             attachment_id=attachment_id,
         )
         self._validate_blob_storage_metadata(blob_store=blob_store, blob=blob)
-        return self._iter_blob_storage_range(
+        chunks = self._iter_blob_storage_range(
             blob_store=blob_store,
             storage_key=blob.storage_key,
             offset=offset,
             size=size,
         )
+        home = self.notes_deletion_home
+        if home is None or not home.is_protected(user_id, dataset_id):
+            return chunks
+
+        def verified_chunks() -> Iterator[bytes]:
+            from tldw_Server_API.app.core.DB_Management.notes_purge_attachments import is_reserved
+            from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
+
+            for chunk in chunks:
+                home.require_ready(user_id, dataset_id)
+                if is_reserved(self.store.db, None, dataset_id, attachment_id):
+                    raise SyncNotePurgedError()
+                yield chunk
+
+        return verified_chunks()
 
     def blob_download_metadata(
         self,
@@ -7793,6 +7990,27 @@ class SyncV2Service:
             list_heads=list_heads,
         )
 
+    def _unadopted_notes_create(
+        self, dataset: SyncDataset, envelope: SyncEnvelopeCreate, existing: SyncEnvelope | None
+    ) -> AdapterRejected | None:
+        """Hold a first-ever peer create before it enters the default personal journal."""
+        from .materializers.notes import NotesMaterializer, is_first_link_peer_create
+
+        if existing is not None or not envelope.object_id or not is_first_link_peer_create(dataset, envelope):
+            return None
+        materializer = self.materializers.get("notes.note")
+        if (
+            isinstance(materializer, NotesMaterializer)
+            and self.store.get_object_state(dataset.dataset_id, "notes.note", envelope.object_id) is None
+            and materializer.requires_first_link_review(self.store, dataset.dataset_id, envelope.object_id)
+        ):
+            return AdapterRejected(
+                client_envelope_id=envelope.client_envelope_id,
+                error_code="notes_adoption_required",
+                message="An existing Note requires first-link review",
+            )
+        return None
+
     def _foreign_device_tombstone_conflict(self, envelope: SyncEnvelopeCreate) -> AdapterConflict | None:
         """Refuse a device's tombstone of an object other Sync history holds, blocking nothing.
 
@@ -7970,12 +8188,21 @@ class SyncV2Service:
             return device
         raise SyncStoreError("Sync device was not found or is not accessible")
 
+    def verify_notes_sync_output(
+        self, user_id: str, dataset_ids: Sequence[str], *, explicit_pull_domains: Sequence[SyncDomain] | None = None,
+    ) -> None:
+        """Recheck previously authorized scoped output immediately before handing it to the transport."""
+        if self.notes_deletion_home is not None and not _chat_only_pull(explicit_pull_domains):
+            for dataset_id in dataset_ids:
+                self.notes_deletion_home.require_ready(user_id, dataset_id)
+
     def _require_dataset_access(
         self,
         *,
         user_id: str,
         dataset_id: str,
         store: SyncV2Store | None = None,
+        explicit_pull_domains: Sequence[SyncDomain] | None = None,
     ) -> SyncDataset:
         dataset = (store or self.store).get_dataset(dataset_id)
         if dataset is None or dataset.archived_at is not None:
@@ -7983,6 +8210,10 @@ class SyncV2Service:
         if dataset.scope_type == "personal":
             if dataset.owner_user_id != user_id:
                 raise SyncStoreError("Sync dataset was not found or is not accessible")
+            if self.notes_deletion_home is not None and not _chat_only_pull(explicit_pull_domains):
+                self.notes_deletion_home.require_ready(
+                    user_id, dataset_id, connection=(store or self.store)._connection,
+                )
             return dataset
         if dataset.scope_type == "workspace":
             self._require_workspace_sync_access(
@@ -8013,6 +8244,8 @@ class SyncV2Service:
             except SyncStoreError:
                 continue
             datasets.append(dataset)
+        if self.notes_deletion_home is not None:
+            self.notes_deletion_home.require_discovery(user_id, {dataset.dataset_id for dataset in datasets})
         return datasets
 
     def _require_workspace_sync_access(
@@ -9036,6 +9269,8 @@ class SyncV2Service:
         list[SyncRetentionCandidate],
         bool,
     ]:
+        from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+
         applied: list[dict[str, object]] = []
         blocked: list[SyncRetentionCandidate] = []
         fence_mutated = False
@@ -9058,7 +9293,10 @@ class SyncV2Service:
                 )
                 if current_dataset is None or blob is None:
                     continue
-                if blob.status == "deleted":
+                retired = purge_blobs.receipt(guarded.db, guarded._connection, dataset.dataset_id, blob.blob_id)
+                if blob.status == "deleted" and (
+                    not retired or purge_blobs.file_absent(self.blob_store, blob.storage_key)
+                ):
                     continue
                 acknowledgments = guarded.retention_acknowledgments(current_dataset, blobs=[blob])
                 active_devices = acknowledgments.devices
@@ -9095,7 +9333,17 @@ class SyncV2Service:
                     )
                     continue
                 namespace_id = namespace.storage_namespace_id
-                if blob.status == "available":
+                if retired and blob.status in {"quarantined", "deleted"}:
+                    moved = guarded.db.execute(
+                        "UPDATE sync_blob_objects SET status='deleting',deleted_at=NULL WHERE dataset_id=? "
+                        "AND owner_user_id=? AND blob_id=? AND status=?",
+                        (dataset.dataset_id, dataset.owner_user_id, blob.blob_id, blob.status),
+                        connection=guarded._connection,
+                    )
+                    if moved.rowcount != 1:
+                        continue
+                    fence_mutated = True
+                elif blob.status == "available":
                     blob = guarded.fence_blob_object_deleting(
                         dataset.dataset_id,
                         candidate.blob_id,
@@ -9238,14 +9486,18 @@ class SyncV2Service:
             < server_sequence
         ]
 
-    def _retention_blob_page(self, dataset_id: str, limit: int) -> list[SyncBlobObject]:
-        blobs: list[SyncBlobObject] = []
+    def _retention_blob_page(self, dataset: SyncDataset, limit: int) -> list[SyncBlobObject]:
+        from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+
+        if limit <= 0:
+            return []
+        blobs = purge_blobs.retention_blobs(self, self.store, dataset, limit)
         for status in ("deleting", "available"):
             remaining = limit - len(blobs)
             if remaining <= 0:
                 break
             blobs.extend(
-                self.store.list_blob_objects_for_dataset_page(dataset_id, status=status, limit=remaining)
+                self.store.list_blob_objects_for_dataset_page(dataset.dataset_id, status=status, limit=remaining)
             )
         return blobs
 
@@ -9440,6 +9692,33 @@ class SyncV2Service:
                 store=active_store,
             )
         )
+        from tldw_Server_API.app.core.DB_Management import notes_purge_blob_custody as purge_blobs
+
+        retired = purge_blobs.receipt(active_store.db, active_store._connection, dataset.dataset_id, blob.blob_id)
+        if retired:
+            blockers.extend(
+                purge_blobs.gc_blockers(
+                    self,
+                    active_store,
+                    dataset,
+                    blob,
+                    retired,
+                    restore_window_blocked,
+                    minimum_tombstone_age_seconds,
+                )
+            )
+            return SyncRetentionCandidate(
+                candidate_type="blob_gc",
+                dataset_id=dataset.dataset_id,
+                domain="attachment.ref",
+                object_id=blob.attachment_id,
+                blob_id=blob.blob_id,
+                attachment_id=blob.attachment_id,
+                payload_hash=blob.payload_hash,
+                size_bytes=blob.size_bytes,
+                blockers=list(dict.fromkeys(blockers)),
+                reason="sealed native Note attachment disposal",
+            )
         if blob.status == "deleting":
             return SyncRetentionCandidate(
                 candidate_type="blob_gc",
@@ -10423,6 +10702,34 @@ class SyncV2Service:
             for domain, versions in advertised.items()
         }
 
+    def _envelope_for_pull(
+        self,
+        dataset: SyncDataset,
+        envelope: SyncEnvelope,
+    ) -> SyncEnvelope:
+        """Expose the applied Notes revision while preserving the stored replay fingerprint."""
+        if (
+            envelope.domain != "notes.note"
+            or envelope.object_revision is not None
+            or envelope.apply_status != "applied"
+            or envelope.mutation_group_id is not None
+        ):
+            return self._restore_personal_context_from_storage(dataset, envelope)
+
+        base_revision = envelope.base_object_revision
+        if base_revision is None:
+            revision = 1
+        elif envelope.operation == "upsert":
+            # An applied Notes update or restore matched this exact base in the materializer.
+            revision = base_revision + 1
+        else:
+            # An unheld tombstone can apply at revision 1 despite naming an unprojected
+            # base. Read its own projection or an applied restore that observed it.
+            revision = self.store.get_applied_note_revision_at_cursor(envelope)
+            if revision is None:
+                return envelope
+        return replace(envelope, object_revision=revision)
+
     def _restore_recovery_page(
         self,
         *,
@@ -10440,7 +10747,7 @@ class SyncV2Service:
                 and not budget.deadline_open()
             ):
                 return restored, envelope.server_sequence
-            clear = self._restore_personal_context_from_storage(dataset, envelope)
+            clear = self._envelope_for_pull(dataset, envelope)
             if (
                 envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
                 and not budget.deadline_open()
@@ -10965,7 +11272,12 @@ class SyncV2Service:
         device: SyncDevice,
         domains: Sequence[SyncDomain] | None,
     ) -> list[SyncDomain]:
-        requested_by_device = _device_requested_domains(device)
+        requested_by_device = [
+            domain for domain in _device_requested_domains(device)
+            if selected_for_device(dataset.metadata, device.device_id, (domain,))
+        ]
+        if PRODUCT_SELECTIONS in dataset.metadata and not requested_by_device:
+            raise SyncStoreError("sync_device_domain_not_supported")
         device_set = set(requested_by_device)
         if domains is not None:
             unsupported = sorted(set(domains).difference(device_set))
@@ -10974,6 +11286,8 @@ class SyncV2Service:
             requested = list(domains)
         else:
             requested = requested_by_device
+        if PRODUCT_SELECTIONS in dataset.metadata and not requested:
+            raise SyncStoreError("sync_device_domain_not_supported")
         selected = self._selected_domains(dataset, requested)
         if set(selected).intersection(NOTES_ORGANIZATION_DOMAINS):
             metadata = dataset.metadata.get("notes_organization_v1")
@@ -11368,11 +11682,13 @@ class SyncV2Service:
         chunk_count: int,
     ) -> None:
         max_blob_bytes = self.settings.max_blob_bytes or self.settings.max_attachment_bytes
-        if size_bytes <= 0 or size_bytes > max_blob_bytes:
+        if size_bytes < 0 or size_bytes > max_blob_bytes:
             raise SyncStoreError("Sync attachment payload exceeds the server size limit")
         if chunk_size <= 0 or chunk_size > self.settings.max_chunk_bytes:
             raise SyncStoreError("Sync blob chunk exceeds the server size limit")
-        if chunk_count <= 0 or chunk_size * chunk_count < size_bytes:
+        if chunk_count > SYNC_BLOB_MAX_CHUNKS:
+            raise SyncStoreError("Sync blob chunk count exceeds the server limit")
+        if chunk_count != max(1, (size_bytes + chunk_size - 1) // chunk_size):
             raise SyncStoreError("Sync blob chunk shape is invalid")
 
     def _validate_sha256_hash(self, value: str, *, field_name: str) -> None:

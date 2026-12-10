@@ -1089,6 +1089,10 @@ def _postgres_schema_is_current(
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    if current_version >= 98:
+        from .migrations.postgres_sync_history import postgres_history
+
+        postgres_history(ctx, conn, current_version)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):
@@ -1194,6 +1198,12 @@ def _initialize_schema_postgres(ctx):
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 
+        if target_version >= 98:
+            from .migrations.postgres_sync_history import verify_postgres_predecessor
+
+            initial_version = postgres_schema._get_schema_version_postgres(ctx, conn) if schema_exists else 0
+            if initial_version < 93:
+                verify_postgres_predecessor(ctx, conn, initial_version)
         if not schema_exists:
             postgres_schema._apply_schema_v4_postgres(ctx, conn)
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
@@ -1202,6 +1212,14 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
+        if target_version >= 98 and 93 <= current_version <= 97:
+            from .migrations.postgres_sync_history import upgrade_postgres
+
+            upgrade_postgres(ctx, conn, current_version)
+            ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+            if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
+                raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
+            return
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 

@@ -147,7 +147,9 @@ _ARCHIVE_ALLOWED_ATTRS = {
 _ARCHIVE_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 
 
-router = APIRouter(prefix="/reading", tags=["reading"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+router = APIRouter(prefix="/reading", tags=["reading"], route_class=NotesPublicationRoute)
 
 _READING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -277,6 +279,9 @@ def _to_note_link_response(row: ContentItemNoteLinkRow) -> ReadingNoteLinkRespon
 
 
 def _ensure_note_exists_or_404(notes_db: CharactersRAGDB, note_id: str) -> None:
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     note_data = notes_db.get_note_by_id(note_id=str(note_id))
     if not note_data:
         raise HTTPException(status_code=404, detail="note_not_found")

@@ -1,4 +1,5 @@
 /** Owner selection is separate from workspace routing, view identity and inference connection. */
+import type { SavedChatFileInput } from "@/services/saved-chat-files"
 import { z } from "zod"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes"
 import type { ChatScope } from "@/types/chat-scope"
@@ -1118,7 +1119,8 @@ export const confirmLegacyHistoryProjection = async (
 /** MessageCreate supports text and a single inline image; reject other lost state. */
 export const nativeHistoryMessagePayload = (
   message: Message,
-  documentTarget?: DocumentChatTarget
+  documentTarget?: DocumentChatTarget,
+  originalFiles?: SavedChatFileInput[]
 ): Record<string, unknown> => {
   const rawCitations = message.metadataExtra?.[DOCUMENT_CHAT_SOURCES]
   const citations = documentTarget && message.role === "assistant" && rawCitations !== undefined
@@ -1180,7 +1182,8 @@ export const nativeHistoryMessagePayload = (
                     : null
     if (!detected || detected !== parsed[1]) fail("unsupported_message_payload")
   }
-  if (!message.content.trim() && !parsed) fail("unsupported_message_payload")
+  if (!message.content.trim() && !parsed && !originalFiles?.length) fail("unsupported_message_payload")
+  if (originalFiles?.length && (parsed || message.role !== "user" || documentTarget)) fail("unsupported_message_payload")
   return {
     id: message.id,
     role: message.role,
@@ -1189,7 +1192,8 @@ export const nativeHistoryMessagePayload = (
       ? { parent_message_id: message.parent_message_id }
       : {}),
     ...(citations ? { [DOCUMENT_CHAT_SOURCES]: citations } : {}),
-    ...(parsed ? { image_base64: image } : {})
+    ...(parsed ? { image_base64: image } : {}),
+    ...(originalFiles?.length ? { attachments: originalFiles } : {})
   }
 }
 export const historyAdmissionReference = (
@@ -1246,7 +1250,7 @@ export const appendSelectedUser = async (
   owner: HistoryOwnerV1,
   selection: HistorySelectionV1,
   input: Message,
-  opts?: HistoryOperationOptions & { historyBranch?: boolean; historyEdit?: HistoryEditTargetV1; documentPresentation?: boolean }
+  opts?: HistoryOperationOptions & { historyBranch?: boolean; historyEdit?: HistoryEditTargetV1; documentPresentation?: boolean; originalFiles?: SavedChatFileInput[] }
 ): Promise<HistoryAdmissionV1> => {
   selection = structuredClone(selection)
   input = structuredClone(input)
@@ -1256,6 +1260,7 @@ export const appendSelectedUser = async (
   if (owner.kind === "unavailable") return fail(owner.code)
   if ((opts?.historyBranch !== undefined || historyEdit !== undefined) && owner.kind !== "native")
     fail("native_history_requires_server_owner")
+  if (opts?.originalFiles?.length && (owner.kind !== "native" || owner.scope?.type === "workspace" || owner.documentTarget)) fail("unsupported_message_payload")
   if (owner.kind === "local")
     return appendLocalSelectedUser(owner, selection, input, {
       ...localOptions(owner, opts), documentPresentation: opts?.documentPresentation
@@ -1271,7 +1276,7 @@ export const appendSelectedUser = async (
   if (historyEdit && (opts?.historyBranch !== true || selection.cursor.kind !== "before_message" ||
       selection.cursor.message_id !== historyEdit.message_id)) fail("invalid_history_edit")
   const body = {
-    ...nativeHistoryMessagePayload(input),
+    ...nativeHistoryMessagePayload(input, undefined, opts?.originalFiles),
     tldw_history_selection_v1: structuredClone(selection),
     ...(opts?.historyBranch !== undefined
       ? { tldw_history_branch: opts.historyBranch }

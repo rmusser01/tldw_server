@@ -110,6 +110,15 @@ export type NotesOwnedRequestOptions = {
   headers: Record<string, string>
 }
 
+// Sending keywords requests an organization write, including an explicit clear.
+function keywordWriteFields(current: string[], previous: string[]) {
+  const selected = new Set(current)
+  const saved = new Set(previous)
+  return selected.size === saved.size && [...selected].every(word => saved.has(word))
+    ? {}
+    : { keywords: current }
+}
+
 export interface UseNotesEditorStateDeps {
   authorityScope?: string | null
   connectionConfig?: TldwConfig | null
@@ -929,7 +938,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setSelectedLastSavedAt(toNoteLastModified(d))
       const rawMeta = d && typeof d === "object" ? (d as any).metadata : null
       const head = knowledgeNoteHead(d, String(d?.content || ''))
-      setOriginalMetadata({ ...(rawMeta && typeof rawMeta === 'object' ? rawMeta : {}), ...head, ...(head.knowledge_provenance || {}) })
+      setOriginalMetadata({ ...(rawMeta && typeof rawMeta === 'object' ? rawMeta : {}), ...head, ...(head.knowledge_provenance || {}), keywords: documentKeywords })
       const rawStudio = d && typeof d === 'object' ? (d as any).studio : null
       setSelectedStudioSummary(
         rawStudio && typeof rawStudio === 'object'
@@ -1941,7 +1950,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           content: retainKnowledgeNoteProvenance(snapshot.content, snapshot.originalMetadata),
           ...knowledgeNoteWriteFields(snapshot.content, snapshot.originalMetadata, { create: noteId == null }),
           metadata,
-          keywords: snapshot.editorKeywords
+          ...keywordWriteFields(snapshot.editorKeywords, noteId == null ? [] : extractKeywords({ metadata: snapshot.originalMetadata }))
         }
         if (snapshot.backlinkConversationId) payload.conversation_id = snapshot.backlinkConversationId
         if (snapshot.backlinkMessageId) payload.message_id = snapshot.backlinkMessageId
@@ -1957,7 +1966,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             headers: { 'Content-Type': 'application/json' },
             body: payload
           })
-          setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(created) }))
+          setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(created), keywords: extractKeywords(created) }))
           const createdKeywordWarning = toKeywordSyncWarning(created)
           const createdVersion = toNoteVersion(created)
           const createdLastSaved = toNoteLastModified(created)
@@ -2032,7 +2041,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 requestAuthorityScope
               )
           )
-          setOriginalMetadata(current => (updated.knowledge_provenance_version || 0) >= (current?.knowledge_provenance_version || 0) ? { ...current, ...knowledgeNoteHead(updated) } : current)
+          setOriginalMetadata(current => (updated.knowledge_provenance_version || 0) >= (current?.knowledge_provenance_version || 0) ? { ...current, ...knowledgeNoteHead(updated), keywords: extractKeywords(updated) } : current)
           const updatedKeywordWarning = toKeywordSyncWarning(updated)
           const updatedVersion = toNoteVersion(updated)
           const updatedLastSaved = toNoteLastModified(updated)
@@ -2194,7 +2203,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         content: retainKnowledgeNoteProvenance(draft.content, draft.metadata),
         ...knowledgeNoteWriteFields(draft.content, draft.metadata, { create: !draft.noteId }),
         metadata,
-        keywords: draft.keywords
+        ...keywordWriteFields(draft.keywords, [])
       }
       if (draft.backlinkConversationId) payload.conversation_id = draft.backlinkConversationId
       if (draft.backlinkMessageId) payload.message_id = draft.backlinkMessageId
@@ -2233,6 +2242,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           if (draft.noteId) {
             const remote = await bgRequest<NotesWriteResponse>({ ...requestScopeOptions, headers: ownerHeader, path: noteResourcePath(draft.noteId), method: 'GET' })
             if (authorityChanged() || controller.signal.aborted) return cancelledResult
+            delete payload.keywords
+            Object.assign(payload, keywordWriteFields(draft.keywords, extractKeywords(remote)))
             previousTitle = toNoteTitle(remote)
             const remoteVersion = toNoteVersion(remote)
             if (draft.baseVersion != null && remoteVersion != null && remoteVersion > draft.baseVersion)
@@ -2271,9 +2282,15 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (onlinePending?.authority === requestEpoch && onlinePending.request.headers?.['Idempotency-Key'] === pending.key) pendingWriteRef.current = null
         const savedId = String(saved?.id || draft.noteId || '').trim()
         if (!savedId) throw new Error('Queued save did not return its note identity.')
+        const savedKeywords = extractKeywords(saved)
+        const acknowledgedMetadata = { ...knowledgeNoteHead(saved), keywords: savedKeywords }
+        // The wire omits unchanged keywords. Compare the full editor snapshot after
+        // acknowledgement without changing the persisted idempotent request.
+        const submittedBody = pending.operation === 'restore'
+          ? { title: toNoteTitle(saved) || '', content: saved.content || '', keywords: savedKeywords }
+          : { ...pending.body, keywords: pending.body.keywords ?? extractKeywords(pending.body) }
         return { status: 'synced', key: draft.key, noteId: savedId, version: toNoteVersion(saved), savedTitle: toNoteTitle(saved),
-          lastSavedAt: toNoteLastModified(saved), head: knowledgeNoteHead(saved), submittedBody: pending.operation === 'restore'
-            ? { title: toNoteTitle(saved) || '', content: saved.content || '', keywords: extractKeywords(saved) } : pending.body,
+          lastSavedAt: toNoteLastModified(saved), head: acknowledgedMetadata, submittedBody,
         }
       } catch (error: any) {
         if (authorityChanged() || controller.signal.aborted) return cancelledResult

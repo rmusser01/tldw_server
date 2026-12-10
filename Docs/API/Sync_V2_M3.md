@@ -288,6 +288,11 @@ Returns profile-level and per-domain status for background sync:
 
 ### `POST /api/v1/sync/device-acknowledgments`
 
+An acknowledgment beyond the device's delivered sequence for that domain and
+adapter version returns HTTP 409 with `sync_ack_exceeds_delivered_watermark`.
+Pull on the acknowledging device before retrying.
+
+
 Records that a device has applied or verified durable state:
 
 ```json

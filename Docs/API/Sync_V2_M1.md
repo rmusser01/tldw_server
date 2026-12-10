@@ -30,6 +30,53 @@ The required `attachment.ref` payload metadata fields are `attachment_id`,
 `parent_domain`, `parent_object_id`, `content_type`, `size_bytes`,
 `payload_hash`, and `availability`.
 
+## First link for personal Chat
+
+A device explicitly selects both `chat.conversation` and `chat.message`. Check
+the dataset-bound `compatibility_flags.chat_first_link_capture_v1`, version 1
+for both adapters, and `server_trusted_v1` before enabling this selection.
+The server captures native WebUI conversation writes and selected-parent
+turns for an enrolled Chat library.
+
+| Request | Behavior |
+| --- | --- |
+| `POST /api/v1/sync/chat/first-link-capture` | Pass `dataset_id`, `device_id`, `phase`, optional `after_id`, and a limit from 1 to 100. Start with `conversations`, then follow `next_phase` and `next_after_id`. |
+| `GET /api/v1/sync/chat/frontier` | Pass `dataset_id` and `device_id` to get the latest accepted, non-superseded v1 Chat cursor from other writers. Optional `witness_cursor` returns that device's exact prior applied Chat envelope ID at the cursor, or null. |
+
+Both responses bind their cursor to the dataset and requesting device.
+Each capture page counts captured, projected, held and waiting records.
+Repeat the message phase while a pass that captured new parents still has waiting
+children. No-progress waits and held records require review. Authored attachments,
+tool content and native forks stay at the source. The first linked server snapshot can keep
+a physical revision greater than one, with no base, a verified server origin and
+`routing_metadata.source` of `chat-first-link`. Device writes still need their
+normal bases. A first device write that collides with an unadopted native object
+receives `chat_adoption_required`. See [ADR-154](../ADR/154-personal-chat-first-link.md).
+
+## First link for existing Database Notes
+
+An enrolled Chatbook device can inspect and explicitly capture current Notes in its owner's default personal `server_trusted_v1` dataset.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/v1/sync/notes/first-link-inventory` | Pass `dataset_id`, `device_id`, `offset` and `limit` to count untracked, projected, divergent, held and trashed rows. Preview leaves both stores untouched. |
+| `POST /api/v1/sync/notes/first-link-capture` | Send `dataset_id`, `device_id`, optional `after_note_id` and a `limit` from 1 to 100. Use the returned opaque `next_after_note_id` for the next page. Repeating a page checks the existing records. |
+| `POST /api/v1/sync/notes/purges/preview` | Prepare a scoped selection with current materialized heads, original identities, active-copy coverage and the applicable backup disclosure. |
+| `POST /api/v1/sync/notes/purges/commit` | Submit a confirmed grant with its original idempotency key and device proof. An accepted retry returns the original content-free receipt. |
+| `GET /api/v1/sync/notes/purges/barriers` | Recover complete selections using the scoped after/through cursor. Each page includes the current contiguous acknowledgment watermark for that installation. |
+| `POST /api/v1/sync/notes/purges/{purge_id}/ack` | Record a proven installation's receipt after its owner transaction has invalidated the selected data. |
+| `GET /api/v1/sync/notes/purges/{purge_id}` | Read server cleanup, acknowledged, pending and revoked peers, and backup retention. Scope, enrollment, device-proof and recovery requirements are documented in the [Notes deletion protocol](../Design/2026-12-01-notes-purge-v1.md). |
+
+Attachment counts cover qualified native Note references. Replacing an attachment after preview requires a new confirmation even when the count is unchanged. A shared, independently authorized blob reports `managed_bytes=retained_shared`. Verified inline bytes and metadata-only references report `erased` after cleanup. For an exclusive completed native upload, the grant is revoked immediately. Its scoped file reports `pending` until device receipts and retention permit physical disposal. A legacy global file retains its independent physical key and reports `retained_policy`. Unverified historical source files, ambiguous grants and unfinished uploads block the selection with HTTP 409. [Native attachment custody](../Design/2026-12-01-notes-purge-v1.md#native-attachment-custody)
+
+Both endpoints return counts, `scan_complete` and `through_server_cursor`. The cursor is the highest accepted, non-superseded `notes.note` adapter v1 sequence in the enrolled dataset, or zero for an empty stream. A competing create recorded as a conflict candidate leaves the cursor unchanged on every device. An accepted change awaiting projection, a retry or conflict resolution still contributes to the cursor. Consumers must pull through it and commit each accepted change with its local product receipt. A completed product scan can still report held or divergent records.
+
+Clients that understand permanent deletion can add the query parameter `include_retired_cursor=true` to either first-link endpoint. After a verified deletion the response can include `retired_through_server_cursor`, the highest certified retired `notes.note` v1 position in that authenticated dataset. A returning client uses it to check a position it previously delivered. It still pulls surviving changes through `through_server_cursor`, including on a fresh installation. A historical barrier without that journal evidence omits the optional field. Replaying a verified external deletion against a restored copy of its accepted journal can recover the evidence. If the database could reuse a certified position, Notes publication pauses for operator recovery. [Deletion authority](../ADR/153-permanent-notes-purge-barriers.md)
+
+A recorded source envelope carries the existing Note's revision, Markdown and supported backlinks. An initially trashed Note carries the recoverable fields in its server-authored tombstone. Each subsequent edit names the exact recorded predecessor. Public push continues to require the ordinary device bases. The owner database retains the original row, timestamps and historical records. Capture publishes the current source revision and subsequent mutations.
+
+When the underlying source changes during capture, the server can return HTTP 409. The caller can inspect the current inventory and retry the page. HTTP 503 indicates a temporarily unavailable capture or deletion ledger. Resume after the server verifies recovery.
+
 ## Notes attachment adapter version 2
 
 The canonical Notes attachment lifecycle is an additive adapter version for the
@@ -532,6 +579,14 @@ production emitted canonical UTC, while the historical bootstrap path also used
 the reconstructible UTC `Z` form. All other envelope fingerprint fields remain
 strict.
 
+Older Notes clients can omit `object_revision`. Pull returns the applied
+creation revision of 1 or the revision following an applied upsert's exact
+base. A based tombstone can also represent a note the dataset never held. For
+these tombstones, pull uses the projection at that cursor or the revision a
+subsequent applied upsert observed as its base. If neither record survives,
+the revision stays null. Clients must obtain an authoritative revision before
+editing that note. Retrying an envelope uses the original submitted fields.
+
 `chat.message` append envelopes dedupe by stable message `object_id` plus
 `payload_hash`. Matching duplicates are idempotent. A duplicate message ID with
 a different payload hash creates a conflict.
@@ -539,6 +594,7 @@ a different payload hash creates a conflict.
 ## `GET /api/v1/sync/profile`
 
 Returns the current Sync v2 profile without creating durable sync state.
+Both profile read and bootstrap return the dataset creation and update timestamps as strings on SQLite and PostgreSQL.
 
 ### Query Parameters
 
@@ -705,6 +761,8 @@ If no profile has been bootstrapped, `profile_bootstrapped` is `false`,
 Idempotently bootstraps server-connected Chatbook use for the authenticated
 user. This endpoint registers or refreshes the current device and creates or
 returns the default personal dataset.
+
+On a home that advertises `manual_profile_reservation_v1`, a registered device can send an empty `requested_domains` list and `client_instance.manual_profile_reservation_v1 = true` to reserve the canonical personal dataset. A new reservation starts with zero content domains. Later explicit selections for that installation add the requested products on the same dataset. A device registered for another dataset grants no native capture authority to this home. Operators can provision its independent deletion ledger before selecting Notes. [Home ownership](../Architecture/notes-sync.md#chatbook-database-notes)
 
 ### Request
 
