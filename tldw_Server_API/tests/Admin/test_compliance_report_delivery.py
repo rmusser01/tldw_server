@@ -1,0 +1,161 @@
+"""Exercise the real schedule store, runtime registration, and report delivery boundary."""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.core.AuthNZ import compliance_stats, email_service
+from tldw_Server_API.app.services import admin_system_ops_service as store
+from tldw_Server_API.app.services import compliance_reports as reports
+
+
+@pytest.fixture
+def delivery(monkeypatch, tmp_path):
+    clock = [datetime(2028, 1, 31, 9, tzinfo=timezone.utc)]
+    mail = AsyncMock()
+    mail.send_email.return_value = True
+    mail.provider = "smtp"
+    monkeypatch.setattr(store, "_STORE_PATH", tmp_path / "ops.json")
+    monkeypatch.setattr(store, "_now_iso", lambda: clock[0].isoformat())
+    monkeypatch.setattr(email_service, "get_email_service", lambda: mail)
+    monkeypatch.setattr(compliance_stats, "read_posture", AsyncMock(return_value={"overall_score": None}))
+    return clock, mail
+
+
+@pytest.mark.asyncio
+async def test_restarted_scheduler_processes_each_due_interval_once(delivery, monkeypatch):
+    from tldw_Server_API.app.services.authnz_scheduler import AuthNZScheduler
+    from tldw_Server_API.app.core.AuthNZ import retention_policies
+
+    clock, mail = delivery
+    monkeypatch.setattr(retention_policies, "apply_retention_overrides", AsyncMock())
+    enabled = store.create_report_schedule(frequency="monthly", recipients=["active@example.test"])
+    store.create_report_schedule(frequency="daily", recipients=["paused@example.test"], enabled=False)
+    for day in (datetime(2028, 2, 28, 9, tzinfo=timezone.utc),
+                datetime(2028, 2, 29, 9, tzinfo=timezone.utc),
+                datetime(2028, 3, 31, 9, tzinfo=timezone.utc)):
+        clock[0] = day
+        worker = AuthNZScheduler()
+        await worker.start()
+        try:
+            job = worker.scheduler.get_job("compliance_report_delivery")
+            assert job is not None
+            await asyncio.gather(job.func(), job.func())
+        finally:
+            await worker.stop()
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == ["active@example.test"] * 2
+    saved = next(s for s in store.list_report_schedules() if s["id"] == enabled["id"])
+    assert saved["last_sent_at"] == clock[0].isoformat()
+    assert saved["next_run_at"].startswith("2028-04-30")
+    assert saved["last_delivery"]["recipients"] == {"active@example.test": "sent"}
+
+
+@pytest.mark.asyncio
+async def test_manual_results_and_only_failed_recipient_retried(delivery):
+    clock, mail = delivery
+    addresses = ["yes@example.test", "no@example.test"]
+    schedule = store.create_report_schedule(frequency="weekly", recipients=addresses, report_format="json")
+    mail.send_email.side_effect = [False, False, True, False, True]
+    result = await reports.send_compliance_report(schedule["id"])
+    assert result["sent_count"] == 0 and len(result["errors"]) == 2
+    assert store.list_report_schedules()[0]["last_sent_at"] is None
+    clock[0] += timedelta(hours=1)
+    await reports.send_compliance_report(schedule["id"])
+    assert store.list_report_schedules()[0]["last_delivery"]["recipients"] == dict(zip(addresses, ("sent", "failed")))
+    clock[0] += timedelta(hours=1)
+    retry = await reports.send_compliance_report(schedule["id"], retry_failed=True)
+    assert (retry["sent_count"], retry["total_recipients"]) == (1, 1)
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == addresses * 2 + [addresses[1]]
+    assert store.list_report_schedules()[0]["last_sent_at"] == clock[0].isoformat()
+    assert store.list_report_schedules()[0]["last_delivery"]["recipients"] == dict.fromkeys(addresses, "sent")
+    assert mail.send_email.await_args_list[-1].kwargs["text_body"] == mail.send_email.await_args_list[-3].kwargs["text_body"]
+
+
+@pytest.mark.asyncio
+async def test_restart_continues_unsent_recipients_without_replaying_uncertain_mail(delivery):
+    clock, mail = delivery
+    schedule = store.create_report_schedule(frequency="daily", recipients=["first@example.test", "next@example.test"])
+    clock[0] += timedelta(days=1)
+    mail.send_email.side_effect = [asyncio.CancelledError(), True]
+    with pytest.raises(asyncio.CancelledError):
+        await reports.dispatch_due_reports()
+    clock[0] += timedelta(hours=1)
+    await reports.dispatch_due_reports()
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == schedule["recipients"]
+    assert store.list_report_schedules()[0]["last_delivery"]["recipients"] == {
+        "first@example.test": "unconfirmed", "next@example.test": "sent"
+    }
+
+
+@pytest.mark.asyncio
+async def test_all_fail_after_success_does_not_advance_last_success_and_mock_is_labeled(delivery):
+    clock, mail = delivery
+    schedule = store.create_report_schedule(frequency="weekly", recipients=["admin@example.test"])
+    await reports.send_compliance_report(schedule["id"])
+    last_success = clock[0].isoformat()
+    clock[0] += timedelta(days=1)
+    mail.send_email.return_value = False
+    await reports.send_compliance_report(schedule["id"])
+    assert store.list_report_schedules()[0]["last_sent_at"] == last_success
+    mail.provider = "mock"
+    mail.send_email.return_value = True
+    result = await reports.send_compliance_report(schedule["id"])
+    assert result["sent_count"] == 0 and result["simulated_count"] == 1
+    saved = store.list_report_schedules()[0]
+    assert saved["last_sent_at"] == last_success
+    assert saved["last_delivery"]["recipients"] == {"admin@example.test": "simulated"}
+
+
+@pytest.mark.asyncio
+async def test_legacy_schedules_coalesce_missed_intervals_and_pause_resets_due(delivery):
+    clock, mail = delivery
+    schedule = store.create_report_schedule(frequency="weekly", recipients=["admin@example.test"])
+    with store._locked_store(write=True) as data:
+        legacy = data["compliance_report_schedules"][0]
+        legacy.pop("next_run_at")
+        legacy.pop("last_delivery")
+        legacy.pop("_month_day")
+    assert store.list_report_schedules()[0]["next_run_at"].startswith("2028-02-07")
+    clock[0] += timedelta(days=30)
+    await reports.dispatch_due_reports()
+    await reports.dispatch_due_reports()
+    assert mail.send_email.await_count == 1
+    assert store.list_report_schedules()[0]["next_run_at"].startswith("2028-03-06")
+    store.update_report_schedule(schedule_id=schedule["id"], enabled=False)
+    clock[0] += timedelta(days=20)
+    await reports.dispatch_due_reports()
+    next_run = store.update_report_schedule(schedule_id=schedule["id"], enabled=True)["next_run_at"]
+    assert next_run == (clock[0] + timedelta(days=7)).isoformat()
+    assert mail.send_email.await_count == 1
+
+
+def test_mounted_manual_send_uses_persisted_results_and_requires_platform_admin(delivery):
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    _, mail = delivery
+    app = FastAPI()
+    app.include_router(admin_ops.router)
+    app.dependency_overrides[admin_ops.get_auth_principal] = lambda: AuthPrincipal(
+        kind="user", user_id=1, subject="user:1", roles=["admin"], is_admin=True,
+    )
+    mail.send_email.return_value = False
+    with TestClient(app) as client:
+        created = client.post("/compliance/report-schedules", json={
+            "frequency": "daily", "recipients": ["admin@example.test"],
+        }).json()
+        path = f"/compliance/report-schedules/{created['id']}/send-now"
+        assert client.post(path).json()["sent_count"] == 0
+        saved = client.get("/compliance/report-schedules").json()["items"][0]
+        assert saved["last_sent_at"] is None and saved["last_delivery"]["recipients"]["admin@example.test"] == "failed"
+        mail.send_email.return_value = True
+        assert client.post(path + "?retry_failed=true").json()["sent_count"] == 1
+        assert client.post(path + "?retry_failed=true").status_code == 409
+        app.dependency_overrides[admin_ops.get_auth_principal] = lambda: AuthPrincipal(
+            kind="user", user_id=2, subject="user:2", roles=["member"],
+        )
+        assert client.post(path).status_code == 403

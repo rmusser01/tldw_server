@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import errno
 import html
 import json
@@ -2694,13 +2695,38 @@ _REPORT_FREQUENCIES = {"daily", "weekly", "monthly"}
 _REPORT_FORMATS = {"html", "json"}
 _REPORT_MAX_RECIPIENTS = 20
 _REPORT_MAX_SCHEDULES = 50
+_REPORT_CLAIM_TIMEOUT = timedelta(minutes=10)
+
+
+def _next_report_time(frequency: str, previous: datetime, after: datetime, month_day: int) -> str:
+    """Return the next UTC occurrence after a poll, coalescing missed intervals."""
+    if frequency == "monthly":
+        year, month = after.year, after.month
+        day = min(month_day, calendar.monthrange(year, month)[1])
+        candidate = previous.replace(year=year, month=month, day=day)
+        if candidate <= after:
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            candidate = previous.replace(year=year, month=month, day=min(month_day, calendar.monthrange(year, month)[1]))
+        return candidate.isoformat()
+    interval = timedelta(days=7 if frequency == "weekly" else 1)
+    return (previous + interval * ((after - previous) // interval + 1)).isoformat()
+
+
+def _report_schedule_due(schedule: dict[str, Any]) -> str | None:
+    if not schedule.get("enabled", True):
+        return None
+    if schedule.get("next_run_at"):
+        return schedule["next_run_at"]
+    # Backfill schedules written before workers tracked a next run.
+    start = _parse_iso(schedule.get("last_sent_at") or schedule.get("created_at") or _now_iso())
+    return _next_report_time(schedule["frequency"], start, start, start.day)
 
 
 def _normalize_report_schedule(value: Any) -> dict[str, Any]:
     """Normalize and validate a compliance report schedule record."""
     if not isinstance(value, dict):
         raise ValueError("invalid_report_schedule")
-    schedule = dict(value)
+    schedule = {key: item for key, item in value.items() if not key.startswith("_")}
     schedule.setdefault("id", uuid4().hex[:16])
     schedule.setdefault("frequency", "weekly")
     schedule.setdefault("recipients", [])
@@ -2708,12 +2734,14 @@ def _normalize_report_schedule(value: Any) -> dict[str, Any]:
     schedule.setdefault("enabled", True)
     schedule.setdefault("created_at", _now_iso())
     schedule.setdefault("last_sent_at", None)
+    schedule["next_run_at"] = _report_schedule_due(schedule)
+    schedule.setdefault("last_delivery", None)
     return schedule
 
 
 def list_report_schedules() -> list[dict[str, Any]]:
     """List all compliance report schedules."""
-    with _locked_store() as store:
+    with _locked_store(strict=True) as store:
         raw = list(store.get("compliance_report_schedules", []))
     schedules = []
     for item in raw:
@@ -2761,6 +2789,9 @@ def create_report_schedule(
         "last_sent_at": None,
     }
 
+    schedule["next_run_at"] = _report_schedule_due(schedule)
+    schedule["_month_day"] = _parse_iso(schedule["created_at"]).day
+    schedule["last_delivery"] = None
     with _locked_store(write=True) as store:
         schedules = store.get("compliance_report_schedules", [])
         if len(schedules) >= _REPORT_MAX_SCHEDULES:
@@ -2768,7 +2799,7 @@ def create_report_schedule(
         schedules.append(schedule)
         store["compliance_report_schedules"] = schedules
 
-    return schedule
+    return _normalize_report_schedule(schedule)
 
 
 def update_report_schedule(
@@ -2784,6 +2815,8 @@ def update_report_schedule(
         schedules = store.get("compliance_report_schedules", [])
         for sched in schedules:
             if sched.get("id") == schedule_id:
+                previous_frequency = sched["frequency"]
+                previously_enabled = sched.get("enabled", True)
                 if frequency is not None:
                     freq_norm = frequency.strip().lower()
                     if freq_norm not in _REPORT_FREQUENCIES:
@@ -2806,6 +2839,11 @@ def update_report_schedule(
                     sched["format"] = fmt_norm
                 if enabled is not None:
                     sched["enabled"] = bool(enabled)
+                if sched["frequency"] != previous_frequency or sched["enabled"] != previously_enabled:
+                    now = _parse_iso(_now_iso())
+                    sched["_month_day"] = now.day
+                    sched["next_run_at"] = (_next_report_time(sched["frequency"], now, now, now.day)
+                                            if sched["enabled"] else None)
                 return _normalize_report_schedule(sched)
     raise ValueError("not_found")
 
@@ -2831,6 +2869,120 @@ def mark_report_schedule_sent(*, schedule_id: str) -> dict[str, Any]:
                 sched["last_sent_at"] = _now_iso()
                 return _normalize_report_schedule(sched)
     raise ValueError("not_found")
+
+
+def _report_schedule(store: dict[str, Any], schedule_id: str) -> dict[str, Any]:
+    for schedule in store["compliance_report_schedules"]:
+        if schedule.get("id") == schedule_id:
+            return schedule
+    raise ValueError("not_found")
+
+
+def list_due_report_schedule_ids() -> list[str]:
+    """Find due intervals or expired workers with unfinished delivery."""
+    now = _parse_iso(_now_iso())
+    with _locked_store(strict=True) as store:
+        return [
+            schedule["id"] for schedule in store["compliance_report_schedules"]
+            if schedule.get("enabled", True) and (
+                _parse_iso(_report_schedule_due(schedule)) <= now or
+                (schedule.get("_report_claim") and
+                 _parse_iso(schedule.get("_report_progress_at")) + _REPORT_CLAIM_TIMEOUT <= now)
+            )
+        ]
+
+
+def claim_report_delivery(schedule_id: str, trigger: str) -> dict[str, Any] | None:
+    """Reserve one report under the shared store lock before contacting the transport."""
+    changed = False
+    with _locked_store(write=True, should_write=lambda: changed) as store:
+        schedule = _report_schedule(store, schedule_id)
+        now = _parse_iso(_now_iso())
+        due = _report_schedule_due(schedule)
+        if trigger == "scheduled" and not due:
+            return None
+        delivery = schedule.get("last_delivery") or {}
+        outcomes = delivery.get("recipients", {})
+        resume = False
+        if schedule.get("_report_claim"):
+            if _parse_iso(schedule.get("_report_progress_at")) + _REPORT_CLAIM_TIMEOUT > now:
+                if trigger == "scheduled":
+                    return None
+                raise ValueError("delivery_in_progress")
+            # A crash after a provider handoff cannot distinguish acceptance from loss.
+            for recipient, status in outcomes.items():
+                if status == "sending":
+                    outcomes[recipient] = "unconfirmed"
+            schedule.pop("_report_claim")
+            changed = True
+            resume = "pending" in outcomes.values()
+            if resume and trigger == "retry":
+                raise ValueError("delivery_in_progress")
+
+        if not resume:
+            if trigger == "scheduled":
+                if _parse_iso(due) > now:
+                    return None
+                first = _parse_iso(schedule.get("last_sent_at") or schedule["created_at"])
+                month_day = schedule.setdefault("_month_day", first.day)
+                schedule["next_run_at"] = _next_report_time(schedule["frequency"], _parse_iso(due), now, month_day)
+            if trigger == "retry":
+                retry = [email for email in schedule["recipients"] if outcomes.get(email) == "failed"]
+                if not retry:
+                    raise ValueError("no_failed_recipients")
+                outcomes.update(dict.fromkeys(retry, "pending"))
+            else:
+                outcomes = dict.fromkeys(schedule["recipients"], "pending")
+                schedule.pop("_report_body", None)
+                schedule["_report_format"] = schedule["format"]
+            delivery = {"attempted_at": now.isoformat(), "trigger": trigger, "recipients": outcomes}
+            schedule["last_delivery"] = delivery
+
+        changed = True
+        claim = uuid4().hex
+        schedule["_report_claim"] = claim
+        schedule["_report_progress_at"] = now.isoformat()
+        return {
+            "claim": claim,
+            "format": schedule.get("_report_format", schedule["format"]),
+            "body": schedule.get("_report_body"),
+            "recipients": [email for email, state in outcomes.items() if state == "pending"],
+        }
+
+
+def save_report_body(schedule_id: str, claim: str, body: str) -> bool:
+    """Keep the report sent on the first attempt available for recipient retries."""
+    with _locked_store(write=True) as store:
+        schedule = _report_schedule(store, schedule_id)
+        if schedule.get("_report_claim") != claim:
+            return False
+        schedule["_report_body"] = body
+        return True
+
+
+def record_report_recipient(schedule_id: str, claim: str, recipient: str, status: str) -> bool:
+    """Persist the handoff before sending, then record confirmed or uncertain outcomes."""
+    with _locked_store(write=True) as store:
+        schedule = _report_schedule(store, schedule_id)
+        if schedule.get("_report_claim") != claim:
+            return False
+        delivery = schedule["last_delivery"]
+        outcomes = delivery["recipients"]
+        starting = status == "sending"
+        if outcomes.get(recipient) != ("pending" if starting else "sending"):
+            return False
+        if starting and (recipient not in schedule["recipients"] or
+                         (delivery["trigger"] == "scheduled" and not schedule.get("enabled", True))):
+            status = "skipped"
+        outcomes[recipient] = status
+        now = _now_iso()
+        schedule["_report_progress_at"] = now
+        if status == "sent":
+            schedule["last_sent_at"] = now
+        if not any(value in {"pending", "sending"} for value in outcomes.values()):
+            schedule.pop("_report_claim", None)
+            schedule.pop("_report_progress_at", None)
+        return status != "skipped"
 
 
 # ──────────────────────────────────────────────────────────────────────────────

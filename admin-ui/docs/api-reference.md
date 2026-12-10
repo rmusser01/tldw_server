@@ -1110,7 +1110,9 @@ MFA and key rotation are measured independently. An unavailable source has null 
 **Response:** `CompliancePosture`
 
 ### GET /admin/compliance/report-schedules
-List compliance report schedules.
+List compliance report schedules. Enabled schedules have a UTC `next_run_at`. The AuthNZ scheduler checks each minute. Daily, weekly and calendar-month schedules keep their original time. An overdue schedule runs once when the worker resumes. `DISABLE_AUTHNZ_SCHEDULER` pauses automatic dispatch.
+
+`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. A transport interruption can leave an unconfirmed handoff. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged.
 
 **Response:** `{ items: ComplianceReportSchedule[], total: number }`
 
@@ -1126,9 +1128,9 @@ Update a report schedule.
 Delete a report schedule.
 
 ### POST /admin/compliance/report-schedules/{scheduleId}/send-now
-Send a scheduled report immediately.
+Send a scheduled report immediately. Use `?retry_failed=true` to retry confirmed failures using the saved report and current eligible recipients. A conflicting active attempt or an empty retry set returns HTTP 409.
 
-**Response:** `{ sent_count, total_recipients, errors }`
+**Response:** `{ sent_count, simulated_count, total_recipients, errors }`
 
 ---
 

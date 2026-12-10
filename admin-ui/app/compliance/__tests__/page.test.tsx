@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
 import CompliancePage from '../page';
 import { api } from '@/lib/api-client';
 
@@ -215,6 +215,22 @@ describe('CompliancePage', () => {
     expect(screen.getByText('2 recipients')).toBeInTheDocument();
     expect(screen.getByText('html')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
+  });
+
+  it('shows the saved outcome and retries only failed recipients', async () => {
+    apiMock.getCompliancePosture.mockResolvedValue(GOOD_POSTURE);
+    apiMock.getReportSchedules.mockResolvedValue({ items: [{
+      id: 'partial', frequency: 'daily', recipients: ['ok@example.test', 'fail@example.test'],
+      format: 'json', enabled: true, last_sent_at: '2028-02-01T09:00:00Z',
+      next_run_at: '2028-02-02T09:00:00Z', last_delivery: { attempted_at: '2028-02-01T09:00:00Z',
+        recipients: { 'ok@example.test': 'sent', 'fail@example.test': 'failed' } },
+    }], total: 1 });
+    apiMock.sendReportNow.mockResolvedValue({ sent_count: 1, total_recipients: 1, errors: [] });
+    render(<CompliancePage />);
+    expect(await screen.findByText(/ok@example.test.*sent/i)).toBeInTheDocument();
+    expect(screen.getByText(/fail@example.test.*failed/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry failed recipients' }));
+    await waitFor(() => expect(apiMock.sendReportNow).toHaveBeenCalledWith('partial', true));
   });
 
   it('shows schedule error gracefully', async () => {

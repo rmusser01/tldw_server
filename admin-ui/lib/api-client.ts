@@ -2269,9 +2269,9 @@ export const api = {
     requestJson(`/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}`, {
       method: 'DELETE',
     }),
-  sendReportNow: (scheduleId: string) =>
-    requestJson<{ sent_count: number; total_recipients: number; errors: string[] }>(
-      `/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}/send-now`,
+  sendReportNow: (scheduleId: string, retryFailed = false) =>
+    requestJson<{ sent_count: number; simulated_count?: number; total_recipients: number; errors: string[] }>(
+      `/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}/send-now${retryFailed ? '?retry_failed=true' : ''}`,
       { method: 'POST' },
     ),
 

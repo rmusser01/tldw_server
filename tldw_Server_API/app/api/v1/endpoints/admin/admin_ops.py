@@ -47,7 +47,10 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.services.compliance_reports import build_compliance_html_report as _build_compliance_html_report
+from tldw_Server_API.app.services.compliance_reports import (
+    build_compliance_html_report as _build_compliance_html_report,
+    send_compliance_report,
+)
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -68,9 +71,6 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     delete_report_schedule as svc_delete_report_schedule,
-)
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    mark_report_schedule_sent as svc_mark_report_schedule_sent,
 )
 from tldw_Server_API.app.services.admin_system_ops_service import (
     notify_incident_stakeholders as svc_notify_incident_stakeholders,
@@ -1380,102 +1380,22 @@ async def delete_report_schedule(
 async def send_report_now(
     schedule_id: str,
     principal: AuthPrincipal = Depends(get_auth_principal),
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
-    """Generate and send a compliance report immediately for a schedule.
-
-    Reuses the compliance posture data and sends it via the email service
-    to the schedule's recipients.
-    """
+    """Send this report now, optionally retrying only its failed recipients."""
     _require_platform_admin(principal)
-
-    # Fetch the schedule
     try:
-        schedules = await asyncio.to_thread(_admin_system_ops_service.list_report_schedules)
+        return await send_compliance_report(schedule_id, retry_failed=retry_failed)
+    except ValueError as exc:
+        if str(exc) == "not_found":
+            raise HTTPException(status_code=404, detail="Schedule not found.") from exc
+        if str(exc) == "no_failed_recipients":
+            raise HTTPException(status_code=409, detail="No failed recipients to retry.") from exc
+        if str(exc) == "delivery_in_progress":
+            raise HTTPException(status_code=409, detail="A report delivery is in progress.") from exc
+        _raise_internal_admin_error("Failed to send report.", exc)
     except _OPS_NONCRITICAL_EXCEPTIONS as exc:
-        _raise_internal_admin_error("Failed to load report schedules.", exc)
-
-    schedule = next((s for s in schedules if s.get("id") == schedule_id), None)
-    if not schedule:
-        raise HTTPException(status_code=404, detail="Schedule not found.")
-
-    # Generate posture data (reuse the existing endpoint logic inline)
-    posture = await get_compliance_posture(principal=principal)
-
-    # Build report content
-    recipients = schedule.get("recipients", [])
-    report_format = schedule.get("format", "html")
-    if report_format == "json":
-        import json as _json
-
-        report_body = _json.dumps(posture, indent=2)
-    else:
-        report_body = _build_compliance_html_report(posture)
-
-    # Send via email service (best-effort)
-    sent_count = 0
-    errors: list[str] = []
-    try:
-        from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
-        from tldw_Server_API.app.services.admin_system_ops_service import (
-            record_email_delivery as svc_record_email_delivery,
-        )
-
-        email_service = get_email_service()
-        for recipient in recipients:
-            try:
-                ok = await email_service.send_email(
-                    to_email=recipient,
-                    subject="Compliance Report",
-                    html_body=report_body if report_format == "html" else "<pre>" + report_body + "</pre>",
-                    text_body=report_body if report_format != "html" else None,
-                    _template="compliance_report",
-                )
-                if ok:
-                    sent_count += 1
-                    svc_record_email_delivery(
-                        recipient=recipient,
-                        subject="Compliance Report",
-                        template="compliance_report",
-                        status="sent",
-                    )
-                else:
-                    errors.append(f"{recipient}: delivery returned false")
-                    svc_record_email_delivery(
-                        recipient=recipient,
-                        subject="Compliance Report",
-                        template="compliance_report",
-                        status="failed",
-                        error="delivery returned false",
-                    )
-            except Exception as send_exc:
-                errors.append(f"{recipient}: delivery failed")
-                svc_record_email_delivery(
-                    recipient=recipient,
-                    subject="Compliance Report",
-                    template="compliance_report",
-                    status="failed",
-                    error=_public_exception_label(send_exc),
-                )
-    except Exception as exc:
-        logger.warning(
-            "Compliance report send-now: email service unavailable: {}",
-            exc.__class__.__name__,
-        )
-        errors.append("email service: unavailable")
-
-    # Mark as sent
-    try:
-        await asyncio.to_thread(svc_mark_report_schedule_sent, schedule_id=schedule_id)
-    except _OPS_NONCRITICAL_EXCEPTIONS:
-        pass
-
-    return {
-        "sent_count": sent_count,
-        "total_recipients": len(recipients),
-        "errors": errors,
-    }
-
-
+        _raise_internal_admin_error("Failed to send report.", exc)
 
 
 # ──────────────────────────────────────────────────────────────────────────────

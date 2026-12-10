@@ -709,6 +709,12 @@ export interface ComplianceReportSchedule {
   enabled: boolean;
   created_at: string | null;
   last_sent_at: string | null;
+  next_run_at?: string | null;
+  last_delivery?: {
+    attempted_at: string;
+    trigger: 'scheduled' | 'manual' | 'retry';
+    recipients: Record<string, 'pending' | 'sending' | 'sent' | 'failed' | 'unconfirmed' | 'simulated' | 'skipped'>;
+  } | null;
 }
 
 export interface DigestPreference {

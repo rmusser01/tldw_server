@@ -169,14 +169,15 @@ function CompliancePageContent() {
     }
   };
 
-  const handleSendNow = async (id: string) => {
+  const handleSendNow = async (id: string, retryFailed = false) => {
     try {
       setSendingIds((prev) => new Set(prev).add(id));
       setSendResult(null);
-      const result = await api.sendReportNow(id);
+      const result = await api.sendReportNow(id, retryFailed);
       setSendResult(
-        `Report sent to ${result.sent_count}/${result.total_recipients} recipients.` +
-        (result.errors.length > 0 ? ` Errors: ${result.errors.join('; ')}` : ''),
+        `Mail transport accepted ${result.sent_count} of ${result.total_recipients} recipients.` +
+        (result.simulated_count ? ` ${result.simulated_count} simulated by the mock mail provider.` : '') +
+        (result.errors.length > 0 ? ` ${result.errors.join('. ')}` : ''),
       );
       void fetchSchedules();
     } catch (err: unknown) {
@@ -411,7 +412,9 @@ function CompliancePageContent() {
                     <TableHead>Recipients</TableHead>
                     <TableHead>Format</TableHead>
                     <TableHead>Enabled</TableHead>
-                    <TableHead>Last Sent</TableHead>
+                    <TableHead>Next run</TableHead>
+                    <TableHead>Last successful send</TableHead>
+                    <TableHead>Last attempt</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -439,9 +442,26 @@ function CompliancePageContent() {
                         </Button>
                       </TableCell>
                       <TableCell>
+                        {sched.next_run_at ? new Date(sched.next_run_at).toLocaleString() : '—'}
+                      </TableCell>
+                      <TableCell>
                         {sched.last_sent_at
                           ? new Date(sched.last_sent_at).toLocaleDateString()
                           : 'Never'}
+                      </TableCell>
+                      <TableCell>
+                        {sched.last_delivery ? (
+                          <>
+                            <time dateTime={sched.last_delivery.attempted_at}>
+                              {new Date(sched.last_delivery.attempted_at).toLocaleString()}
+                            </time>
+                            <ul className="text-xs text-muted-foreground">
+                              {Object.entries(sched.last_delivery.recipients).map(([email, outcome]) => (
+                                <li key={email}>{email} · {outcome}</li>
+                              ))}
+                            </ul>
+                          </>
+                        ) : 'No recorded attempt'}
                       </TableCell>
                       <TableCell className="text-right">
                         <span className="inline-flex gap-1">
@@ -455,6 +475,12 @@ function CompliancePageContent() {
                           >
                             <Send className="h-4 w-4" />
                           </Button>
+                          {sched.last_delivery && sched.recipients.some(email => sched.last_delivery?.recipients[email] === 'failed') && (
+                            <Button size="sm" variant="outline" disabled={sendingIds.has(sched.id)}
+                              onClick={() => handleSendNow(sched.id, true)}>
+                              Retry failed recipients
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"
