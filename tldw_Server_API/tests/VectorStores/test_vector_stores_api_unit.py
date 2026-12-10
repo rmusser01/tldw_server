@@ -186,6 +186,29 @@ def test_upsert_with_an_unimplemented_default_provider_is_a_400(client, monkeypa
     assert r.json()['detail'] == "Provider 'voyage' not implemented"
 
 
+def test_upsert_with_an_admin_denied_default_model_is_a_403(client, monkeypatch):
+    import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core import config as cfg
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    async def engine(*_a, **_k):
+        raise AssertionError('denied model ran')
+
+    monkeypatch.setattr(engine_execution, 'run_engine_embeddings', engine)
+    monkeypatch.setitem(
+        cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'huggingface', 'embedding_model': _DENIED_MODEL}
+    )
+    set_llm_provider_overrides_cache_for_tests(
+        {'huggingface': LLMProviderOverride(provider='huggingface', denied_models=[_DENIED_MODEL])}, healthy=True
+    )
+    r = _upsert_content(client)
+    assert r.status_code == 403, r.text
+    assert r.json()['detail']['error_code'] == 'model_denied'
+
+
 def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     from tldw_Server_API.app.core import config as cfg

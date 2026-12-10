@@ -46,6 +46,25 @@ def calls(monkeypatch):
 
 
 @pytest.fixture
+def denied_model(monkeypatch):
+    async def _engine(*_args, **_kwargs):
+        raise AssertionError("denied model ran")
+
+    monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    set_llm_provider_overrides_cache_for_tests(
+        {"huggingface": LLMProviderOverride(provider="huggingface", denied_models=[MODEL])}, healthy=True
+    )
+
+
+class _Chroma:
+    def __init__(self, **_kwargs):
+        pass
+
+    def store_in_chroma(self, **_kwargs):
+        pass
+
+
+@pytest.fixture
 def workflow_embed(monkeypatch):
     import tldw_Server_API.app.core.Embeddings.ChromaDB_Library as chroma_module
 
@@ -65,11 +84,30 @@ async def test_workflow_embed_adapter_uses_the_batch_function(calls, workflow_em
 
 
 @pytest.mark.asyncio
+async def test_workflow_embed_adapter_refuses_an_admin_denied_model(denied_model, workflow_embed):
+    with pytest.raises(HTTPException) as exc:
+        await workflow_embed({"texts": ["a"]}, {"user_id": "7"})
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+
+
+CONFIG = {"embedding_config": {"default_model_id": f"huggingface:{MODEL}", "models": {}}}
+
+
+@pytest.mark.asyncio
 async def test_rag_diversity_metric_uses_the_batch_function(calls):
     from tldw_Server_API.app.core.RAG.rag_custom_metrics import RAGCustomMetrics
 
     await RAGCustomMetrics(CONFIG).evaluate_retrieval_diversity(["a", "b"])
     assert [(c["texts"], c["provider"], c["model_id"]) for c in calls] == [(["a", "b"], "huggingface", MODEL)]
+
+
+@pytest.mark.asyncio
+async def test_rag_diversity_metric_refuses_an_admin_denied_model(denied_model):
+    from tldw_Server_API.app.core.RAG.rag_custom_metrics import RAGCustomMetrics
+
+    with pytest.raises(HTTPException) as exc:
+        await RAGCustomMetrics(CONFIG).evaluate_retrieval_diversity(["a", "b"])
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
 
 
 def _segmenter(**configs):
@@ -91,3 +129,8 @@ async def test_tree_segmenter_default_embedder_resolves_the_server_default(calls
     assert [(c["provider"], c["model_id"]) for c in calls] == [("huggingface", MODEL)]
 
 
+@pytest.mark.asyncio
+async def test_tree_segmenter_default_embedder_refuses_an_admin_denied_model(denied_model):
+    with pytest.raises(HTTPException) as exc:
+        await _segmenter()._default_embedder(["a"])
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
