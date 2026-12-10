@@ -176,7 +176,15 @@ class _DummyModeration:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
+@pytest.mark.parametrize("via_facade", [True, False], ids=("facade", "owner"))
+async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated(via_facade):
+    from tldw_Server_API.app.core.Chat import moderation_pipeline
+
+    audit_writer = (
+        write_mandatory_moderation_audit
+        if via_facade
+        else moderation_pipeline.write_mandatory_moderation_audit
+    )
     sentinel = "mandatory-audit-secret-/srv/audit"
     ready = [asyncio.Event(), asyncio.Event()]
     release = asyncio.Event()
@@ -199,7 +207,7 @@ async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
             return None
 
     async def invoke(index: int, *, fails: bool):
-        return await write_mandatory_moderation_audit(
+        return await audit_writer(
             audit_service=AuditService(index, fails=fails),
             audit_context=object(),
             audit_event_type=None,
@@ -227,6 +235,8 @@ async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
     assert isinstance(failed_result, MandatoryAuditWriteError)
     assert healthy_result is None
     assert sentinel not in "".join(logs)
+    assert "Traceback" not in "".join(logs)
+    assert "error_type=UnknownAuditFailure" in "".join(logs)
 
 class _ProcessorQueue:
     def is_running(self):
@@ -406,6 +416,80 @@ def _successful_nonstream_response(content: str) -> dict[str, object]:
         ],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["non-stream", "direct-stream", "queued-stream"])
+@pytest.mark.parametrize("failure_phase", ["refresh", "dispatch"])
+async def test_fallback_http_failure_has_canonical_public_error(monkeypatch, mode, failure_phase):
+    from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
+
+    streaming = mode != "non-stream"
+    queued = mode == "queued-stream"
+    private_detail = "Internal provider diagnostic"
+    public_detail = "The chat service provider is currently unavailable."
+    manager = _DummyProviderManager()
+
+    def primary():
+        raise _certified_pre_dispatch(ChatProviderError(provider="anthropic"))
+
+    def fail():
+        raise HTTPException(status_code=503, detail=private_detail)
+
+    def refresh(provider):
+        if failure_phase == "refresh":
+            fail()
+        args, model = _stream_fallback_refresh(provider)
+        return {**args, "streaming": streaming}, model
+
+    def fallback_stream(**_kwargs):
+        fail()
+
+    async def fallback_completion(**_kwargs):
+        fail()
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_stream)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_completion)
+    queue = RateLimitedQueue(max_queue_size=4, max_concurrent=1, timeout=5.0) if queued else None
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    kwargs = _nonstream_call_kwargs(
+        llm_call_func=primary,
+        provider_manager=manager,
+        metrics=_DummyMetrics(),
+        refresh_provider_params=refresh,
+        queue_execution_enabled=queued,
+    )
+    kwargs["cleaned_args"]["streaming"] = streaming
+
+    if queue is not None:
+        await queue.start(num_workers=1)
+        try:
+            response = await execute_streaming_call(**kwargs)
+            async with contextlib.aclosing(response.body_iterator) as body:
+                wire = "".join([chunk async for chunk in body])
+        finally:
+            await queue.stop()
+        events = [json.loads(line[6:]) for line in wire.splitlines() if line.startswith("data: {")]
+        error = next(event["error"] for event in events if "error" in event)
+        assert (error["code"], error["message"]) == ("provider_unavailable", public_detail)
+        assert private_detail not in wire
+        assert wire.count("data: [DONE]") == 1
+    else:
+        execute = execute_streaming_call if streaming else execute_non_stream_call
+        with pytest.raises((HTTPException, SanitizedProviderStreamError)) as provider_error:
+            await execute(**kwargs)
+        state = SimpleNamespace(
+            request_data=SimpleNamespace(stream=streaming),
+            history_admission=None,
+            audit_service=None,
+            provider="openai",
+            request_id="fallback-boundary",
+        )
+        with pytest.raises(HTTPException) as http_error:
+            await chat_completion_error_response(provider_error.value, state)
+        assert (http_error.value.status_code, http_error.value.detail) == (502, public_detail)
+
+    assert manager.fallback_requests == [("anthropic",)]
 
 
 @pytest.mark.asyncio
@@ -1321,10 +1405,10 @@ def test_output_limit_preserves_usable_partial_answers_and_tool_calls(content: s
 async def test_visible_content_with_reasoning_uses_canonical_downstream_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Moderation, accounting, and persistence ignore hidden reasoning metadata."""
+    """Keep retained thinking separate from text, moderation, and token accounting."""
 
     visible_text = "visible assistant answer for accounting"
-    hidden_text = "hidden chain of thought must not be persisted"
+    hidden_text = "separately retained reasoning"
     opaque_signature = "opaque-provider-signature"
     response = _successful_nonstream_response(visible_text)
     response.pop("usage")
@@ -1390,8 +1474,15 @@ async def test_visible_content_with_reasoning_uses_canonical_downstream_text(
     assert self_monitoring_inputs == [visible_text]
     saved_payload = save_message.await_args.args[2]
     assert saved_payload["content"] == visible_text
-    assert hidden_text not in json.dumps(saved_payload)
-    assert opaque_signature not in json.dumps(saved_payload)
+    generation_metadata = dict(saved_payload["generation_metadata"])
+    retained = generation_metadata.pop("retained_thinking_v1")
+    assert retained["blocks"] == [
+        {"type": "reasoning", "text": hidden_text, "signature": opaque_signature}
+    ]
+    assert retained["signature_intact"] is True
+    remaining_payload = json.dumps({**saved_payload, "generation_metadata": generation_metadata})
+    assert hidden_text not in remaining_payload
+    assert opaque_signature not in remaining_payload
     assert log_usage.await_args.kwargs["completion_tokens"] == len(visible_text) // 4
     assert metrics.token_calls == [
         {

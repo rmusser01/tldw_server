@@ -1034,6 +1034,10 @@ async def run_streaming_call(cst: "StreamCall") -> cs.StreamingResponse:
                         cst.fallback_provider,
                         cs.sanitized_provider_stream_exception(refresh_error),
                     )
+                    if isinstance(refresh_error, cs.HTTPException):
+                        bounded_error = cs._bound_provider_http_exception(refresh_error)
+                        if bounded_error is not refresh_error:
+                            cs.raise_detached_error(bounded_error)
                     raise
                 try:
                     cs._check_fallback_prompt_cost(cst.refreshed_args, cst.fallback_provider, cst.refreshed_model or cst.model, streaming=True)
@@ -1098,6 +1102,10 @@ async def run_streaming_call(cst: "StreamCall") -> cs.StreamingResponse:
                         cst.fallback_provider,
                         cs.sanitized_provider_stream_exception(fallback_error),
                     )
+                    if isinstance(fallback_error, cs.HTTPException):
+                        bounded_error = cs._bound_provider_http_exception(fallback_error)
+                        if bounded_error is not fallback_error:
+                            cs.raise_detached_error(bounded_error)
                     raise
 
         if not cst._fallback_stream_ok:

@@ -477,8 +477,6 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
 
     await _response_processor.collect_non_stream_reply(cst)
 
-    _refresh_primary_choice_state = functools.partial(_response_processor._refresh_primary_choice_state, cst)
-
     _apply_output_safety_to_current_choices = functools.partial(_response_processor._apply_output_safety_to_current_choices, cst)
 
     await _apply_output_safety_to_current_choices()

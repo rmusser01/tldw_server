@@ -103,6 +103,9 @@ from tldw_Server_API.app.core.Chat.moderation_pipeline import (
     apply_output_safety_to_choices,
     prepare_saved_stream_reply,
 )
+from tldw_Server_API.app.core.Chat.moderation_pipeline import (
+    write_mandatory_moderation_audit as write_mandatory_moderation_audit,
+)
 from tldw_Server_API.app.core.Chat.persistence_service import (
     NativeStreamPersistence,
     build_assistant_message_payload,
@@ -2545,40 +2548,6 @@ def _nonstream_generation_metadata(
     if provider_continuation is not None:
         metadata[PROVIDER_CONTINUATION_KEY] = provider_continuation
     return metadata
-
-
-async def write_mandatory_moderation_audit(
-    *,
-    audit_service: Any | None,
-    audit_context: Any | None,
-    audit_event_type: Any | None,
-    action: str,
-    result: str,
-    metadata: dict[str, Any],
-) -> None:
-    """Write a moderation audit event and fail closed if persistence is unavailable."""
-    if audit_service is None or audit_context is None:
-        raise MandatoryAuditWriteError("Mandatory audit persistence unavailable")
-
-    try:
-        await audit_service.log_event(
-            event_type=audit_event_type or AuditEventType.SECURITY_VIOLATION,
-            context=audit_context,
-            action=action,
-            result=result,
-            metadata=metadata,
-        )
-        await audit_service.flush(raise_on_failure=True)
-    except MandatoryAuditWriteError:
-        raise
-    except Exception as exc:
-        logger.error(
-            "Mandatory moderation audit write failed for {} ({}) error_type={}",
-            action,
-            result,
-            type(exc).__name__,
-        )
-        raise MandatoryAuditWriteError("Mandatory audit persistence unavailable") from exc
 
 
 def _capture_moderation_review_item_safely(
