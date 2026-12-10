@@ -1197,6 +1197,13 @@ class PGUsageSchemaError(SchemaReadinessError, TransactionPassthroughError):
         super().__init__("AUTHNZ_PG_USAGE_SCHEMA_NOT_READY")
 
 
+class PGNativeQuotaGrantsError(SchemaReadinessError, TransactionPassthroughError):
+    """The PostgreSQL serving role lacks required native quota terminal grants."""
+
+    def __init__(self) -> None:
+        super().__init__("AUTHNZ_PG_NATIVE_QUOTA_GRANTS_NOT_READY")
+
+
 def exception_type_chain(error: BaseException, *, limit: int = 6) -> str:
     """Return ``Outer <- Inner <- ...`` type names for ``error``'s cause/context chain.
 

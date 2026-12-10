@@ -6593,6 +6593,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
         Migration(114, "Freeze DSR execution and retain chat subject pools", migration_114_create_dsr_execution_schema),
+        Migration(115, "Retain redacted native quota terminal identities", migration_115_native_quota_erasure),
     ]
 
 
@@ -7123,3 +7124,10 @@ def migration_114_create_dsr_execution_schema(conn: sqlite3.Connection) -> None:
     install_subject_pools_sqlite(conn)
     ensure_dsr_execution_schema_sqlite(conn)
     verify_sqlite_migration_catalog(conn)
+
+
+def migration_115_native_quota_erasure(conn: sqlite3.Connection) -> None:
+    """Retain the existing quota ledger and add verified terminal redaction."""
+    from .native_quota_erasure_schema import install_native_quota_erasure_sqlite
+
+    install_native_quota_erasure_sqlite(conn)

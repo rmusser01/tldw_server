@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
+from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
+from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeReservationErased, original_quota_json
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
 
 if TYPE_CHECKING:
@@ -105,12 +112,21 @@ class NativeQuotaReservationStore:
             raise ValueError("native_quota_candidate_required")
 
     @asynccontextmanager
-    async def transaction(self, owner: NativeQuotaOwner) -> AsyncIterator[NativeQuotaReservationStore]:
-        """Reuse user/org/team lock order; SQLite owns BEGIN IMMEDIATE."""
+    async def transaction(
+        self, owner: NativeQuotaOwner, *, candidate_key: str | None = None,
+    ) -> AsyncIterator[NativeQuotaReservationStore]:
+        """Take the original key lock before the shared quota counter locks."""
         from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import _TransactionBoundPool
 
         async with self.db_pool.transaction() as conn:
             postgres = getattr(self.db_pool, "pool", None) is not None
+            if postgres and candidate_key is not None:
+                lock_key = int.from_bytes(
+                    hashlib.sha256(f"native_quota_reservation:{owner.user_id}:{candidate_key}".encode()).digest()[:8],
+                    "big",
+                    signed=True,
+                )
+                await conn.fetchval("SELECT pg_advisory_xact_lock($1)", lock_key)
             await VNGeneratedFilesQueries(conn, postgres=postgres).lock_quota_scopes(
                 user_id=owner.user_id,
                 org_id=owner.org_id,
@@ -156,11 +172,17 @@ class NativeQuotaReservationStore:
         """Resolve only the exact key; differing frozen scope is a conflict."""
         self.require_key(candidate_key)
         row = await self.db_pool.fetchone(
-            "SELECT * FROM native_chat_quota_reservations WHERE user_id = ? AND candidate_key = ?",
+            "SELECT r.*,e.user_id IS NOT NULL AS erased FROM (SELECT 1) AS singleton "
+            "LEFT JOIN native_chat_quota_erased_reservations e ON e.user_id=? AND e.candidate_key=? "
+            "LEFT JOIN native_chat_quota_reservations r ON r.user_id=? AND r.candidate_key=?",
+            owner.user_id,
+            candidate_key,
             owner.user_id,
             candidate_key,
         )
-        if row is None:
+        if row is not None and row["erased"]:
+            raise NativeReservationErased("native_reservation_erased")
+        if row is None or row["user_id"] is None:
             return None
         if (
             row["owner_key"] != owner.owner_key
@@ -173,12 +195,85 @@ class NativeQuotaReservationStore:
             raise NativeQuotaConflictError("native_quota_identity_conflict")
         return NativeQuotaReservation(owner, candidate_key, int(row["size_bytes"]), row["state"])
 
-    async def insert(self, owner: NativeQuotaOwner, candidate_key: str, size_bytes: int) -> NativeQuotaReservation:
+    async def require_not_erased(self, user_id: int, candidate_key: str) -> None:
+        """Reject burned original keys even before current account locks or checks."""
+        self.require_key(candidate_key)
+        if await self.db_pool.fetchone(
+            "SELECT 1 FROM native_chat_quota_erased_reservations WHERE user_id=? AND candidate_key=?",
+            user_id, candidate_key,
+        ) is not None:
+            raise NativeReservationErased("native_reservation_erased")
+
+    async def require_original_subject(
+        self, owner: NativeQuotaOwner, candidate_key: str, subject: FrozenChatSubject,
+    ) -> None:
+        row = await self.db_pool.fetchone(
+            "SELECT original_quota_json FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?",
+            owner.user_id, candidate_key,
+        )
+        if row is None or row["original_quota_json"] is None or not isinstance(subject, FrozenChatSubject):
+            raise NativeQuotaConflictError("native_quota_original_identity_mismatch")
+        original = json.loads(row["original_quota_json"])
+        if (
+            subject.user_id != owner.user_id
+            or original.get("user_pool_id") != subject.user_pool_id
+            or original.get("owner_namespace_id") != subject.owner_namespace_id
+        ):
+            raise NativeQuotaConflictError("native_quota_original_identity_mismatch")
+
+    async def freeze_original(self, owner: NativeQuotaOwner, subject: FrozenChatSubject) -> str:
+        """Freeze the current owning pool rows within the existing quota scope locks."""
+        if not isinstance(subject, FrozenChatSubject) or subject.user_id != owner.user_id:
+            raise NativeQuotaConflictError("native_quota_original_identity_mismatch")
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import require_chat_pool_catalog
+        from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import _TransactionBoundPool
+
+        if not isinstance(self.db_pool, _TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        postgres = self.db_pool.pool is not None
+        async with self.db_pool.acquire() as conn:
+            await require_chat_pool_catalog(conn, postgres=postgres)
+            await require_native_quota_erasure_catalog(conn, postgres=postgres)
+        row = await self.db_pool.fetchone(
+            "SELECT pool_id FROM native_storage_pools WHERE kind='user' AND user_id=? AND original_entity_id=? "
+            "AND retired_at IS NULL AND chat_owner_namespace_id=?",
+            owner.user_id, owner.user_id, subject.owner_namespace_id,
+        )
+        if row is None or row["pool_id"] != subject.user_pool_id:
+            raise NativeQuotaConflictError("native_quota_original_identity_mismatch")
+        pool_ids = [subject.user_pool_id]
+        for kind, entity_id, column in (("org", owner.org_id, "org_id"), ("team", owner.team_id, "team_id")):
+            if entity_id is None:
+                continue
+            shared = await self.db_pool.fetchone(
+                f"SELECT pool_id FROM native_storage_pools WHERE kind=? AND {column}=? AND retired_at IS NULL",  # nosec B608 # fixed column
+                kind, entity_id,
+            )
+            if shared is None:
+                pool_id = uuid4().hex
+                await self.db_pool.execute(
+                    f"INSERT INTO native_storage_pools(pool_id,kind,original_entity_id,{column}) VALUES (?,?,?,?)",  # nosec B608 # fixed column
+                    pool_id, kind, entity_id, entity_id,
+                )
+            else:
+                pool_id = shared["pool_id"]
+            pool_ids.append(pool_id)
+        return original_quota_json(subject.owner_namespace_id, subject.user_pool_id, tuple(pool_ids))
+
+    async def insert(
+        self, owner: NativeQuotaOwner, candidate_key: str, size_bytes: int, *, original_json: str | None = None,
+    ) -> NativeQuotaReservation:
         """Allocate once after the caller has checked its serialized current budget."""
+        return await self._insert(owner, candidate_key, size_bytes, original_json=original_json, state="active")
+
+    async def _insert(
+        self, owner: NativeQuotaOwner, candidate_key: str, size_bytes: int, *,
+        original_json: str | None, state: Literal["active", "released"],
+    ) -> NativeQuotaReservation:
         await self.db_pool.execute(
             "INSERT INTO native_chat_quota_reservations "
-            "(user_id,user_uuid,owner_key,candidate_key,scope_type,workspace_id,org_id,team_id,size_bytes,state) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')",
+            "(user_id,user_uuid,owner_key,candidate_key,scope_type,workspace_id,org_id,team_id,size_bytes,state,original_quota_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             owner.user_id,
             owner.user_uuid,
             owner.owner_key,
@@ -188,8 +283,65 @@ class NativeQuotaReservationStore:
             owner.org_id,
             owner.team_id,
             size_bytes,
+            state,
+            original_json,
         )
-        return NativeQuotaReservation(owner, candidate_key, size_bytes, "active")
+        return NativeQuotaReservation(owner, candidate_key, size_bytes, state)
+
+    async def release_verified_original(
+        self, owner: NativeQuotaOwner, identity: ErasedAssetIdentity, size_bytes: int,
+    ) -> NativeQuotaReservation:
+        """Release or create a released row for a candidate already proved physically removed."""
+        from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import require_chat_pool_catalog
+        from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import _TransactionBoundPool
+
+        if not isinstance(self.db_pool, _TransactionBoundPool):
+            raise NativeQuotaConflictError("native_quota_requires_committed_authority")
+        async with self.db_pool.acquire() as conn:
+            postgres = self.db_pool.pool is not None
+            await require_chat_pool_catalog(conn, postgres=postgres)
+            await require_native_quota_erasure_catalog(conn, postgres=postgres)
+        scopes = [("user", owner.user_id)]
+        scopes.extend((kind, entity) for kind, entity in (("org", owner.org_id), ("team", owner.team_id)) if entity is not None)
+        mismatch = "native_quota_original_identity_mismatch"
+        if (
+            identity.client_id != str(owner.user_id)
+            or identity.candidate_id != identity.quota_reservation_key
+            or identity.pool_ids[0] != identity.user_pool_id
+            or len(identity.pool_ids) != len(scopes)
+        ):
+            raise NativeQuotaConflictError(mismatch)
+        for pool_id, (kind, entity) in zip(identity.pool_ids, scopes, strict=True):
+            row = await self.db_pool.fetchone(
+                "SELECT user_id,chat_owner_namespace_id FROM native_storage_pools "
+                "WHERE pool_id=? AND kind=? AND original_entity_id=?",
+                pool_id, kind, entity,
+            )
+            if row is None:
+                raise NativeQuotaConflictError(mismatch)
+            if kind == "user":
+                if row["chat_owner_namespace_id"] != identity.owner_namespace_id:
+                    raise NativeQuotaConflictError(mismatch)
+                if row["user_id"] is not None:
+                    await self.user(owner)
+
+        key = identity.quota_reservation_key
+        original = original_quota_json(identity.owner_namespace_id, identity.user_pool_id, identity.pool_ids)
+        existing = await self.resolve(owner, key)
+        if existing is None:
+            return await self._insert(owner, key, size_bytes, original_json=original, state="released")
+        stamped = await self.db_pool.fetchone(
+            "SELECT original_quota_json FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=?",
+            owner.user_id, key,
+        )
+        if stamped is None or stamped["original_quota_json"] != original or existing.size_bytes != size_bytes:
+            raise NativeQuotaConflictError(mismatch)
+        if existing.state == "released":
+            return existing
+        released = await self.release(owner, key)
+        if released is None or released.state != "released":
+            raise NativeQuotaConflictError(mismatch)
+        return released
 
     async def release(self, owner: NativeQuotaOwner, candidate_key: str) -> NativeQuotaReservation | None:
         """Keep terminal identity; an absent allocation remains unknown."""

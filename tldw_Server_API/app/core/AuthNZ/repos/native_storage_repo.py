@@ -5,12 +5,15 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import require_chat_pool_catalog
-from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
+from tldw_Server_API.app.core.AuthNZ.native_quota_erasure_schema import require_native_quota_erasure_catalog
+from tldw_Server_API.app.core.DB_Management.chacha.native_erasure_types import ErasedAssetIdentity, ErasedAssetReceipt
 from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 from ._dual_backend import execute, fetch_all
@@ -18,6 +21,19 @@ from ._dual_backend import execute, fetch_all
 
 class NativeStorageUnavailable(RuntimeError):
     """An original pool cannot be verified in the current AuthNZ store."""
+
+
+class NativeReservationErased(NativeStorageUnavailable, TransactionPassthroughError):
+    """A retained terminal key refuses all attempts to recreate its allocation."""
+
+
+def original_quota_json(owner_namespace_id: str, user_pool_id: str, pool_ids: tuple[str, ...]) -> str:
+    """Canonical original quota binding, shared by reserve and terminal replay."""
+    return execution_json({
+        "owner_namespace_id": owner_namespace_id,
+        "user_pool_id": user_pool_id,
+        "pool_ids": list(pool_ids),
+    })
 
 
 class _NativeConflict(ValueError, TransactionPassthroughError):
@@ -149,3 +165,96 @@ class AuthnzNativeStorageRepo:
                 )
                 for row in rows
             )
+
+    @staticmethod
+    def _erased_reservation_scope(identity: ErasedAssetIdentity) -> tuple[int, str, str]:
+        if not isinstance(identity, ErasedAssetIdentity):
+            raise NativeStorageUnavailable("native_reservation_identity_mismatch")
+        try:
+            subject = FrozenChatSubject(
+                int(identity.client_id), identity.user_pool_id, identity.client_id, identity.owner_namespace_id
+            )
+            if identity.pool_ids[0] != subject.user_pool_id:
+                raise ValueError
+        except ValueError:
+            raise NativeStorageUnavailable("native_reservation_identity_mismatch") from None
+        return (
+            subject.user_id,
+            original_quota_json(subject.owner_namespace_id, subject.user_pool_id, identity.pool_ids),
+            execution_json(asdict(identity)),
+        )
+
+    async def _erased_reservation(
+        self, conn: Any, identity: ErasedAssetIdentity, user_id: int, original_json: str, identity_json: str,
+    ) -> ErasedAssetReceipt | None:
+        row = await self._row(
+            conn,
+            "SELECT original_quota_json,identity_json,receipt_version FROM native_chat_quota_erased_reservations "
+            "WHERE user_id=? AND candidate_key=?",
+            user_id,
+            identity.quota_reservation_key,
+        )
+        if row is None:
+            return None
+        if (row["original_quota_json"], row["identity_json"], row["receipt_version"]) != (
+            original_json, identity_json, "native-erased-v1",
+        ):
+            raise _NativeConflict("native_reservation_erased")
+        return ErasedAssetReceipt(identity, physical_erased=True, quota_erased=True)
+
+    async def resolve_erased_reservation(self, identity: ErasedAssetIdentity) -> ErasedAssetReceipt | None:
+        """Resolve only the exact original content-free terminal reservation."""
+        user_id, original_json, identity_json = self._erased_reservation_scope(identity)
+        try:
+            async with self._transaction() as conn:
+                await require_native_quota_erasure_catalog(conn, postgres=self._postgres)
+                return await self._erased_reservation(conn, identity, user_id, original_json, identity_json)
+        except _NativeConflict as exc:
+            raise NativeStorageUnavailable(str(exc)) from None
+
+    async def erase_released_reservation(
+        self, identity: ErasedAssetIdentity, *, physical_ack: ErasedAssetReceipt,
+    ) -> ErasedAssetReceipt:
+        """Transfer an exact released allocation to permanent content-free authority."""
+        if physical_ack != ErasedAssetReceipt(identity, physical_erased=True, quota_erased=False):
+            raise NativeStorageUnavailable("native_physical_erasure_unconfirmed")
+        user_id, original_json, identity_json = self._erased_reservation_scope(identity)
+        key = identity.quota_reservation_key
+        try:
+            async with self._transaction() as conn:
+                await require_native_quota_erasure_catalog(conn, postgres=self._postgres)
+                allocation = await self._row(
+                    conn,
+                    "SELECT original_quota_json,state FROM native_chat_quota_reservations "
+                    "WHERE user_id=? AND candidate_key=?",
+                    user_id,
+                    key,
+                    lock=True,
+                )
+                if allocation is None:
+                    terminal = await self._erased_reservation(conn, identity, user_id, original_json, identity_json)
+                    if terminal is not None:
+                        return terminal
+                    raise _NativeConflict("native_reservation_identity_mismatch")
+                if allocation["original_quota_json"] != original_json:
+                    raise _NativeConflict("native_reservation_identity_mismatch")
+                if allocation["state"] != "released":
+                    raise _NativeConflict("native_reservation_not_released")
+                await self._execute(
+                    conn,
+                    "INSERT INTO native_chat_quota_erased_reservations "
+                    "(user_id,candidate_key,original_quota_json,identity_json,receipt_version,erased_at) "
+                    "VALUES (?, ?, ?, ?, 'native-erased-v1', ?)",
+                    user_id, key, original_json, identity_json, datetime.now(UTC).isoformat(),
+                )
+                deleted = await self._row(
+                    conn,
+                    "DELETE FROM native_chat_quota_reservations WHERE user_id=? AND candidate_key=? "
+                    "AND state='released' AND original_quota_json=? RETURNING candidate_key",
+                    user_id, key, original_json,
+                )
+                if deleted is None or deleted["candidate_key"] != key:
+                    raise _NativeConflict("native_reservation_identity_mismatch")
+                return ErasedAssetReceipt(identity, physical_erased=True, quota_erased=True)
+        except _NativeConflict as exc:
+            raise NativeStorageUnavailable(str(exc)) from None

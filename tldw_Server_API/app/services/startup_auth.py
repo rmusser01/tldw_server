@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.exceptions import PGNativeQuotaGrantsError
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
 
 if TYPE_CHECKING:
@@ -52,6 +53,9 @@ async def _get_startup_db_pool() -> DatabasePool:
         return db_pool
     except AuthStartupError:
         raise
+    except PGNativeQuotaGrantsError as exc:
+        logger.error("App Startup: {}", exc)
+        raise AuthStartupError(str(exc)) from None
     except _STARTUP_GUARD_EXCEPTIONS as exc:
         logger.bind(exception_type=type(exc).__name__).error(
             "App Startup: Failed to initialize database pool"

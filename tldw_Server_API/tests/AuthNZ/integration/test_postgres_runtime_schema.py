@@ -1169,6 +1169,58 @@ def test_nonowner_startup_retains_real_native_quota_roundtrip(migrated_startup):
     assert _startup_snapshot(owner) == before  # nosec B101 -- readiness never changes owner schema or account state.
 
 
+def test_nonowner_startup_requires_only_new_quota_terminal_grants(migrated_startup, pg_restricted_backend):
+    """Simulate a role whose existing table grants predate the terminal relation."""
+    owner, runtime_dir, env, ids = migrated_startup
+    role = sql.Identifier(pg_restricted_backend.config.pg_user)
+    script = """
+import asyncio
+import json
+from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
+from tldw_Server_API.app.services.startup_auth import AuthStartupError, _get_startup_db_pool
+
+async def main():
+    result = {'complete': False}
+    try:
+        await _get_startup_db_pool()
+        result['complete'] = True
+    except AuthStartupError as error:
+        result['error'] = str(error)
+    finally:
+        await reset_db_pool()
+    print('RUNTIME_RESULT=' + json.dumps(result))
+
+asyncio.run(main())
+"""
+    missing = {"complete": False, "error": "AUTHNZ_PG_NATIVE_QUOTA_GRANTS_NOT_READY"}
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("REVOKE ALL ON public.native_chat_quota_erased_reservations FROM {}").format(role))
+    assert _run_runtime(runtime_dir, env, script) == missing  # nosec B101 -- missing both grants aborts startup.
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON public.native_chat_quota_erased_reservations TO {}").format(role))
+    assert _run_runtime(runtime_dir, env, script) == missing  # nosec B101 -- a read-only terminal is not ready.
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("GRANT INSERT ON public.native_chat_quota_erased_reservations TO {}").format(role))
+    assert _run_runtime(runtime_dir, env, script) == {"complete": True}  # nosec B101 -- exactly two grants suffice.
+    roundtrip = f"USER_ID={ids['user']!r}\n" + _NATIVE_QUOTA_STARTUP_SCRIPT
+    assert _run_runtime(runtime_dir, env, roundtrip) == {"complete": True, "quota": ["active", "released"]}  # nosec B101
+
+
+@pytest.mark.parametrize("drift", [
+    "ALTER TABLE public.native_chat_quota_reservations ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE public.native_chat_quota_erased_reservations FORCE ROW LEVEL SECURITY",
+    "ALTER TABLE public.native_chat_quota_erased_reservations ALTER COLUMN erased_at DROP NOT NULL",
+    "ALTER TABLE public.native_chat_quota_erased_reservations DROP CONSTRAINT native_chat_quota_erased_reservations_receipt_version_check",
+], ids=["ledger-rls", "terminal-force-rls", "terminal-nullable", "terminal-check"])
+@pytest.mark.asyncio
+async def test_nonowner_pool_refuses_native_quota_terminal_drift(migrated_startup, drift):
+    """A DML-only role never serves against a weakened terminal catalog."""
+    owner, runtime_dir, env, _ids = migrated_startup
+    async with unmanaged_authnz_pg_connection(owner.config.pg_database) as conn:
+        await conn.execute(drift)
+    assert _run_runtime(runtime_dir, env, _STARTUP_SCRIPT) == {"complete": False, "unexpected_error": "DatabaseError"}  # nosec B101
+
+
 @pytest.mark.parametrize("drift", [
     "DROP TABLE public.native_chat_quota_reservations",
     "ALTER TABLE public.native_chat_quota_reservations DROP COLUMN owner_key",

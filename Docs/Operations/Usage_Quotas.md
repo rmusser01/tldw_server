@@ -175,6 +175,16 @@ These are unchanged by the switch and have no `limits.*` key:
 - **Tiers are not carried over.** Audio, evaluations and chatbooks tier assignments are dropped.
 - **Stored RG policies.** Operators on `RG_POLICY_STORE=db` whose stored `evals.*` policies carry a `daily_cap` keep that cap until they remove it from the stored policy.
 
+### PostgreSQL native chat quota grants
+
+For installations with separate AuthNZ migration and serving roles, apply the owner migration first. If the server reports `AUTHNZ_PG_NATIVE_QUOTA_GRANTS_NOT_READY`, grant these two privileges on the new table as the migration owner. Replace `authnz_serving_role` with the PostgreSQL role configured by the server for AuthNZ.
+
+```sql
+GRANT SELECT, INSERT ON TABLE public.native_chat_quota_erased_reservations TO authnz_serving_role;
+```
+
+Native quota reservation writes use PostgreSQL's default READ COMMITTED isolation. The database rechecks the erased key when an insert finishes waiting on a concurrent reservation terminal.
+
 ## Where users see their limits
 
 `null` means unlimited in all of these.
