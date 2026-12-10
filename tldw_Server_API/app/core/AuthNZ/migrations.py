@@ -6591,7 +6591,60 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(110, "Rebuild password_reset_tokens with token_hash", migration_110_rebuild_password_reset_tokens),
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
+        Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
     ]
+
+
+def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
+    """Backfill and maintain evidence for ordinary profile writes on SQLite."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(mcp_permission_profiles)")}
+    if "eligibility_epoch" not in columns:
+        conn.execute("ALTER TABLE mcp_permission_profiles ADD COLUMN eligibility_epoch TEXT NOT NULL DEFAULT ''")
+    if "review_revision" not in columns:
+        conn.execute(
+            "ALTER TABLE mcp_permission_profiles ADD COLUMN review_revision INTEGER NOT NULL DEFAULT 1 "
+            "CHECK (typeof(review_revision) = 'integer' AND review_revision > 0)"
+        )
+    # Reinstalling a missing guard cannot vouch for writes made while it was absent.
+    conn.execute("""
+        UPDATE mcp_permission_profiles SET eligibility_epoch = lower(hex(randomblob(16)))
+        WHERE eligibility_epoch IS NULL OR eligibility_epoch = '' OR 2 <> (
+            SELECT count(*) FROM sqlite_master
+            WHERE type = 'trigger' AND tbl_name = 'mcp_permission_profiles'
+              AND name IN ('mcp_permission_profiles_revision_insert', 'mcp_permission_profiles_revision_update')
+        )
+        """)
+
+    # The inner writes only touch evidence columns and cannot re-fire the UPDATE trigger.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS mcp_permission_profiles_revision_insert
+        AFTER INSERT ON mcp_permission_profiles
+        BEGIN
+            UPDATE mcp_permission_profiles
+            SET eligibility_epoch = lower(hex(randomblob(16))), review_revision = 1
+            WHERE id = NEW.id;
+        END
+        """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS mcp_permission_profiles_revision_update
+        AFTER UPDATE OF is_active, owner_scope_type, owner_scope_id, path_scope_object_id, mode, policy_document_json
+        ON mcp_permission_profiles
+        WHEN (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id,
+              OLD.mode, OLD.policy_document_json)
+          IS NOT (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id,
+                  NEW.mode, NEW.policy_document_json)
+        BEGIN
+            UPDATE mcp_permission_profiles
+            SET eligibility_epoch = CASE
+                    WHEN (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id)
+                      IS NOT (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id)
+                    THEN lower(hex(randomblob(16))) ELSE OLD.eligibility_epoch END,
+                review_revision = CASE
+                    WHEN (OLD.mode, OLD.policy_document_json) IS NOT (NEW.mode, NEW.policy_document_json)
+                    THEN OLD.review_revision + 1 ELSE OLD.review_revision END
+            WHERE id = NEW.id;
+        END
+        """)
 
 
 def migration_112_add_users_previous_email_index(conn: sqlite3.Connection) -> None:

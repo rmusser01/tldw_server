@@ -8,8 +8,10 @@ import json
 import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -123,6 +125,53 @@ _SHA256_HEX_CHARS = frozenset("0123456789abcdef")
 def _is_sha256_hex(value: Any) -> bool:
     """Return True for a 64-character lowercase hexadecimal string."""
     return isinstance(value, str) and len(value) == 64 and set(value) <= _SHA256_HEX_CHARS
+
+
+def _is_scope_revision_id(value: object) -> bool:
+    return type(value) is str and bool(value.strip()) and "\0" not in value
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationScopeRevision:
+    """Internal evidence of an owned chat's scope, not Workspace access or a grant."""
+
+    owner_id: str
+    conversation_id: str
+    scope_type: Literal["global", "workspace"]
+    workspace_id: str | None
+    source_incarnation_id: str
+    scope_epoch: int
+
+    def _is_well_formed(self) -> bool:
+        if (
+            not _is_scope_revision_id(self.owner_id)
+            or not _is_scope_revision_id(self.conversation_id)
+            or type(self.scope_type) is not str
+            or not (
+                (self.scope_type == "global" and self.workspace_id is None)
+                or (self.scope_type == "workspace" and _is_scope_revision_id(self.workspace_id))
+            )
+            or type(self.scope_epoch) is not int
+            or self.scope_epoch < 0
+        ):
+            return False
+        incarnation = self.source_incarnation_id
+        if type(incarnation) is not str or len(incarnation) not in (32, 36):
+            return False
+        try:
+            canonical = UUID(incarnation)
+        except ValueError:
+            return False
+        return incarnation in (canonical.hex, str(canonical))
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspacePreviewConversation:
+    """Owned scope and saved assistant identity observed in one committed read."""
+
+    scope: ConversationScopeRevision
+    assistant_kind: str | None
+    assistant_id: str | None
 
 
 class ConversationStore:
@@ -761,6 +810,85 @@ class ConversationStore:
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching conversation ID {conversation_id}: {exc}")
             raise
+
+    def get_scope_revision(self, conversation_id: str, *, owner_id: str) -> ConversationScopeRevision | None:
+        """Read committed scope evidence for an owned live row, without consulting receipts.
+
+        A database read failure propagates rather than supplying default evidence.
+        """
+        row = self._read_scope_revision_row(conversation_id, owner_id=owner_id)
+        return self._scope_revision_from_row(row) if row is not None else None
+
+    def get_workspace_preview_conversation(
+        self, conversation_id: str, *, owner_id: str,
+    ) -> WorkspacePreviewConversation | None:
+        """Recover the saved assistant, never Workspace defaults or caller claims."""
+        row = self._read_scope_revision_row(conversation_id, owner_id=owner_id)
+        if row is None:
+            return None
+        scope = self._scope_revision_from_row(row)
+        if scope is None or scope.scope_type != "workspace":
+            return None
+        try:
+            kind, assistant_id, _, _ = self._normalize_conversation_assistant_identity(
+                character_id=row["character_id"], assistant_kind=row["assistant_kind"],
+                assistant_id=row["assistant_id"], persona_memory_mode=row["persona_memory_mode"],
+            )
+        except InputError:
+            return None
+        return WorkspacePreviewConversation(scope, kind, assistant_id)
+
+    def _read_scope_revision_row(self, conversation_id: str, *, owner_id: str) -> Any:
+        if (
+            not _is_scope_revision_id(owner_id)
+            or owner_id != self._ctx.owner_user_id
+            or not _is_scope_revision_id(conversation_id)
+        ):
+            return None
+        query = (
+            "SELECT id, client_id, scope_type, workspace_id, source_incarnation_id, scope_epoch, "
+            "character_id, assistant_kind, assistant_id, persona_memory_mode "
+            "FROM conversations WHERE id = ? AND client_id = ? AND deleted = FALSE"
+        )
+        return self._ctx.read_committed_revision_row(
+            query, params=(conversation_id, owner_id), owner_id=owner_id,
+            postgres_guard="""
+                AND pg_catalog.current_setting('app.current_user_id', true) = conversations.client_id
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger
+                    WHERE tgrelid = 'conversations'::regclass
+                      AND tgname = 'conversation_scope_epoch_advance'
+                      AND tgenabled IN ('O', 'A')
+                )
+                """,
+            sqlite_guard="""
+                AND EXISTS (
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'trigger' AND tbl_name = 'conversations'
+                      AND name = 'conversation_scope_epoch_advance'
+                )
+                """,
+        )
+
+    @staticmethod
+    def _scope_revision_from_row(row: Any) -> ConversationScopeRevision | None:
+        revision = ConversationScopeRevision(
+            owner_id=row["client_id"],
+            conversation_id=row["id"],
+            scope_type=row["scope_type"],
+            workspace_id=row["workspace_id"],
+            source_incarnation_id=row["source_incarnation_id"],
+            scope_epoch=row["scope_epoch"],
+        )
+        return revision if revision._is_well_formed() else None
+
+    def is_scope_revision_current(
+        self, conversation_id: str, observed: ConversationScopeRevision | None, *, owner_id: str,
+    ) -> bool:
+        """Compare the observation with the owned target at the current read boundary."""
+        if type(observed) is not ConversationScopeRevision or not observed._is_well_formed():
+            return False
+        return self.get_scope_revision(conversation_id, owner_id=owner_id) == observed
 
     @staticmethod
     def document_chat_record(conversation: dict[str, Any]) -> str:
