@@ -615,15 +615,17 @@ Each item with thresholds includes `passed`. Its value is `null` when a required
 }
 ```
 
+Each event makes an initial delivery attempt. `retry_count` allows 0–10 additional attempts after a failure and defaults to 3. `timeout_seconds` applies to each request, ranges from 1 to 300, and defaults to 30. Delivery stops on the first successful response.
+
 ### List Webhooks
 `GET /api/v1/evaluations/webhooks`
 
-Returns all registered webhooks for the current user.
+Returns the current user’s registrations, including their delivery settings, last delivery time, and cumulative `failure_count`. A delivery that succeeds after a retry counts as one success.
 
 ### Unregister Webhook
 `DELETE /api/v1/evaluations/webhooks?url=...`
 
-Removes the specified webhook URL.
+Deactivates the specified registration. Repeating the request for an absent registration returns the same removal response.
 
 ### Test Webhook
 `POST /api/v1/evaluations/webhooks/test`
