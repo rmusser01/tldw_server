@@ -7,6 +7,7 @@ import re
 from functools import lru_cache
 from typing import Any, Callable
 
+from fastapi import HTTPException
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -19,6 +20,19 @@ VectorScoreFn = Callable[..., dict[str, float]]
 def _is_fatal_base_exception(exc: BaseException) -> bool:
     """Return True for process-control exceptions that must not be swallowed."""
     return isinstance(exc, (KeyboardInterrupt, SystemExit))
+
+
+def _failure_text(exc: BaseException) -> str:
+    """A WARNING's text for a failure: an embeddings refusal also names its code, which a pre-call 400 lacks (R7)."""
+    if isinstance(exc, HTTPException):  # only the embeddings runtime raises one here, so it is importable
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (  # noqa: PLC0415
+            embeddings_refusal_code,
+            is_embeddings_refusal,
+        )
+
+        if is_embeddings_refusal(exc):
+            return f"{exc} (code={embeddings_refusal_code(exc)})"
+    return str(exc)
 
 
 @lru_cache(maxsize=1)
@@ -229,7 +243,7 @@ def score_exemplars_with_vector_index(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Persona exemplar vector search failed: {}", exc)
+        logger.warning("Persona exemplar vector search failed: {}", _failure_text(exc))
         return {}
 
     scores: dict[str, float] = {}
@@ -334,7 +348,7 @@ def upsert_character_exemplar_embeddings(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Persona exemplar embedding upsert failed: {}", exc)
+        logger.warning("Persona exemplar embedding upsert failed: {}", _failure_text(exc))
         return 0
 
 
@@ -426,7 +440,7 @@ def score_exemplars_with_embeddings(
         except BaseException as exc:  # noqa: BLE001
             if _is_fatal_base_exception(exc):
                 raise
-            logger.warning("Persona exemplar vector scoring callback failed: {}", exc)
+            logger.warning("Persona exemplar vector scoring callback failed: {}", _failure_text(exc))
 
         if len(scores) >= len(candidate_ids):
             return scores
@@ -445,7 +459,7 @@ def score_exemplars_with_embeddings(
     except BaseException as exc:  # noqa: BLE001
         if _is_fatal_base_exception(exc):
             raise
-        logger.warning("Embedding scoring failed for persona exemplars: {}", exc)
+        logger.warning("Embedding scoring failed for persona exemplars: {}", _failure_text(exc))
         return {}
 
     if not isinstance(vectors, list) or len(vectors) < 2:

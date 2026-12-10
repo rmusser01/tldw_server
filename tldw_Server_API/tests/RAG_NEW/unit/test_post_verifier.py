@@ -874,7 +874,9 @@ async def test_adaptive_recheck_fallback_log_redacts_exception_details(monkeypat
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_adaptive_retrieval_threads_runtime_to_retriever_and_hyde_embedding(monkeypatch):
+# provider_request_invalid: the runtime refused the HyDE embedding with a pre-call 400 (TASK-13950.222 R7)
+@pytest.mark.parametrize("failure_code", ["credential_store_unavailable", "provider_request_invalid"])
+async def test_adaptive_retrieval_threads_runtime_to_retriever_and_hyde_embedding(monkeypatch, failure_code):
     runtime = object()
     captured: dict[str, Any] = {}
 
@@ -899,7 +901,7 @@ async def test_adaptive_retrieval_threads_runtime_to_retriever_and_hyde_embeddin
         captured["hyde_metadata"] = kwargs.get("stage_metadata")
         kwargs["stage_metadata"].update(
             embedding_coverage="degraded",
-            failure_code="credential_store_unavailable",
+            failure_code=failure_code,
         )
         return [0.1, 0.2]
 
@@ -950,7 +952,7 @@ async def test_adaptive_retrieval_threads_runtime_to_retriever_and_hyde_embeddin
     assert isinstance(captured["hyde_metadata"], dict)
     assert captured["hyde_generation_metadata"] is captured["hyde_metadata"]
     assert outcome.embedding_coverage == "degraded"
-    assert outcome.embedding_failure_code == "credential_store_unavailable"
+    assert outcome.embedding_failure_code == failure_code
 
 
 @pytest.mark.unit

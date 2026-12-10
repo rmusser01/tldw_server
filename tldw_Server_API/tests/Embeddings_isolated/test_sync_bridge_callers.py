@@ -347,3 +347,13 @@ def test_persona_scoring_and_upsert_refuse_quietly_with_the_code(case, warnings_
     assert persona.upsert_character_exemplar_embeddings("7", 3, CANDIDATES, chroma_manager=_Index(), embedding_config=HF_CONFIG) == 0
     assert persona.score_exemplars_with_embeddings("calm", CANDIDATES, embedding_config=HF_CONFIG) == {}
     assert len([m for m in warnings_log if case in m]) == 2, warnings_log
+
+
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_persona_request_refusal_warns_with_the_runtime_code(warnings_log):
+    # A configured model whose provider the runtime does not know: refused with a 400 before any provider call.
+    unknown = {"embedding_config": {"default_model_id": "voyage-x:m", "models": {"voyage-x:m": {"provider": "voyage-x", "model_name_or_path": "m"}}}}
+
+    assert persona.upsert_character_exemplar_embeddings("7", 3, CANDIDATES, chroma_manager=_Index(), embedding_config=unknown) == 0
+    assert persona.score_exemplars_with_embeddings("calm", CANDIDATES, embedding_config=unknown) == {}
+    assert len([m for m in warnings_log if "provider_request_invalid" in m]) == 2, warnings_log

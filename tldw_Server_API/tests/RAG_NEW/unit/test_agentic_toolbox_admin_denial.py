@@ -122,3 +122,12 @@ def test_agentic_denial_disables_provider_embeddings_and_records_the_code(case):
 
     assert toolbox.provider_embeddings_allowed is False
     assert stage_metadata == {"embedding_coverage": "degraded", "failure_code": case}
+
+
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_agentic_request_refusal_records_the_runtime_code():
+    # A configured model whose provider the runtime does not know: refused with a 400 before any provider call.
+    toolbox, stage_metadata = _toolbox("voyage-x:m", _config("voyage-x:m"))
+
+    assert toolbox.provider_embeddings_allowed is False
+    assert stage_metadata == {"embedding_coverage": "degraded", "failure_code": "provider_request_invalid"}
