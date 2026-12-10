@@ -1,4 +1,5 @@
 import { bgRequestClient } from "@/services/background-proxy"
+import { pickMixFields } from "./voice-mix-fields"
 
 const MAX_PROVIDERS = 256
 const MAX_MODELS = 1_000
@@ -147,6 +148,8 @@ const normalizeVoice = (value: unknown): TldwTtsVoiceInfo | null => {
     if (field === null) voice[key] = null
     else if (typeof field === "string") voice[key] = field
   }
+
+  Object.assign(voice, pickMixFields(value))
 
   return voice.id || voice.voice_id || voice.name ? voice : null
 }

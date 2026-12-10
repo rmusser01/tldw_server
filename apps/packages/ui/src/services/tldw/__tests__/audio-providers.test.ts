@@ -8,7 +8,7 @@ vi.mock("@/services/background-proxy", () => ({
   bgRequestClient: (...args: unknown[]) => mocks.bgRequestClient(...args)
 }))
 
-import { fetchTtsProviders } from "../audio-providers"
+import { fetchTtsProviders, normalizeTtsProvidersResponse } from "../audio-providers"
 
 describe("fetchTtsProviders", () => {
   beforeEach(() => {
@@ -189,5 +189,25 @@ describe("fetchTtsProviders", () => {
     expect(model?.formats).toHaveLength(64)
     expect(model?.voices).toHaveLength(1_000)
     expect(provider?.fallback?.targets).toHaveLength(64)
+  })
+})
+
+describe("normalizeTtsProvidersResponse mix fields", () => {
+  it("keeps mix fields with type guards and adds none to plain voices", () => {
+    const out = normalizeTtsProvidersResponse({
+      providers: {},
+      voices: {
+        kokoro: [
+          { id: "mix:starter-grace", name: "Grace", kind: "mix", starter: true, recipe: "af_nicole+af_aoede(0.2)", speed: 0.9 },
+          { id: "mix:bad", name: "Bad", kind: 3, starter: "yes", recipe: 1, speed: "fast" },
+          { id: "af_nicole", name: "Nicole" }
+        ]
+      }
+    })
+    const [mix, bad, plain] = out!.voices.kokoro
+    expect(mix).toMatchObject({ kind: "mix", starter: true, recipe: "af_nicole+af_aoede(0.2)", speed: 0.9 })
+    for (const v of [bad, plain]) {
+      for (const k of ["kind", "starter", "recipe", "speed"]) expect(k in v).toBe(false)
+    }
   })
 })

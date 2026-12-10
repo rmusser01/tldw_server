@@ -331,4 +331,31 @@ describe("useTtsProviderData", () => {
       })
     })
   })
+  it("keeps mix fields on catalog voices and adds none to plain voices", async () => {
+    vi.mocked(fetchTldwVoiceCatalog).mockResolvedValue([
+      {
+        id: "mix:starter-grace",
+        name: "Grace",
+        kind: "mix",
+        starter: true,
+        recipe: "af_nicole+af_aoede(0.2)",
+        speed: 0.9
+      },
+      { id: "af_nicole", name: "Nicole" }
+    ] as any)
+    const { wrapper } = buildHarness()
+    const { result } = renderHook(
+      () => useTtsProviderData({ provider: "tldw", model: "kokoro", inferredProviderKey: "kokoro" }),
+      { wrapper }
+    )
+    await waitFor(() => expect(result.current.tldwVoiceCatalog?.length).toBe(2))
+    const [mix, plain] = result.current.tldwVoiceCatalog as any[]
+    expect(mix).toMatchObject({
+      kind: "mix",
+      starter: true,
+      recipe: "af_nicole+af_aoede(0.2)",
+      speed: 0.9
+    })
+    for (const k of ["kind", "starter", "recipe", "speed"]) expect(k in plain).toBe(false)
+  })
 })
