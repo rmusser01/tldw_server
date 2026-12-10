@@ -42,8 +42,9 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
     legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
-from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationPredecessorError
-from tldw_Server_API.app.core.Sync.v2.server_origin import AppliedServerOriginObject
+from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncMaterializationPredecessorError
+from tldw_Server_API.app.core.Sync.v2.models import SyncObjectState
+from tldw_Server_API.app.core.Sync.v2.server_origin import AppliedServerOriginObject, SyncServerOriginBaseChangedError
 
 NotePurgeReason = Literal["user_purged", "retention_purged"]
 
@@ -319,10 +320,48 @@ def _purge_with_sync(
         # The log tombstoned the note when it went to Trash; devices already deleted it.
         return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
 
-    # The log still holds the note live: tell devices, as the delete route does, then purge.
-    tombstone_published = False
+    if state is None:
+        # History was accepted but never applied: no tombstone can build on it now.
+        _log_unpublished(note_id, None)
+        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    return _tombstone_then_purge(
+        db,
+        sync_service,
+        user_id=user_id,
+        note_id=note_id,
+        expected_version=expected_version,
+        state=state,
+        payload=payload,
+        source=source,
+    )
+
+
+def _tombstone_then_purge(
+    db: CharactersRAGDB,
+    sync_service: Any,
+    *,
+    user_id: str,
+    note_id: str,
+    expected_version: int,
+    state: SyncObjectState,
+    payload: dict[str, object],
+    source: str,
+) -> NotePurgeResult:
+    """The log holds the note live although its row is in Trash: tell devices, as the delete route does, then purge.
+
+    ``state`` was read before the row is checked again here, and the tombstone
+    must build on it. A device edit that lands after the first check either
+    shows here (the row left Trash) or moves the state on, and the capture then
+    refuses to append. So does a second purge of the same note: the first one's
+    tombstone moved the state on. Either way this purge answers
+    ``ConflictError`` and appends nothing.
+    """
+    current = db.note_store.get_note_by_id(note_id, include_deleted=True)
+    if current is None:
+        return NotePurgeResult(purged=False, tombstone_published=False)
+    _require_purgeable(current, note_id=note_id, expected_version=expected_version)
     try:
-        _server_origin.capture_server_origin_mutation(
+        captured = _server_origin.capture_server_origin_mutation(
             sync_service,
             user_id=user_id,
             domain=_NOTE_DOMAIN,
@@ -330,17 +369,28 @@ def _purge_with_sync(
             object_id=note_id,
             payload=payload,
             source=source,
+            expected_base_server_cursor=state.latest_server_cursor,
         )
-        tombstone_published = True
+    except (SyncServerOriginBaseChangedError, SyncHeadConflictError) as exc:
+        raise _changed_during_purge(note_id) from exc
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
         _log_unpublished(note_id, exc)
-    # Projecting the tombstone restamps the row's version; the Trash version was checked above.
-    current = db.note_store.get_note_by_id(note_id, include_deleted=True)
-    if current is None:
-        return NotePurgeResult(purged=False, tombstone_published=tombstone_published)
+        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+    envelope = captured.envelope
+    if envelope.base_server_cursor != state.latest_server_cursor or envelope.object_revision is None:
+        raise _changed_during_purge(note_id)
+    # Projecting the tombstone stamped the row's version with the tombstone's object revision.
     return NotePurgeResult(
-        purged=_purge_row(db, note_id, int(current["version"])),
-        tombstone_published=tombstone_published,
+        purged=_purge_row(db, note_id, int(envelope.object_revision)),
+        tombstone_published=True,
+    )
+
+
+def _changed_during_purge(note_id: str) -> ConflictError:
+    return ConflictError(  # noqa: TRY003
+        "The note changed on a synced device while it was being deleted permanently; it was not deleted.",
+        entity="notes",
+        entity_id=note_id,
     )
 
 
@@ -379,7 +429,13 @@ def _tombstone_payload(sync_service: Any, reason: NotePurgeReason) -> dict[str, 
     }
 
 
-def _log_unpublished(note_id: str, exc: Exception) -> None:
+def _log_unpublished(note_id: str, exc: Exception | None) -> None:
+    if exc is None:
+        logger.info(
+            "Notes purge: Sync holds history of note {} that was never applied; it is purged and not published.",
+            note_id,
+        )
+        return
     if isinstance(exc, SyncMaterializationPredecessorError):
         logger.info(
             "Notes purge: an unresolved Sync conflict blocks the dataset; note {} is purged and not published.",

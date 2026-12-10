@@ -107,6 +107,15 @@ class SyncServerOriginRestoreConflictError(SyncStoreError):
         self.error_code = "sync_server_origin_restore_conflict"
 
 
+class SyncServerOriginBaseChangedError(SyncStoreError):
+    """Raised when the object changed in the log after the caller read the state a capture must build on."""
+
+    def __init__(self, object_id: str) -> None:
+        super().__init__("The Sync object changed since its state was read.")
+        self.object_id = object_id
+        self.error_code = "sync_server_origin_base_changed"
+
+
 @dataclass(frozen=True, slots=True)
 class ServerOriginCaptureResult:
     """Result of accepting and materializing a server-origin mutation."""
@@ -127,6 +136,7 @@ def capture_server_origin_mutation(
     parent_id: str | None = None,
     stable_key: str | None = None,
     routing_metadata: Mapping[str, object] | None = None,
+    expected_base_server_cursor: int | None = None,
 ) -> ServerOriginCaptureResult:
     """Append and materialize one trusted server-origin Sync v2 mutation.
 
@@ -134,6 +144,12 @@ def capture_server_origin_mutation(
     object without Sync state (see ``SyncV2Service.settle_stranded_tombstones``)
     is unblocked first, and the append is tried once more. Every other
     unresolved conflict still refuses it.
+
+    ``expected_base_server_cursor`` pins the state the mutation builds on: unless
+    the dataset's object state is still at that cursor, nothing is appended and
+    ``SyncServerOriginBaseChangedError`` is raised. A change that lands between
+    that check and the insert is refused by the insert's head check
+    (``SyncHeadConflictError``).
     """
 
     dataset = _active_default_personal_dataset(service, user_id)
@@ -155,6 +171,7 @@ def capture_server_origin_mutation(
             parent_id=parent_id,
             stable_key=stable_key,
             routing_metadata=routing_metadata,
+            expected_base_server_cursor=expected_base_server_cursor,
         )
 
     try:
@@ -179,6 +196,7 @@ def _append_server_origin_mutation(
     parent_id: str | None,
     stable_key: str | None,
     routing_metadata: Mapping[str, object] | None,
+    expected_base_server_cursor: int | None = None,
 ) -> ServerOriginCaptureResult:
     """Append one server-origin envelope to ``dataset`` and require its projection."""
 
@@ -206,6 +224,10 @@ def _append_server_origin_mutation(
             return ServerOriginCaptureResult(dataset=dataset, envelope=accepted)
 
     state = service.store.get_object_state(dataset.dataset_id, domain, object_id)
+    if expected_base_server_cursor is not None and (
+        state is None or state.latest_server_cursor != expected_base_server_cursor
+    ):
+        raise SyncServerOriginBaseChangedError(object_id)
     object_revision = 1 if state is None else state.object_revision + 1
     now = service.clock() or None
     client_envelope_id = (
@@ -917,6 +939,7 @@ __all__ = [
     "AppliedServerOriginObject",
     "ServerOriginCaptureResult",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
+    "SyncServerOriginBaseChangedError",
     "SyncServerOriginMaterializationError",
     "SyncServerOriginMutationNotSupportedError",
     "SyncServerOriginRestoreConflictError",

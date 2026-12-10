@@ -20,6 +20,7 @@ push conflict that blocks nothing (§5.4).
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -151,6 +152,53 @@ def _create_through_the_log(client: TestClient, title: str) -> str:
 
 def _note_entries(service: SyncV2Service, note_id: str) -> list[tuple[str, str, str, str]]:
     return [entry for entry in _log(service) if entry[0] == NOTE and entry[2] == note_id]
+
+
+_SERVER_ORIGIN = "tldw_Server_API.app.core.Sync.v2.server_origin"
+
+
+def _phone_edit(service: SyncV2Service, note_id: str) -> None:
+    """A device edits the note it holds live; the projection writes the edit back, out of Trash."""
+    state = _state(service, NOTE, note_id)
+    pushed = _push(
+        service,
+        _envelope(
+            service,
+            NOTE,
+            "upsert",
+            note_id,
+            envelope_id=f"env-phone-edit-{note_id}",
+            object_revision=state.object_revision + 1,
+            base_server_cursor=state.latest_server_cursor,
+            base_object_revision=state.object_revision,
+            base_object_hash=state.object_hash,
+            payload={"title": "Phone edit", "content": "Edited on the phone", "conversation_id": None, "message_id": None},
+            payload_hash=f"sha256:phone-edit-{note_id}",
+        ),
+    )
+    assert [item.apply_status for item in pushed.accepted] == ["applied"], (pushed.rejected, pushed.conflicts)
+
+
+def _run_first(monkeypatch: pytest.MonkeyPatch, target: str, action) -> None:
+    """Run ``action`` once, just before the first call of ``target`` goes through."""
+    module_name, _, name = target.rpartition(".")
+    real = getattr(importlib.import_module(module_name), name)
+
+    def first(*args, **kwargs):
+        monkeypatch.setattr(target, real)
+        action()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, first)
+
+
+def _assert_phone_edit_kept(service: SyncV2Service, db: CharactersRAGDB, note_id: str) -> None:
+    row = db.get_note_by_id(note_id, include_deleted=True)
+    assert row is not None
+    assert (bool(row["deleted"]), row["content"]) == (False, "Edited on the phone")
+    assert [entry[1] for entry in _note_entries(service, note_id)] == ["upsert", "upsert"]
+    assert _state(service, NOTE, note_id).deleted is False
+    assert _blocker(service) is None
 
 
 # ---------------------------------------------------------------------------
@@ -286,6 +334,103 @@ def test_empty_trash_publishes_only_for_notes_sync_never_saw(
     assert chacha_db.get_note_by_id(live) is not None
     assert _note_entries(sync_service, "legacy-note") == [(NOTE, "tombstone", "legacy-note", "applied")]
     assert len(_note_entries(sync_service, synced)) == 2
+
+
+# ---------------------------------------------------------------------------
+# A note the log holds live, changed while it is purged
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("edit_lands_before", ["default_dataset_object_state", "capture_server_origin_mutation"])
+def test_a_device_edit_that_lands_during_a_purge_is_kept_and_the_purge_answers_409(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    edit_lands_before: str,
+) -> None:
+    """The Trash version was checked before Sync was read; a phone edit landing after that check wins."""
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    trash_version = _trash_directly(chacha_db, note_id)
+    _run_first(monkeypatch, f"{_SERVER_ORIGIN}.{edit_lands_before}", lambda: _phone_edit(sync_service, note_id))
+
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert purged.status_code == 409, purged.text
+    _assert_phone_edit_kept(sync_service, chacha_db, note_id)
+
+
+def test_the_retention_job_skips_a_note_a_device_edits_while_it_is_purged(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
+
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    _trash_directly(chacha_db, note_id)
+    _run_first(
+        monkeypatch, f"{_SERVER_ORIGIN}.capture_server_origin_mutation", lambda: _phone_edit(sync_service, note_id)
+    )
+
+    result = purge_owner_trash(
+        chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
+    )
+
+    assert (result.purged_ids, result.skipped_ids) == ([], [note_id])
+    _assert_phone_edit_kept(sync_service, chacha_db, note_id)
+
+
+@pytest.mark.parametrize("other_runs_before", ["capture", "insert"])
+def test_two_purges_of_a_note_the_log_holds_live_publish_one_tombstone(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    other_runs_before: str,
+) -> None:
+    """Two processes run the job, or a user purges while it runs: the second skips and appends nothing."""
+    from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, purge_trashed_note
+    from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
+
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    trash_version = _trash_directly(chacha_db, note_id)
+    first: list[NotePurgeResult] = []
+
+    def other_purge() -> None:
+        first.append(
+            purge_trashed_note(
+                chacha_db,
+                user_id=USER,
+                note_id=note_id,
+                expected_version=trash_version,
+                reason="user_purged",
+                sync_service=sync_service,
+            )
+        )
+
+    if other_runs_before == "capture":
+        _run_first(monkeypatch, f"{_SERVER_ORIGIN}.capture_server_origin_mutation", other_purge)
+    else:
+        real_insert = sync_service.store.insert_envelope
+
+        def insert_after_the_other_purge(envelope):
+            monkeypatch.setattr(sync_service.store, "insert_envelope", real_insert)
+            other_purge()
+            return real_insert(envelope)
+
+        monkeypatch.setattr(sync_service.store, "insert_envelope", insert_after_the_other_purge)
+
+    second = purge_owner_trash(
+        chacha_db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=sync_service
+    )
+
+    assert first == [NotePurgeResult(purged=True, tombstone_published=True)]
+    assert (second.purged_ids, second.skipped_ids) == ([], [note_id])
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert [entry[1] for entry in _note_entries(sync_service, note_id)] == ["upsert", "tombstone"]
+    assert _blocker(sync_service) is None
 
 
 # ---------------------------------------------------------------------------
