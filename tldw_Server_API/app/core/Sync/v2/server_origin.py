@@ -680,6 +680,46 @@ def default_dataset_object_state(
     return service.store.get_object_state(dataset.dataset_id, domain, object_id)
 
 
+def default_dataset_object_head(
+    service: SyncV2Service,
+    *,
+    user_id: str,
+    domain: SyncDomain,
+    object_id: str,
+) -> SyncEnvelope | None:
+    """Return the latest envelope the owner's default personal dataset accepted for one object.
+
+    The head runs ahead of :func:`default_dataset_object_state` while that
+    envelope is not applied: its projection is pending, or failed. A new
+    envelope must build on the head, so nothing can be appended for the object
+    until it applies.
+
+    Raises:
+        SyncStoreError: The default personal dataset is not found.
+    """
+
+    dataset = _active_default_personal_dataset(service, user_id)
+    return service.store.get_current_head(dataset.dataset_id, domain, object_id)
+
+
+def complete_server_origin_capture(service: SyncV2Service, envelope: SyncEnvelope) -> SyncEnvelope:
+    """Apply a server-origin envelope accepted earlier whose projection did not finish, and return it applied.
+
+    An envelope that applied meanwhile is returned as it is. Projection is
+    idempotent and runs under the dataset's projection lock, so a concurrent
+    caller completing the same envelope is safe.
+
+    Raises:
+        SyncServerOriginMaterializationError: It still does not apply, or it
+            conflicted.
+        SyncStoreError: The envelope is not a server-origin one.
+    """
+
+    if envelope.device_id != SERVER_ORIGIN_DEVICE_ID:
+        raise SyncStoreError("Only a server-origin envelope can be completed by the server")
+    return _require_capture_applied(service, envelope)
+
+
 def _require_publishable_tombstones(
     service: SyncV2Service,
     tombstones: Sequence[AppliedServerOriginObject],
@@ -946,6 +986,8 @@ __all__ = [
     "ServerOriginCaptureResult",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
     "SyncServerOriginBaseChangedError",
+    "complete_server_origin_capture",
+    "default_dataset_object_head",
     "SyncServerOriginMaterializationError",
     "SyncServerOriginMutationNotSupportedError",
     "SyncServerOriginRestoreConflictError",

@@ -30,8 +30,9 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS
 from tldw_Server_API.app.core.Sync.v2.server_origin import SERVER_ORIGIN_DEVICE_ID
@@ -436,6 +437,163 @@ def test_two_purges_of_a_note_the_log_holds_live_publish_one_tombstone(
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert [entry[1] for entry in _note_entries(sync_service, note_id)] == ["upsert", "tombstone"]
     assert _blocker(sync_service) is None
+
+
+# ---------------------------------------------------------------------------
+# A Sync head that was accepted but never applied
+# ---------------------------------------------------------------------------
+
+
+def _fail_projection(monkeypatch: pytest.MonkeyPatch, method: str, *, times: int | None) -> list[str]:
+    """Make the note projection ``method`` raise ``times`` times (every time when ``None``)."""
+    real = getattr(NoteStore, method)
+    failures: list[str] = []
+
+    def flaky(self: NoteStore, **kwargs):
+        if times is None or len(failures) < times:
+            failures.append(str(kwargs["note_id"]))
+            raise CharactersRAGDBError("database is locked")
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(NoteStore, method, flaky)
+    return failures
+
+
+def _job(db: CharactersRAGDB, service: SyncV2Service):
+    from tldw_Server_API.app.services.notes_trash_purge_service import purge_owner_trash
+
+    return purge_owner_trash(db, owner_id=USER, cutoff="2999-01-01T00:00:00.000Z", batch_size=10, sync_service=service)
+
+
+def _job_leaves_a_failed_tombstone(client: TestClient, db: CharactersRAGDB, service: SyncV2Service) -> tuple[str, int]:
+    """The job appends a tombstone whose projection fails, and leaves the note in Trash."""
+    note_id = _create_through_the_log(client, "Synced note")
+    trash_version = _trash_directly(db, note_id)
+
+    deferred = _job(db, service)
+
+    assert (deferred.purged_ids, deferred.deferred_ids) == ([], [note_id])
+    assert _note_entries(service, note_id) == [(NOTE, "upsert", note_id, "applied"), (NOTE, "tombstone", note_id, "failed")]
+    assert db.get_note_by_id(note_id, include_deleted=True) is not None
+    return note_id, trash_version
+
+
+def test_the_next_retention_pass_completes_the_tombstone_whose_projection_failed(
+    notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The log already tells devices; the next pass applies that tombstone and purges at its revision."""
+    _fail_projection(monkeypatch, "tombstone_note_from_sync", times=1)
+    note_id, _version = _job_leaves_a_failed_tombstone(notes_client, chacha_db, sync_service)
+
+    again = _job(chacha_db, sync_service)
+
+    assert (again.purged_ids, again.published_ids, again.skipped_ids, again.deferred_ids) == ([note_id], [note_id], [], [])
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _note_entries(sync_service, note_id) == [
+        (NOTE, "upsert", note_id, "applied"),
+        (NOTE, "tombstone", note_id, "applied"),
+    ]
+    assert _state(sync_service, NOTE, note_id).deleted is True
+    assert _blocker(sync_service) is None
+
+
+@pytest.mark.parametrize("route", ["purge", "empty"])
+def test_a_user_purge_completes_the_tombstone_whose_projection_failed(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    _fail_projection(monkeypatch, "tombstone_note_from_sync", times=1)
+    note_id, trash_version = _job_leaves_a_failed_tombstone(notes_client, chacha_db, sync_service)
+
+    if route == "purge":
+        purged = _purge(notes_client, note_id, trash_version)
+        assert purged.status_code == 200, purged.text
+        assert purged.json()["sync_tombstone_published"] is True
+    else:
+        emptied = notes_client.post("/api/v1/notes/trash/empty")
+        assert emptied.status_code == 200, emptied.text
+        body = emptied.json()
+        assert (body["purged_count"], body["skipped_count"], body["sync_tombstone_published"]) == (1, 0, True)
+
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _note_entries(sync_service, note_id) == [
+        (NOTE, "upsert", note_id, "applied"),
+        (NOTE, "tombstone", note_id, "applied"),
+    ]
+
+
+@pytest.mark.parametrize("route", ["purge", "empty"])
+def test_a_tombstone_that_never_projects_never_blocks_a_user_purge(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """Q8: Sync never makes a purge the user asked for fail; the job keeps waiting and says so."""
+    _fail_projection(monkeypatch, "tombstone_note_from_sync", times=None)
+    note_id, trash_version = _job_leaves_a_failed_tombstone(notes_client, chacha_db, sync_service)
+    before = _log(sync_service)
+
+    again = _job(chacha_db, sync_service)
+
+    assert (again.purged_ids, again.skipped_ids, again.deferred_ids) == ([], [], [note_id])
+    assert _log(sync_service) == before
+    if route == "purge":
+        purged = _purge(notes_client, note_id, trash_version)
+        assert purged.status_code == 200, purged.text
+        assert purged.json()["sync_tombstone_published"] is False
+    else:
+        emptied = notes_client.post("/api/v1/notes/trash/empty")
+        assert emptied.status_code == 200, emptied.text
+        body = emptied.json()
+        assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (1, 0, 0)
+        assert "changed" not in body["message"]
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _log(sync_service) == before
+
+
+def test_a_device_edit_whose_projection_failed_never_blocks_a_purge(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The log's head is a phone edit the server never applied: the job waits, a user purge goes ahead unpublished."""
+    note_id = _create_through_the_log(notes_client, "Synced note")
+    trash_version = _trash_directly(chacha_db, note_id)
+    failures = _fail_projection(monkeypatch, "upsert_note_from_sync", times=None)
+    state = _state(sync_service, NOTE, note_id)
+    _push(
+        sync_service,
+        _envelope(
+            sync_service,
+            NOTE,
+            "upsert",
+            note_id,
+            envelope_id=f"env-phone-edit-{note_id}",
+            object_revision=state.object_revision + 1,
+            base_server_cursor=state.latest_server_cursor,
+            base_object_revision=state.object_revision,
+            base_object_hash=state.object_hash,
+            payload={"title": "Phone edit", "content": "Edited", "conversation_id": None, "message_id": None},
+            payload_hash=f"sha256:phone-edit-{note_id}",
+        ),
+    )
+    assert failures and _note_entries(sync_service, note_id)[-1] == (NOTE, "upsert", note_id, "failed")
+    before = _log(sync_service)
+
+    deferred = _job(chacha_db, sync_service)
+    purged = _purge(notes_client, note_id, trash_version)
+
+    assert (deferred.purged_ids, deferred.skipped_ids, deferred.deferred_ids) == ([], [], [note_id])
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["sync_tombstone_published"] is False
+    assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
+    assert _log(sync_service) == before
 
 
 # ---------------------------------------------------------------------------

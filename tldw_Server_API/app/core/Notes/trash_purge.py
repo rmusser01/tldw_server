@@ -45,8 +45,9 @@ from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncMaterializationPredecessorError
-from tldw_Server_API.app.core.Sync.v2.models import SyncObjectState
+from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncObjectState
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
     SyncServerOriginBaseChangedError,
     SyncServerOriginMutationNotSupportedError,
@@ -241,6 +242,9 @@ def purge_trashed_notes(
             )
         except ConflictError:
             result.skipped_ids.append(note_id)
+            logger.info(
+                "Notes purge: note {} of owner {} changed while it was purged and stays in Trash.", note_id, user_id
+            )
             continue
         except Exception as exc:  # noqa: BLE001 - one note's failure must not stop the others
             result.failed_ids.append(note_id)
@@ -412,11 +416,40 @@ def _tombstone_then_purge(
     refuses to append. So does a second purge of the same note: the first one's
     tombstone moved the state on. Either way this purge answers
     ``ConflictError`` and appends nothing.
+
+    The log's head can also sit ahead of ``state`` with nothing changing
+    concurrently: an envelope was accepted but its projection failed (or has
+    not run). See :func:`_purge_behind_unapplied_head`.
+
+    Limit: the row check and the tombstone's projection are not one
+    transaction, and the projection (``tombstone_note_from_sync``) marks the row
+    deleted at the tombstone's revision whatever state it is in. A change made
+    outside the Sync log between the two, such as a restore that bypassed Sync,
+    would be overwritten and then purged. Nothing does that today: while Sync is
+    active for the owner, restores and edits go through the log and move the
+    state on, which the capture refuses. A future write path that bypasses Sync
+    for an enrolled note must not be added without closing this gap.
     """
     current = db.note_store.get_note_by_id(note_id, include_deleted=True)
     if current is None:
         return NotePurgeResult(purged=False, tombstone_published=False)
     _require_purgeable(current, note_id=note_id, expected_version=expected_version)
+    try:
+        head = _server_origin.default_dataset_object_head(
+            sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
+        )
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
+    if head is not None and head.server_cursor != state.latest_server_cursor:
+        return _purge_behind_unapplied_head(
+            db,
+            sync_service,
+            note_id=note_id,
+            expected_version=expected_version,
+            state=state,
+            head=head,
+            defer_unpublished=defer_unpublished,
+        )
     try:
         captured = _server_origin.capture_server_origin_mutation(
             sync_service,
@@ -429,15 +462,111 @@ def _tombstone_then_purge(
             expected_base_server_cursor=state.latest_server_cursor,
         )
     except (SyncServerOriginBaseChangedError, SyncHeadConflictError) as exc:
-        raise _changed_during_purge(note_id) from exc
+        return _after_the_head_moved(
+            db,
+            sync_service,
+            user_id=user_id,
+            note_id=note_id,
+            expected_version=expected_version,
+            state=state,
+            defer_unpublished=defer_unpublished,
+            cause=exc,
+        )
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
         return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
     envelope = captured.envelope
     if envelope.base_server_cursor != state.latest_server_cursor or envelope.object_revision is None:
         raise _changed_during_purge(note_id)
-    # Projecting the tombstone stamped the row's version with the tombstone's object revision.
+    return _purge_at_tombstone(db, note_id, envelope)
+
+
+def _after_the_head_moved(
+    db: CharactersRAGDB,
+    sync_service: Any,
+    *,
+    user_id: str,
+    note_id: str,
+    expected_version: int,
+    state: SyncObjectState,
+    defer_unpublished: bool,
+    cause: Exception,
+) -> NotePurgeResult:
+    """The capture found the log moved past ``state``: a concurrent change, or an envelope that never applied."""
+    try:
+        now_state = _server_origin.default_dataset_object_state(
+            sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
+        )
+        head = _server_origin.default_dataset_object_head(
+            sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
+        )
+    except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
+    if (
+        now_state is None
+        or now_state.latest_server_cursor != state.latest_server_cursor
+        or head is None
+        or head.server_cursor == state.latest_server_cursor
+    ):
+        raise _changed_during_purge(note_id) from cause
+    return _purge_behind_unapplied_head(
+        db,
+        sync_service,
+        note_id=note_id,
+        expected_version=expected_version,
+        state=state,
+        head=head,
+        defer_unpublished=defer_unpublished,
+    )
+
+
+def _purge_behind_unapplied_head(
+    db: CharactersRAGDB,
+    sync_service: Any,
+    *,
+    note_id: str,
+    expected_version: int,
+    state: SyncObjectState,
+    head: SyncEnvelope,
+    defer_unpublished: bool,
+) -> NotePurgeResult:
+    """The log's head is ahead of the applied state ``state``; decide from what the head is.
+
+    * Applied: the state moved on after it was read, so a change landed
+      meanwhile. ``ConflictError``.
+    * A server-origin tombstone built on ``state`` (an earlier purge appended it
+      and its projection failed, or has not run yet): its projection is
+      completed and the row purged at its revision, so the log and the row
+      agree. If it still does not apply, as for any unpublishable purge.
+    * Another writer's envelope still pending: it is being applied now.
+      ``ConflictError``.
+    * Another envelope whose projection failed: no tombstone can build on the
+      log until it applies, so as for any unpublishable purge. A purge the user
+      asks for goes ahead unpublished (Q8); the job leaves the note for a later
+      pass and logs it.
+    """
+    if head.apply_status == "applied":
+        raise _changed_during_purge(note_id)
+    if (
+        head.device_id == SERVER_ORIGIN_DEVICE_ID
+        and head.operation == "tombstone"
+        and head.base_server_cursor == state.latest_server_cursor
+        and head.object_revision is not None
+    ):
+        try:
+            applied = _server_origin.complete_server_origin_capture(sync_service, head)
+        except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+            return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished)
+        logger.info("Notes purge: completed the Sync tombstone an earlier purge of note {} left unapplied.", note_id)
+        return _purge_at_tombstone(db, note_id, applied)
+    if head.apply_status == "pending":
+        raise _changed_during_purge(note_id)
+    return _purge_unpublished(db, note_id, expected_version, None, defer=defer_unpublished)
+
+
+def _purge_at_tombstone(db: CharactersRAGDB, note_id: str, envelope: SyncEnvelope) -> NotePurgeResult:
+    """Purge the row the applied tombstone ``envelope`` projected; projection stamped its revision on the row."""
     return NotePurgeResult(
-        purged=_purge_row(db, note_id, int(envelope.object_revision)),
+        purged=_purge_row(db, note_id, int(envelope.object_revision or 0)),
         tombstone_published=True,
     )
 

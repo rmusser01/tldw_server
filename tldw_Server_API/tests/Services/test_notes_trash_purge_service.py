@@ -235,6 +235,57 @@ async def test_a_note_whose_purge_fails_does_not_stop_the_later_ones(
     assert "secret note body" not in logged
 
 
+@pytest.mark.asyncio
+async def test_a_pass_counts_and_logs_the_notes_it_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note left in Trash because it changed while it was purged shows in the summary and the log."""
+    db = _db(tmp_path, 1)
+    changed = _trashed(db, "Changed meanwhile", "2026-01-01T00:00:00.000Z")
+    expired = _trashed(db, "Expired", "2026-01-02T00:00:00.000Z")
+    real = NoteStore.list_trash_purge_candidates
+
+    def listed_before_the_change(self: NoteStore, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = real(self, *args, **kwargs)
+        return [dict(row, version=int(row["version"]) - 1) if row["id"] == changed else row for row in rows]
+
+    monkeypatch.setattr(NoteStore, "list_trash_purge_candidates", listed_before_the_change)
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(str(message)), format="{message}", level="INFO")
+    try:
+        result = await _pass({1: db})
+    finally:
+        logger.remove(sink)
+
+    assert (result.purged, result.skipped, result.failed_notes) == (1, 1, 0)
+    assert db.get_note_by_id(changed, include_deleted=True) is not None
+    assert db.get_note_by_id(expired, include_deleted=True) is None
+    (logged,) = [message for message in messages if changed in message]
+    assert "owner 1" in logged
+
+
+@pytest.mark.asyncio
+async def test_the_loop_reports_skipped_and_deferred_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    stop = asyncio.Event()
+
+    async def fake_pass(**_kwargs: Any) -> service.NotesTrashPurgePassResult:
+        stop.set()
+        return service.NotesTrashPurgePassResult(owners=1, purged=0, published=0, failed_owners=0, deferred=2, skipped=3)
+
+    async def _fake_owner_page_source() -> Any:
+        return _owner_pages([])
+
+    monkeypatch.setattr(service, "run_notes_trash_purge_pass", fake_pass)
+    monkeypatch.setattr(service, "_authnz_owner_page", _fake_owner_page_source)
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(str(message)), format="{message}", level="INFO")
+    try:
+        await asyncio.wait_for(service.run_notes_trash_purge_loop(stop), timeout=2)
+    finally:
+        logger.remove(sink)
+
+    (summary,) = [message for message in messages if "purged=" in message]
+    assert "deferred=2" in summary and "skipped=3" in summary
+
+
 class _BrokenSyncService:
     """An active Sync service whose every call fails, as an unreachable Sync database does."""
 

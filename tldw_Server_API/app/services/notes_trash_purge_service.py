@@ -53,8 +53,10 @@ _RETENTION_MARKER_NAME = "notes_trash_retention.json"
 class NotesTrashPurgePassResult:
     """What one pass did across all owners.
 
-    ``grace_until`` is set, and nothing was purged, while the grace period after
-    the job first ran lasts.
+    ``deferred`` notes wait for Sync to publish their tombstone; ``skipped``
+    ones changed while they were purged (restored, edited on a device, or purged
+    by another process). Both stay in Trash. ``grace_until`` is set, and nothing
+    was purged, while the grace period after the job first ran lasts.
     """
 
     owners: int
@@ -63,6 +65,7 @@ class NotesTrashPurgePassResult:
     failed_owners: int
     failed_notes: int = 0
     deferred: int = 0
+    skipped: int = 0
     grace_until: datetime | None = None
 
 
@@ -189,7 +192,7 @@ async def run_notes_trash_purge_pass(
             grace_until=retention_started_at + timedelta(days=retention_days),
         )
     cutoff = trash_cutoff(now, retention_days)
-    owners = purged = published = failed = failed_notes = deferred = 0
+    owners = purged = published = failed = failed_notes = deferred = skipped = 0
     after_id: int | None = None
 
     def stop_requested() -> bool:
@@ -225,6 +228,7 @@ async def run_notes_trash_purge_pass(
             published += len(result.published_ids)
             failed_notes += len(result.failed_ids)
             deferred += len(result.deferred_ids)
+            skipped += len(result.skipped_ids)
         if len(page) < _OWNER_PAGE_SIZE:
             break
         after_id = page[-1]
@@ -234,6 +238,7 @@ async def run_notes_trash_purge_pass(
         published=published,
         failed_owners=failed,
         failed_notes=failed_notes,
+        skipped=skipped,
         deferred=deferred,
     )
 
@@ -281,13 +286,14 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
                     "Notes Trash retention: grace period after the first run; purging starts {}",
                     result.grace_until.isoformat(),
                 )
-            elif result.purged or result.failed_owners or result.failed_notes or result.deferred:
+            elif result.purged or result.failed_owners or result.failed_notes or result.deferred or result.skipped:
                 logger.info(
-                    "Notes Trash retention purged={} published={} deferred={} owners={} failed_owners={} "
-                    "failed_notes={}",
+                    "Notes Trash retention purged={} published={} deferred={} skipped={} owners={} "
+                    "failed_owners={} failed_notes={}",
                     result.purged,
                     result.published,
                     result.deferred,
+                    result.skipped,
                     result.owners,
                     result.failed_owners,
                     result.failed_notes,
