@@ -9,7 +9,8 @@ are never touched, and one owner's failure does not stop the others.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,15 @@ from tldw_Server_API.app.services import notes_trash_purge_service as service
 pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+LONG_AGO = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _marker_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The loop records when retention first ran; keep that file out of the repository's Databases."""
+    marker = tmp_path / "server" / "notes_trash_retention.json"
+    monkeypatch.setattr(service, "_retention_marker_path", lambda: marker)
+    return marker
 
 
 def _db(tmp_path: Path, owner: int) -> CharactersRAGDB:
@@ -68,6 +78,7 @@ async def _pass(owner_dbs: dict[int, Any], **overrides: Any) -> service.NotesTra
         "list_owner_page": _owner_pages(sorted(owner_dbs, reverse=True)),
         "open_owner_db": open_owner_db,
         "resolve_sync_service": lambda _owner: None,
+        "retention_started_at": LONG_AGO,
     }
     options.update(overrides)
     return await service.run_notes_trash_purge_pass(**options)
@@ -350,6 +361,74 @@ async def test_the_loop_retries_on_the_next_pass_when_authnz_is_not_ready(monkey
 
     assert (len(attempts), len(passes)) == (2, 1)
     assert waits[0] == 86400
+
+
+# ---------------------------------------------------------------------------
+# The grace period after upgrade (owner decision, 2026-12-10)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_notes_already_in_trash_get_the_full_window_from_the_first_pass(
+    tmp_path: Path, _marker_in_tmp: Path
+) -> None:
+    """Upgrading must not purge a Trash that was never on a timer; the window starts at the first pass."""
+    db = _db(tmp_path, 1)
+    old = _trashed(db, "In Trash 90 days before the upgrade", "2026-09-11T12:00:00.000Z")
+
+    async def pass_at(now: datetime) -> service.NotesTrashPurgePassResult:
+        started = service.retention_started_at(now, path=_marker_in_tmp)
+        return await _pass({1: db}, now=now, retention_started_at=started)
+
+    first = await pass_at(NOW)
+    almost = await pass_at(NOW + timedelta(days=29, hours=23))
+    assert (first.purged, almost.purged) == (0, 0)
+    assert first.grace_until == NOW + timedelta(days=30)
+    assert db.get_note_by_id(old, include_deleted=True) is not None
+
+    after_grace = await pass_at(NOW + timedelta(days=30, hours=1))
+
+    assert (after_grace.purged, after_grace.grace_until) == (1, None)
+    assert db.get_note_by_id(old, include_deleted=True) is None
+
+
+def test_the_first_run_is_recorded_once_and_kept(_marker_in_tmp: Path) -> None:
+    assert service.retention_started_at(NOW, path=_marker_in_tmp) == NOW
+    assert service.retention_started_at(NOW + timedelta(days=45), path=_marker_in_tmp) == NOW
+    assert json.loads(_marker_in_tmp.read_text(encoding="utf-8")) == {"first_enabled_at": NOW.isoformat()}
+
+
+@pytest.mark.asyncio
+async def test_turning_retention_off_and_on_again_keeps_the_first_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each worker start (a restart, or the job enabled again) reuses the recorded date; the grace never restarts."""
+    started: list[datetime] = []
+
+    async def fake_pass(**kwargs: Any) -> service.NotesTrashPurgePassResult:
+        started.append(kwargs["retention_started_at"])
+        stop.set()
+        return service.NotesTrashPurgePassResult(owners=0, purged=0, published=0, failed_owners=0)
+
+    async def _fake_owner_page_source() -> Any:
+        return _owner_pages([])
+
+    monkeypatch.setattr(service, "run_notes_trash_purge_pass", fake_pass)
+    monkeypatch.setattr(service, "_authnz_owner_page", _fake_owner_page_source)
+    for _run in range(2):
+        stop = asyncio.Event()
+        await asyncio.wait_for(service.run_notes_trash_purge_loop(stop), timeout=2)
+        await asyncio.sleep(0.01)
+
+    assert len(started) == 2
+    assert started[0] == started[1]
+
+
+def test_an_unreadable_record_purges_nothing(_marker_in_tmp: Path) -> None:
+    _marker_in_tmp.parent.mkdir(parents=True)
+    _marker_in_tmp.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="notes_trash_retention.json"):
+        service.retention_started_at(NOW, path=_marker_in_tmp)
+    assert _marker_in_tmp.read_text(encoding="utf-8") == "{not json"
 
 
 @pytest.mark.asyncio

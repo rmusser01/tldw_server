@@ -172,7 +172,12 @@ def _phone_edit(service: SyncV2Service, note_id: str) -> None:
             base_server_cursor=state.latest_server_cursor,
             base_object_revision=state.object_revision,
             base_object_hash=state.object_hash,
-            payload={"title": "Phone edit", "content": "Edited on the phone", "conversation_id": None, "message_id": None},
+            payload={
+                "title": "Phone edit",
+                "content": "Edited on the phone",
+                "conversation_id": None,
+                "message_id": None,
+            },
             payload_hash=f"sha256:phone-edit-{note_id}",
         ),
     )

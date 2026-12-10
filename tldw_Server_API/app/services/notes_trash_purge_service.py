@@ -12,15 +12,28 @@ NL-06, decision 28 of #3101 (ADR-142 §5). Settings, read through
 Owners come from AuthNZ (``list_owner_ids_page``) and each owner's database is
 opened the Postgres-aware way. Every note goes through
 ``core/Notes/trash_purge.purge_trashed_note``, so Sync v2 devices are told under
-the #3198 rule and Sync never blocks a purge.
+the #3198 rule; a note Sync cannot publish yet waits for a later pass.
+
+Grace period (owner decision, 2026-12-10). The server records when the job first
+ran, in ``Databases/notes_trash_retention.json``, and keeps that date when the
+job is turned off and on again. Nothing is purged until the retention window has
+passed since then, so notes already in Trash at the upgrade get the full window
+from the first run; notes trashed later follow the normal rule. The record is
+server-level because ChaChaNotes has no per-owner settings table to hold it, and
+the AuthNZ ``admin_settings`` table exists only on SQLite; the ``Databases``
+directory is persisted in every deployment, like the Admin ``system_ops.json``
+store kept there.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
@@ -33,11 +46,16 @@ OpenOwnerDatabase = Callable[[int], Awaitable[Any | None]]
 ResolveSyncService = Callable[[str], Any]
 
 _OWNER_PAGE_SIZE = 100
+_RETENTION_MARKER_NAME = "notes_trash_retention.json"
 
 
 @dataclass(frozen=True)
 class NotesTrashPurgePassResult:
-    """What one pass did across all owners."""
+    """What one pass did across all owners.
+
+    ``grace_until`` is set, and nothing was purged, while the grace period after
+    the job first ran lasts.
+    """
 
     owners: int
     purged: int
@@ -45,12 +63,59 @@ class NotesTrashPurgePassResult:
     failed_owners: int
     failed_notes: int = 0
     deferred: int = 0
+    grace_until: datetime | None = None
 
 
 def trash_cutoff(now: datetime, retention_days: int) -> str:
     """Return the ISO 8601 UTC instant before which a note in Trash has expired."""
     cutoff = (now - timedelta(days=retention_days)).astimezone(timezone.utc)
     return cutoff.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def retention_started_at(now: datetime, *, path: Path) -> datetime:
+    """Return when Trash retention first ran on this server, recording ``now`` if it never did.
+
+    The record is created once, exclusively, and never rewritten: turning the job
+    off and on again, or a restart, keeps the first date. When two processes start
+    at once, the one that creates the file wins and the other reads its date.
+
+    Raises:
+        ValueError: The record exists but cannot be read; no note is purged until
+            it is fixed or removed.
+        OSError: The record cannot be created.
+    """
+    try:
+        return _read_retention_marker(path)
+    except FileNotFoundError:
+        pass
+    started = now.astimezone(timezone.utc)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return _read_retention_marker(path)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump({"first_enabled_at": started.isoformat()}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    logger.info("Notes Trash retention first ran at {}; notes already in Trash get the full window from then", started)
+    return started
+
+
+def _read_retention_marker(path: Path) -> datetime:
+    raw = path.read_text(encoding="utf-8")
+    try:
+        started = datetime.fromisoformat(str(json.loads(raw)["first_enabled_at"]))
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning("Notes Trash retention: {} cannot be read; nothing is purged until it is fixed or removed", path)
+        raise ValueError(f"Unreadable Notes Trash retention record: {path}") from exc
+    return started if started.tzinfo is not None else started.replace(tzinfo=timezone.utc)
+
+
+def _retention_marker_path() -> Path:
+    from tldw_Server_API.app.core.Utils.Utils import get_database_dir
+
+    return Path(get_database_dir()) / _RETENTION_MARKER_NAME
 
 
 def purge_owner_trash(
@@ -100,9 +165,14 @@ async def run_notes_trash_purge_pass(
     list_owner_page: OwnerPage,
     open_owner_db: OpenOwnerDatabase,
     resolve_sync_service: ResolveSyncService,
+    retention_started_at: datetime,
     stop_event: asyncio.Event | None = None,
 ) -> NotesTrashPurgePassResult:
     """Purge every owner's expired Trash once.
+
+    A note goes when both its ``last_modified`` and ``retention_started_at``
+    (when the job first ran) are older than the cutoff. Until the window has
+    passed since the first run, nothing is purged and no owner is opened.
 
     An owner whose database or Sync lookup fails is skipped and retried on the
     next pass; the others go on. Purging without knowing whether Sync is active
@@ -110,6 +180,14 @@ async def run_notes_trash_purge_pass(
     owner ``open_owner_db`` answers ``None`` for has no notes database and is
     passed over. ``stop_event`` is checked before every owner and every note.
     """
+    if retention_started_at > now - timedelta(days=retention_days):
+        return NotesTrashPurgePassResult(
+            owners=0,
+            purged=0,
+            published=0,
+            failed_owners=0,
+            grace_until=retention_started_at + timedelta(days=retention_days),
+        )
     cutoff = trash_cutoff(now, retention_days)
     owners = purged = published = failed = failed_notes = deferred = 0
     after_id: int | None = None
@@ -180,13 +258,17 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
     # version, and a Sync tombstone builds on the state it read, so the second purge
     # skips the note and publishes nothing (core/Notes/trash_purge.py).
     list_owner_page: OwnerPage | None = None
+    marker_path = _retention_marker_path()
     while not stop_event.is_set():
         try:
+            now = datetime.now(timezone.utc)
+            started_at = await asyncio.to_thread(retention_started_at, now, path=marker_path)
             if list_owner_page is None:
                 # Inside the try: AuthNZ may not be ready yet, and the next pass retries.
                 list_owner_page = await _authnz_owner_page()
             result = await run_notes_trash_purge_pass(
-                now=datetime.now(timezone.utc),
+                now=now,
+                retention_started_at=started_at,
                 retention_days=config.retention_days,
                 batch_size=config.batch_size,
                 list_owner_page=list_owner_page,
@@ -194,7 +276,12 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
                 resolve_sync_service=get_active_server_origin_sync_service_for_user,
                 stop_event=stop_event,
             )
-            if result.purged or result.failed_owners or result.failed_notes or result.deferred:
+            if result.grace_until is not None:
+                logger.info(
+                    "Notes Trash retention: grace period after the first run; purging starts {}",
+                    result.grace_until.isoformat(),
+                )
+            elif result.purged or result.failed_owners or result.failed_notes or result.deferred:
                 logger.info(
                     "Notes Trash retention purged={} published={} deferred={} owners={} failed_owners={} "
                     "failed_notes={}",
@@ -279,6 +366,7 @@ __all__ = [
     "NotesTrashPurgePassResult",
     "purge_owner_trash",
     "run_notes_trash_purge_loop",
+    "retention_started_at",
     "run_notes_trash_purge_pass",
     "trash_cutoff",
 ]
