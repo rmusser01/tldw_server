@@ -1169,7 +1169,12 @@ async def get_jobs_stats(
             _set_pg_rls_for_user(admin_user, domain)
         jm = JobManager(backend=backend, db_url=db_url)
         stats = jm.get_queue_stats(domain=domain, queue=queue, job_type=job_type)
-        return [QueueStatsResponse(**s) for s in stats]
+        rows = [QueueStatsResponse(**s) for s in stats]
+        if not any((domain, queue, job_type)):
+            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+
+            get_metrics_registry().set_gauge("jobs_queue_depth", sum(row.queued + row.scheduled for row in rows))
+        return rows
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:

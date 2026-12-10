@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUrlState } from '@/lib/use-url-state';
 import {
   normalizeMonitoringMetricsPayload,
+  historyIssueForError,
+  type HistoryIssue,
   resolveMonitoringRangeParams,
   type MonitoringTimeRangeOption,
 } from '@/lib/monitoring-metrics';
@@ -54,6 +56,7 @@ export const useMonitoringMetricsHistory = ({
   const [customRangeEnd, setCustomRangeEnd] = useState(defaultCustomRange.end);
   const [rangeValidationError, setRangeValidationError] = useState('');
   const [activeRangeLabel, setActiveRangeLabel] = useState<string>(incomingRange);
+  const [historyIssue, setHistoryIssue] = useState<HistoryIssue | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const selected = useRef(incomingRange);
   const applied = useRef<HistorySelection | null>(null);
@@ -76,17 +79,19 @@ export const useMonitoringMetricsHistory = ({
     applied.current = selection;
     setRangeValidationError('');
     setActiveRangeLabel(resolved.params.rangeLabel);
+    setHistoryIssue(null);
     setHistoryLoading(true);
     const { start, end, granularity } = resolved.params;
     const promise = (async () => {
       try {
         const payload = await apiClient.getMonitoringMetrics({ start, end, granularity });
         if (!current()) return false;
-        const points = normalizeMonitoringMetricsPayload(payload, end);
+        const points = normalizeMonitoringMetricsPayload(payload);
         setMetricsHistory(points);
         return points.length > 0;
       } catch (err) {
         if (current()) {
+          setHistoryIssue(historyIssueForError(err));
           logger.warn('Failed to load monitoring metrics history endpoint', { component: 'useMonitoringMetricsHistory', error: err instanceof Error ? err.message : String(err) });
           setMetricsHistory([]);
         }
@@ -129,6 +134,7 @@ export const useMonitoringMetricsHistory = ({
       pending.current = null;
       setHistoryLoading(false);
       setMetricsHistory([]);
+      setHistoryIssue(null);
       setActiveRangeLabel('Custom range');
       setRangeValidationError('');
       return false;
@@ -157,6 +163,7 @@ export const useMonitoringMetricsHistory = ({
     setCustomRangeStart,
     setCustomRangeEnd,
     historyLoading,
+    historyIssue,
     refreshMetricsHistory,
     handleSelectTimeRange,
     handleApplyCustomTimeRange,

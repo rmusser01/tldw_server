@@ -108,6 +108,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     setCustomRangeEnd,
     refreshMetricsHistory,
     historyLoading,
+    historyIssue,
     handleSelectTimeRange,
     handleApplyCustomTimeRange,
   } = useMonitoringMetricsHistory({
@@ -291,6 +292,7 @@ export const useMonitoringPageController = (): MonitoringPageController => {
     metricsHistory,
     rangeLabel: activeRangeLabel,
     historyLoading,
+    historyIssue,
     seriesVisibility,
     onToggleSeries: handleToggleSeries,
     metrics,

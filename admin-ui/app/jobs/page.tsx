@@ -25,6 +25,7 @@ import { useResourceState } from '@/lib/use-resource-state';
 import { formatBytes, formatDateTime, formatDuration } from '@/lib/format';
 import {
   normalizeMonitoringMetricsPayload,
+  historyIssueForError,
 } from '@/lib/monitoring-metrics';
 
 interface SlaPolicy {
@@ -260,10 +261,17 @@ function useJobRows<Row>(
 async function loadQueueHistory(): Promise<QueueDepthPoint[]> {
   const end = new Date();
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
-  const result = await api.getMonitoringMetrics({ start: start.toISOString(), end: end.toISOString(), granularity: '1h' });
-  return normalizeMonitoringMetricsPayload(result, end.toISOString()).map(point => ({
-    timestamp: point.timestamp, label: point.label, depth: point.queueDepth,
-  }));
+  try {
+    const result = await api.getMonitoringMetrics({
+      start: start.toISOString(), end: end.toISOString(), granularity: '1h', series: 'queue_depth',
+    });
+    return normalizeMonitoringMetricsPayload(result).flatMap(point => point.queueDepth === null ? [] : [{
+      timestamp: point.timestamp, label: point.label, depth: point.queueDepth,
+    }]);
+  } catch (err) {
+    throw new Error(historyIssueForError(err) === 'unsupported'
+      ? 'Queue history is unsupported by this server.' : 'Queue depth history could not be loaded.');
+  }
 }
 
 function PanelFailure({ label, error, retry }: { label: string; error: string; retry: () => void }) {
@@ -690,7 +698,7 @@ function JobsContent() {
   );
   const queueDepthCurrent = queueDepthHistory.length > 0
     ? queueDepthHistory[queueDepthHistory.length - 1].depth
-    : 0;
+    : null;
   const queueStatsLiveSummary = useMemo(() => {
     if (statsRead.loading) {
       return 'Queue statistics loading.';
@@ -700,8 +708,9 @@ function JobsContent() {
       return 'No queue statistics available.';
     }
     return `Queue statistics updated. ${queueTotals.queued} queued, ${queueTotals.processing} processing, ` +
-      `${queueTotals.quarantined} quarantined. Queue depth ${queueDepthHistory.length && !historyRead.error ? queueDepthCurrent.toFixed(0) : 'unavailable'}.`;
-  }, [statsRead.loading, statsRead.error, historyRead.error, queueDepthHistory.length, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
+      `${queueTotals.quarantined} quarantined.` +
+      (queueDepthCurrent === null || historyRead.loading || historyRead.error ? '' : ` Latest observed queue depth ${queueDepthCurrent.toFixed(0)}.`);
+  }, [statsRead.loading, statsRead.error, historyRead.loading, historyRead.error, queueDepthCurrent, queueTotals.processing, queueTotals.queued, queueTotals.quarantined, stats.length]);
 
   return (
     <ResponsiveLayout>
@@ -918,14 +927,16 @@ function JobsContent() {
               <CardHeader>
                 <CardTitle>Queue Depth (24h)</CardTitle>
                 <CardDescription>
-                  Time-series for queued and processing workload over the last 24 hours.
+                  Observed platform queue depth, including ready and scheduled jobs.
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 {historyRead.loading ? (
                   <div className="text-muted-foreground">Loading queue depth history…</div>
+                ) : historyRead.error ? (
+                  <PanelFailure label="Queue depth history" error={historyRead.error} retry={historyRead.reload} />
                 ) : queueDepthChartPoints.length === 0 ? (
-                  <div className="text-muted-foreground">Queue depth history unavailable.</div>
+                  <div className="text-muted-foreground">No queue depth samples in the last 24 hours.</div>
                 ) : (
                   <div className="space-y-3">
                     <div
@@ -948,7 +959,7 @@ function JobsContent() {
                     <div className="grid gap-3 sm:grid-cols-3 text-sm">
                       <div>
                         <p className="text-muted-foreground">Current</p>
-                        <p className="font-semibold" data-testid="queue-depth-current">{queueDepthCurrent.toFixed(0)}</p>
+                        <p className="font-semibold" data-testid="queue-depth-current">{queueDepthCurrent?.toFixed(0) ?? '—'}</p>
                       </div>
                       <div>
                         <p className="text-muted-foreground">Peak</p>

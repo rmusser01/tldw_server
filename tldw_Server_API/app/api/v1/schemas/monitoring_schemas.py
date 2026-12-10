@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
@@ -19,6 +20,24 @@ def _default_offset_pagination_aliases(response):
     if response.next_offset is None:
         response.next_offset = response.pagination.next_offset
     return response
+
+
+class MetricHistoryPoint(BaseModel):
+    """Latest actual measurement of each available series in this interval."""
+
+    timestamp: datetime
+    cpu: float | None = None
+    memory: float | None = None
+    disk_usage: float | None = None
+    throughput: float | None = None
+    active_connections: float | None = None
+    queue_depth: float | None = None
+
+
+class MetricHistoryResponse(BaseModel):
+    """Bounded observations retained by the responding API process."""
+
+    items: list[MetricHistoryPoint]
 
 
 class WatchlistListResponse(BaseModel):

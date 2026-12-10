@@ -312,6 +312,12 @@ describe('MonitoringPage', () => {
     consoleError.mockRestore();
   });
 
+  it.each([[404, 'Metrics history is unsupported by this server.'], [503, 'Metrics history could not be loaded.']])('distinguishes a history response with status %d', async (status, message) => {
+    apiMock.getMonitoringMetrics.mockRejectedValue(Object.assign(new Error('History unavailable'), { status }));
+    render(<MonitoringPage />);
+    expect(await screen.findByText(String(message))).toBeTruthy();
+  });
+
   it('requests history once per deliberate range and never automatically while paused or hidden', async () => {
     vi.useFakeTimers();
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');

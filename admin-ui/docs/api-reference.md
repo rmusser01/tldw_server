@@ -592,7 +592,9 @@ Snooze an alert.
 Escalate an alert.
 
 ### GET /monitoring/metrics
-Monitoring metrics.
+Returns retained observations on the responding API process. Send ISO timestamps with a UTC offset in `start` (inclusive) and `end` (exclusive). `granularity` accepts `1m`, `5m`, `15m`, `1h`, `6h` or `1d`, up to 512 intervals per request. Each `items` entry includes the latest actual measurement per series in its interval. Missing observations are omitted. Retention follows the process metrics ring and resets on restart.
+
+Host percentages and HTTP requests per second are recorded during resource sampling. Active connections measure the AuthNZ database pool where available. Queue depth is ready plus scheduled Jobs from observed unfiltered stats and requires the same role and domain access as those stats. `series=queue_depth` requests just that series.
 
 ### GET /monitoring/notifications/settings
 Get notification settings.

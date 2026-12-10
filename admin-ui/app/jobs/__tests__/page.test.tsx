@@ -269,10 +269,24 @@ describe('JobsPage', () => {
 
     render(<JobsPage />);
 
-    expect(await screen.findByText('Queue depth history unavailable.')).toBeInTheDocument();
+    expect(await screen.findByText('No queue depth samples in the last 24 hours.')).toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-chart')).not.toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-current')).not.toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-peak')).not.toBeInTheDocument();
+  });
+
+  it.each([[404, 'Queue history is unsupported by this server.'], [503, 'Queue depth history could not be loaded.']])('distinguishes a history response with status %d', async (status, message) => {
+    apiMock.getMonitoringMetrics.mockRejectedValue(Object.assign(new Error('History unavailable'), { status }));
+    render(<JobsPage />);
+    expect(await screen.findByText(String(message))).toBeInTheDocument();
+    expect(screen.queryByTestId('queue-depth-current')).not.toBeInTheDocument();
+  });
+
+  it('keeps missing queue depth out of the chart while preserving a measured zero', async () => {
+    apiMock.getMonitoringMetrics.mockResolvedValue({ items: [{ timestamp: '2026-02-17T11:00:00Z', cpu: 35 }, { timestamp: '2026-02-17T12:00:00Z', queue_depth: 0 }] });
+    render(<JobsPage />);
+    expect((await screen.findByTestId('queue-depth-current')).textContent).toBe('0');
+    expect(screen.getByTestId('queue-depth-chart').children).toHaveLength(1);
   });
 
   it('renders dependency rows for related parent/child jobs', async () => {

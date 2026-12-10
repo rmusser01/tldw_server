@@ -7,7 +7,7 @@ test('requests monitoring history once per range and pauses automatic reads', as
   await installAdminApiRoutes(page);
   await page.route('**/api/proxy/monitoring/metrics?**', async route => {
     requests.push(new URL(route.request().url()));
-    await route.fulfill({ json: { points: [] } });
+    await route.fulfill({ json: { items: [] } });
   });
   await page.clock.install();
   await page.goto('/monitoring');
