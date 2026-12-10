@@ -1,11 +1,38 @@
 {
   "accessibilityHardening": {
-    "source": { "toggleActive": "Toggle active: {{name}}", "checkNow": "Check now: {{name}}", "openWebsite": "Open feed website: {{name}}", "openHealth": "Open feed health: {{name}}", "edit": "Edit feed: {{name}}", "delete": "Delete feed: {{name}}" },
-    "item": { "open": "Open update: {{title}}", "select": "Select update: {{title}}", "description": "{{state}}. Source: {{source}}." },
-    "output": { "openNewTab": "Open {{title}} in new tab", "chat": "Chat about {{title}}", "download": "Download {{title}}", "close": "Close preview: {{title}}" },
-    "health": { "show": "Show Watchlists health details", "hide": "Hide Watchlists health details", "refresh": "Refresh Watchlists health", "settings": "Open Watchlists settings" },
-    "delivery": { "email": "Send each report to the configured recipients when enabled.", "chatbook": "Publish each report to Chatbook when enabled." },
-    "help": { "open": "Open Watchlists help", "title": "Watchlists help" }
+    "source": {
+      "toggleActive": "Toggle active: {{name}}",
+      "checkNow": "Check now: {{name}}",
+      "openWebsite": "Open feed website: {{name}}",
+      "openHealth": "Open feed health: {{name}}",
+      "edit": "Edit feed: {{name}}",
+      "delete": "Delete feed: {{name}}"
+    },
+    "item": {
+      "open": "Open update: {{title}}",
+      "select": "Select update: {{title}}",
+      "description": "{{state}}. Source: {{source}}."
+    },
+    "output": {
+      "openNewTab": "Open {{title}} in new tab",
+      "chat": "Chat about {{title}}",
+      "download": "Download {{title}}",
+      "close": "Close preview: {{title}}"
+    },
+    "health": {
+      "show": "Show Watchlists health details",
+      "hide": "Hide Watchlists health details",
+      "refresh": "Refresh Watchlists health",
+      "settings": "Open Watchlists settings"
+    },
+    "delivery": {
+      "email": "Send each report to the configured recipients when enabled.",
+      "chatbook": "Publish each report to Chatbook when enabled."
+    },
+    "help": {
+      "open": "Open Watchlists help",
+      "title": "Watchlists help"
+    }
   },
   "title": "Watchlists",
   "catalog": {
@@ -40,7 +67,7 @@
     }
   },
   "tabs": {
-    "overview": "Overview",
+    "overview": "Briefing",
     "sources": "Feeds",
     "jobs": "Monitors",
     "runs": "Activity",
@@ -53,8 +80,8 @@
     "settings": "Settings",
     "moreViews": "More views",
     "attentionBadgeAria": "{{count}} attention items",
-    "jobsTooltip": "Scheduled tasks that check your sources for new content",
-    "outputsTooltip": "Generated reports and summaries from your sources",
+    "jobsTooltip": "Scheduled tasks that check your feeds for new content",
+    "outputsTooltip": "Generated reports and summaries from your feeds",
     "runsTooltip": "Individual execution records of your monitors",
     "sourcesTooltip": "RSS feeds, websites, or forums you want to monitor"
   },
@@ -81,9 +108,9 @@
     "title": "Manage Watchlist",
     "fallbackLabel": "Manage Watchlist",
     "navigationLabel": "Watchlist management destinations",
-    "overviewGroup": "Overview",
-    "collectGroup": "Collect",
-    "reviewGroup": "Review",
+    "overviewGroup": "Briefing",
+    "collectGroup": "Setup & Health",
+    "reviewGroup": "Updates & Alerts",
     "reportsGroup": "Reports",
     "settingsGroup": "Settings",
     "overviewDescription": "Intent, health, and next actions",
@@ -148,7 +175,9 @@
       "report_goal": {
         "label": "Start from report goal",
         "description": "Define the briefing goal first, then connect feeds and templates."
-      }
+      },
+      "custom": "Custom Watchlist",
+      "starterPack": "Start from a Starter Pack"
     },
     "boundaries": {
       "alerts": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
@@ -212,13 +241,13 @@
     "openRuns": "Open",
     "noWatchlist": {
       "title": "Create a Watchlist first",
-      "description": "Use the Watchlist setup action above to create the project container before adding feeds, monitors, or reports."
+      "description": "Use Create Watchlist above to set up a workspace before adding feeds, monitors, or reports."
     },
     "health": {
       "healthyTitle": "System healthy",
-      "healthyDescription": "No recent failed runs and source health is stable.",
+      "healthyDescription": "No recent failed runs and feed health is stable.",
       "degradedTitle": "System requires attention",
-      "degradedDescription": "Some sources or recent runs show failures. Open failed runs to investigate."
+      "degradedDescription": "Some feeds or recent runs show failures. Open Activity to investigate."
     },
     "alertHealth": {
       "title": "Alerts and health",
@@ -231,14 +260,14 @@
       "healthTitle": "Health issues",
       "healthIssues": "Health issues",
       "noHealthIssues": "No health issues",
-      "healthDescription": "Run failures and source problems are health issues, not content alerts.",
+      "healthDescription": "Run failures and feed problems are health issues, not content alerts.",
       "openActivity": "Open Activity"
     },
     "attention": {
       "title": "Attention needed",
       "description": "Open the highest-risk surfaces directly from here.",
       "sources": "Feeds need review ({{count}})",
-      "runs": "Runs need review ({{count}})",
+      "runs": "Activity needs review ({{count}})",
       "outputs": "Reports need review ({{count}})",
       "jobs": "Monitors need schedule fixes ({{count}})",
       "heading": "Needs attention"
@@ -991,7 +1020,9 @@
       "openOverview": "Open Overview",
       "openAlerts": "Open Alerts",
       "exportRuns": "Export activity CSV",
-      "exportSources": "Export feeds OPML"
+      "exportSources": "Export feeds OPML",
+      "discoverFeeds": "Discover feeds with AI",
+      "browseStarterLists": "Browse starter feed lists"
     },
     "keyHint": "Press . on this page to open commands.",
     "categories": {
@@ -1070,7 +1101,8 @@
     "totalItems": "{{total}} alerts",
     "validation": {
       "required": "Name and pattern are required",
-      "saveFailed": "Failed to save content alert rule"
+      "saveFailed": "Failed to save content alert rule",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "Rule name",
@@ -1079,7 +1111,13 @@
       "severity": "Severity",
       "pattern": "Pattern",
       "sourceTags": "Feed tags",
-      "sourceTagsPlaceholder": "advisory, cti"
+      "sourceTagsPlaceholder": "advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "Alert status",
@@ -1089,12 +1127,23 @@
       "allRules": "All rules",
       "allSeverity": "All severity",
       "feed": "Feed",
-      "allFeeds": "All feeds"
+      "allFeeds": "All feeds",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "Mark read",
       "markUnread": "Mark unread",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "Item #{{id}}",
@@ -1103,7 +1152,74 @@
     },
     "emptyInboxNoRules": "Alerts appear here when an update matches one of your rules.",
     "totalItems_one": "{{total}} alert",
-    "totalItems_other": "{{total}} alerts"
+    "totalItems_other": "{{total}} alerts",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1125,8 +1241,8 @@
     "runsFailedDetail": "{{count}} recent failures",
     "openActivityFailures": "Open Activity ({{count}} failed)",
     "articlesUnread": "unread",
-    "showAllViews": "Show all views",
-    "showAllViewsTooltip": "Give every view its own tab",
+    "showAllViews": "Flat tab bar",
+    "showAllViewsTooltip": "Show all 9 views as separate tabs",
     "feedsSummary_one": "{{count}} feed",
     "feedsSummary_other": "{{count}} feeds",
     "monitorsActive_one": "{{count}} monitor active",
@@ -1135,10 +1251,10 @@
     "articlesPending_other": "{{count}} updates pending",
     "attentionTooltip_one": "{{count}} item needs attention",
     "attentionTooltip_other": "{{count}} items need attention",
-    "runsSourceErrors_one": "{{count}} source error",
-    "runsSourceErrors_other": "{{count}} source errors",
-    "runsZeroItemSourceErrors_one": "{{count}} zero-item source-error run",
-    "runsZeroItemSourceErrors_other": "{{count}} zero-item source-error runs"
+    "runsSourceErrors_one": "{{count}} feed error",
+    "runsSourceErrors_other": "{{count}} feed errors",
+    "runsZeroItemSourceErrors_one": "{{count}} run had feed errors with no updates",
+    "runsZeroItemSourceErrors_other": "{{count}} runs had feed errors with no updates"
   },
   "help": {
     "docs": "Watchlists docs",
@@ -1181,6 +1297,9 @@
       "claimClusters": {
         "label": "claim tracking",
         "title": "Track repeating claims across sources",
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
+      },
+      "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
@@ -2204,13 +2323,17 @@
       "filtered": "Filtered out",
       "error": "Summary only",
       "label": "Collected text",
-      "summary": "Summary"
+      "summary": "Summary",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "Sort",
       "newest": "Newest first",
       "oldest": "Oldest first",
-      "unreadFirst": "Unread first"
+      "unreadFirst": "Unread first",
+      "alertSeverity": "Alert severity"
     },
     "empty": "No updates found",
     "unknownSource": "Unknown feed",
@@ -2295,7 +2418,15 @@
       },
       "confirmDescriptionScoped_one": "Scope: {{scope}}. This will mark {{count}} update as read.",
       "chatSelected": "Chat about selected ({{count}})",
-      "watchlistRequired": "Select a Watchlist first."
+      "watchlistRequired": "Select a Watchlist first.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "Saved views",
@@ -2342,7 +2473,14 @@
       "openOriginal": "Open the selected update in a new tab.",
       "refresh": "Refresh feeds, updates, and smart counts.",
       "newFlow": "Start a new feed flow by opening Add Feed.",
-      "help": "Open this shortcuts help panel."
+      "help": "Open this shortcuts help panel.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "Selected {{title}} from {{source}} ({{state}}).",
@@ -2368,7 +2506,9 @@
       "group": "Group by story",
       "error": "Stories could not be grouped. Showing every update.",
       "none": "No story on this page is in more than one feed.",
-      "heading": "Same story in {{count}} feeds"
+      "heading": "Same story in {{count}} feeds",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "Updates list",
     "articleListRegionAria": "Updates list and triage controls",
@@ -2383,7 +2523,24 @@
     "feedFiltersRegionAria": "Feed filters",
     "feedListAria": "Feeds list",
     "readerRegionAria": "Update reader",
-    "sourceCapHint": "Showing first {{limit}} feeds. Use Feeds tab filters to narrow your source list."
+    "sourceCapHint": "Showing first {{limit}} feeds. Use Feeds tab filters to narrow your source list.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2418,7 +2575,13 @@
       "sourceCount_one": "{{count}} source",
       "sourceCount_other": "{{count}} sources",
       "excludedCount_one": "{{count}} update not queued",
-      "excludedCount_other": "{{count}} updates not queued"
+      "excludedCount_other": "{{count}} updates not queued",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2466,7 +2629,9 @@
         "alerts": "Alert evidence",
         "state": "Read and queued",
         "link": "Link"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2510,7 +2675,8 @@
       "partial": "Partial",
       "pending": "Pending",
       "sent": "Sent",
-      "stored": "Stored"
+      "stored": "Stored",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "Completed",
@@ -2586,7 +2752,19 @@
     "totalItems_other": "{{total}} reports",
     "deliveryIssuesBannerTitle_one": "Delivery issues detected in {{count}} report.",
     "deliveryIssuesBannerTitle_other": "Delivery issues detected in {{count}} reports.",
-    "chatAbout": "Chat about this"
+    "chatAbout": "Chat about this",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "Templates",
@@ -2656,7 +2834,8 @@
       "description": "Description",
       "format": "Format",
       "updated": "Updated",
-      "actions": "Actions"
+      "actions": "Actions",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "Template Name",
@@ -2689,7 +2868,10 @@
       "renderWarningsTitle": "Render warnings",
       "renderErrorTitle": "Live preview failed",
       "renderErrorHint": "Check template syntax or choose another run, then try live preview again.",
-      "liveEmpty": "No preview content yet. The template will render after a short delay."
+      "liveEmpty": "No preview content yet. The template will render after a short delay.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "Variables",
@@ -2759,8 +2941,66 @@
     "versionLoaded": "Loaded template version {{version}}",
     "versionTools": "Version tools",
     "visual": {
-      "tab": "Visual"
-    }
+      "tab": "Visual",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "Settings",
@@ -2799,13 +3039,16 @@
         "cluster": "Topic",
         "members": "Statements",
         "updated": "Updated",
-        "subscribed": "Included"
-      }
-    }
+        "subscribed": "Included",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | Watchlists",
   "subViews": {
-    "collect": "Feeds and monitors",
+    "collect": "Setup & Health",
     "review": "Updates and activity",
     "reports": "Reports and templates"
   },
@@ -2855,5 +3098,122 @@
     "action": "Open speech settings",
     "description": "Audio will fail until this server has a working speech provider. Written briefings are not affected."
   },
-  "setupRequired": "Watchlists depends on your connected tldw server to monitor feeds, run scheduled jobs, and save outputs."
+  "setupRequired": "Watchlists depends on your connected tldw server to monitor feeds, run scheduled monitors, and save reports.",
+  "discoveryChat": {
+    "title": "Discover Feeds",
+    "findFeedsButton": "Find Feeds",
+    "discoverWithAi": "Discover with AI",
+    "targetWatchlistLabel": "Target watchlist",
+    "defaultWatchlistBadge": "Default Watchlist",
+    "watchlistFallbackName": "Watchlist #{{id}}",
+    "clearChat": "Clear chat",
+    "openInChat": "Open in Chat",
+    "offlineTitle": "Server is offline",
+    "offlineDescription": "Connect to your tldw server in Settings before discovering feeds.",
+    "noModelTitle": "No AI model configured",
+    "noModelDescription": "Configure or select an AI model in Settings -> Providers to start discovering feeds.",
+    "unreachableModelTitle": "Selected model is unreachable",
+    "unreachableModelDescription": "Check your model provider connection in Settings -> Providers or pick another model.",
+    "openProviderSettings": "Settings -> Providers",
+    "noToolsTitle": "Selected model does not support live tool calling",
+    "noToolsDescription": "You can still ask for feed suggestions and use the inline Test URL chips to verify feeds live.",
+    "capabilityWebSearchOff": "Web search off",
+    "capabilityWebSearchOffHint": "Web search is off. Paste URLs or ask for recommendations to verify live.",
+    "capabilityPreviewOff": "Live feed preview disabled",
+    "capabilityPreviewOffHint": "Live feed preview is disabled by server policy.",
+    "emptyTitle": "Find reliable feeds for your Watchlist",
+    "emptyDescription": "Ask for RSS feeds, blogs, newsletters, or monitored sites. Discovered feeds are verified live before you add them.",
+    "starterAiTech": "Find top RSS feeds for AI & tech news",
+    "starterReliableNews": "Suggest reliable news feeds for this watchlist",
+    "starterCybersecurity": "Discover blogs and newsletters on cybersecurity",
+    "starterReleaseNotes": "Find official release notes and engineering blogs",
+    "thinking": "Searching and verifying feeds...",
+    "toolActivity": {
+      "webSearch": "Web search",
+      "verifyFeed": "Verify feed",
+      "addFeed": "Add feed",
+      "readWatchlists": "Check watchlists"
+    },
+    "untestedUrlsLabel": "Untested URLs mentioned",
+    "testUrl": "Test URL",
+    "inputLabel": "Discovery prompt",
+    "inputPlaceholder": "Ask to find RSS feeds, blogs, or paste a site URL...",
+    "send": "Send",
+    "stop": "Stop",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "Site",
+      "forum": "Forum"
+    },
+    "added": "Added",
+    "alreadyInWatchlist": "Already in watchlist",
+    "itemCount_one": "{{count}} recent update",
+    "itemCount_other": "{{count}} recent updates",
+    "feedNameLabel": "Feed name",
+    "openFeedUrl": "Open feed URL: {{url}}",
+    "headlinesHeading": "Sample updates",
+    "addToWatchlist": "Add to Watchlist",
+    "addedToWatchlist": "Added to Watchlist",
+    "addAllVerified": "Add all verified ({{count}})",
+    "discoveredFeedsLabel": "Discovered feeds to test",
+    "testAndAdd": "Test & Add"
+  },
+  "starterLists": {
+    "toolbarButton": "Starter Lists",
+    "emptyStateButton": "Browse starter lists",
+    "modalTitle": "Starter Feed Lists",
+    "loading": "Loading starter feed lists...",
+    "errorContext": "starter feed lists",
+    "emptyCatalog": "No starter feed lists are available.",
+    "noMatchingPacks": "No starter lists match your filter.",
+    "resetFilters": "Reset filters",
+    "searchPlaceholder": "Search starter lists or feeds...",
+    "searchLabel": "Search starter lists",
+    "domains": {
+      "filterLabel": "Filter by domain",
+      "all": "All",
+      "news": "News",
+      "general": "General",
+      "ctiOsint": "CTI / OSINT"
+    },
+    "feedCount_one": "{{count}} feed",
+    "feedCount_other": "{{count}} feeds",
+    "alreadyAddedCount": "{{count}} already added",
+    "backToLists": "Back to starter lists",
+    "targetMode": {
+      "label": "Target destination",
+      "createNew": "Create new Watchlist",
+      "addToCurrent": "Add to current Watchlist ({{name}})"
+    },
+    "watchlistNameLabel": "Watchlist name",
+    "watchlistNamePlaceholder": "Enter a Watchlist name",
+    "scheduleStarterMonitor": "Schedule starter monitor",
+    "schedulePresetLabel": "Monitor schedule",
+    "schedule": {
+      "daily": "Daily (08:00)",
+      "weekdays": "Weekdays (Mon-Fri 08:00)",
+      "hourly": "Hourly",
+      "none": "Manual only (no schedule)"
+    },
+    "timezoneLabel": "Timezone",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "Feeds in this pack",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "selectedCount": "{{selected}} of {{total}} selected",
+    "inThisWatchlist": "In this watchlist",
+    "inAnotherWatchlist": "In another watchlist",
+    "paywallFree": "Paywall-free",
+    "allFeedsAlreadyAdded": "All feeds in this pack are already in this watchlist",
+    "applyCreate": "Create Watchlist & add feeds",
+    "applyAddToCurrent": "Add to current Watchlist",
+    "applyOperation": "apply starter list",
+    "appliedCreatedTitle": "Created {{name}}",
+    "appliedUpdatedTitle": "Updated {{name}}",
+    "appliedSummary_one": "Added {{count}} feed to {{name}}.",
+    "appliedSummary_other": "Added {{count}} feeds to {{name}}.",
+    "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
+    "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
+    "discoverMoreWithAi": "Discover more with AI"
+  }
 }

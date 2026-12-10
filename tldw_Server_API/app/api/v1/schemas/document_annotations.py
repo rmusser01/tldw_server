@@ -26,6 +26,15 @@ class AnnotationType(str, Enum):
     page_note = "page_note"
 
 
+class AnnotationRect(BaseModel):
+    """Normalized (0..1) PDF page rectangle for visual highlight overlays and native PDF export."""
+
+    x: float = Field(..., ge=0.0, le=1.0, description="Left edge as fraction of page width")
+    y: float = Field(..., ge=0.0, le=1.0, description="Top edge as fraction of page height")
+    width: float = Field(..., gt=0.0, le=1.0, description="Width as fraction of page width")
+    height: float = Field(..., gt=0.0, le=1.0, description="Height as fraction of page height")
+
+
 class AnnotationCreate(BaseModel):
     """Request body for creating a new annotation."""
 
@@ -44,6 +53,21 @@ class AnnotationCreate(BaseModel):
     percentage: float | None = Field(
         None, ge=0, le=100, description="Reading percentage (0-100) for EPUB annotations"
     )
+    rects: list[AnnotationRect] | None = Field(
+        default=None,
+        max_length=256,
+        description="Optional normalized (0..1) PDF page rectangles for visual highlights",
+    )
+    quote_prefix: str | None = Field(
+        default=None,
+        max_length=256,
+        description="Optional text preceding the highlighted quote for resilient anchoring",
+    )
+    quote_suffix: str | None = Field(
+        default=None,
+        max_length=256,
+        description="Optional text following the highlighted quote for resilient anchoring",
+    )
 
 
 class AnnotationUpdate(BaseModel):
@@ -52,6 +76,13 @@ class AnnotationUpdate(BaseModel):
     text: str | None = Field(None, description="Updated highlighted text")
     color: AnnotationColor | None = Field(None, description="Updated highlight color")
     note: str | None = Field(None, description="Updated note content")
+    rects: list[AnnotationRect] | None = Field(
+        default=None,
+        max_length=256,
+        description="Optional updated normalized PDF page rectangles",
+    )
+    quote_prefix: str | None = Field(default=None, max_length=256)
+    quote_suffix: str | None = Field(default=None, max_length=256)
 
 
 class AnnotationResponse(BaseModel):
@@ -72,8 +103,31 @@ class AnnotationResponse(BaseModel):
     percentage: float | None = Field(
         None, description="Reading percentage (0-100) for EPUB annotations"
     )
+    rects: list[AnnotationRect] | None = Field(
+        default=None, description="Optional normalized PDF highlight rectangles"
+    )
+    quote_prefix: str | None = Field(default=None, description="Optional text preceding the quote")
+    quote_suffix: str | None = Field(default=None, description="Optional text following the quote")
     created_at: datetime = Field(..., description="When the annotation was created")
     updated_at: datetime = Field(..., description="When the annotation was last updated")
+
+
+class CrossDocumentAnnotationResponse(AnnotationResponse):
+    """An annotation with parent media metadata for cross-document listing."""
+
+    media_title: str | None = Field(default=None, description="Title of the parent media item")
+    media_type: str | None = Field(default=None, description="Type of the parent media item")
+
+
+class CrossDocumentAnnotationListResponse(BaseModel):
+    """Paginated cross-document list of annotations for the All Highlights bridge."""
+
+    annotations: list[CrossDocumentAnnotationResponse] = Field(
+        default_factory=list, description="Matching document annotations across media items"
+    )
+    total_count: int = Field(..., ge=0, description="Total number of matching annotations")
+    limit: int = Field(..., ge=1, description="Page size")
+    offset: int = Field(..., ge=0, description="Result offset")
 
 
 class AnnotationListResponse(BaseModel):
@@ -129,11 +183,14 @@ class AnnotationSyncResponse(BaseModel):
 
 __all__ = [
     "AnnotationColor",
+    "AnnotationRect",
     "AnnotationType",
     "AnnotationCreate",
     "AnnotationUpdate",
     "AnnotationResponse",
     "AnnotationListResponse",
+    "CrossDocumentAnnotationResponse",
+    "CrossDocumentAnnotationListResponse",
     "AnnotationSyncRequest",
     "AnnotationSyncResponse",
 ]

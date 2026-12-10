@@ -9,8 +9,9 @@ import pathlib
 import re
 import time
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import anyio
 import tiktoken
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
@@ -65,6 +66,12 @@ import tldw_Server_API.app.core.Chunking.chunker as _chunker
 import tldw_Server_API.app.core.Embeddings.vector_store_batches_db as _vector_store_batches_db
 import tldw_Server_API.app.core.Embeddings.vector_store_meta_db as _vector_store_meta_db
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from chromadb.api.models.Collection import Collection
+
+
 RBAC_VECTOR_ADMIN = rbac_rate_limit("vector.admin")
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 _METADATA_ORDER_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -106,32 +113,29 @@ def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
     return bool(permissions & _ADMIN_CLAIM_PERMISSIONS)
 
 # Embeddings batch generator hook. Tests may monkeypatch this attribute directly or
-# replace the provider resolver via _get_embeddings_fn(). We intentionally avoid
-# importing the heavy embeddings stack at module import time.
-create_embeddings_batch = None  # type: ignore[assignment]
+# replace the resolver via _get_embeddings_fn(). We intentionally avoid importing the
+# heavy embeddings stack at module import time.
+create_embeddings_batch_async = None  # type: ignore[assignment]
+
 
 def _get_embeddings_fn():
-    """Return the embeddings batch function, preferring a patched module attribute.
-
-    - If tests monkeypatched `create_embeddings_batch`, use that.
-    - Else, lazily import the production function and cache it in the module global.
-    """
-    fn = globals().get("create_embeddings_batch")
+    """Return the shared async batch function, preferring a patched module attribute."""
+    fn = globals().get("create_embeddings_batch_async")
     if callable(fn):
         return fn
-    try:
-        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-            create_embeddings_batch as _impl,
-        )
-        globals()["create_embeddings_batch"] = _impl
-        return _impl
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
-        _captured_exc = exc
-        def _err(*_args, **_kwargs):
-            raise RuntimeError(
-                "Embeddings service not available; patch _get_embeddings_fn() or create_embeddings_batch"
-            ) from _captured_exc
-        return _err
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async as _impl
+
+    return _impl
+
+
+async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any) -> list[list[float]]:
+    """Embed through the runtime entry, so admin denials, the cache and the breaker apply (TASK-13950.222)."""
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
+
+    model, resolved_provider = _resolve_model_and_provider(model_id, provider)
+    uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
+    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+
 
 router = APIRouter(
     tags=["vector-stores"],
@@ -815,17 +819,15 @@ async def upsert_vectors(
         # Choose provider from allowlist for this request to avoid policy failures on short content
         if provs and len(provs) > 0:
             provider = provs[0]
-        # Build app config with provider override for embedding backend
-        app_config = {"embedding_config": {**embedding_settings, "embedding_provider": provider}}
         mods = _allowed_models()
         if mods is not None and not _model_allowed(model_id, mods):
             raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            embedded = await loop.run_in_executor(None, embed_fn, texts_to_embed, app_config, model_id)
+            embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for vectors upsert: {e}")
             raise HTTPException(500, detail="Failed to generate embeddings for provided content") from e
@@ -1137,7 +1139,7 @@ async def list_vectors(
     filter: str | None = Query(
         None,
         description="Optional JSON metadata filter",
-        examples={
+        openapi_examples={
             "simple": {"summary": "Simple equality", "value": "{\"genre\":\"a\"}"},
             "and_numeric": {"summary": "AND with numeric", "value": "{\"$and\":[{\"genre\":\"a\"},{\"score\":{\"$gte\":0.8}}]}"}
         }
@@ -1145,12 +1147,12 @@ async def list_vectors(
     order_by: str | None = Query(
         "id",
         description="Order field: 'id' or 'metadata.<key>'",
-        examples={"metadata": {"summary": "Order by metadata.score desc", "value": "metadata.score"}}
+        openapi_examples={"metadata": {"summary": "Order by metadata.score desc", "value": "metadata.score"}}
     ),
     order_dir: str = Query(
         "asc",
         pattern="^(?i)(asc|desc)$",
-        examples={"desc": {"summary": "Descending", "value": "desc"}}
+        openapi_examples={"desc": {"summary": "Descending", "value": "desc"}}
     ),
     current_user: User = Depends(get_request_user)
 ):
@@ -1326,7 +1328,6 @@ async def query_vectors(
     elif payload.query:
         # Embed the text query
         embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        app_config = {"embedding_config": embedding_settings}
         model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
         provider = embedding_settings.get("embedding_provider", "openai")
         # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
@@ -1363,9 +1364,10 @@ async def query_vectors(
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            loop = asyncio.get_running_loop()
-            embedded = await loop.run_in_executor(None, create_embeddings_batch, [payload.query], app_config, model_id)
+            embedded = await _embed_texts([payload.query], provider, model_id, current_user)
             qvec = embedded[0]
+        except HTTPException:
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for query: {e}")
             raise HTTPException(500, detail="Failed to generate embedding for query") from e
@@ -1584,6 +1586,108 @@ class CreateFromMediaRequest(BaseModel):
     use_existing_embeddings: bool | None = False
 
 
+_EXISTING_EMBEDDINGS_PAGE_SIZE = 128
+
+
+async def _copy_media_embedding_page(
+    source: Collection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
+) -> int:
+    """Copy one Chroma page, releasing its matrix before the next source read."""
+    page = source.get(
+        where={"media_id": media_id}, limit=_EXISTING_EMBEDDINGS_PAGE_SIZE, offset=offset,
+        include=["embeddings", "documents", "metadatas"],
+    )
+    ids = page["ids"]
+    embeddings, documents, metadatas = page["embeddings"], page["documents"], page["metadatas"]
+    count = len(ids)
+    if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
+        raise ValueError("Incomplete existing media embedding page")
+    if count:
+        vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
+        # This import owns the adapter; validate against the stored vectors even
+        # when the request supplied a model default for a different dimension.
+        adapter.config.embedding_dim = len(vectors[0])
+        await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
+    return count
+
+
+@contextlib.contextmanager
+def _media_embedding_source(adapter: VectorStoreAdapter, uid: str) -> Iterator[Collection | None]:
+    """Keep Chroma's owner storage session across this stable sequence of offset pages."""
+    from chromadb.errors import NotFoundError
+
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+    from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config
+
+    with contextlib.ExitStack() as stack:
+        manager = getattr(adapter, "manager", None)
+        if manager is None:
+            # The media worker writes to Chroma even for a pgvector destination.
+            manager = ChromaDBManager(user_id=uid, user_embedding_config=_user_embedding_config())
+            stack.callback(manager.close)
+        stack.enter_context(manager.storage_access())
+        try:
+            source = manager.get_existing_collection_strict(f"user_{uid}_media_embeddings")
+        except NotFoundError:
+            source = None
+        yield source
+
+
+async def _import_existing_media_embeddings(
+    current_user: User, uid: str, store_id: str, batch_id: str, media_ids: list[int], dimension: int,
+) -> dict[str, Any]:
+    """Import worker vectors, reporting only pages the destination acknowledged."""
+    copied = 0
+    try:
+        _vector_store_batches_db.create_batch(
+            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": len(media_ids)},
+        )
+        async with contextlib.AsyncExitStack() as resources:
+            adapter = await _get_adapter_for_user(current_user, dimension)
+            resources.push_async_callback(adapter.close)
+            await adapter.initialize()
+            source = resources.enter_context(_media_embedding_source(adapter, uid))
+            if source is not None:
+                for media_id in media_ids:
+                    # Chroma indexes string and numeric metadata separately. Each row has one type.
+                    for stored_id in (str(media_id), media_id):
+                        offset = 0
+                        while True:
+                            anyio.from_thread.check_cancelled()
+                            count = await _copy_media_embedding_page(source, stored_id, offset, adapter, store_id)
+                            if count:
+                                copied += count
+                                _vector_store_batches_db.update_batch(batch_id, user_id=uid, upserted=copied)
+                            if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
+                                break
+                            offset += count
+        _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
+    except (Exception, asyncio.CancelledError) as exc:
+        error = "Existing media embedding import failed"
+        try:
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
+        except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
+            logger.warning("Could not record failure for vector import batch {}", batch_id)
+        if isinstance(exc, asyncio.CancelledError):
+            logger.warning(
+                "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+                batch_id,
+                store_id,
+                copied,
+            )
+            raise
+        logger.exception(
+            "Existing media embedding import failed for batch {} (store {}, upserted={})",
+            batch_id,
+            store_id,
+            copied,
+        )
+        raise HTTPException(500, detail={
+            "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
+        }) from exc
+    return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
+
+
 @router.post("/vector_stores/create_from_media")
 async def create_store_from_media(
     payload: CreateFromMediaRequest = Body(...),
@@ -1597,7 +1701,9 @@ async def create_store_from_media(
 
     # Resolve items
     items: list[dict[str, Any]] = []
-    if payload.media_ids:
+    if payload.use_existing_embeddings and payload.media_ids:
+        items = [{"id": mid} for mid in payload.media_ids]
+    elif payload.media_ids:
         for mid in payload.media_ids:
             rec = get_media_by_id(db, mid)
             if rec:
@@ -1655,14 +1761,7 @@ async def create_store_from_media(
         raise HTTPException(400, detail="Provide media_ids or keywords")
 
     if not items:
-        # If caller wants to use existing embeddings, allow id-only items
-        if payload.use_existing_embeddings and payload.media_ids:
-            items = [{'id': mid} for mid in payload.media_ids]
-        else:
-            # If chunk method is invalid, prefer 400/422 over 404 to match tests (redundant safety)
-            if payload.chunk_method and payload.chunk_method not in valid_methods:
-                raise HTTPException(status_code=400, detail=f"Invalid chunk_method: {payload.chunk_method}")
-            raise HTTPException(404, detail="No media found for the provided selection")
+        raise HTTPException(404, detail="No media found for the provided selection")
 
     # Determine dimension: use configured model if not given
     embedding_settings = settings.get("EMBEDDING_CONFIG", {})
@@ -1680,6 +1779,14 @@ async def create_store_from_media(
         error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
     )
     batch_id = f"vsb_{uuid.uuid4().hex[:20]}"
+    if payload.use_existing_embeddings:
+        selected_ids = list(dict.fromkeys(int(item["id"]) for item in items if item.get("id") is not None))
+        # Chroma's lock is thread-reentrant. A private worker keeps other requests
+        # out of the source session even when the destination write awaits I/O.
+        return await anyio.to_thread.run_sync(
+            anyio.run, _import_existing_media_embeddings,
+            current_user, uid, created_store_id, batch_id, selected_ids, payload.dimensions or 1536,
+        )
     try:
         _vector_store_batches_db.init_db(uid)
         _vector_store_batches_db.create_batch(batch_id, store_id=created_store_id, user_id=uid, status='processing', upserted=0, meta={"source": "create_from_media", "items": len(items)})
@@ -1689,49 +1796,6 @@ async def create_store_from_media(
     # Initialize adapter for downstream operations
     adapter = await _get_adapter_for_user(current_user, (payload.dimensions or 1536))
     await adapter.initialize()
-
-    # If using existing embeddings, copy directly and return (skip chunking)
-    if getattr(payload, 'use_existing_embeddings', False):
-        source_collection_name = f"user_{uid}_media_embeddings"
-        try:
-            source_col = adapter.manager.get_or_create_collection(source_collection_name)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-            raise HTTPException(404, detail=f"Source embeddings collection not found: {e}") from e
-
-        upserted_total = 0
-        for it in items:
-            mid = it.get('id')
-            if mid is None:
-                continue
-            try:
-                data = source_col.get(where={"media_id": mid}, include=["embeddings", "documents", "metadatas"], limit=100000)
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to read existing embeddings for media {mid}: {e}")
-                continue
-            if not data or not data.get('ids'):
-                continue
-            emb_list = data.get('embeddings', [])
-            try:
-                if hasattr(emb_list, 'tolist'):
-                    emb_list = emb_list.tolist()
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
-            doc_list = data.get('documents') or []
-            meta_list_existing = data.get('metadatas') or []
-            ids_list = data.get('ids') or []
-            if len(emb_list) == 0:
-                continue
-            emb_dim = len(emb_list[0]) if emb_list and len(emb_list[0]) else adapter.config.embedding_dim
-            if emb_dim != adapter.config.embedding_dim:
-                adapter = await _get_adapter_for_user(current_user, emb_dim)
-                await adapter.initialize()
-            await adapter.upsert_vectors(created_store_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
-            upserted_total += len(emb_list)
-
-        # Persist batch status
-        with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='completed', upserted=upserted_total)
-        return {"store_id": created_store_id, "batch_id": batch_id, "upserted": upserted_total}
 
     # Chunk and embed texts in batches (use full Chunker)
     texts: list[str] = []
@@ -1784,10 +1848,7 @@ async def create_store_from_media(
     if not texts:
         raise HTTPException(400, detail="No textual content found to embed")
 
-    # (use_existing_embeddings handled above with early return)
-
     # Option B: Embed in slices to avoid large calls
-    app_config = {"embedding_config": embedding_settings}
 
     upserted_total = 0
     step = 64
@@ -1814,9 +1875,13 @@ async def create_store_from_media(
                 "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
             })
         try:
-            loop = asyncio.get_running_loop()
-            embed_fn = _get_embeddings_fn()
-            vecs = await loop.run_in_executor(None, embed_fn, subtexts, app_config, model_id)
+            vecs = await _embed_texts(subtexts, provider, model_id, current_user)
+        except HTTPException as e:
+            try:
+                _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail)[:200])
+            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _db_exc:
+                logger.warning(f"Failed to record the embeddings refusal on the batch: {type(_db_exc).__name__}")
+            raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             _vector_store_batches_db.update_batch(
                 batch_id,

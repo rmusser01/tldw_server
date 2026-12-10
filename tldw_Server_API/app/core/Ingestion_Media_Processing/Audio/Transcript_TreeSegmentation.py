@@ -58,10 +58,9 @@ import numpy as np
 from loguru import logger
 
 try:
-    # Local async embeddings service (preferred for providers/config)
-    from tldw_Server_API.app.core.Embeddings.async_embeddings import (
-        get_async_embedding_service,
-    )
+    # The shared runtime entry (admin denials, cache and breaker apply)
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
+    from tldw_Server_API.app.core.Embeddings.request_policy import _resolve_model_and_provider
     _EMBED_SERVICE_AVAILABLE = True
 except Exception:
     _EMBED_SERVICE_AVAILABLE = False
@@ -267,12 +266,10 @@ class TreeSegmenter:
                 "Async embeddings service not available. Provide an embedder callable."
             )
 
-        provider = self.configs.get("EMBEDDINGS_PROVIDER")
-        model = self.configs.get("EMBEDDINGS_MODEL")
-        embs = await get_async_embedding_service().create_embeddings_batch(
-            chunks, model, provider, None
+        model, provider = _resolve_model_and_provider(
+            self.configs.get("EMBEDDINGS_MODEL"), self.configs.get("EMBEDDINGS_PROVIDER")
         )
-        return embs
+        return await create_embeddings_batch_async(chunks, provider, model)
 
     async def embed_blocks_async(self, retries: int = 2) -> None:
         logger.info("Embedding transcript blocks for TreeSeg (async)")

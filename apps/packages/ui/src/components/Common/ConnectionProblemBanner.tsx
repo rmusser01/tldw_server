@@ -35,8 +35,8 @@ const ConnectionProblemBanner: React.FC<ConnectionProblemBannerProps> = ({
   className
 }) => {
   const composedTitle = badgeLabel ? (
-    <span className="inline-flex items-center gap-2">
-      <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn">
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span className="shrink-0 self-start whitespace-nowrap rounded-full bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn">
         {badgeLabel}
       </span>
       <span>{title}</span>

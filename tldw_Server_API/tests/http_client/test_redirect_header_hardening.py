@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.http_client import (
     _clear_client_cookie_jar,
     _cookies_for_hop,
     _is_cross_origin,
+    _redact_headers,
     _strip_sensitive_headers_for_cross_origin,
     _url_origin,
 )
@@ -33,6 +34,7 @@ ORIGIN_B = "http://example.com"
 SECRET_HEADERS = {
     "Authorization": "Bearer secret-token",
     "X-Api-Key": "sk-secret",
+    "Zotero-API-Key": "sample",
     "Cookie": "session=abc",
     "X-Custom": "keep-me",
 }
@@ -113,11 +115,17 @@ class TestHeaderStripping:
 
     def test_cross_origin_strips_sensitive_case_insensitively(self) -> None:
         """Header-name matching ignores case."""
-        headers = {"AUTHORIZATION": "x", "x-API-key": "y", "cookie": "z", "X-Custom": "keep"}
+        headers = {"AUTHORIZATION": "x", "x-API-key": "y", "zoTEro-api-KEY": "sample", "cookie": "z", "X-Custom": "keep"}
         result = _strip_sensitive_headers_for_cross_origin(
             headers, original_url=ORIGIN_A, target_url=ORIGIN_B
         )
         assert result == {"X-Custom": "keep"}
+
+    def test_zotero_header_value_is_redacted(self) -> None:
+        assert _redact_headers({"ZoTeRo-API-Key": "sample", "Accept": "application/pdf"}) == {
+            "ZoTeRo-API-Key": "<redacted>",
+            "Accept": "application/pdf",
+        }
 
     def test_every_documented_sensitive_header_is_stripped(self) -> None:
         """The full SENSITIVE_REDIRECT_HEADERS set is enforced."""

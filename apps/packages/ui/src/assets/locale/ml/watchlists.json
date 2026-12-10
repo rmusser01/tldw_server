@@ -170,7 +170,9 @@
       "report_goal": {
         "label": "റിപ്പോർട്ട് ലക്ഷ്യത്തിൽ നിന്ന് തുടങ്ങുക",
         "description": "ആദ്യം സംക്ഷിപ്തത്തിന്റെ ലക്ഷ്യം നിർവചിക്കുക, തുടർന്ന് ഫീഡുകളും ടെംപ്ലേറ്റുകളും ബന്ധിപ്പിക്കുക."
-      }
+      },
+      "custom": "ഇഷ്ടാനുസൃത നിരീക്ഷണപ്പട്ടിക",
+      "starterPack": "ഒരു സ്റ്റാർട്ടർ പാക്കിൽ നിന്ന് തുടങ്ങുക"
     },
     "boundaries": {
       "alerts": "ഉള്ളടക്ക പൊരുത്ത അറിയിപ്പുകൾ പിന്നീട് ക്രമീകരിക്കാം. ഈ സജ്ജീകരണം നിരീക്ഷണപ്പട്ടികയും അതിന്റെ പ്രാരംഭ ശേഖരണ പരിധിയും നിർവചിക്കുന്നു."
@@ -1013,7 +1015,9 @@
       "openOverview": "അവലോകനം തുറക്കുക",
       "openAlerts": "അറിയിപ്പുകൾ തുറക്കുക",
       "exportRuns": "പ്രവർത്തനങ്ങൾ CSV ആയി കയറ്റുമതി ചെയ്യുക",
-      "exportSources": "ഫീഡുകൾ OPML ആയി കയറ്റുമതി ചെയ്യുക"
+      "exportSources": "ഫീഡുകൾ OPML ആയി കയറ്റുമതി ചെയ്യുക",
+      "discoverFeeds": "AI ഉപയോഗിച്ച് ഫീഡുകൾ കണ്ടെത്തുക",
+      "browseStarterLists": "സ്റ്റാർട്ടർ ഫീഡ് പട്ടികകൾ ബ്രൗസ് ചെയ്യുക"
     },
     "keyHint": "കമാൻഡുകൾ തുറക്കാൻ ഈ പേജിൽ . അമർത്തുക.",
     "categories": {
@@ -1092,7 +1096,8 @@
     "totalItems": "{{total}} അറിയിപ്പുകൾ",
     "validation": {
       "required": "പേരും പാറ്റേണും ആവശ്യമാണ്",
-      "saveFailed": "ഉള്ളടക്ക അറിയിപ്പ് നിയമം സംരക്ഷിക്കാനായില്ല"
+      "saveFailed": "ഉള്ളടക്ക അറിയിപ്പ് നിയമം സംരക്ഷിക്കാനായില്ല",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "നിയമത്തിന്റെ പേര്",
@@ -1101,7 +1106,13 @@
       "severity": "ഗൗരവം",
       "pattern": "പാറ്റേൺ",
       "sourceTags": "ഫീഡ് ടാഗുകൾ",
-      "sourceTagsPlaceholder": "മുന്നറിയിപ്പ്, cti"
+      "sourceTagsPlaceholder": "മുന്നറിയിപ്പ്, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "അറിയിപ്പിന്റെ നില",
@@ -1111,12 +1122,23 @@
       "allRules": "എല്ലാ നിയമങ്ങളും",
       "allSeverity": "എല്ലാ ഗൗരവ നിലകളും",
       "feed": "ഫീഡ്",
-      "allFeeds": "എല്ലാ ഫീഡുകളും"
+      "allFeeds": "എല്ലാ ഫീഡുകളും",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "വായിച്ചതായി അടയാളപ്പെടുത്തുക",
       "markUnread": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക",
-      "dismiss": "ഒഴിവാക്കുക"
+      "dismiss": "ഒഴിവാക്കുക",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "ഇനം #{{id}}",
@@ -1125,7 +1147,74 @@
     },
     "emptyInboxNoRules": "ഒരു അപ്‌ഡേറ്റ് നിങ്ങളുടെ നിയമങ്ങളിലൊന്നുമായി പൊരുത്തപ്പെടുമ്പോൾ അറിയിപ്പുകൾ ഇവിടെ കാണാം.",
     "totalItems_one": "{{total}} അറിയിപ്പ്",
-    "totalItems_other": "{{total}} അറിയിപ്പുകൾ"
+    "totalItems_other": "{{total}} അറിയിപ്പുകൾ",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1204,6 +1293,9 @@
         "label": "അവകാശവാദ നിരീക്ഷണം",
         "title": "ഉറവിടങ്ങളിലുടനീളം ആവർത്തിക്കുന്ന അവകാശവാദങ്ങൾ പിന്തുടരുക",
         "description": "കൈകൊണ്ട് ടാഗ് ചെയ്യാതെ, ഒരേ അവകാശവാദം ഫീഡുകളിലുടനീളം എങ്ങനെ മാറുന്നുവെന്ന് പിന്തുടരാൻ അവകാശവാദ കൂട്ടങ്ങൾ സബ്‌സ്ക്രൈബ് ചെയ്യുക."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2318,17 @@
       "filtered": "ഫിൽട്ടർ ചെയ്ത് ഒഴിവാക്കിയത്",
       "error": "സംഗ്രഹം മാത്രം",
       "label": "ശേഖരിച്ച വാചകം",
-      "summary": "സംഗ്രഹം"
+      "summary": "സംഗ്രഹം",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "ക്രമീകരിക്കുക",
       "newest": "പുതിയത് ആദ്യം",
       "oldest": "പഴയത് ആദ്യം",
-      "unreadFirst": "വായിക്കാത്തത് ആദ്യം"
+      "unreadFirst": "വായിക്കാത്തത് ആദ്യം",
+      "alertSeverity": "Alert severity"
     },
     "empty": "അപ്‌ഡേറ്റുകളൊന്നും കണ്ടെത്തിയില്ല",
     "unknownSource": "അജ്ഞാത ഫീഡ്",
@@ -2317,7 +2413,15 @@
       },
       "confirmDescriptionScoped_one": "പരിധി: {{scope}}. {{count}} അപ്‌ഡേറ്റ് വായിച്ചതായി അടയാളപ്പെടുത്തും.",
       "chatSelected": "തിരഞ്ഞെടുത്തവയെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക ({{count}})",
-      "watchlistRequired": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക."
+      "watchlistRequired": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "സംരക്ഷിച്ച കാഴ്ചകൾ",
@@ -2364,7 +2468,14 @@
       "openOriginal": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റ് പുതിയ ടാബിൽ തുറക്കുക.",
       "refresh": "ഫീഡുകൾ, അപ്‌ഡേറ്റുകൾ, സ്മാർട്ട് എണ്ണങ്ങൾ എന്നിവ പുതുക്കുക.",
       "newFlow": "ഫീഡ് ചേർക്കുക എന്നത് തുറന്ന് പുതിയ ഫീഡ് തുടങ്ങുക.",
-      "help": "ഈ കുറുക്കുവഴി സഹായ പാനൽ തുറക്കുക."
+      "help": "ഈ കുറുക്കുവഴി സഹായ പാനൽ തുറക്കുക.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "{{source}} എന്നതിൽ നിന്നുള്ള {{title}} തിരഞ്ഞെടുത്തു ({{state}}).",
@@ -2390,7 +2501,9 @@
       "group": "വാർത്തയനുസരിച്ച് ഗ്രൂപ്പാക്കുക",
       "error": "വാർത്തകൾ ഗ്രൂപ്പാക്കാനായില്ല. എല്ലാ അപ്‌ഡേറ്റുകളും കാണിക്കുന്നു.",
       "none": "ഈ പേജിലെ ഒരു വാർത്തയും ഒന്നിലധികം ഫീഡുകളിലില്ല.",
-      "heading": "ഒരേ വാർത്ത {{count}} ഫീഡുകളിൽ"
+      "heading": "ഒരേ വാർത്ത {{count}} ഫീഡുകളിൽ",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "അപ്‌ഡേറ്റുകളുടെ പട്ടിക",
     "articleListRegionAria": "അപ്‌ഡേറ്റുകളുടെ പട്ടികയും തരംതിരിക്കൽ നിയന്ത്രണങ്ങളും",
@@ -2405,7 +2518,24 @@
     "feedFiltersRegionAria": "ഫീഡ് ഫിൽട്ടറുകൾ",
     "feedListAria": "ഫീഡുകളുടെ പട്ടിക",
     "readerRegionAria": "അപ്‌ഡേറ്റ് റീഡർ",
-    "sourceCapHint": "ആദ്യ {{limit}} ഫീഡുകൾ കാണിക്കുന്നു. പട്ടിക ചുരുക്കാൻ ഫീഡുകൾ ടാബിലെ ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക."
+    "sourceCapHint": "ആദ്യ {{limit}} ഫീഡുകൾ കാണിക്കുന്നു. പട്ടിക ചുരുക്കാൻ ഫീഡുകൾ ടാബിലെ ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2570,13 @@
       "sourceCount_one": "{{count}} ഉറവിടം",
       "sourceCount_other": "{{count}} ഉറവിടങ്ങൾ",
       "excludedCount_one": "{{count}} അപ്‌ഡേറ്റ് ക്യൂവിലില്ല",
-      "excludedCount_other": "{{count}} അപ്‌ഡേറ്റുകൾ ക്യൂവിലില്ല"
+      "excludedCount_other": "{{count}} അപ്‌ഡേറ്റുകൾ ക്യൂവിലില്ല",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "CTI / OSINT (ഭീഷണി ഇന്റലിജൻസ്)",
@@ -2488,7 +2624,9 @@
         "alerts": "അറിയിപ്പ് തെളിവ്",
         "state": "വായിച്ചതും ക്യൂവിലുള്ളതും",
         "link": "ലിങ്ക്"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2670,8 @@
       "partial": "ഭാഗികം",
       "pending": "കാത്തിരിക്കുന്നു",
       "sent": "അയച്ചു",
-      "stored": "സംഭരിച്ചു"
+      "stored": "സംഭരിച്ചു",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "പൂർത്തിയായി",
@@ -2608,7 +2747,19 @@
     "totalItems_other": "{{total}} റിപ്പോർട്ടുകൾ",
     "deliveryIssuesBannerTitle_one": "{{count}} റിപ്പോർട്ടിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
     "deliveryIssuesBannerTitle_other": "{{count}} റിപ്പോർട്ടുകളിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
-    "chatAbout": "ഇതിനെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക"
+    "chatAbout": "ഇതിനെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",
@@ -2678,7 +2829,8 @@
       "description": "വിവരണം",
       "format": "ഫോർമാറ്റ്",
       "updated": "പുതുക്കിയത്",
-      "actions": "പ്രവർത്തനങ്ങൾ"
+      "actions": "പ്രവർത്തനങ്ങൾ",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "ടെംപ്ലേറ്റിന്റെ പേര്",
@@ -2711,7 +2863,10 @@
       "renderWarningsTitle": "റെൻഡർ മുന്നറിയിപ്പുകൾ",
       "renderErrorTitle": "തത്സമയ പ്രിവ്യൂ പരാജയപ്പെട്ടു",
       "renderErrorHint": "ടെംപ്ലേറ്റിന്റെ വാക്യഘടന പരിശോധിക്കുക അല്ലെങ്കിൽ മറ്റൊരു റൺ തിരഞ്ഞെടുക്കുക, തുടർന്ന് തത്സമയ പ്രിവ്യൂ വീണ്ടും ശ്രമിക്കുക.",
-      "liveEmpty": "ഇതുവരെ പ്രിവ്യൂ ഉള്ളടക്കമില്ല. അൽപ്പസമയത്തിനകം ടെംപ്ലേറ്റ് തയ്യാറാകും."
+      "liveEmpty": "ഇതുവരെ പ്രിവ്യൂ ഉള്ളടക്കമില്ല. അൽപ്പസമയത്തിനകം ടെംപ്ലേറ്റ് തയ്യാറാകും.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "വേരിയബിളുകൾ",
@@ -2781,8 +2936,66 @@
     "versionLoaded": "ടെംപ്ലേറ്റ് പതിപ്പ് {{version}} ലോഡ് ചെയ്തു",
     "versionTools": "പതിപ്പ് ഉപകരണങ്ങൾ",
     "visual": {
-      "tab": "ദൃശ്യം"
-    }
+      "tab": "ദൃശ്യം",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "ക്രമീകരണങ്ങൾ",
@@ -2821,9 +3034,12 @@
         "cluster": "വിഷയം",
         "members": "പ്രസ്താവനകൾ",
         "updated": "പുതുക്കിയത്",
-        "subscribed": "ഉൾപ്പെടുത്തി"
-      }
-    }
+        "subscribed": "ഉൾപ്പെടുത്തി",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | നിരീക്ഷണപ്പട്ടികകൾ",
   "subViews": {
@@ -2882,5 +3098,122 @@
     "pageOf": "പേജ് {{page}} / {{pages}}",
     "workspacePages": "നിരീക്ഷണപ്പട്ടിക പേജുകൾ",
     "rulePages": "നിയമ പേജുകൾ"
+  },
+  "discoveryChat": {
+    "title": "ഫീഡുകൾ കണ്ടെത്തുക",
+    "findFeedsButton": "ഫീഡുകൾ കണ്ടെത്തുക",
+    "discoverWithAi": "AI ഉപയോഗിച്ച് കണ്ടെത്തുക",
+    "targetWatchlistLabel": "ലക്ഷ്യ നിരീക്ഷണപ്പട്ടിക",
+    "defaultWatchlistBadge": "സ്ഥിരസ്ഥിതി നിരീക്ഷണപ്പട്ടിക",
+    "watchlistFallbackName": "നിരീക്ഷണപ്പട്ടിക #{{id}}",
+    "clearChat": "ചാറ്റ് മായ്ക്കുക",
+    "openInChat": "ചാറ്റിൽ തുറക്കുക",
+    "offlineTitle": "സെർവർ ഓഫ്‌ലൈനാണ്",
+    "offlineDescription": "ഫീഡുകൾ കണ്ടെത്തുന്നതിന് മുമ്പ് ക്രമീകരണങ്ങളിൽ നിങ്ങളുടെ tldw സെർവറുമായി ബന്ധിപ്പിക്കുക.",
+    "noModelTitle": "AI മോഡൽ ക്രമീകരിച്ചിട്ടില്ല",
+    "noModelDescription": "ഫീഡുകൾ കണ്ടെത്താൻ ആരംഭിക്കുന്നതിന് ക്രമീകരണങ്ങൾ -> പ്രൊവൈഡർമാർ എന്നതിൽ ഒരു AI മോഡൽ ക്രമീകരിക്കുകയോ തിരഞ്ഞെടുക്കുകയോ ചെയ്യുക.",
+    "unreachableModelTitle": "തിരഞ്ഞെടുത്ത മോഡലിൽ എത്താൻ കഴിയുന്നില്ല",
+    "unreachableModelDescription": "ക്രമീകരണങ്ങൾ -> പ്രൊവൈഡർമാർ എന്നതിൽ മോഡൽ പ്രൊവൈഡർ കണക്ഷൻ പരിശോധിക്കുക അല്ലെങ്കിൽ മറ്റൊരു മോഡൽ തിരഞ്ഞെടുക്കുക.",
+    "openProviderSettings": "ക്രമീകരണങ്ങൾ -> പ്രൊവൈഡർമാർ",
+    "noToolsTitle": "തിരഞ്ഞെടുത്ത മോഡൽ ലൈവ് ടൂൾ കോളിംഗിനെ പിന്തുണയ്ക്കുന്നില്ല",
+    "noToolsDescription": "നിങ്ങൾക്ക് ഇപ്പോഴും ഫീഡ് നിർദ്ദേശങ്ങൾ ചോദിക്കാനും ഫീഡുകൾ ലൈവായി പരിശോധിക്കാൻ ഇൻലൈൻ URL പരിശോധിക്കുക ചിപ്പുകൾ ഉപയോഗിക്കാനും കഴിയും.",
+    "capabilityWebSearchOff": "വെബ് തിരയൽ ഓഫ്",
+    "capabilityWebSearchOffHint": "വെബ് തിരയൽ ഓഫാണ്. ലൈവായി പരിശോധിക്കാൻ URL-കൾ ഒട്ടിക്കുക അല്ലെങ്കിൽ നിർദ്ദേശങ്ങൾ ചോദിക്കുക.",
+    "capabilityPreviewOff": "ലൈവ് ഫീഡ് പ്രിവ്യൂ പ്രവർത്തനരഹിതമാണ്",
+    "capabilityPreviewOffHint": "സെർവർ നയം പ്രകാരം ലൈവ് ഫീഡ് പ്രിവ്യൂ പ്രവർത്തനരഹിതമാക്കിയിരിക്കുന്നു.",
+    "emptyTitle": "നിങ്ങളുടെ നിരീക്ഷണപ്പട്ടികയ്ക്കായി വിശ്വസനീയമായ ഫീഡുകൾ കണ്ടെത്തുക",
+    "emptyDescription": "RSS ഫീഡുകൾ, ബ്ലോഗുകൾ, വാർത്താക്കുറിപ്പുകൾ അല്ലെങ്കിൽ നിരീക്ഷിക്കുന്ന സൈറ്റുകൾ എന്നിവ ചോദിക്കുക. കണ്ടെത്തിയ ഫീഡുകൾ ചേർക്കുന്നതിന് മുമ്പ് ലൈവായി പരിശോധിക്കുന്നു.",
+    "starterAiTech": "AI, ടെക് വാർത്തകൾക്കായി മികച്ച RSS ഫീഡുകൾ കണ്ടെത്തുക",
+    "starterReliableNews": "ഈ നിരീക്ഷണപ്പട്ടികയ്ക്കായി വിശ്വസനീയമായ വാർത്താ ഫീഡുകൾ നിർദ്ദേശിക്കുക",
+    "starterCybersecurity": "സൈബർ സുരക്ഷയെക്കുറിച്ചുള്ള ബ്ലോഗുകളും വാർത്താക്കുറിപ്പുകളും കണ്ടെത്തുക",
+    "starterReleaseNotes": "ഔദ്യോഗിക റിലീസ് കുറിപ്പുകളും എഞ്ചിനീയറിംഗ് ബ്ലോഗുകളും കണ്ടെത്തുക",
+    "thinking": "ഫീഡുകൾ തിരയുകയും പരിശോധിക്കുകയും ചെയ്യുന്നു...",
+    "toolActivity": {
+      "webSearch": "വെബ് തിരയൽ",
+      "verifyFeed": "ഫീഡ് പരിശോധിക്കുക",
+      "addFeed": "ഫീഡ് ചേർക്കുക",
+      "readWatchlists": "നിരീക്ഷണപ്പട്ടികകൾ പരിശോധിക്കുക"
+    },
+    "untestedUrlsLabel": "പരാമർശിച്ച പരീക്ഷിക്കാത്ത URL-കൾ",
+    "testUrl": "URL പരിശോധിക്കുക",
+    "inputLabel": "കണ്ടെത്തൽ നിർദ്ദേശം",
+    "inputPlaceholder": "RSS ഫീഡുകളോ ബ്ലോഗുകളോ കണ്ടെത്താൻ ചോദിക്കുക, അല്ലെങ്കിൽ ഒരു സൈറ്റ് URL ഒട്ടിക്കുക...",
+    "send": "അയയ്ക്കുക",
+    "stop": "നിർത്തുക",
+    "sourceType": {
+      "rss": "RSS",
+      "site": "സൈറ്റ്",
+      "forum": "ഫോറം"
+    },
+    "added": "ചേർത്തു",
+    "alreadyInWatchlist": "ഇതിനകം നിരീക്ഷണപ്പട്ടികയിലുണ്ട്",
+    "itemCount_one": "{{count}} സമീപകാല അപ്‌ഡേറ്റ്",
+    "itemCount_other": "{{count}} സമീപകാല അപ്‌ഡേറ്റുകൾ",
+    "feedNameLabel": "ഫീഡിന്റെ പേര്",
+    "openFeedUrl": "ഫീഡ് URL തുറക്കുക: {{url}}",
+    "headlinesHeading": "മാതൃകാ അപ്‌ഡേറ്റുകൾ",
+    "addToWatchlist": "നിരീക്ഷണപ്പട്ടികയിൽ ചേർക്കുക",
+    "addedToWatchlist": "നിരീക്ഷണപ്പട്ടികയിൽ ചേർത്തു",
+    "addAllVerified": "പരിശോധിച്ചവയെല്ലാം ചേർക്കുക ({{count}})",
+    "discoveredFeedsLabel": "പരിശോധിക്കാൻ കണ്ടെത്തിയ ഫീഡുകൾ",
+    "testAndAdd": "പരിശോധിച്ച് ചേർക്കുക"
+  },
+  "starterLists": {
+    "toolbarButton": "സ്റ്റാർട്ടർ പട്ടികകൾ",
+    "emptyStateButton": "സ്റ്റാർട്ടർ പട്ടികകൾ ബ്രൗസ് ചെയ്യുക",
+    "modalTitle": "സ്റ്റാർട്ടർ ഫീഡ് പട്ടികകൾ",
+    "loading": "സ്റ്റാർട്ടർ ഫീഡ് പട്ടികകൾ ലോഡ് ചെയ്യുന്നു...",
+    "errorContext": "സ്റ്റാർട്ടർ ഫീഡ് പട്ടികകൾ",
+    "emptyCatalog": "സ്റ്റാർട്ടർ ഫീഡ് പട്ടികകളൊന്നും ലഭ്യമല്ല.",
+    "noMatchingPacks": "നിങ്ങളുടെ ഫിൽട്ടറുമായി പൊരുത്തപ്പെടുന്ന സ്റ്റാർട്ടർ പട്ടികകളൊന്നുമില്ല.",
+    "resetFilters": "ഫിൽട്ടറുകൾ പുനഃസജ്ജമാക്കുക",
+    "searchPlaceholder": "സ്റ്റാർട്ടർ പട്ടികകളോ ഫീഡുകളോ തിരയുക...",
+    "searchLabel": "സ്റ്റാർട്ടർ പട്ടികകൾ തിരയുക",
+    "domains": {
+      "filterLabel": "മേഖല അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യുക",
+      "all": "എല്ലാം",
+      "news": "വാർത്ത",
+      "general": "പൊതുവായത്",
+      "ctiOsint": "CTI / OSINT (ഭീഷണി ഇന്റലിജൻസ്)"
+    },
+    "feedCount_one": "{{count}} ഫീഡ്",
+    "feedCount_other": "{{count}} ഫീഡുകൾ",
+    "alreadyAddedCount": "{{count}} എണ്ണം ഇതിനകം ചേർത്തു",
+    "backToLists": "സ്റ്റാർട്ടർ പട്ടികകളിലേക്ക് മടങ്ങുക",
+    "targetMode": {
+      "label": "ലക്ഷ്യസ്ഥാനം",
+      "createNew": "പുതിയ നിരീക്ഷണപ്പട്ടിക സൃഷ്ടിക്കുക",
+      "addToCurrent": "നിലവിലെ നിരീക്ഷണപ്പട്ടികയിലേക്ക് ചേർക്കുക ({{name}})"
+    },
+    "watchlistNameLabel": "നിരീക്ഷണപ്പട്ടികയുടെ പേര്",
+    "watchlistNamePlaceholder": "ഒരു നിരീക്ഷണപ്പട്ടിക പേര് നൽകുക",
+    "scheduleStarterMonitor": "സ്റ്റാർട്ടർ മോണിറ്റർ ഷെഡ്യൂൾ ചെയ്യുക",
+    "schedulePresetLabel": "മോണിറ്റർ ഷെഡ്യൂൾ",
+    "schedule": {
+      "daily": "ദിവസവും (08:00)",
+      "weekdays": "പ്രവൃത്തിദിവസങ്ങൾ (തിങ്കൾ-വെള്ളി 08:00)",
+      "hourly": "മണിക്കൂർതോറും",
+      "none": "കൈമുറയായി മാത്രം (ഷെഡ്യൂൾ ഇല്ല)"
+    },
+    "timezoneLabel": "സമയമേഖല",
+    "timezonePlaceholder": "UTC",
+    "feedsHeading": "ഈ പാക്കിലെ ഫീഡുകൾ",
+    "selectAll": "എല്ലാം തിരഞ്ഞെടുക്കുക",
+    "deselectAll": "എല്ലാം ഒഴിവാക്കുക",
+    "selectedCount": "{{total}}-ൽ {{selected}} എണ്ണം തിരഞ്ഞെടുത്തു",
+    "inThisWatchlist": "ഈ നിരീക്ഷണപ്പട്ടികയിൽ",
+    "inAnotherWatchlist": "മറ്റൊരു നിരീക്ഷണപ്പട്ടികയിൽ",
+    "paywallFree": "പേവാൾ രഹിതം",
+    "allFeedsAlreadyAdded": "ഈ പാക്കിലെ എല്ലാ ഫീഡുകളും ഇതിനകം ഈ നിരീക്ഷണപ്പട്ടികയിലുണ്ട്",
+    "applyCreate": "നിരീക്ഷണപ്പട്ടിക സൃഷ്ടിച്ച് ഫീഡുകൾ ചേർക്കുക",
+    "applyAddToCurrent": "നിലവിലെ നിരീക്ഷണപ്പട്ടികയിലേക്ക് ചേർക്കുക",
+    "applyOperation": "സ്റ്റാർട്ടർ പട്ടിക പ്രയോഗിക്കുക",
+    "appliedCreatedTitle": "{{name}} സൃഷ്ടിച്ചു",
+    "appliedUpdatedTitle": "{{name}} അപ്ഡേറ്റ് ചെയ്തു",
+    "appliedSummary_one": "{{name}}-ലേക്ക് {{count}} ഫീഡ് ചേർത്തു.",
+    "appliedSummary_other": "{{name}}-ലേക്ക് {{count}} ഫീഡുകൾ ചേർത്തു.",
+    "appliedSummaryWithExisting_one": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡ് ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
+    "appliedSummaryWithExisting_other": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡുകൾ ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
+    "discoverMoreWithAi": "AI ഉപയോഗിച്ച് കൂടുതൽ കണ്ടെത്തുക"
   }
 }

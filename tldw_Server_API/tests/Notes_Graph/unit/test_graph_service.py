@@ -7,6 +7,8 @@ import uuid
 from unittest.mock import MagicMock
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
@@ -1342,6 +1344,89 @@ class TestCursorResumeForRadius2:
                     cursor=tampered,
                 )
             )
+
+    @pytest.mark.property
+    @settings(max_examples=60, deadline=None)
+    @given(
+        links=st.sets(st.sampled_from([(i, j) for i in range(7) for j in range(i + 1, 7)])),
+        radius=st.integers(1, 2),
+        size=st.integers(2, 5),
+        degree=st.integers(1, 6),
+    )
+    def test_pages_cover_the_unpaged_graph(self, links, radius, size, degree):
+        ids = [f"00000000-0000-4000-8000-{i:012d}" for i in range(7)]
+        db = _mock_db(
+            notes=[_note(nid) for nid in ids],
+            edges=[_manual_edge(ids[i], ids[j]) for i, j in sorted(links)],
+            note_count=len(ids),
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        query = NoteGraphRequest(center_note_id=ids[0], radius=radius, max_degree=degree, edge_types=[EdgeType.manual])
+        expected = {n.id for n in service.generate_graph(query).nodes}
+        seen = {ids[0]}
+        query = query.model_copy(update={"max_nodes": size})
+        for _ in ids:
+            page = service.generate_graph(query)
+            nodes = {n.id for n in page.nodes}
+            assert ids[0] in nodes and len(nodes) <= size
+            assert (nodes - {ids[0]}).isdisjoint(seen)
+            seen.update(nodes)
+            if not page.has_more:
+                assert page.cursor is None and seen == expected
+                return
+            assert page.cursor and len(nodes) > 1
+            query = query.model_copy(update={"cursor": page.cursor})
+        pytest.fail("Stable graph traversal never reached a terminal page")
+
+    def test_focused_note_cap_is_a_page_boundary(self, monkeypatch):
+        # A smaller per-type cap exercises the same boundary as a heavy
+        # request whose total node budget exceeds the 250-note focus cap.
+        monkeypatch.setattr(graph_service_module, "_NOTE_CAP", 3)
+        center = _uid()
+        neighbors = [_uid() for _ in range(5)]
+        db = _mock_db(
+            notes=[_note(center), *(_note(nid) for nid in neighbors)],
+            edges=[_manual_edge(center, nid) for nid in neighbors],
+            note_count=6,
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(center_note_id=center, max_nodes=5, edge_types=[EdgeType.manual])
+        seen = set()
+        for _ in range(3):
+            page = service.generate_graph(request)
+            added = {node.id for node in page.nodes} - {center}
+            assert len(page.nodes) <= 3 and added.isdisjoint(seen)
+            seen.update(added)
+            if not page.has_more:
+                break
+            request = request.model_copy(update={"cursor": page.cursor})
+        assert seen == set(neighbors) and not page.has_more
+
+    def test_page_boundary_in_first_layer_precedes_second_layer(self):
+        center, first, second, third, leaf = [f"00000000-0000-4000-8000-{i:012d}" for i in range(5)]
+        db = _mock_db(
+            notes=[_note(nid) for nid in (center, first, second, third, leaf)],
+            edges=[_manual_edge(center, nid) for nid in (first, second, third)] + [_manual_edge(first, leaf)],
+            note_count=5,
+        )
+        service = NoteGraphService(user_id="u1", db=db)
+        request = NoteGraphRequest(center_note_id=center, radius=2, max_nodes=3)
+        page = service.generate_graph(request)
+        assert {n.id for n in page.nodes} == {center, first, second}
+        assert page.cursor and page.has_more
+        last = service.generate_graph(request.model_copy(update={"cursor": page.cursor}))
+        assert {n.id for n in last.nodes} == {center, third, leaf}
+        assert last.cursor is None and not last.has_more
+
+    def test_page_that_can_only_contain_the_center_has_no_continuation(self):
+        center, other = _uid(), _uid()
+        db = _mock_db(notes=[_note(center), _note(other)], edges=[_manual_edge(center, other)], note_count=2)
+        result = NoteGraphService(user_id="u1", db=db).generate_graph(
+            NoteGraphRequest(center_note_id=center, radius=1, max_nodes=1)
+        )
+        assert [node.id for node in result.nodes] == [center]
+        assert result.truncated and "max_nodes" in result.truncated_by
+        assert not result.has_more and result.cursor is None
 
     def test_resume_from_second_layer_reconstructs_prior_frontier(self):
         center = "00000000-0000-4000-8000-000000000000"

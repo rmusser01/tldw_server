@@ -395,6 +395,14 @@ def _complete_override_refresh_success(
     raise LLMProviderOverridesRefreshError() from None
 
 
+_LOOPS_EXCLUDED_FROM_RECOVERY: weakref.WeakSet[asyncio.AbstractEventLoop] = weakref.WeakSet()
+
+
+def exclude_loop_from_recovery(loop: asyncio.AbstractEventLoop) -> None:
+    """Never refresh the store on ``loop``: the embeddings bridge's loop, whose AuthNZ pool would die with it."""
+    _LOOPS_EXCLUDED_FROM_RECOVERY.add(loop)
+
+
 def _schedule_override_recovery() -> None:
     """Schedule one owned, demand-driven refresh after the retry delay."""
     global _OVERRIDE_RECOVERY_IN_FLIGHT
@@ -403,6 +411,8 @@ def _schedule_override_recovery() -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        return
+    if loop in _LOOPS_EXCLUDED_FROM_RECOVERY:
         return
 
     with _OVERRIDE_LOCK:

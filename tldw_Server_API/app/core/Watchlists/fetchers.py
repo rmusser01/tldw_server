@@ -27,6 +27,7 @@ from loguru import logger
 from lxml import html
 from lxml.html import HtmlElement
 
+from tldw_Server_API.app.core.Security import egress as _egress
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
@@ -49,6 +50,7 @@ _SELECTOR_COMPATIBILITY_EXPORTS = (
     clear_selector_caches,
     extract_schema_fields,
     get_selector_cache_stats,
+    is_url_allowed,
     reload_selector_guardrails_from_env,
     validate_selector_rules,
 )
@@ -73,6 +75,21 @@ _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS = (
     ET.ParseError,
     DefusedXmlException,
 )
+
+
+_ORIG_IS_URL_ALLOWED_FOR_TENANT = is_url_allowed_for_tenant
+
+
+def _check_url_allowed_for_tenant(url: str, tenant_id: str) -> bool:
+    """Enforce tenant-scoped URL egress while honoring module or egress monkeypatches."""
+    fn = is_url_allowed_for_tenant
+    if fn is _ORIG_IS_URL_ALLOWED_FOR_TENANT:
+        fn = _egress.is_url_allowed_for_tenant
+    try:
+        return bool(fn(url, tenant_id))
+    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(f"Tenant egress check failed for tenant={tenant_id}: {type(exc).__name__}")
+        return False
 
 
 async def _close_response(resp: Any) -> None:
@@ -357,7 +374,13 @@ async def fetch_site_article_async(url: str) -> dict[str, Any] | None:
         return None
 
 
-async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = "frontpage") -> list[str]:
+async def fetch_site_top_links(
+    base_url: str,
+    *,
+    top_n: int = 10,
+    method: str = "frontpage",
+    tenant_id: str = "default",
+) -> list[str]:
     """Discover top-N content links from a site.
 
     - method="frontpage": fetch homepage and extract likely-article links
@@ -369,21 +392,30 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
     if top_n <= 0:
         return []
 
+    from urllib.parse import urljoin, urlparse
+
+    parsed_base = urlparse(base_url)
+    if parsed_base.scheme.lower() not in {"http", "https"} or not parsed_base.netloc:
+        return []
+
     if _is_test_mode():
         # Provide stable deterministic links
         return [base_url] * min(top_n, 3)
 
+    if not _check_url_allowed_for_tenant(base_url, tenant_id):
+        logger.debug(f"fetch_site_top_links blocked by URL policy: {base_url}")
+        return []
+
     # Try using EnhancedWebScraper when available
     try:
-        from urllib.parse import urljoin, urlparse
-
         from bs4 import BeautifulSoup
 
         from tldw_Server_API.app.core.http_client import afetch
         from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
         from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
 
-        parsed = urlparse(base_url)
+        parsed = parsed_base
+        base_netloc = parsed.netloc.lower()
         origin = f"{parsed.scheme}://{parsed.netloc}"
 
         headers = {
@@ -392,6 +424,9 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
         }
 
         async def _fetch_text(url: str, timeout: float) -> tuple[int, str]:
+            if not _check_url_allowed_for_tenant(url, tenant_id):
+                logger.debug(f"fetch_site_top_links request blocked by URL policy: {url}")
+                return 403, ""
             resp = None
             try:
                 resp = await afetch(method="GET", url=url, headers=headers, timeout=timeout)
@@ -409,6 +444,19 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
                     for line in txt.splitlines():
                         if line.lower().startswith("sitemap:"):
                             sitemap_url = line.split(":", 1)[1].strip()
+                            if not sitemap_url:
+                                continue
+                            sitemap_parsed = urlparse(sitemap_url)
+                            if sitemap_parsed.scheme.lower() not in {"http", "https"} or not sitemap_parsed.netloc:
+                                continue
+                            if not _check_url_allowed_for_tenant(sitemap_url, tenant_id):
+                                logger.debug(f"fetch_site_top_links sitemap blocked by URL policy: {sitemap_url}")
+                                continue
+                            if sitemap_parsed.netloc.lower() != base_netloc:
+                                logger.debug(
+                                    f"fetch_site_top_links rejected cross-origin sitemap URL: {sitemap_url}"
+                                )
+                                continue
                             return sitemap_url
                 # Try common location
                 common = urljoin(origin, "/sitemap.xml")
@@ -427,16 +475,24 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
 
         # Sitemap method
         if effective_method == "sitemap" or base_url.endswith(".xml") or "sitemap" in base_url:
+            sitemap_to_use = sitemap_url_for_auto or base_url
+            sitemap_parsed = urlparse(sitemap_to_use)
+            if (
+                sitemap_parsed.scheme.lower() not in {"http", "https"}
+                or sitemap_parsed.netloc.lower() != base_netloc
+                or not _check_url_allowed_for_tenant(sitemap_to_use, tenant_id)
+            ):
+                logger.debug(f"fetch_site_top_links scrape_sitemap blocked: {sitemap_to_use}")
+                return []
             scraper = EnhancedWebScraper()
             # We only need URLs; call scrape_sitemap then pluck the url fields
-            sitemap_to_use = sitemap_url_for_auto or base_url
             results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
             urls = []
             for r in results:
                 u = r.get("url") or r.get("source_url")
                 if not u:
                     continue
-                if urlparse(u).netloc == parsed.netloc:
+                if urlparse(u).netloc.lower() == base_netloc:
                     urls.append(u)
             # Dedup while preserving order
             seen = set()
@@ -460,7 +516,7 @@ async def fetch_site_top_links(base_url: str, *, top_n: int = 10, method: str = 
             href = urljoin(origin, href)
             # Same origin and looks like content
             try:
-                if urlparse(href).netloc != parsed.netloc:
+                if urlparse(href).netloc.lower() != base_netloc:
                     continue
                 if not is_content_page(href):
                     continue
@@ -545,11 +601,7 @@ async def fetch_site_items_with_rules(
                 continue
             visited.add(page_url)
 
-            allowed = False
-            try:
-                allowed = is_url_allowed_for_tenant(page_url, tenant_id)
-            except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-                allowed = is_url_allowed(page_url)
+            allowed = _check_url_allowed_for_tenant(page_url, tenant_id)
             if not allowed:
                 logger.debug(f"Scrape rules blocked by URL policy: {page_url}")
                 emit_fetch_diagnostic({"url": page_url, "error": "blocked_by_url_policy"})
@@ -652,11 +704,7 @@ async def fetch_rss_feed(
     try:
         if not (url.startswith("http://") or url.startswith("https://")):
             return {"status": 400, "items": []}
-        allowed = False
-        try:
-            allowed = is_url_allowed_for_tenant(url, tenant_id)
-        except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-            allowed = is_url_allowed(url)
+        allowed = _check_url_allowed_for_tenant(url, tenant_id)
         if not allowed:
             return {"status": 403, "items": []}
 
@@ -791,9 +839,17 @@ async def fetch_rss_feed(
         except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
             atom_links = []
 
+        channel_node = root.find("channel")
+        feed_title = (
+            _find_text(channel_node, ["title", atom_title_tag])
+            if channel_node is not None
+            else _find_text(root, ["title", atom_title_tag])
+        )
+
         return {
             "status": 200,
             "items": items,
+            "feed_title": feed_title,
             "etag": resp_headers.get("etag"),
             "last_modified": resp_headers.get("last-modified"),
             "atom_links": atom_links,

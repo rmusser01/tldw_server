@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.Chat.chat_exceptions import get_request_id
+from tldw_Server_API.app.core.config_sections.chat import chat_max_tool_calls_cap_env
 
 # Reuse existing helpers from chat_helpers and prompt templating
 from tldw_Server_API.app.core.Chat.chat_helpers import (
@@ -79,6 +80,15 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     build_generation_metadata,
     moonshot_reasoning_event,
 )
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    build_thinking_replay_fields,
+    extract_provider_continuation_from_response,
+    extract_retained_thinking_from_choice_message,
+    sanitize_provider_continuation,
+    sanitize_retained_thinking,
+)
 from tldw_Server_API.app.core.Chat.history_selection import (
     REPLY_ACTION_REFUSED_QUESTION,
     REPLY_ACTION_REFUSED_REQUEST,
@@ -96,6 +106,7 @@ from tldw_Server_API.app.core.Chat.moderation_pipeline import (
 from tldw_Server_API.app.core.Chat.persistence_service import (
     NativeStreamPersistence,
     build_assistant_message_payload,
+    is_saved_call_placeholder,
     save_assistant_message,
     save_tool_messages,
 )
@@ -174,6 +185,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_name,
     iter_custom_openai_provider_numbers,
 )
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import (
     ChatModelNotAvailableError,
     LLMPolicyRefusal,
@@ -190,6 +202,8 @@ from tldw_Server_API.app.core.LLM_Calls.gateway import (  # noqa: F401 - re-expo
     resolve_provider_api_key,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 
 # isort: split
 from tldw_Server_API.app.core.LLM_Calls.gateway import (  # used by build_call_params_from_request and the known-models helpers
@@ -635,7 +649,10 @@ def _coerce_int_bounded(
 _TOOL_ALLOW_CATALOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:-]+(?:\*)?$")
 _TOOL_ALLOW_CATALOG_DEFAULT = ""
 _CHAT_TOOL_CALLS_MIN = 1
-_CHAT_TOOL_CALLS_MAX = 20
+_CHAT_TOOL_CALLS_DEFAULT = 250
+_CHAT_TOOL_CALLS_CAP_DEFAULT = 1000
+_CHAT_TOOL_CALLS_CAP_MAX = 10_000
+_CHAT_TOOL_CALLS_MAX = _CHAT_TOOL_CALLS_CAP_MAX
 _CHAT_TOOL_TIMEOUT_MS_MIN = 1000
 _CHAT_TOOL_TIMEOUT_MS_MAX = 120_000
 
@@ -1091,11 +1108,27 @@ if _env_chat_auto_execute_tools is not None:
     _chat_auto_execute_tools = _coerce_bool(_env_chat_auto_execute_tools, _chat_auto_execute_tools)
 CHAT_AUTO_EXECUTE_TOOLS = _chat_auto_execute_tools
 
+_chat_max_tool_calls_cap = _coerce_int_bounded(
+    _chat_config.get("chat_max_tool_calls_cap"),
+    _CHAT_TOOL_CALLS_CAP_DEFAULT,
+    minimum=_CHAT_TOOL_CALLS_MIN,
+    maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+)
+_env_chat_max_tool_calls_cap = chat_max_tool_calls_cap_env()
+if _env_chat_max_tool_calls_cap is not None:
+    _chat_max_tool_calls_cap = _coerce_int_bounded(
+        _env_chat_max_tool_calls_cap,
+        _chat_max_tool_calls_cap,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+    )
+CHAT_MAX_TOOL_CALLS_CAP = _chat_max_tool_calls_cap
+
 _chat_max_tool_calls = _coerce_int_bounded(
     _chat_config.get("chat_max_tool_calls"),
-    3,
+    _CHAT_TOOL_CALLS_DEFAULT,
     minimum=_CHAT_TOOL_CALLS_MIN,
-    maximum=_CHAT_TOOL_CALLS_MAX,
+    maximum=CHAT_MAX_TOOL_CALLS_CAP,
 )
 _env_chat_max_tool_calls = os.getenv("CHAT_MAX_TOOL_CALLS")
 if _env_chat_max_tool_calls is not None:
@@ -1103,7 +1136,7 @@ if _env_chat_max_tool_calls is not None:
         _env_chat_max_tool_calls,
         _chat_max_tool_calls,
         minimum=_CHAT_TOOL_CALLS_MIN,
-        maximum=_CHAT_TOOL_CALLS_MAX,
+        maximum=CHAT_MAX_TOOL_CALLS_CAP,
     )
 CHAT_MAX_TOOL_CALLS = _chat_max_tool_calls
 
@@ -1168,17 +1201,45 @@ def should_run_legacy_tool_autoexec(cleaned_args: dict[str, Any] | None) -> bool
     return should_auto_execute_tools()
 
 
+def get_chat_max_tool_calls_cap() -> int:
+    """Return configured hard server ceiling for per-response auto-executed tool calls."""
+    raw = chat_max_tool_calls_cap_env()
+    if raw is not None:
+        return _coerce_int_bounded(
+            raw,
+            CHAT_MAX_TOOL_CALLS_CAP,
+            minimum=_CHAT_TOOL_CALLS_MIN,
+            maximum=_CHAT_TOOL_CALLS_CAP_MAX,
+        )
+    return CHAT_MAX_TOOL_CALLS_CAP
+
+
 def get_chat_max_tool_calls() -> int:
-    """Return configured per-response cap for auto-executed tool calls."""
+    """Return configured default per-response cap for auto-executed tool calls."""
+    cap = get_chat_max_tool_calls_cap()
     raw = os.getenv("CHAT_MAX_TOOL_CALLS")
     if raw is not None:
         return _coerce_int_bounded(
             raw,
             CHAT_MAX_TOOL_CALLS,
             minimum=_CHAT_TOOL_CALLS_MIN,
-            maximum=_CHAT_TOOL_CALLS_MAX,
+            maximum=cap,
         )
-    return CHAT_MAX_TOOL_CALLS
+    return max(_CHAT_TOOL_CALLS_MIN, min(cap, CHAT_MAX_TOOL_CALLS))
+
+
+def resolve_chat_max_tool_calls(requested: Any = None) -> int:
+    """Resolve effective per-response tool-call cap, honoring an optional request override."""
+    if requested is None:
+        return get_chat_max_tool_calls()
+    cap = get_chat_max_tool_calls_cap()
+    default_value = get_chat_max_tool_calls()
+    return _coerce_int_bounded(
+        requested,
+        default_value,
+        minimum=_CHAT_TOOL_CALLS_MIN,
+        maximum=cap,
+    )
 
 
 def get_chat_tool_timeout_ms() -> int:
@@ -1665,6 +1726,7 @@ def build_call_params_from_request(
             "tldw_history_admission_v1",
             "history_message_limit",
             "history_message_order",
+            "max_tool_calls",
             "research_context",
             "slash_command_injection_mode",
             "persona_exemplar_budget_tokens",
@@ -1693,6 +1755,9 @@ def build_call_params_from_request(
     request_metadata = getattr(request_data, "metadata", None)
     if isinstance(request_metadata, dict) and request_metadata.get("tldw_moonshot_reasoning_history_v1") is True:
         call_params["_chat_moonshot_reasoning_history"] = True
+    requested_max_tool_calls = getattr(request_data, "max_tool_calls", None)
+    if requested_max_tool_calls is not None:
+        call_params["_chat_max_tool_calls"] = requested_max_tool_calls
 
     call_model = resolved_model if resolved_model is not None else call_params.get("model")
     if isinstance(call_model, str) and call_model.strip():
@@ -2417,13 +2482,30 @@ def _stream_generation_metadata(
 ) -> dict[str, Any]:
     """Combine what the stream observed with the model and provider that produced it."""
     observed = generation if isinstance(generation, dict) else {}
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=observed.get("generation_status", GENERATION_STATUS_COMPLETE),
         model_id=model,
         provider=provider,
         finish_reason=observed.get("finish_reason"),
         usage=observed.get("usage"),
     )
+    raw_thinking = observed.get(RETAINED_THINKING_KEY)
+    if isinstance(raw_thinking, dict):
+        enriched_thinking = dict(raw_thinking)
+        enriched_thinking.setdefault("provider", provider)
+        enriched_thinking.setdefault("model_id", model)
+        cleaned_thinking = sanitize_retained_thinking(enriched_thinking)
+        if cleaned_thinking is not None:
+            metadata[RETAINED_THINKING_KEY] = cleaned_thinking
+    raw_continuation = observed.get(PROVIDER_CONTINUATION_KEY)
+    if isinstance(raw_continuation, dict):
+        enriched_cont = dict(raw_continuation)
+        enriched_cont.setdefault("provider", provider)
+        enriched_cont.setdefault("model_id", model)
+        cleaned_cont = sanitize_provider_continuation(enriched_cont)
+        if cleaned_cont is not None:
+            metadata[PROVIDER_CONTINUATION_KEY] = cleaned_cont
+    return metadata
 
 
 def _nonstream_generation_metadata(
@@ -2433,12 +2515,12 @@ def _nonstream_generation_metadata(
     model: str,
     provider: str,
 ) -> dict[str, Any]:
-    """Describe how a non-streamed reply was produced, for settlement (D7 P2)."""
+    """Describe how a non-streamed reply was produced, for settlement (D7 P2 / D03)."""
 
     raw_choice = choice.choice if choice is not None else None
     finish_reason = raw_choice.get("finish_reason") if isinstance(raw_choice, dict) else None
     usage = llm_response.get("usage") if isinstance(llm_response, dict) else None
-    return build_generation_metadata(
+    metadata = build_generation_metadata(
         generation_status=(
             GENERATION_STATUS_LENGTH if finish_reason == "length" else GENERATION_STATUS_COMPLETE
         ),
@@ -2447,6 +2529,22 @@ def _nonstream_generation_metadata(
         finish_reason=finish_reason,
         usage=usage,
     )
+    choice_message = raw_choice.get("message") if isinstance(raw_choice, dict) else None
+    retained_thinking = extract_retained_thinking_from_choice_message(
+        choice_message,
+        provider=provider,
+        model_id=model,
+    )
+    if retained_thinking is not None:
+        metadata[RETAINED_THINKING_KEY] = retained_thinking
+    provider_continuation = extract_provider_continuation_from_response(
+        llm_response,
+        provider=provider,
+        model_id=model,
+    )
+    if provider_continuation is not None:
+        metadata[PROVIDER_CONTINUATION_KEY] = provider_continuation
+    return metadata
 
 
 async def write_mandatory_moderation_audit(
@@ -2763,6 +2861,13 @@ async def _moderation_resend_boundary(
         return 0
 
 
+def _moderation_unavailable_http_error() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+    )
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2807,6 +2912,8 @@ async def moderate_input_messages(
             eff_policy = supervised_policy_engine.build_moderation_policy_overlay(
                 dependent_user_id, eff_policy, chat_type=chat_type,
             )
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian policy overlay skipped: {}", exception_summary(e))
         # Guardian notification dispatch: check supervised policies directly
@@ -2825,13 +2932,18 @@ async def moderate_input_messages(
                             _first_text = _mt
                             break
             if _first_text:
-                _sup_result = supervised_policy_engine.check_text(
-                    _first_text, dependent_user_id, phase="input", chat_type=chat_type,
+                _sup_result = await supervised_policy_engine.check_text_async(
+                    _first_text,
+                    dependent_user_id,
+                    phase="input",
+                    chat_type=chat_type,
                 )
                 if _sup_result.rule_name_visible:
                     _guardian_rule_name_visible = _sup_result.rule_name_visible
                 if _sup_result.notify_guardian and _sup_result.action != "pass":
                     dispatch_guardian_notification(_sup_result, dependent_user_id)
+        except ModerationExecutionError:
+            raise _moderation_unavailable_http_error() from None
         except _CHAT_NONCRITICAL_EXCEPTIONS as e:
             logger.debug("Guardian notification dispatch skipped: {}", exception_summary(e))
     conv_id = None
@@ -2841,6 +2953,10 @@ async def moderate_input_messages(
         conv_id = None
 
     async def _moderate_text_in_place(text: str) -> str:
+        with execution_scope():
+            return await _moderate_text_in_place_scoped(text)
+
+    async def _moderate_text_in_place_scoped(text: str) -> str:
         # Topic monitoring (non-blocking)
         try:
             mon = topic_monitoring_service
@@ -2903,42 +3019,65 @@ async def moderate_input_messages(
         match_span = None
         if hasattr(moderation_service, "evaluate_action_with_match"):
             try:
-                eval_res = moderation_service.evaluate_action_with_match(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action_with_match(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                     match_span = eval_res[4] if len(eval_res) >= 5 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if match_span and hasattr(moderation_service, "build_sanitized_snippet"):
                 try:
                     sample = moderation_service.build_sanitized_snippet(text, eff_policy, match_span, matched_pattern)
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         elif hasattr(moderation_service, "evaluate_action"):
             try:
-                eval_res = moderation_service.evaluate_action(text, eff_policy, "input")
+                eval_res = await run_moderation_async(
+                    lambda: moderation_service.evaluate_action(text, eff_policy, "input"),
+                    metadata=FailureMetadata("evaluate", "input", len(text)),
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     resolved_action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                 else:
                     resolved_action, redacted, matched_pattern = eval_res  # type: ignore
+            except ModerationExecutionError:
+                raise
             except _CHAT_NONCRITICAL_EXCEPTIONS:
                 resolved_action = None
             if resolved_action and resolved_action != "pass" and sample is None:
                 try:
-                    _, sample = moderation_service.check_text(text, eff_policy, "input")
+                    _, sample = await run_moderation_async(
+                        lambda: moderation_service.check_text(text, eff_policy, "input"),
+                        metadata=FailureMetadata("evaluate", "input", len(text)),
+                    )
+                except ModerationExecutionError:
+                    raise
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
         if not resolved_action:
-            flagged, sample = moderation_service.check_text(text, eff_policy, "input")
+            flagged, sample = await run_moderation_async(
+                lambda: moderation_service.check_text(text, eff_policy, "input"),
+                metadata=FailureMetadata("evaluate", "input", len(text)),
+            )
             if not flagged:
                 return text
             resolved_action = eff_policy.input_action
             redacted = (
-                moderation_service.redact_text(text, eff_policy)
+                await run_moderation_async(
+                    lambda: moderation_service.redact_text(text, eff_policy),
+                    metadata=FailureMetadata("redact", "input", len(text)),
+                )
                 if resolved_action == "redact"
                 else None
             )
@@ -2976,7 +3115,12 @@ async def moderate_input_messages(
                 block_detail = f"[{_guardian_rule_name_visible}] {block_detail}"
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=block_detail)
         if resolved_action == "redact":
-            return redacted if isinstance(redacted, str) else moderation_service.redact_text(text, eff_policy)
+            if isinstance(redacted, str):
+                return redacted
+            return await run_moderation_async(
+                lambda: moderation_service.redact_text(text, eff_policy),
+                metadata=FailureMetadata("redact", "input", len(text)),
+            )
         return text
 
     # Apply moderation across request messages
@@ -3019,6 +3163,8 @@ async def moderate_input_messages(
         raise
     except MandatoryAuditWriteError:
         raise
+    except ModerationExecutionError:
+        raise _moderation_unavailable_http_error() from None
     except _CHAT_NONCRITICAL_EXCEPTIONS as e:
         logger.warning("Moderation input processing error: {}", exception_summary(e))
 
@@ -3278,6 +3424,9 @@ def _history_for_request(
     content: Any,
     character_card: dict[str, Any],
     continue_prefix: str | None,
+    *,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format the selected rows for this request.
 
@@ -3285,7 +3434,13 @@ def _history_for_request(
     providers (for example Anthropic) refuse a final message that ends in whitespace,
     so it goes out without its trailing whitespace.
     """
-    formatted = _format_selected_history_messages(snapshot, content, character_card)
+    formatted = _format_selected_history_messages(
+        snapshot,
+        content,
+        character_card,
+        target_provider=target_provider,
+        target_model=target_model,
+    )
     if continue_prefix is not None:
         formatted[-1]["content"] = formatted[-1]["content"].rstrip()
     return formatted
@@ -3307,6 +3462,8 @@ def _format_selected_history_messages(
     *,
     user_name: str = "User",
     replace_user_placeholders: bool = True,
+    target_provider: str | None = None,
+    target_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Format only detached owner-selected rows; never reload current sources."""
     output: list[dict[str, Any]] = []
@@ -3355,7 +3512,9 @@ def _format_selected_history_messages(
                 {"type": "image_url", "image_url": {"url": image, "detail": detail}}
                 for image, detail in zip(item["images"], image_details)
             ]
-        if extra.get("content_placeholder_reason") in ("tool_calls", "function_call"):
+        if role == "assistant" and is_saved_call_placeholder(
+            item["message"], placeholder, item.get("tool_calls"), extra.get("function_call")
+        ):
             entry["content"] = None
         _attach_saved_moonshot_reasoning(entry, extra)
         if item.get("tool_calls") is not None:
@@ -3365,6 +3524,14 @@ def _format_selected_history_messages(
                 entry[key] = extra[key]
         if extra.get("sender_name") or extra.get("tool_name"):
             entry["name"] = extra.get("sender_name") or extra.get("tool_name")
+        if role == "assistant" and RETAINED_THINKING_KEY in extra:
+            replay_fields = build_thinking_replay_fields(
+                extra.get(RETAINED_THINKING_KEY),
+                target_provider=target_provider,
+                target_model=target_model,
+            )
+            if replay_fields:
+                entry.update(replay_fields)
         output.append(entry)
     return output
 
@@ -3383,61 +3550,27 @@ def _normalize_history_overlap_content(value: Any, *, assistant: bool) -> Any:
     return value
 
 
-def _extract_system_messages(messages: list[dict[str, Any]]) -> list[str]:
-    """Extract system message text content from OpenAI-style message payloads."""
-    system_messages: list[str] = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") != "system":
-            continue
-        content = msg.get("content")
-        if isinstance(content, str):
-            text_val = content.strip()
-            if text_val:
-                system_messages.append(text_val)
-            continue
-        if isinstance(content, list):
-            text_parts: list[str] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val)
-            combined = "\n".join(text_parts).strip()
-            if combined:
-                system_messages.append(combined)
-    return system_messages
+def _extract_system_messages(messages: list[Any], *, preserve_whitespace: bool = False) -> list[str]:
+    """Read system text from request models or provider dictionaries."""
+    def field(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
-
-def _extract_system_messages_from_request(messages: list[Any]) -> list[str]:
-    """Extract system messages from request model objects."""
     system_messages: list[str] = []
     for msg in messages or []:
         try:
-            if getattr(msg, "role", None) != "system":
+            if field(msg, "role") != "system":
                 continue
-            content = getattr(msg, "content", None)
-            if isinstance(content, str):
-                text_val = content.strip()
-                if text_val:
-                    system_messages.append(text_val)
-                continue
+            content = field(msg, "content")
             if isinstance(content, list):
-                text_parts: list[str] = []
+                parts = []
                 for part in content:
-                    try_type = getattr(part, "type", None)
-                    if try_type is None and isinstance(part, dict):
-                        try_type = part.get("type")
-                    if try_type == "text":
-                        text_val = getattr(part, "text", None) if not isinstance(part, dict) else part.get("text")
-                        if isinstance(text_val, str) and text_val.strip():
-                            text_parts.append(text_val)
-                combined = "\n".join(text_parts).strip()
-                if combined:
-                    system_messages.append(combined)
+                    if field(part, "type") == "text":
+                        text = field(part, "text")
+                        if isinstance(text, str) and text and (preserve_whitespace or text.strip()):
+                            parts.append(text)
+                content = "\n".join(parts)
+            if isinstance(content, str) and content.strip():
+                system_messages.append(content if preserve_whitespace else content.strip())
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             continue
     return system_messages
@@ -3461,11 +3594,16 @@ def apply_prompt_templating(
         template_data["char_name"] = character_card.get("name", "Character")
         template_data["character_system_prompt"] = character_card.get("system_prompt", "")
 
-    system_msgs_from_request = _extract_system_messages_from_request(getattr(request_data, "messages", []))
+    preserve_system_text = active_template is DEFAULT_RAW_PASSTHROUGH_TEMPLATE or not (
+        active_template and active_template.system_message_template
+    )
+    system_msgs_from_request = _extract_system_messages(
+        getattr(request_data, "messages", []), preserve_whitespace=preserve_system_text,
+    )
     sys_msg_from_req = system_msgs_from_request[0] if system_msgs_from_request else None
     template_data["original_system_message_from_request"] = sys_msg_from_req or ""
     template_data["system_messages_from_request"] = "\n\n".join(system_msgs_from_request) if system_msgs_from_request else ""
-    system_msgs_from_payload = _extract_system_messages(llm_payload_messages)
+    system_msgs_from_payload = _extract_system_messages(llm_payload_messages, preserve_whitespace=preserve_system_text)
     payload_system_message = system_msgs_from_payload[-1] if system_msgs_from_payload else None
     template_data["system_messages_from_payload"] = "\n\n".join(system_msgs_from_payload) if system_msgs_from_payload else ""
     template_data["system_messages_combined"] = (
@@ -3492,8 +3630,8 @@ def apply_prompt_templating(
         if not final_system_message and character_card and character_card.get("system_prompt"):
             final_system_message = character_card.get("system_prompt")
             logger.debug("Template empty, using character system prompt summary {}", text_summary(final_system_message))
-    elif sys_msg_from_req:
-        final_system_message = sys_msg_from_req
+    elif system_msgs_from_request:
+        final_system_message = template_data["system_messages_from_request"]
     elif payload_system_message:
         final_system_message = payload_system_message
     elif character_card and character_card.get("system_prompt"):

@@ -34,26 +34,19 @@ def test_query_embedding_lru_hit_and_eviction() -> None:
 def test_retriever_consults_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """_retrieve_vector's embedding path serves from the LRU without calling the
     provider on the second identical query."""
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     calls = {"n": 0}
 
-    class _Retriever(dr.MediaDBRetriever):
-        def __init__(self):
-            self.user_id = "u1"
-            self.config = dr.RetrieverConfig() if hasattr(dr, "RetrieverConfig") else None
-
-    async def fake_run_sync(partial_fn, on_success=None, **kw):
+    async def fake_runtime_embeddings(texts, *args, **kwargs):
         calls["n"] += 1
         return [[0.5, 0.6]]
 
-    monkeypatch.setattr(dr, "_run_sync_embedding_call", fake_run_sync)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fake_runtime_embeddings)
 
     class _Cfg:
         pass
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
-        lambda texts, cfg, model, **kw: [[0.5, 0.6]],
-    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",
         _Cfg,
@@ -356,7 +349,7 @@ def test_llm_reranker_scores_a_batch_in_one_call() -> None:
     assert [item.document.id for item in scored] == ["d0", "d2", "d1"]
 
 
-async def test_credentialed_call_reaches_the_provider_despite_the_memo() -> None:
+async def test_credentialed_call_reaches_the_provider_despite_the_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     """A call made with the caller's own credentials bypasses the memo both ways.
 
     The vector then depends on who is asking, and the provider call is where
@@ -364,19 +357,22 @@ async def test_credentialed_call_reaches_the_provider_despite_the_memo() -> None
     turn that call's authentication failure into a result, nor let it add a
     vector to the shared memo.
     """
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     retriever = object.__new__(dr.MediaDBRetriever)
     key = dr._effective_query_embedding_model({}, None)
     calls: list[str] = []
 
-    def provider(*args, **kwargs):
+    async def provider(*args, **kwargs):
         calls.append("called")
         raise RuntimeError("embedding authentication failed")
 
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", provider)
     clear_query_embedding_cache()
     put_cached_query_embedding("alpha", key, [0.1, 0.2])
     try:
         served = await retriever._memoized_query_embedding(
-            "alpha", create_embeddings_batch=provider, user_app_config={}, model_id_override=None, call_kwargs={},
+            "alpha", user_app_config={}, model_id_override=None,
         )
         assert served == [[0.1, 0.2]]
         assert calls == [], "a server-configured embedding is answered from the memo"
@@ -384,10 +380,8 @@ async def test_credentialed_call_reaches_the_provider_despite_the_memo() -> None
         with pytest.raises(RuntimeError, match="authentication failed"):
             await retriever._memoized_query_embedding(
                 "alpha",
-                create_embeddings_batch=provider,
                 user_app_config={},
                 model_id_override=None,
-                call_kwargs={"api_key": "the-caller-s-own-key"},
                 credential_runtime=object(),
             )
         assert calls == ["called"]
@@ -395,18 +389,20 @@ async def test_credentialed_call_reaches_the_provider_despite_the_memo() -> None
         clear_query_embedding_cache()
 
 
-async def test_credentialed_call_leaves_nothing_in_the_memo() -> None:
+async def test_credentialed_call_leaves_nothing_in_the_memo(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     retriever = object.__new__(dr.MediaDBRetriever)
     key = dr._effective_query_embedding_model({}, None)
 
-    def provider(texts, user_app_config, model_id_override=None, **kwargs):
+    async def provider(texts, *args, **kwargs):
         return [[0.3, 0.4]]
 
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", provider)
     clear_query_embedding_cache()
     try:
         embeddings = await retriever._memoized_query_embedding(
-            "beta", create_embeddings_batch=provider, user_app_config={}, model_id_override=None, call_kwargs={},
-            credential_runtime=object(),
+            "beta", user_app_config={}, model_id_override=None, credential_runtime=object(),
         )
         assert embeddings == [[0.3, 0.4]]
         assert get_cached_query_embedding("beta", key) is None

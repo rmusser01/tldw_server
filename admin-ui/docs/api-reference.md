@@ -19,11 +19,20 @@ Returns live session and token counters.
 **Response:** `{ active_sessions: number, tokens_today: { prompt: number, completion: number, total: number } }`
 
 ### GET /admin/activity
-Returns time-series activity data.
+Returns activity in chronological UTC buckets, including the current hour or day.
 
-**Query:** `days` (int, default 7), `granularity` (`hour` | `day`)
+The `days` query parameter accepts 1 through 30 and defaults to 7. Set `granularity` to
+`hour` for 24 buckets per day or `day` for one per day. The default `auto` uses hourly
+buckets for one day and daily buckets for longer windows.
 
-**Response:** Array of activity data points.
+The response object contains `days`, the resolved `granularity`, `points` and `warnings`.
+Each point includes `date`, the UTC `bucket_start`, `requests`, and the number of distinct
+`users` who created sessions in the bucket.
+
+- `request_metrics_partial` means request counts are lower bounds. They cover only the
+  responding worker’s retained samples since its last restart. A zero can mean missing history.
+- `request_metrics_unavailable` and `user_metrics_unavailable` identify failures reading
+  the request and session series independently.
 
 ---
 
@@ -60,6 +69,13 @@ Delete a user. Privileged action.
 Reset a user's password.
 
 **Body:** `{ temporary_password: string, force_password_change?: boolean, reason: string, admin_password?: string }`
+
+### POST /admin/users/{userId}/security-unlock
+Clear a user's account security lock. Privileged action. API keys created in the 7 days before the lock stay suspended until the user restores them.
+
+**Body:** `{ reason: string, admin_password?: string }`
+
+**Response:** `{ unlocked: boolean }` (`false` when the account was not locked)
 
 ### GET /admin/users/{userId}/org-memberships
 List organizations the user belongs to.

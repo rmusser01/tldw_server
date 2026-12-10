@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Empty, Input, Spin, Tag, Typography } from "antd"
+import { Button, Empty, Input, Modal, Spin, Tag, Typography } from "antd"
 import { Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
@@ -36,7 +36,11 @@ const filterTemplates = (templates: FlashcardTemplate[], query: string): Flashca
   })
 }
 
-export const TemplatesTab: React.FC = () => {
+export interface TemplatesTabProps {
+  onDirtyChange?: (dirty: boolean) => void
+}
+
+export const TemplatesTab: React.FC<TemplatesTabProps> = ({ onDirtyChange }) => {
   const { t } = useTranslation(["option", "common"])
   const message = useAntdMessage()
   const templatesQuery = useFlashcardTemplatesQuery()
@@ -50,7 +54,12 @@ export const TemplatesTab: React.FC = () => {
   const [selectedTemplateId, setSelectedTemplateId] = React.useState<number | null>(() => templates[0]?.id ?? null)
   const [isCreating, setIsCreating] = React.useState(false)
   const [isTemplateDirty, setIsTemplateDirty] = React.useState(false)
+  const [formResetNonce, setFormResetNonce] = React.useState(0)
   const [optimisticTemplate, setOptimisticTemplate] = React.useState<FlashcardTemplate | null>(null)
+
+  React.useEffect(() => {
+    onDirtyChange?.(isTemplateDirty)
+  }, [isTemplateDirty, onDirtyChange])
 
   const visibleTemplates = React.useMemo(() => {
     if (!optimisticTemplate) {
@@ -96,57 +105,68 @@ export const TemplatesTab: React.FC = () => {
     }
   }, [filteredTemplates, isCreating, isTemplateDirty, selectedTemplateId])
 
-  const confirmDiscardTemplateChanges = React.useCallback(() => {
-    if (!isTemplateDirty) {
-      return true
-    }
-    const shouldDiscard = window.confirm(
-      t("option:flashcards.templatesDiscardChangesConfirm", {
-        defaultValue: "Discard unsaved template changes?"
+  const confirmDiscardAndRun = React.useCallback(
+    (action: () => void) => {
+      if (!isTemplateDirty) {
+        action()
+        return
+      }
+      Modal.confirm({
+        title: t("option:flashcards.templatesDiscardChangesConfirm", {
+          defaultValue: "Discard unsaved template changes?"
+        }),
+        okText: t("common:discard", { defaultValue: "Discard" }),
+        cancelText: t("common:cancel", { defaultValue: "Cancel" }),
+        okButtonProps: { danger: true },
+        onOk: () => {
+          setIsTemplateDirty(false)
+          action()
+        }
       })
-    )
-    if (shouldDiscard) {
-      setIsTemplateDirty(false)
-    }
-    return shouldDiscard
-  }, [isTemplateDirty, t])
+    },
+    [isTemplateDirty, t]
+  )
 
   const handleStartCreate = React.useCallback(() => {
     if (isMutating) {
       return
     }
-    if (!confirmDiscardTemplateChanges()) {
-      return
-    }
-    setIsCreating(true)
-    setSelectedTemplateId(null)
-  }, [confirmDiscardTemplateChanges, isMutating])
+    confirmDiscardAndRun(() => {
+      setIsCreating(true)
+      setSelectedTemplateId(null)
+    })
+  }, [confirmDiscardAndRun, isMutating])
 
-  const handleSelectTemplate = React.useCallback((templateId: number) => {
-    if (isMutating) {
-      return
-    }
-    if (!isCreating && templateId === selectedTemplateId) {
-      return
-    }
-    if (!confirmDiscardTemplateChanges()) {
-      return
-    }
-    setSelectedTemplateId(templateId)
-    setIsCreating(false)
-  }, [confirmDiscardTemplateChanges, isCreating, isMutating, selectedTemplateId])
+  const handleSelectTemplate = React.useCallback(
+    (templateId: number) => {
+      if (isMutating) {
+        return
+      }
+      if (!isCreating && templateId === selectedTemplateId) {
+        return
+      }
+      confirmDiscardAndRun(() => {
+        setSelectedTemplateId(templateId)
+        setIsCreating(false)
+      })
+    },
+    [confirmDiscardAndRun, isCreating, isMutating, selectedTemplateId]
+  )
 
   const handleCancelCreate = React.useCallback(() => {
     if (isMutating) {
       return
     }
-    if (!confirmDiscardTemplateChanges()) {
-      return
-    }
-    setIsCreating(false)
-    setIsTemplateDirty(false)
-    setSelectedTemplateId(filteredTemplates[0]?.id ?? templates[0]?.id ?? null)
-  }, [confirmDiscardTemplateChanges, filteredTemplates, isMutating, templates])
+    confirmDiscardAndRun(() => {
+      if (isCreating) {
+        setIsCreating(false)
+        setSelectedTemplateId(filteredTemplates[0]?.id ?? templates[0]?.id ?? null)
+      } else {
+        setFormResetNonce((n) => n + 1)
+      }
+      setIsTemplateDirty(false)
+    })
+  }, [confirmDiscardAndRun, filteredTemplates, isCreating, isMutating, templates])
 
   const handleCreate = React.useCallback(
     async (values: FlashcardTemplateCreate) => {
@@ -202,48 +222,52 @@ export const TemplatesTab: React.FC = () => {
     [activeTemplate, message, searchValue, t, updateMutation]
   )
 
-  const handleDelete = React.useCallback(async () => {
+  const handleDelete = React.useCallback(() => {
     if (!activeTemplate) {
       return
     }
 
-    const shouldDelete = window.confirm(
-      t("option:flashcards.templatesDeleteConfirm", {
+    Modal.confirm({
+      title: t("option:flashcards.templatesDeleteConfirm", {
         defaultValue: "Delete this template?"
-      })
-    )
-    if (!shouldDelete) {
-      return
-    }
-
-    try {
-      await deleteMutation.mutateAsync({
-        templateId: activeTemplate.id,
-        expectedVersion: activeTemplate.version
-      })
-      if (optimisticTemplate?.id === activeTemplate.id) {
-        setOptimisticTemplate(null)
+      }),
+      content: activeTemplate.name,
+      okText: t("common:delete", { defaultValue: "Delete" }),
+      cancelText: t("common:cancel", { defaultValue: "Cancel" }),
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await deleteMutation.mutateAsync({
+            templateId: activeTemplate.id,
+            expectedVersion: activeTemplate.version
+          })
+          if (optimisticTemplate?.id === activeTemplate.id) {
+            setOptimisticTemplate(null)
+          }
+          message.success(
+            t("common:deleted", {
+              defaultValue: "Deleted"
+            })
+          )
+          const remainingVisibleTemplates = visibleTemplates.filter(
+            (template) => template.id !== activeTemplate.id
+          )
+          const remainingFilteredTemplates = filterTemplates(remainingVisibleTemplates, searchValue)
+          if (remainingFilteredTemplates.length > 0) {
+            setSelectedTemplateId(remainingFilteredTemplates[0].id)
+          } else if (remainingVisibleTemplates.length > 0) {
+            setSearchValue("")
+            setSelectedTemplateId(remainingVisibleTemplates[0].id)
+          } else {
+            setSelectedTemplateId(null)
+          }
+          setIsTemplateDirty(false)
+          setIsCreating(false)
+        } catch (error: unknown) {
+          message.error(error instanceof Error ? error.message : "Failed to delete template")
+        }
       }
-      message.success(
-        t("common:deleted", {
-          defaultValue: "Deleted"
-        })
-      )
-      const remainingVisibleTemplates = visibleTemplates.filter((template) => template.id !== activeTemplate.id)
-      const remainingFilteredTemplates = filterTemplates(remainingVisibleTemplates, searchValue)
-      if (remainingFilteredTemplates.length > 0) {
-        setSelectedTemplateId(remainingFilteredTemplates[0].id)
-      } else if (remainingVisibleTemplates.length > 0) {
-        setSearchValue("")
-        setSelectedTemplateId(remainingVisibleTemplates[0].id)
-      } else {
-        setSelectedTemplateId(null)
-      }
-      setIsTemplateDirty(false)
-      setIsCreating(false)
-    } catch (error: unknown) {
-      message.error(error instanceof Error ? error.message : "Failed to delete template")
-    }
+    })
   }, [activeTemplate, deleteMutation, message, optimisticTemplate?.id, searchValue, t, visibleTemplates])
 
   if (templatesQuery.isLoading) {
@@ -261,6 +285,10 @@ export const TemplatesTab: React.FC = () => {
         title={t("option:flashcards.templatesLoadError", {
           defaultValue: "Could not load templates."
         })}
+        action={{
+          label: t("common:retry", { defaultValue: "Retry" }),
+          onClick: () => void templatesQuery.refetch()
+        }}
       >
         {
           templatesQuery.error instanceof Error
@@ -321,6 +349,7 @@ export const TemplatesTab: React.FC = () => {
                   key={template.id}
                   type="button"
                   disabled={isMutating}
+                  aria-current={isSelected ? "true" : undefined}
                   className={`w-full rounded border p-3 text-left transition ${
                     isSelected
                       ? "border-primary bg-surface2"
@@ -368,6 +397,7 @@ export const TemplatesTab: React.FC = () => {
           />
         ) : activeTemplate ? (
           <FlashcardTemplateForm
+            key={`${activeTemplate.id}-${formResetNonce}`}
             mode="edit"
             template={activeTemplate}
             submitting={updateMutation.isPending}

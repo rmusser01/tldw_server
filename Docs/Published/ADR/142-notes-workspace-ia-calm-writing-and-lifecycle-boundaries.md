@@ -1,0 +1,46 @@
+# ADR-142: Notes Workspace IA, Calm Writing Canvas, Dark-Paper Studio, Tasks Scope, and Sync-Aware Purge Policy
+
+**Status:** Accepted
+**Date:** 2026-12-05
+**Backfilled from:** not backfilled
+**Decision owner:** Repository owner (product decisions 1–6)
+**Related task:** TASK-16052
+**Related spec/plan:** `IMPLEMENTATION_PLAN_notes_ux_remediation.md`
+
+## Decision
+
+Establish `/notes` around a unified 4-concept organization model (Scopes/Views, Collections with Manual + Smart Rules, Tags, and lightweight Saved Filters), a calm full-height writing surface with zero-click draft capture and a collapsible Right Inspector rail, a theme-aware Dark-Paper Notes Studio with an explicit Light-Paper Print Preview toggle, a first-class `/notes?view=tasks` scope inside `/notes`, retention of the uncontrolled `contentEditable` Rich bridge for Horizons 0–1 (deferring any `@tiptap/react` migration to ADR-031-gated Horizon 2 evaluation), and explicit Sync-aware Permanent Delete / Empty Trash operations behind `confirmDanger`.
+
+## Context
+
+An independent HCI/UX and backend-to-UI audit of `/notes` (`TASK-16052`) identified systemic usability friction across writing, organization, connected knowledge, tasks, Notes Studio, and cross-surface handoffs:
+
+- **Taxonomy sprawl:** Nine overlapping primitives competed inside a `50%`-height sidebar control stack, with inverted API naming (`/notes/collections` exposed as `"Saved filter"` while `/notes/moodboards` was exposed as `"Collection"`), no UI to remove a note from a Collection, and `Inbox` conflated as a mutually exclusive view mode.
+- **Chrome suffocation:** Duplicate titles, top-level `Create study pack`/`Save & new` buttons, Connections and Table of Contents stacked above text, wrapping 2-to-4-row Formatting+Assist toolbars, and restrictive `notesEditorMaxHeight` caps (`0.42×` viewport in Split) squeezed the writing canvas to ~200px on `1024×768` and ~131px on `390×844`.
+- **Dark-Mode & Token defects:** `NotesStudioView` hardcoded `#fffdf8` white paper under `text-text` (`#e7e9ee` in Dark Mode, ~1.19:1 contrast); Cytoscape ignored runtime theme changes; `text-error`/`border-error`/`bg-surface3` were absent from `tailwind.config.js`; `TaskChecklistPreview` had zero CSS rules and received wikilink-transformed preview content.
+- **Unexposed backend depth & missing Trash lifecycle:** 10 of 14 `notes_tasks.py` endpoints (global tasks, metadata, reconcile, drift resolution), 9 of 11 attachment management endpoints, Studio diagram generation, Graph orphans, and Moodboard unpin/smart rules had no UI, while Trash lacked Permanent Delete / Empty Trash.
+
+## Alternatives considered
+
+| Option | Why rejected |
+| --- | --- |
+| Keep `"Saved filters"` (`/notes/collections`) and `"Collections"` (`/notes/moodboards`) as co-equal competing sidebars indefinitely | Sustains permanent user confusion and naming inversion; consolidating into Collections (Manual + Smart Rules) while preserving `/notes/collections` for Chat folders and an interim lightweight preset menu avoids breaking existing users or Chat. |
+| Replace blank new-note surface with a modal/placeholder empty state | Adds an extra click for quick capture; zero-click instant draft capture with progressive hiding of disabled secondary chrome keeps friction minimal while eliminating visual noise. |
+| Always render Notes Studio on light `#fffdf8` paper in Dark Mode | Blinding in dark workspaces; defaulting to a `DESIGN.md` Dark-Paper palette with an explicit `"Print preview (Light paper)"` toggle serves both dark-room study and print inspection. |
+| Immediately replace the uncontrolled `contentEditable` bridge with `@tiptap/react` | High regression risk against `ADR-031` lossless Markdown byte preservation and `NE03`/`NE06` contracts; hardening the existing bridge first (placeholder + wikilink combobox) delivers immediate UX parity safely. |
+| Create a new top-level `/tasks` route | Adds global navigation clutter before non-note tasks exist; `/notes?view=tasks` surfaces canonical `note_tasks` cleanly inside `/notes` first. |
+| Hard-delete SQLite/Postgres rows unconditionally regardless of Sync v2 retention fences | Violates `ADR-031`/`037`/`038`/`040`/`065` retention and tombstone safety contracts; Sync-aware purge must enforce explicit confirmation, honor Sync retention windows when Sync v2 is active, and communicate clearly when cloud/sync history is retained per policy. |
+
+## Consequences
+
+1. **Organization & Collections (`ADR-040`):** Collections (`moodboards`) become the primary curated + smart-rule grouping surface with explicit Add/Remove (`DELETE .../moodboards/{id}/notes/{note_id}`) and Smart Rule editing. Saved keyword filters (`/notes/collections`) remain as a lightweight filter preset menu in the interim (and remain untouched for Chat folders), with one-click migration into Smart Collections. `Inbox` (`captured` tag) becomes a scope filter orthogonal to `List` / `Timeline` / `Graph`.
+2. **Calm Writing & Progressive Disclosure (`ADR-031`):** Blank drafts open ready to type while hiding disabled secondary actions (`Save & new`, `Create study pack`, `AI Assist`, `Generate title`, `Connections`, `Export`) until title or content is entered. `Outline`, `Connections`, `Tasks`, `Sources/Provenance`, and `Attachments` consolidate into a collapsible Right Inspector rail while keeping existing test IDs and accessibility contracts intact.
+3. **Notes Studio Theming (`ADR-040`):** `NotesStudioView` defaults to a `DESIGN.md` Dark-Paper surface in Dark Mode (`#171a1f`, `#2b313b` rules, `#e7e9ee` ink) with an explicit `"Print preview (Light paper)"` toggle using isolated `#1f2328` ink on `#fffdf8`. Print CSS emits literal `@page { size: ... }` rules.
+4. **Rich Editor Bridge (`ADR-031`):** Horizons 0–1 retain the uncontrolled `contentEditable` Rich bridge with CSS placeholder and `[[wikilink]]` autocomplete parity; any Horizon 2 `@tiptap/react` adoption remains gated on lossless Markdown roundtrip proofs.
+5. **Sync-Aware Permanent Delete & Empty Trash (`ADR-031`, `ADR-037`, `ADR-038`, `ADR-040`, `ADR-065`):** Trash adds single-note `"Delete permanently"` and `"Empty Trash"` behind `confirmDanger`. When Sync v2 is inactive (local-only), trashed notes are permanently purged from the local DB; when Sync v2 retention is active, purge removes the trashed note from local Trash/UI (or records Sync-safe purge semantics) and explicitly informs the user when cloud/sync history is retained per sync policy.
+6. **Tasks Scope (`ADR-039`):** `/notes?view=tasks` exposes `GET /api/v1/notes/tasks`, task metadata (`due_date`, `priority`, `estimate`), manual reconciliation, and projection drift review/resolution inside `/notes`.
+
+## Follow-up
+
+- `TASK-16052` tracks Horizons 0–2 implementation, backend purge endpoint, frontend/backend tests, typecheck, and Bandit verification.
+- Governing ADRs preserved: [ADR-031](031-notes-capability-sync-domains.md), [ADR-037](037-canonical-notes-link-sync-and-derived-graph-projections.md), [ADR-038](038-canonical-notes-attachment-registry-and-blob-lifecycle.md), [ADR-039](039-canonical-notes-task-sync-and-derived-checklist-projections.md), [ADR-040](040-synchronized-moodboards-and-studio-authority.md), [ADR-065](065-independent-notes-knowledge-provenance.md).

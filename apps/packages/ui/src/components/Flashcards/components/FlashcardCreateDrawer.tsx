@@ -7,6 +7,7 @@ import {
   Drawer,
   Form,
   Input,
+  Modal,
   Select,
   Space,
   Typography
@@ -24,7 +25,7 @@ import {
   useDebouncedFormField,
   type UseFlashcardQueriesOptions
 } from "../hooks"
-import { FLASHCARDS_DRAWER_WIDTH_PX } from "../constants"
+import { FLASHCARDS_DRAWER_WRAPPER_STYLE } from "../constants"
 import { MarkdownWithBoundary } from "./MarkdownWithBoundary"
 import { FlashcardImageInsertButton } from "./FlashcardImageInsertButton"
 import { FlashcardDeckReferenceSection } from "./FlashcardDeckReferenceSection"
@@ -408,18 +409,50 @@ export const FlashcardCreateDrawer: React.FC<
     [createTemplateMutation, message, t]
   )
 
+  const hasUnsavedDraft = React.useMemo(() => {
+    const hasFront = Boolean(frontValue && frontValue.trim())
+    const hasBack = Boolean(backValue && backValue.trim())
+    const hasExtra = Boolean(extraPreview && extraPreview.trim())
+    const hasNotes = Boolean(notesPreview && notesPreview.trim())
+    const hasTags = Array.isArray(selectedTags) && selectedTags.length > 0
+    return hasFront || hasBack || hasExtra || hasNotes || hasTags
+  }, [backValue, extraPreview, frontValue, notesPreview, selectedTags])
+
+  const handleRequestClose = React.useCallback(() => {
+    if (createMutation.isPending) return
+    if (!hasUnsavedDraft) {
+      onClose()
+      return
+    }
+    Modal.confirm({
+      title: t("option:flashcards.discardDraftTitle", {
+        defaultValue: "Discard unsaved flashcard?"
+      }),
+      content: t("option:flashcards.discardDraftBody", {
+        defaultValue: "You have unsaved content in this card. Closing will discard it."
+      }),
+      okText: t("common:discard", { defaultValue: "Discard" }),
+      cancelText: t("common:keepEditing", { defaultValue: "Keep editing" }),
+      okButtonProps: { danger: true },
+      onOk: () => {
+        form.resetFields()
+        onClose()
+      }
+    })
+  }, [createMutation.isPending, form, hasUnsavedDraft, onClose, t])
+
   return (
     <>
     <Drawer
       placement="right"
-      styles={{ wrapper: { width: FLASHCARDS_DRAWER_WIDTH_PX } }}
+      styles={{ wrapper: FLASHCARDS_DRAWER_WRAPPER_STYLE }}
       open={open}
-      onClose={onClose}
+      onClose={handleRequestClose}
       title={t("option:flashcards.createCard", { defaultValue: "Create Flashcard" })}
       footer={
         <div className="flex justify-end">
           <Space>
-            <Button onClick={onClose}>
+            <Button onClick={handleRequestClose}>
               {t("common:cancel", { defaultValue: "Cancel" })}
             </Button>
             <Button

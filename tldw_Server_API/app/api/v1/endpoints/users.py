@@ -99,6 +99,7 @@ import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
 import tldw_Server_API.app.core.AuthNZ.database as _database
 import tldw_Server_API.app.core.AuthNZ.email_change as _email_change
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
 import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
 import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
 import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
@@ -147,13 +148,15 @@ def _profile_error_response(
     error_code: str,
     detail: str,
     errors: Optional[list[UserProfileErrorDetail]] = None,
+    retry_after: int | None = None,
 ) -> JSONResponse:
     payload = UserProfileErrorResponse(
         error_code=error_code,
         detail=detail,
         errors=errors or [],
     )
-    return JSONResponse(status_code=status_code, content=payload.model_dump())
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(status_code=status_code, content=payload.model_dump(), headers=headers)
 
 
 def _legacy_profile_command_response(
@@ -165,6 +168,7 @@ def _legacy_profile_command_response(
             error_code=result.error_code or "profile_update_invalid",
             detail=result.detail or "One or more updates failed validation",
             errors=[UserProfileErrorDetail(**item) for item in result.skipped],
+            retry_after=result.retry_after,
         )
     return UserProfileUpdateResponse(
         profile_version=result.profile_version,
@@ -675,11 +679,13 @@ async def update_user_profile(
                     ),
                 )
             except _email_change.EmailChangeRefused as exc:
+                # Returned, not raised: the request transaction commits, and with it the count of a wrong password.
                 return _profile_error_response(
-                    status_code=status.HTTP_403_FORBIDDEN,
+                    status_code=exc.status_code,
                     error_code=exc.code,
                     detail=exc.detail,
                     errors=[UserProfileErrorDetail(key="email", message=exc.code)],
+                    retry_after=exc.retry_after,
                 )
             try:
                 write = await update_user_email(
@@ -695,6 +701,7 @@ async def update_user_profile(
                 ) from None
 
             if write.affected_user_ids:
+                await _identity_write_limits.count(db, user_id, _identity_write_limits.EMAIL_CHANGE)
                 await _notify_email_change(http_request, user_context, request.email)
             updates_made = True
             user_context["email"] = request.email.lower()
@@ -780,11 +787,24 @@ async def change_password(
         if not password_hash:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+        # Five wrong passwords in 15 minutes stop the check for this user, on every route that makes it (TASK-15641).
+        wait = await _identity_write_limits.seconds_until_allowed(db, user_id, _identity_write_limits.WRONG_PASSWORD)
+        if wait is not None:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many wrong passwords. Try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
         # Verify current password
         is_valid, _ = password_service.verify_password(request.current_password, password_hash)
         if not is_valid:
             logger.warning(f"Failed password change attempt for user {username}")
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Current password is incorrect")
+            await _identity_write_limits.count(db, user_id, _identity_write_limits.WRONG_PASSWORD)
+            # Returned, not raised: a raise rolls the request transaction back and the count with it.
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Current password is incorrect"}
+            )
 
         # Validate new password strength
         try:

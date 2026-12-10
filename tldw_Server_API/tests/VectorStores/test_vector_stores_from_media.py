@@ -1,4 +1,5 @@
 import os
+from contextlib import nullcontext
 import types
 import pytest
 from fastapi.testclient import TestClient
@@ -38,9 +39,14 @@ class FakeAdapter:
         self._initialized=False
         self.config = types.SimpleNamespace(embedding_dim=1536)
         self.collections={}
-        self.manager = types.SimpleNamespace(get_or_create_collection=self.get_or_create_collection)
+        self.manager = types.SimpleNamespace(
+            get_or_create_collection=self.get_or_create_collection,
+            get_existing_collection_strict=self.collections.__getitem__, storage_access=nullcontext,
+        )
     async def initialize(self):
         self._initialized=True
+    async def close(self):
+        self._initialized=False
     def get_or_create_collection(self, name):
         if name not in self.collections:
             self.collections[name] = FakeCollection(name)
@@ -82,10 +88,10 @@ def client(monkeypatch):
         return fake
     monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
     # mock embeddings batch to fixed vectors
-    def fake_create_embeddings_batch(texts, app_config, model_id):
+    async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         dim = 8
         return [[0.0]*dim for _ in texts]
-    monkeypatch.setattr(vs, 'create_embeddings_batch', fake_create_embeddings_batch)
+    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
     # override user dep
     async def override_user():
         return User(id=1, username='tester', email='t@e.com', is_active=True, is_admin=True)

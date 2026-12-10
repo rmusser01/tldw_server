@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import BinaryIO
+
+from tldw_Server_API.app.core.Persona.visual_video import MAX_VISUAL_VIDEO_BYTES
 
 from .constants import (
     ALLOWED_TOP_LEVEL_DIRS,
@@ -22,6 +27,7 @@ def validate_archive_members(
     max_member_size_bytes: int = DEFAULT_MAX_MEMBER_SIZE_BYTES,
     max_archive_size_bytes: int = DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
     max_members: int | None = None,
+    allow_video_members: bool = False,
 ) -> list[str]:
     """Validate archive member names and size limits without extracting files."""
     normalized_members: list[str] = []
@@ -49,7 +55,15 @@ def validate_archive_members(
 
                 _validate_top_level_member(normalized_name)
 
-                if info.file_size > max_member_size_bytes:
+                member_limit = max_member_size_bytes
+                if (
+                    allow_video_members
+                    and max_member_size_bytes == DEFAULT_MAX_MEMBER_SIZE_BYTES
+                    and normalized_name.startswith("assets/persona_visuals/")
+                    and normalized_name.endswith(".webm")
+                ):
+                    member_limit = MAX_VISUAL_VIDEO_BYTES
+                if info.file_size > member_limit:
                     raise ValueError(f"archive_member_too_large: {normalized_name}")
 
                 total_uncompressed_size += info.file_size
@@ -67,6 +81,25 @@ def validate_archive_members(
             f"missing_required_archive_member: {sorted(missing_members)[0]}"
         )
     return normalized_members
+
+
+@contextmanager
+def staged_video_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> Iterator[Path]:
+    """Stream one bounded member into private local scratch for video validation."""
+    if not 0 < info.file_size <= MAX_VISUAL_VIDEO_BYTES:
+        raise ValueError("invalid_archive_video_size")
+    with TemporaryDirectory(prefix="persona-native-video-") as directory:
+        path = Path(directory) / "clip.webm"
+        size = 0
+        with archive.open(info) as source, path.open("xb") as target:
+            while chunk := source.read(1024 * 1024):
+                size += len(chunk)
+                if size > info.file_size:
+                    raise ValueError("invalid_archive_video_size")
+                target.write(chunk)
+        if size != info.file_size:
+            raise ValueError("invalid_archive_video_size")
+        yield path
 
 
 def _validate_directory_member_name(member_name: str) -> None:

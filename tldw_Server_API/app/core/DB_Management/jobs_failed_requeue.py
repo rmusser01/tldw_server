@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from contextlib import AbstractContextManager, closing, nullcontext, suppress
+from contextlib import AbstractContextManager, closing, nullcontext
 from datetime import datetime
-from time import monotonic, sleep
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
 from tldw_Server_API.app.core.exceptions import JobsRetryAdmissionIndexError
 from tldw_Server_API.app.core.Jobs.operations.contracts import AdmissionResult, CreateJobCommand
 
@@ -65,27 +65,6 @@ def _pg_retry_admission_index_state(executor: Any) -> tuple[bool, bool, bool] | 
     )
     row = executor.fetchone()
     return (bool(row[0]), bool(row[1]), bool(row[2])) if row is not None else None
-
-
-def _lock_pg_retry_admission_index(executor: Any) -> None:
-    """Acquire without a held snapshot, using positive timeouts or a 30s fallback."""
-    executor.execute(
-        "SELECT MIN(NULLIF(setting,'0')::bigint) FROM pg_settings "
-        "WHERE name IN ('lock_timeout','statement_timeout')"
-    )
-    deadline = monotonic() + float(executor.fetchone()[0] or 30_000) / 1000
-    # A blocking advisory-lock SELECT retains a snapshot that a partial index
-    # builder can wait for. Each autocommit try releases its snapshot instead.
-    while True:
-        executor.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (_PG_RETRY_ADMISSION_INDEX_LOCK,),
-        )
-        if executor.fetchone()[0]:
-            return
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            raise JobsRetryAdmissionIndexError("Jobs retry-admission index advisory lock timeout")
-        sleep(min(0.05, remaining))
 
 
 def _sqlite_retry_admission_index_matches(executor: Any) -> bool:
@@ -169,10 +148,10 @@ def ensure_retry_admission_index(executor: Any, *, backend: str) -> None:
                 "Jobs retry-admission index definition collision or verification failed; refusing replacement"
             )
     elif backend == "postgres":
-        import psycopg
-
-        _lock_pg_retry_admission_index(executor)
-        try:
+        with pg_migration_lock(
+            executor, _PG_RETRY_ADMISSION_INDEX_LOCK,
+            timeout_error=JobsRetryAdmissionIndexError("Jobs retry-admission index advisory lock timeout"),
+        ):
             state = _pg_retry_admission_index_state(executor)
             if state is not None and not state[0]:
                 raise JobsRetryAdmissionIndexError("Jobs retry-admission index definition collision; refusing replacement")
@@ -185,11 +164,6 @@ def ensure_retry_admission_index(executor: Any, *, backend: str) -> None:
                 )
             if _pg_retry_admission_index_state(executor) != (True, True, True):
                 raise JobsRetryAdmissionIndexError("Jobs retry-admission index verification failed")
-        finally:
-            with suppress(psycopg.Error):
-                executor.execute(
-                    "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (_PG_RETRY_ADMISSION_INDEX_LOCK,),
-                )
     else:
         raise ValueError("Unsupported Jobs admission backend")
 

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS prompt_studio_test_cases (
     expected_outputs JSON,
     actual_outputs JSON,
     tags TEXT,
+    tag_list_json TEXT,
     is_golden INTEGER DEFAULT 0,
     is_generated INTEGER DEFAULT 0,
     client_id TEXT NOT NULL,

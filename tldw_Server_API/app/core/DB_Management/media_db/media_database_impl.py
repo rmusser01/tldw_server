@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     get_chunking_template,
     process_chunks,
     process_unvectorized_chunks,
+    replace_unvectorized_chunk_snapshot,
     update_chunking_template,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
@@ -133,6 +134,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_c
     update_claims_monitoring_config,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_event_ops import (
+    count_claims_monitoring_export_candidates,
     get_claims_monitoring_event,
     get_claims_monitoring_event_export_data_bounded,
     get_claims_monitoring_event_high_water,
@@ -160,9 +162,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification
     get_claim_notification,
     get_claim_notifications_by_ids,
     get_latest_claim_notification,
+    insert_claim_assignment_notifications,
     insert_claim_notification,
     list_claim_notifications,
     mark_claim_notifications_delivered,
+    update_claims_delivery_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_read_ops import (
     get_claim_with_media,
@@ -402,6 +406,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.tts_history_ops imp
     count_tts_history,
     create_tts_history_entry,
     get_tts_history_entry,
+    get_tts_history_output_watermark,
+    has_tts_history_table,
     list_tts_history,
     list_tts_history_user_ids,
     mark_tts_history_artifacts_deleted_for_file_id,
@@ -548,6 +554,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_str
 from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_schema_version import (
     get_db_version,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import VERIFICATION_COUNTS_DDL
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
@@ -556,6 +563,7 @@ class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
     client_id: str
+    db_path_str: str
     backend_type: BackendType
     backend: DatabaseBackend
     _persistent_conn: sqlite3.Connection | None
@@ -1036,21 +1044,7 @@ class MediaDatabase:
     END;
     """
 
-    _FTS_TABLES_SQL = """
-    -- FTS Tables (Executed Separately) --
-    CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
-        title,
-        content,
-        content='Media',    -- Keep reference to source table
-        content_rowid='id' -- Link to Media.id
-    );
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS keyword_fts USING fts5(
-        keyword,
-        content='Keywords',    -- Keep reference to source table
-        content_rowid='id'  -- Link to Keywords.id
-    );
-
+    _CLAIMS_FTS_TABLE_SQL = """
     -- Optional FTS for Claims (content-backed; Stage 1 has no triggers)
     CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(
         claim_text,
@@ -1084,7 +1078,7 @@ class MediaDatabase:
     END;
     """
 
-    _CLAIMS_TABLE_SQL = """
+    _CLAIMS_TABLE_SQL = VERIFICATION_COUNTS_DDL + """
     -- Claims table for ingestion-time factual statements tied to media chunks
     CREATE TABLE IF NOT EXISTS Claims (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1216,7 +1210,8 @@ class MediaDatabase:
         severity TEXT,
         payload_json TEXT,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user ON claims_monitoring_events(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);
@@ -1316,7 +1311,8 @@ class MediaDatabase:
         resource_id TEXT,
         payload_json TEXT NOT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        delivered_at DATETIME
+        delivered_at DATETIME,
+        delivery_receipts TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_user ON claims_notifications(user_id);
     CREATE INDEX IF NOT EXISTS idx_claims_notifications_kind ON claims_notifications(kind);
@@ -2094,6 +2090,7 @@ class MediaDatabase:
     lookup_section_for_offset = lookup_section_for_offset
     process_chunks = process_chunks
     process_unvectorized_chunks = process_unvectorized_chunks
+    replace_unvectorized_chunk_snapshot = replace_unvectorized_chunk_snapshot
     mark_embeddings_error = mark_embeddings_error
     _get_txn_conn = _get_txn_conn
     _set_txn_conn = _set_txn_conn
@@ -2171,6 +2168,8 @@ class MediaDatabase:
     cleanup_claims_analytics_exports = cleanup_claims_analytics_exports
     delete_claims_analytics_exports = delete_claims_analytics_exports
     insert_claim_notification = insert_claim_notification
+    insert_claim_assignment_notifications = insert_claim_assignment_notifications
+    update_claims_delivery_receipts = update_claims_delivery_receipts
     get_claim_notification = get_claim_notification
     get_latest_claim_notification = get_latest_claim_notification
     list_claim_notifications = list_claim_notifications
@@ -2239,6 +2238,7 @@ class MediaDatabase:
     upsert_claims_monitoring_health = upsert_claims_monitoring_health
     insert_claims_monitoring_event = insert_claims_monitoring_event
     get_claims_monitoring_event = get_claims_monitoring_event
+    count_claims_monitoring_export_candidates = count_claims_monitoring_export_candidates
     get_claims_monitoring_event_high_water = get_claims_monitoring_event_high_water
     get_claims_monitoring_event_export_data_bounded = get_claims_monitoring_event_export_data_bounded
     get_claims_monitoring_event_payload_bounded = get_claims_monitoring_event_payload_bounded
@@ -2293,6 +2293,8 @@ class MediaDatabase:
     get_tts_history_entry = get_tts_history_entry
     update_tts_history_favorite = update_tts_history_favorite
     soft_delete_tts_history_entry = soft_delete_tts_history_entry
+    get_tts_history_output_watermark = get_tts_history_output_watermark
+    has_tts_history_table = has_tts_history_table
     mark_tts_history_artifacts_deleted_for_output = mark_tts_history_artifacts_deleted_for_output
     mark_tts_history_artifacts_deleted_for_file_id = mark_tts_history_artifacts_deleted_for_file_id
     purge_tts_history_for_user = purge_tts_history_for_user

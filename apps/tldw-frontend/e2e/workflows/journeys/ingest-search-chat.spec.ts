@@ -19,6 +19,7 @@ import {
   LARCH_SOURCE,
   ROWAN_QUESTION,
   PRICE_QUESTION,
+  createUat390RunId,
   assertCitedRowanAnswer,
   assertFullSourceHandoff,
   assertPriceAbstention,
@@ -49,8 +50,7 @@ test.describe('Ingest -> Search -> Chat journey', () => {
     expect(serverInfo.available, 'Owned backend is required; unavailable is not a pass').toBe(true);
     // Remove the legacy title-settings fixture fulfillment before navigation.
     await page.unrouteAll({ behavior: 'wait' });
-    // Hyphenated numeric UUID groups can trigger the real phone-number redactor.
-    const runId = `uat390-${randomUUID().replaceAll('-', '_')}`;
+    const runId = createUat390RunId(randomUUID());
     const evidence: Record<string, unknown> = {
       runId,
       mode,
@@ -364,8 +364,11 @@ test.describe('Ingest -> Search -> Chat journey', () => {
         const successfulEnd = events.filter(entry => entry.event === 'stream_end');
         expect(successfulEnd).toHaveLength(1);
         expect(successfulEnd[0].data).toMatchObject({ conversation_id: chatId, success: true });
-        const settlement = frames.find(frame => frame.tldw_message_id && frame.choices?.[0]?.finish_reason === 'stop');
+        const settlement = frames.find(frame => frame.tldw_message_id && frame.object === 'chat.completion.chunk');
         expect(settlement).toBeDefined();
+        expect(settlement.choices?.[0]?.finish_reason).toBeNull();
+        const terminalStopFrames = frames.filter(frame => frame !== settlement && frame.choices?.[0]?.finish_reason === 'stop');
+        expect(terminalStopFrames).toHaveLength(1);
         const selection = sent.tldw_history_selection_v1;
         expect(selection).toMatchObject({ version: 1, conversation_id: chatId,
           owner_key: expect.stringMatching(/^native-history-v1:sha256:/), cursor: { kind: 'empty' }, messages: [] });

@@ -1,10 +1,6 @@
-import type {
-  PersonaVisualAnimation,
-  PersonaVisualPack,
-  PersonaVisualStateId
-} from "@/types/persona-visuals"
+import type { PersonaVisualPack, PersonaVisualStateId } from "@/types/persona-visuals"
 
-import { getAssetsById, normalizeFrames } from "./personaVisualAssets"
+import { getAssetsById, normalizeFrames, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
 import { getPersonaVisualRenderer } from "./personaVisualRenderers"
 import type { PersonaVisualRenderError } from "./personaVisualTypes"
 
@@ -42,11 +38,6 @@ export type PersonaVisualDiagnosticsInput = {
   includeNoActivePack?: boolean
 }
 
-type ResolvedAnimation = {
-  animation: PersonaVisualAnimation
-  animationId: string
-}
-
 const createDiagnostic = (
   code: PersonaVisualDiagnosticCode,
   severity: PersonaVisualDiagnosticSeverity,
@@ -77,26 +68,6 @@ export const getPersonaVisualDiagnosticToneClassName = (
     return "border-warn/30 bg-warn/10 text-warn"
   }
   return "border-primary/30 bg-primary/10 text-primary"
-}
-
-const resolveAnimationForState = (
-  pack: PersonaVisualPack,
-  visualState: PersonaVisualStateId
-): ResolvedAnimation | null => {
-  const manifest = pack.manifest
-  const stateOrder = [
-    visualState,
-    ...(manifest.fallbacks?.[visualState] || []),
-    ...(visualState === "idle" ? [] : ["idle" as PersonaVisualStateId])
-  ]
-
-  for (const state of stateOrder) {
-    const animationId = manifest.states?.[state]?.animation_id
-    if (!animationId) continue
-    const animation = manifest.animations?.[animationId]
-    if (animation) return { animation, animationId }
-  }
-  return null
 }
 
 export const resolvePersonaVisualDiagnostics = ({
@@ -142,7 +113,10 @@ export const resolvePersonaVisualDiagnostics = ({
     ]
   }
 
-  if (!pack.manifest) {
+  const spriteManifest = pack.renderer_type === "video_clips"
+    ? videoManifestFor(pack)?.fallback_manifest
+    : pack.manifest
+  if (!spriteManifest) {
     return [
       createDiagnostic(
         "missing_manifest",
@@ -165,7 +139,7 @@ export const resolvePersonaVisualDiagnostics = ({
     ]
   }
 
-  const resolved = resolveAnimationForState(pack, visualState)
+  const resolved = resolveSpriteAnimationForState(spriteManifest, visualState)
   const frames = normalizeFrames(resolved?.animation)
   if (!resolved || frames.length === 0 || renderError === "missing_animation") {
     return [

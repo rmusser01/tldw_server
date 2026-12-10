@@ -147,6 +147,10 @@ class DatabaseConfig:
     isolation_level: Optional[str] = None
     connect_timeout: int = 10
 
+    def postgres_pool_limits(self) -> tuple[int, float]:
+        """Return the maximum connections and checkout timeout used by psycopg."""
+        return max(1, int(self.pool_size or 10)), float(self.pool_timeout or 30.0)
+
     def postgres_connection_string(self) -> str:
         """Return the conninfo used by both PostgreSQL connection paths."""
         if self.connection_string:
@@ -431,6 +435,11 @@ class DatabaseBackend(ABC):
     def features(self) -> BackendFeatures:
         """Get backend features."""
         return self._features
+
+    @property
+    def initialized_pool(self) -> ConnectionPool | None:
+        """Return an existing pool without starting a lazy backend."""
+        return self._pool
 
     @property
     @abstractmethod

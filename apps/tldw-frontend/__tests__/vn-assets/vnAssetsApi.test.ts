@@ -21,9 +21,12 @@ import {
   createVNAssetPack,
   createVNPackImportPreview,
   deleteVNAssetPack,
+  deleteVNPackImportPreview,
+  downloadVNPackExport,
   exportVNAssetPack,
   getStarterMatrices,
   getVNAssetGeneration,
+  getVNAssetItemPreview,
   getVNAssetManifest,
   getVNAssetPack,
   getVNAssetReadiness,
@@ -50,6 +53,18 @@ describe('vnAssets api client', () => {
     mocks.apiClient.post.mockResolvedValue({});
   });
 
+  it('loads preview bytes with the caller’s server and abort signal', async () => {
+    const signal = new AbortController().signal;
+    const baseURL = 'https://assets.example.test/api/v1';
+    const blob = new Blob(['preview'], { type: 'image/png' });
+    mocks.apiClient.get.mockResolvedValueOnce(blob);
+
+    await expect(getVNAssetItemPreview(7, 11, { baseURL, signal })).resolves.toBe(blob);
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs/7/items/11/preview', {
+      baseURL, signal, responseType: 'blob',
+    });
+  });
+
   it('calls pack and matrix endpoints with expected paths and payloads', async () => {
     mocks.apiClient.post.mockResolvedValueOnce({ id: 1, title: 'Starter', primary_character_id: 7 });
 
@@ -66,7 +81,7 @@ describe('vnAssets api client', () => {
       title: 'Starter',
       primary_character_id: 7,
     });
-    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs');
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs', undefined);
     expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs/1');
     expect(mocks.apiClient.patch).toHaveBeenCalledWith('/vn/vn-assets/packs/1', { title: 'Updated' });
     expect(mocks.apiClient.delete).toHaveBeenCalledWith('/vn/vn-assets/packs/1');
@@ -78,6 +93,7 @@ describe('vnAssets api client', () => {
   });
 
   it('calls generation, item review, readiness, manifest, and prompt endpoints', async () => {
+    const reviewConfig = { baseURL: 'https://assets.example.test/api/v1' };
     await listVNAssetSlots(1);
     await updateVNAssetSlot(1, 2, { variant_count: 3 });
     await startVNAssetGeneration(1, { slot_ids: [2], variant_count: 1 });
@@ -85,8 +101,8 @@ describe('vnAssets api client', () => {
     await cancelVNAssetGeneration(1);
     await listVNAssetItems(1);
     await reviewVNAssetItem(1, 5, { review_status: 'approved', preferred: true });
-    await bulkReviewVNAssetItems(1, { item_ids: [5, 6], review_status: 'hidden' });
-    await setPreferredVNAssetItem(1, 5);
+    await bulkReviewVNAssetItems(1, { item_ids: [5, 6], review_status: 'hidden' }, reviewConfig);
+    await setPreferredVNAssetItem(1, 5, reviewConfig);
     await getVNAssetReadiness(1);
     await getVNAssetManifest(1);
     await previewVNAssetPrompt(1, { slot_id: 2, variant_index: 0 });
@@ -107,8 +123,8 @@ describe('vnAssets api client', () => {
     expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/packs/1/items/bulk-review', {
       item_ids: [5, 6],
       review_status: 'hidden',
-    });
-    expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/packs/1/items/5/preferred');
+    }, reviewConfig);
+    expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/packs/1/items/5/preferred', undefined, reviewConfig);
     expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs/1/readiness');
     expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/packs/1/manifest');
     expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/packs/1/prompt-preview', {
@@ -119,6 +135,9 @@ describe('vnAssets api client', () => {
 
   it('calls portability export and import endpoints with expected paths and payloads', async () => {
     const archive = new File(['vnpack'], 'pack.tldw-vnpack', { type: 'application/zip' });
+    const { signal } = new AbortController();
+    const config = { baseURL: 'https://example.test/api/v1', headers: { 'X-TLDW-Expected-User-ID': '42' } };
+    const statusConfig = { ...config, signal };
 
     await exportVNAssetPack(9, {
       include_character_payload: true,
@@ -127,10 +146,11 @@ describe('vnAssets api client', () => {
       strict: true,
       warn_for_sharing: true,
       idempotency_key: 'export-1',
-    });
-    await getVNPackExportJob('job-export');
-    await createVNPackImportPreview(archive, 'preview-1');
-    await getVNPackImportPreview(33);
+    }, config);
+    await getVNPackExportJob('job-export', statusConfig);
+    await downloadVNPackExport('job-export', config);
+    await createVNPackImportPreview(archive, 'preview-1', config);
+    await getVNPackImportPreview(33, statusConfig);
     await commitVNPackImport({
       preview_id: 33,
       trust_mode: 'trusted_restore',
@@ -140,8 +160,9 @@ describe('vnAssets api client', () => {
       target_pack_id: 9,
       conflict_decisions: { confirm_all_risky_diffs: true },
       idempotency_key: 'commit-1',
-    });
-    await getVNPackImportJob('job-import');
+    }, config);
+    await getVNPackImportJob('job-import', statusConfig);
+    await deleteVNPackImportPreview(33, config);
 
     expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/packs/9/export', {
       include_character_payload: true,
@@ -150,19 +171,22 @@ describe('vnAssets api client', () => {
       strict: true,
       warn_for_sharing: true,
       idempotency_key: 'export-1',
+    }, config);
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/exports/job-export', statusConfig);
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/exports/job-export/download', {
+      ...config, responseType: 'blob',
     });
-    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/exports/job-export');
     expect(mocks.apiClient.post).toHaveBeenCalledWith(
       '/vn/vn-assets/import/previews',
       expect.any(FormData),
-      expect.objectContaining({ headers: expect.objectContaining({ 'Content-Type': 'multipart/form-data' }) })
+      config,
     );
     const formData = mocks.apiClient.post.mock.calls.find(
       ([url]) => url === '/vn/vn-assets/import/previews'
     )?.[1] as FormData;
     expect(formData.get('archive')).toBe(archive);
     expect(formData.get('idempotency_key')).toBe('preview-1');
-    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/import/previews/33');
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/import/previews/33', statusConfig);
     expect(mocks.apiClient.post).toHaveBeenCalledWith('/vn/vn-assets/import/commit', {
       preview_id: 33,
       trust_mode: 'trusted_restore',
@@ -172,7 +196,8 @@ describe('vnAssets api client', () => {
       target_pack_id: 9,
       conflict_decisions: { confirm_all_risky_diffs: true },
       idempotency_key: 'commit-1',
-    });
-    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/imports/job-import');
+    }, config);
+    expect(mocks.apiClient.get).toHaveBeenCalledWith('/vn/vn-assets/portability/imports/job-import', statusConfig);
+    expect(mocks.apiClient.delete).toHaveBeenCalledWith('/vn/vn-assets/import/previews/33', config);
   });
 });

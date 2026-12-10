@@ -141,13 +141,7 @@ async def _handle_stage_message(
                 root_uuid=root_uuid,
             )
             if skip:
-                payload_result = {
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "embedding_model": embedding_model,
-                    "embedding_provider": embedding_provider,
-                    "total_chunks": 0,
-                }
+                payload_result = jobs_worker._empty_stage_result(result, embedding_model, embedding_provider)
                 jobs_worker._update_root_job(root_uuid, status="completed", result=payload_result)
                 if jobs_worker._should_track_media_state(stage_job_type, payload):
                     jobs_worker._mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
@@ -244,10 +238,9 @@ async def _handle_stage_message(
             user_id_val = locals().get("user_id")
             media_id_val = locals().get("media_id")
             if user_id_val is not None and media_id_val is not None:
-                jobs_worker._mark_media_embeddings_error_safely(
-                    user_id=user_id_val,
-                    media_id=media_id_val,
-                    error_message=str(exc),
+                jobs_worker._project_job_error(
+                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
+                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
         await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
     except Exception as exc:
@@ -259,10 +252,9 @@ async def _handle_stage_message(
             user_id_val = locals().get("user_id")
             media_id_val = locals().get("media_id")
             if user_id_val is not None and media_id_val is not None:
-                jobs_worker._mark_media_embeddings_error_safely(
-                    user_id=user_id_val,
-                    media_id=media_id_val,
-                    error_message=str(exc),
+                jobs_worker._project_job_error(
+                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
+                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
                 )
         await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
 
@@ -322,20 +314,29 @@ async def main() -> None:
     stop_event = asyncio.Event()
     stages = ("chunking", "embedding", "storage", "content") if args.stage == "all" else (args.stage,)
 
-    tasks = []
-    for stage in stages:
-        count = _env_int(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", 1)
-        for idx in range(max(1, count)):
-            worker_id = (os.getenv("EMBEDDINGS_REDIS_WORKER_ID") or f"embeddings-redis-{stage}-{os.getpid()}-{idx}").strip()
-            tasks.append(asyncio.create_task(_worker_loop(stage, worker_id, stop_event)))
+    # The embedding and content stages call the batch function, which refuses until the override store is loaded
+    # (ADR-086). Load it before any stage task exists; a store that cannot be read stops the worker.
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    try:
-        await asyncio.gather(*tasks)
-    except asyncio.CancelledError:
-        stop_event.set()
-    except Exception:
-        stop_event.set()
-        raise
+    async with contextlib.AsyncExitStack() as stack:
+        if args.stage in {"embedding", "content", "all"}:
+            await jobs_worker._enter_override_store(stack, standalone_llm_provider_overrides())
+        tasks = []
+        for stage in stages:
+            count = _env_int(f"EMBEDDINGS_REDIS_WORKERS_{stage.upper()}", 1)
+            for idx in range(max(1, count)):
+                worker_id = (
+                    os.getenv("EMBEDDINGS_REDIS_WORKER_ID") or f"embeddings-redis-{stage}-{os.getpid()}-{idx}"
+                ).strip()
+                tasks.append(asyncio.create_task(_worker_loop(stage, worker_id, stop_event)))
+
+        try:
+            await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            stop_event.set()
+        except Exception:
+            stop_event.set()
+            raise
 
 
 if __name__ == "__main__":

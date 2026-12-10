@@ -1,4 +1,5 @@
-import React, { useState, useRef, useCallback, Suspense, useLayoutEffect, useId, useMemo } from "react"
+import React, { useState, useRef, useCallback, Suspense, useLayoutEffect, useId, useMemo, useContext } from "react"
+import { QueryClientContext } from "@tanstack/react-query"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { useTranslation } from "react-i18next"
 import { Empty, Modal, Spin, Switch, Tooltip } from "antd"
@@ -8,7 +9,10 @@ import {
   AlertCircle,
   BookOpen,
   StopCircle,
-  Sparkles
+  Lightbulb,
+  Cloud,
+  Laptop,
+  ExternalLink
 } from "lucide-react"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
@@ -17,6 +21,7 @@ import { useDocumentMetadata } from "@/hooks/document-workspace/useDocumentMetad
 import { useMessageOption } from "@/hooks/useMessageOption"
 import { markChatTurnStoppedByUser } from "@/hooks/chat/abort-turn-cleanup"
 import { chatSubmitFailed, chatSubmitSkipped } from "@/hooks/chat/chat-action-utils"
+import { buildServerChatPath } from "@/hooks/chat/server-chat-route"
 import { SuggestedQuestions } from "./SuggestedQuestions"
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview"
 import { tldwClient } from "@/services/tldw"
@@ -27,6 +32,25 @@ const PlaygroundMessage = React.lazy(() =>
     default: m.PlaygroundMessage
   }))
 )
+
+const LazyModelSelect = React.lazy(() =>
+  import("@/components/Common/ModelSelect").then((m) => ({
+    default: m.ModelSelect
+  }))
+)
+
+/** Renders ModelSelect only when QueryClientProvider is mounted (safe in isolated tests). */
+const SafeDocumentModelSelect: React.FC = () => {
+  const queryClient = useContext(QueryClientContext)
+  if (!queryClient) return null
+  return (
+    <Suspense fallback={null}>
+      <div className="min-w-0 max-w-[180px]" data-testid="document-chat-model-select">
+        <LazyModelSelect showSelectedName iconClassName="size-4" />
+      </div>
+    </Suspense>
+  )
+}
 
 /**
  * DocumentChat - Chat interface scoped to the current document.
@@ -354,14 +378,14 @@ export const DocumentChat: React.FC<{
   if (!isServerAvailable && !activeConversationKey) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-        <AlertCircle className="mb-2 h-10 w-10 text-warning" />
+        <AlertCircle className="mb-2 h-10 w-10 text-warn" />
         <p className="text-sm font-medium text-text-muted">
           {t(
             "option:documentWorkspace.serverRequired",
             "Connect to server to use document chat"
           )}
         </p>
-        <p className="text-xs text-text-muted max-w-xs">
+        <p className="max-w-xs text-xs text-text-muted">
           {t(
             "option:documentWorkspace.serverRequiredHint",
             "Start the server and configure the connection in Settings. The server provides AI chat, document search, and document analysis."
@@ -385,9 +409,17 @@ export const DocumentChat: React.FC<{
           className="flex min-w-0 flex-1 gap-1 overflow-x-auto py-1 scrollbar-thin"
           onKeyDown={handleTabKeys}
         >
-          {conversations.map(({ key, title }, index) => {
+          {conversations.map((conversation, index) => {
+            const { key, title } = conversation
+            const isSynced = Boolean(
+              (conversation as { serverChatId?: string | null; kind?: string }).serverChatId ||
+                (conversation as { kind?: string }).kind === "server"
+            )
             const selected = key === activeConversationKey
             const label = title || t("option:documentWorkspace.conversationDraft", "Draft {{number}}", { number: index + 1 })
+            const syncTooltip = isSynced
+              ? `${label} (${t("option:documentWorkspace.chatSynced", "Synced to server")})`
+              : `${label} (${t("option:documentWorkspace.chatLocalDraft", "Local draft")})`
             return (
               <button
                 key={key}
@@ -395,26 +427,51 @@ export const DocumentChat: React.FC<{
                 id={`${panelId}-${key}`}
                 role="tab"
                 type="button"
-                title={label}
+                title={syncTooltip}
                 aria-selected={selected}
                 aria-controls={selected ? panelId : undefined}
                 tabIndex={selected ? 0 : -1}
-                className="max-w-36 shrink-0 truncate rounded px-2 py-1.5 text-sm text-text-muted hover:bg-hover hover:text-text aria-selected:bg-primary/10 aria-selected:font-medium aria-selected:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+                className="inline-flex max-w-40 shrink-0 items-center gap-1 truncate rounded px-2 py-1.5 text-sm text-text-muted hover:bg-surface2 hover:text-text aria-selected:bg-primary/10 aria-selected:font-medium aria-selected:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 onClick={() => {
                   if (selected) return
                   stopConversationTurn()
                   selectConversation(key)
                 }}
               >
-                {label}
+                {syncSupported &&
+                  (isSynced ? (
+                    <Cloud className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                  ) : (
+                    <Laptop className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
+                  ))}
+                <span className="truncate">{label}</span>
               </button>
             )
           })}
         </div>
+        {linkedServerChatId && (
+          <Tooltip
+            title={t(
+              "option:documentWorkspace.openInFullChat",
+              "Open this conversation in full Chat"
+            )}
+          >
+            <a
+              href={buildServerChatPath(linkedServerChatId)}
+              aria-label={t(
+                "option:documentWorkspace.openInFullChat",
+                "Open this conversation in full Chat"
+              )}
+              className="flex min-h-8 shrink-0 items-center justify-center rounded px-1.5 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </Tooltip>
+        )}
         <button
           type="button"
           disabled={conversations.length === 0}
-          className="flex min-h-8 shrink-0 items-center gap-1 rounded px-2 text-sm text-text hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50"
+          className="flex min-h-8 shrink-0 items-center gap-1 rounded px-2 text-sm text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
           onClick={() => {
             stopConversationTurn()
             newConversation()
@@ -436,9 +493,9 @@ export const DocumentChat: React.FC<{
             <button
               type="button"
               onClick={() => setSuggestionsCollapsed(false)}
-              className="flex items-center gap-1 rounded px-2 py-1 text-xs text-text-muted transition-colors hover:bg-hover hover:text-text"
+              className="flex items-center gap-1 rounded px-2 py-1 text-xs text-text-muted transition-colors hover:bg-surface2 hover:text-text"
             >
-              <Sparkles className="h-3 w-3" />
+              <Lightbulb className="h-3 w-3" />
               {t("option:documentWorkspace.showSuggestions", "Show suggestions")}
             </button>
           </div>
@@ -453,13 +510,13 @@ export const DocumentChat: React.FC<{
           )}
           {conversationStatus === "error" && (
             <div className="flex items-center justify-between gap-2 p-3 text-sm">
-              <p role="alert" className="text-error">
+              <p role="alert" className="text-danger">
                 {t("option:documentWorkspace.conversationLoadError", "Could not load this conversation.")}
               </p>
               <button
                 type="button"
                 onClick={retryConversation}
-                className="shrink-0 rounded border border-border px-2 py-1 text-text hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                className="shrink-0 rounded border border-border px-2 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {t("common:retry", "Retry")}
               </button>
@@ -560,7 +617,7 @@ export const DocumentChat: React.FC<{
                                 key={index}
                                 type="button"
                                 onClick={() => void openCitation(citation)}
-                                className="rounded px-1 py-0.5 text-text underline hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                                className="rounded px-1 py-0.5 text-text underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                               >
                                 {label}
                               </button>
@@ -614,13 +671,13 @@ export const DocumentChat: React.FC<{
           {waitingForChatDetails && (
             serverChatLoadState === "failed" ? (
               <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-                <p role="alert" className="text-error">
+                <p role="alert" className="text-danger">
                   {t("option:documentWorkspace.chatDetailsError", "Could not load chat details.")}
                 </p>
                 <button
                   type="button"
                   onClick={retryConversation}
-                  className="rounded border border-border px-2 py-1 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                  className="rounded border border-border px-2 py-1 hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >
                   {t("common:retry", "Retry")}
                 </button>
@@ -631,7 +688,7 @@ export const DocumentChat: React.FC<{
               </p>
             )
           )}
-          <div className="mb-2 flex items-center justify-between text-xs text-text-muted">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div className="flex items-center gap-2">
               <Switch
                 size="small"
@@ -642,36 +699,49 @@ export const DocumentChat: React.FC<{
               />
               <span>{useDocumentLabel}</span>
             </div>
-            {canChooseSaveMode && !temporaryChat && (
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={!browserOnly} disabled={turnPending} onChange={event => setBrowserOnly(!event.target.checked)} />
-                {t("option:documentWorkspace.saveToServer", "Save to server")}
-              </label>
-            )}
-            {canSaveToServer && (
-              <button
-                type="button"
-                className="rounded border border-border px-2 py-1 text-text hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-                disabled={savingToServer || turnPending || streaming || isProcessing}
-                onClick={() => {
-                  if (saveNeedsConfirmation) setConfirmSave(true)
-                  else void saveToServer()
-                }}>
-                {savingToServer ? t("common:saving", "Saving…") : t("option:documentWorkspace.saveToServer", "Save to server")}
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              <SafeDocumentModelSelect />
+              {canChooseSaveMode && !temporaryChat && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-surface2/60 px-2 py-0.5 text-xs text-text">
+                  <input
+                    type="checkbox"
+                    checked={!browserOnly}
+                    disabled={turnPending}
+                    onChange={(event) => setBrowserOnly(!event.target.checked)}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>{t("option:documentWorkspace.saveToServer", "Save to server")}</span>
+                </label>
+              )}
+              {canSaveToServer && (
+                <button
+                  type="button"
+                  className="rounded border border-border px-2 py-1 text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  disabled={savingToServer || turnPending || streaming || isProcessing}
+                  onClick={() => {
+                    if (saveNeedsConfirmation) setConfirmSave(true)
+                    else void saveToServer()
+                  }}>
+                  {savingToServer ? t("common:saving", "Saving…") : t("option:documentWorkspace.saveToServer", "Save to server")}
+                </button>
+              )}
+            </div>
             {!hasSelectedModel && (
-              <span className="text-warning">
+              <a
+                href="/settings/tldw"
+                className="text-warn underline-offset-2 hover:underline"
+              >
                 {t(
                   "option:documentWorkspace.selectModelHint",
                   "Set up AI chat in Settings"
                 )}
-              </span>
+              </a>
             )}
           </div>
           <div className="relative">
             <textarea
               ref={textareaRef}
+              data-testid="document-chat-input"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -700,7 +770,7 @@ export const DocumentChat: React.FC<{
                     type="button"
                     aria-label={t("common:stop", "Stop")}
                     onClick={stopConversationTurn}
-                    className="rounded p-1 text-error transition-colors hover:bg-error/10"
+                    className="rounded p-1 text-danger transition-colors hover:bg-danger/10"
                   >
                     <StopCircle className="h-5 w-5" />
                   </button>

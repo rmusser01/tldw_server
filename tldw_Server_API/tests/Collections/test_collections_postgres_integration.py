@@ -170,6 +170,64 @@ def test_interrupted_historical_collections_bootstrap_retries(historical_backend
     assert recovered.get_file_artifact(71).structured_json == "[[1]]"  # nosec B101
 
 
+@pytest.mark.asyncio
+async def test_reminder_delivery_locks_edits_and_rolls_back_on_each_backend(historical_backend, monkeypatch):
+    """A concurrent edit cannot commit between delivery's precheck and parent write."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
+
+    db = CollectionsDatabase.from_backend("1", historical_backend)
+    slot = "2026-02-01T12:00:00+00:00"
+    replacement = "2026-02-02T12:00:00+00:00"
+    task_id = db.create_reminder_task(title="Review", body=None, schedule_kind="one_time",
+                                      run_at=slot, cron=None, timezone="UTC")
+    db.update_reminder_task(task_id, {"last_status": "queued", "last_run_at": slot})
+    job = {"id": 4, "owner_user_id": 1, "payload": {"task_id": task_id, "scheduled_for": slot}}
+    inserting = Event()
+    interrupted = Event()
+    publish = db.create_user_notification
+
+    def pause_after_insert(**kwargs):
+        publish(**kwargs)
+        inserting.set()
+        assert interrupted.wait(10)
+        raise RuntimeError("crash after insertion")
+
+    def deliver():
+        return asyncio.run(handle_reminder_job(job, collections_db=db))
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+        patch.setattr(db, "create_user_notification", pause_after_insert)
+        delivery = pool.submit(deliver)
+        try:
+            assert inserting.wait(10)
+            with pytest.raises(DatabaseError):
+                if historical_backend.backend_type == BackendType.POSTGRESQL:
+                    with db.transaction() as conn:
+                        historical_backend.execute("SET LOCAL lock_timeout = '100ms'", connection=conn)
+                        historical_backend.execute(
+                            "UPDATE reminder_tasks SET run_at = ? WHERE id = ?", (replacement, task_id),
+                            connection=conn,
+                        )
+                else:
+                    historical_backend.execute("PRAGMA busy_timeout = 100")
+                    db.update_reminder_task(task_id, {"run_at": replacement})
+        finally:
+            interrupted.set()
+        with pytest.raises(RuntimeError, match="crash after insertion"):
+            delivery.result(timeout=10)
+    assert db.list_user_notifications() == []
+    assert db.get_reminder_task(task_id).last_status == "queued"
+    db.update_reminder_task(task_id, {"run_at": replacement, "next_run_at": replacement})
+    assert (await handle_reminder_job(job, collections_db=db))["status"] == "skipped"
+    assert db.get_reminder_task(task_id).enabled
+    assert db.get_reminder_task(task_id).next_run_at == replacement
+
+
 def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeypatch, tmp_path):
     _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
     monkeypatch.setenv("USER_DB_BASE_DIR", str((tmp_path / "user_dbs").resolve()))
@@ -205,8 +263,12 @@ def test_collections_postgres_round_trip(request: pytest.FixtureRequest, monkeyp
         item_id=item.id, quote="ÉTUDE%_", note="Bridge", color=None, start_offset=None, end_offset=None
     )
     other = CollectionsDatabase.from_backend(user_id="2", backend=backend)
+    other_item = other.upsert_content_item(
+        origin="reading", url="https://example.com/other", canonical_url=None, domain=None,
+        title="Other", summary=None, content_hash=None, word_count=None, published_at=None,
+    )
     other.create_highlight(
-        item_id=item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
+        item_id=other_item.id, quote="ÉTUDE%_", note="Bridge", color="yellow", start_offset=None, end_offset=None
     )
     rows, total = db.list_reading_highlights(q="étude%_ bridge", color="yellow", size=1)
     assert (total, [(h.id, h.item_title) for h in rows]) == (1, [(saved.id, "Postgres Collections")])
@@ -336,3 +398,40 @@ def test_collections_postgres_backfills_notification_delivery_columns(
         severity="info",
     )
     assert notification.delivery_status == "pending"
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "postgresql"])
+def test_competing_partial_reminder_edits_preserve_a_valid_schedule(request, monkeypatch, tmp_path, engine):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    if engine == "postgresql":
+        _, db_name = request.getfixturevalue("isolated_test_environment")
+        db = CollectionsDatabase.from_backend(user_id="1", backend=_pg_backend(db_name))
+    else:
+        db = CollectionsDatabase.for_user(user_id=1)
+    try:
+        task_id = db.create_reminder_task(
+            title="Race", body=None, schedule_kind="one_time", run_at="2099-01-01T12:00:00Z",
+            cron="0 9 * * *", timezone="UTC",
+        )
+        ready = Barrier(2)
+
+        def edit(patch):
+            ready.wait(timeout=10)
+            try:
+                db.update_reminder_task(task_id, patch)
+            except ValueError as exc:
+                assert "cron" in str(exc)  # nosec B101
+                return False
+            return True
+
+        # Each edit is valid against the initial row. Their combination has no cron.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(edit, [{"schedule_kind": "recurring"}, {"cron": None}]))
+        assert sorted(results) == [False, True]  # nosec B101
+        row = db.get_reminder_task(task_id)
+        assert (row.schedule_kind, row.cron) in {("one_time", None), ("recurring", "0 9 * * *")}  # nosec B101
+    finally:
+        db.close()

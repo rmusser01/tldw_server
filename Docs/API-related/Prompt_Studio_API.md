@@ -96,8 +96,10 @@ curl -X DELETE "http://localhost:8000/api/v1/prompt-studio/evaluations/501" -H "
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/cancel/701" \
   -H "Content-Type: application/json" -H "X-API-KEY: $API_KEY" \
-  -d '{"reason": "Stopping for manual review"}'
+  -d '"Stopping for manual review"'
 ```
+
+The request cancels the project owner's latest matching job before updating an active optimization. A rejected job cancellation returns HTTP 409. A Jobs storage failure returns HTTP 500. If the optimization has no job, its active record can still be cancelled. A completion already published by a newer attempt is preserved.
 
 ### Record an Optimization Iteration
 ```bash
@@ -116,6 +118,8 @@ curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/iterations
 ```bash
 curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/history/701" -H "X-API-KEY: $API_KEY"
 ```
+
+The `job` field contains the newest matching job. The `timeline` contains up to 50 matching jobs, oldest first. Both use the project owner's jobs for this optimization. Jobs that share a creation time follow numeric Jobs ID order.
 
 ## Endpoints
 
@@ -261,6 +265,11 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/prompts/create" \
 ```
 
 ### Add Test Cases (Bulk)
+
+The batch commits in request order. A nonempty name must be unique among active cases in the project and within the batch after trimming whitespace. A duplicate returns HTTP 409 and rolls back the entire batch, so you can correct the name and retry the same request. You can omit the name on multiple cases.
+
+The caller can look up new cases inside its transaction. Other database sessions see them after commit. If a nested operation fails, the caller can still commit its earlier work. An async operation competing for an occupied SQLite connection can retry after the owning transaction finishes. Cancelling the owning transaction discards its pending changes.
+
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/bulk" \
   -H "Content-Type: application/json" \
@@ -293,6 +302,10 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/export/1" \
   -d '{"format": "json", "include_golden_only": false, "tag_filter": ["smoke"]}'
 ```
 
+JSON and CSV exports read one snapshot of the test cases matching the requested golden and tag filters, in the same order as the project list.
+
+Server-generated CSV files identify their rows with `tldw_csv_version` set to `tldw:2`. Every present `input.*` and `expected.*` cell contains a JSON value. A blank cell means that this case omits the field. For example, after CSV quoting is decoded, `""` is an empty string, `"123"` is a string, `123` is a number and `null` is JSON null. The `tags` cell contains a JSON array of strings, so a tag can contain a comma. Keep the version column when editing or reimporting a server export. Other `tldw:` versions return a row error. The importer ignores additional worksheet columns.
+
 ### Import Test Cases via CSV Upload (multipart/form-data)
 
 Sample CSV (save as `cases.csv`):
@@ -318,12 +331,13 @@ curl -L "http://localhost:8000/api/v1/prompt-studio/test-cases/import/template?s
   -H "X-API-KEY: $API_KEY" -o template.csv
 ```
 
-Notes:
-- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON; JSON will be parsed when present.
+The importer uses the following conventions for unversioned sheets, including the manual example and downloaded templates.
+
+- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON. JSON is parsed when present and a blank field becomes null.
 - Separate multiple tags with commas (`,`). The importer splits on commas.
 - `signature_id` is optional; provide when schema validation is desired.
 
-CSV column schema (conceptual JSON Schema):
+Manual CSV column schema (conceptual JSON Schema):
 ```
 {
   "type": "object",
@@ -352,6 +366,19 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/evaluations" \
         "config": {"model_name": "gpt-4o", "temperature": 0.2, "max_tokens": 256}
       }'
 ```
+
+To record precomputed results, include a `metrics` object such as
+`{"accuracy": 0.9, "custom_metrics": {"reviewed": 10}}`. The server saves a completed
+evaluation and returns its ID without contacting a model provider. Retrieve it with
+`GET /api/v1/prompt-studio/evaluations/{id}` or list it with
+`GET /api/v1/prompt-studio/evaluations?project_id={project_id}`.
+
+For a computed evaluation, `run_async: true` returns the running record before its test
+cases finish. A subsequent read includes the stored test-run IDs and aggregate metrics.
+Creation, detail and list responses include recorded public model settings. With multiple
+`model_configs`, the first configuration drives execution. API key references and endpoint
+overrides are excluded from the recorded settings. Older records can have null names or
+descriptions.
 
 ### Create Optimization Job
 ```bash

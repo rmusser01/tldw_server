@@ -21,6 +21,9 @@ from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedErro
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreakerOpenError as CircuitBreakerError,
 )
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+)
 
 try:
     from redis import exceptions as _redis_exceptions
@@ -61,8 +64,8 @@ try:
     )
 
     EMBEDDINGS_AVAILABLE = True
-except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-    # Do not raise here; allow the API to import and mark the embeddings service as unavailable.
+except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
+    # A missing package raises ImportError. Do not raise here; allow the API to import and mark the embeddings service as unavailable.
     logger.error(f"Embeddings implementation unavailable: {e}")
     logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
     EMBEDDINGS_AVAILABLE = False
@@ -136,6 +139,19 @@ async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> li
         "openai",
         "local_api",
     }:
+        handle = config.get(PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY)
+        if handle is not None:
+            # The handle carries key and endpoint; the engine checks it is runtime-issued (fails closed otherwise).
+            return await run_embeddings_batch(
+                texts,
+                app_config,
+                model_id_override=provider_qualified_id,
+                api_key_override=None,
+                base_url_override=None,
+                credentials_resolved=True,
+                _provider_call_credentials=handle,
+                _require_provider_call_credentials=True,
+            )
         return await run_embeddings_batch(
             texts,
             app_config,

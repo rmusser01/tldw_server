@@ -868,6 +868,168 @@ class NativeChatAssetStore:
             )
         return NativeAssetContextV1(asset_manifest_revision=context.asset_manifest_revision, asset_manifest=tuple(entries))
 
+    def clone_fork_asset_references(
+        self,
+        owner: Any,
+        source_conversation_id: str,
+        child_id: str,
+        operation_id: str,
+        attempt_generation: int,
+        *,
+        conn: Any,
+    ) -> dict[str, str]:
+        """Propagate parent native asset claims, candidates, quota intents, and references to ``child_id``.
+
+        Each retained source claim receives an independent child claim (and adopted child candidate +
+        confirmed quota intent when backed by a candidate) so ``read_native_asset_context`` continues
+        to succeed on the child both before and after deleting the parent conversation.
+        """
+        self._db.native_forks._require_active_transaction(conn)
+        source_refs = conn.execute(
+            "SELECT reference_id, claim_id, position, context_enabled, role "
+            "FROM native_chat_asset_references "
+            "WHERE client_id = ? AND owner_key = ? AND conversation_id = ? "
+            "ORDER BY position ASC, reference_id ASC",
+            (owner.client_id, owner.owner_key, source_conversation_id),
+        ).fetchall()
+        if not source_refs:
+            return {}
+
+        ts_now = self._db._get_current_utc_timestamp_iso()
+        claim_id_map: dict[str, str] = {}
+        ref_id_map: dict[str, str] = {}
+
+        for sref in source_refs:
+            src_claim_id = str(sref["claim_id"])
+            new_claim_id = claim_id_map.get(src_claim_id)
+            if new_claim_id is None:
+                src_claim = conn.execute(
+                    "SELECT * FROM native_chat_asset_claims "
+                    "WHERE client_id = ? AND owner_key = ? AND conversation_id = ? AND claim_id = ? AND state = 'live'",
+                    (owner.client_id, owner.owner_key, source_conversation_id, src_claim_id),
+                ).fetchone()
+                if src_claim is None:
+                    raise ValueError("native_asset_claim_conflict")
+
+                new_candidate_id: str | None = None
+                src_candidate_id = src_claim["candidate_id"]
+                if src_candidate_id is not None:
+                    src_cand = self._candidate_row(owner.client_id, str(src_candidate_id), conn=conn)
+                    if src_cand is None:
+                        raise ValueError("native_asset_claim_conflict")
+                    new_candidate_id = self._db._generate_uuid()
+                    new_ns_id = self._db._generate_uuid().replace("-", "").lower()
+                    new_upload_id = f"fork-upload:{new_candidate_id}"
+                    new_storage_key = namespace_storage_key(new_ns_id, "sha256:" + str(src_cand["expected_hash"]))
+                    conn.execute(
+                        "INSERT INTO native_chat_asset_candidates "
+                        "(client_id, candidate_id, operation_kind, operation_id, owner_key, attempt_generation, "
+                        "storage_namespace_id, upload_id, expected_hash, expected_size_bytes, mime_type, "
+                        "representation, storage_key, state, created_at, updated_at) "
+                        "VALUES (?, ?, 'native_fork_v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'adopted', ?, ?)",
+                        (
+                            owner.client_id,
+                            new_candidate_id,
+                            operation_id,
+                            owner.owner_key,
+                            int(attempt_generation),
+                            new_ns_id,
+                            new_upload_id,
+                            src_cand["expected_hash"],
+                            int(src_cand["expected_size_bytes"]),
+                            src_cand["mime_type"],
+                            src_cand["representation"],
+                            new_storage_key,
+                            ts_now,
+                            ts_now,
+                        ),
+                    )
+                    src_quota = conn.execute(
+                        "SELECT size_bytes, state, quota_owner_json FROM native_chat_quota_intents "
+                        "WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'reserve'",
+                        (owner.client_id, str(src_candidate_id)),
+                    ).fetchone()
+                    if src_quota is not None:
+                        conn.execute(
+                            "INSERT INTO native_chat_quota_intents "
+                            "(client_id, candidate_id, intent_kind, owner_key, size_bytes, state, "
+                            "created_at, updated_at, quota_owner_json) "
+                            "VALUES (?, ?, 'reserve', ?, ?, ?, ?, ?, ?)",
+                            (
+                                owner.client_id,
+                                new_candidate_id,
+                                owner.owner_key,
+                                int(src_quota["size_bytes"]),
+                                src_quota["state"],
+                                ts_now,
+                                ts_now,
+                                src_quota["quota_owner_json"],
+                            ),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO native_chat_quota_intents "
+                            "(client_id, candidate_id, intent_kind, owner_key, size_bytes, state, "
+                            "created_at, updated_at) "
+                            "VALUES (?, ?, 'reserve', ?, ?, 'confirmed', ?, ?)",
+                            (
+                                owner.client_id,
+                                new_candidate_id,
+                                owner.owner_key,
+                                int(src_cand["expected_size_bytes"]),
+                                ts_now,
+                                ts_now,
+                            ),
+                        )
+
+                new_claim_id = self._db._generate_uuid()
+                conn.execute(
+                    "INSERT INTO native_chat_asset_claims "
+                    "(client_id, claim_id, owner_key, conversation_id, candidate_id, asset_id, "
+                    "asset_revision, content_hash, size_bytes, mime_type, representation, state, "
+                    "created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live', ?, ?)",
+                    (
+                        owner.client_id,
+                        new_claim_id,
+                        owner.owner_key,
+                        child_id,
+                        new_candidate_id,
+                        src_claim["asset_id"],
+                        int(src_claim["asset_revision"]),
+                        src_claim["content_hash"],
+                        int(src_claim["size_bytes"]),
+                        src_claim["mime_type"],
+                        src_claim["representation"],
+                        ts_now,
+                        ts_now,
+                    ),
+                )
+                claim_id_map[src_claim_id] = new_claim_id
+
+            new_ref_id = self._db._generate_uuid()
+            ref_id_map[str(sref["reference_id"])] = new_ref_id
+            ref_role = sref["role"] or "document_context"
+            conn.execute(
+                "INSERT INTO native_chat_asset_references "
+                "(client_id, reference_id, owner_key, conversation_id, claim_id, position, "
+                "revision, context_enabled, role, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                (
+                    owner.client_id,
+                    new_ref_id,
+                    owner.owner_key,
+                    child_id,
+                    new_claim_id,
+                    int(sref["position"]),
+                    bool(sref["context_enabled"]),
+                    ref_role,
+                    ts_now,
+                    ts_now,
+                ),
+            )
+        return ref_id_map
+
     def update_native_asset_context(
         self,
         owner: Any,
