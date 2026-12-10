@@ -2423,22 +2423,11 @@ export const api = {
   // ============================================
   // Debug Tools
   // ============================================
-  debugResolveApiKey: (value: string, options?: { mode?: 'raw_key' | 'key_id' | 'user_id' }) => {
-    const mode = options?.mode ?? 'raw_key';
-    if (mode === 'key_id') {
-      return requestJson(`/authnz/debug/api-key-id?key_id=${encodeURIComponent(value)}`);
-    }
-    if (mode === 'user_id') {
-      return requestJson(`/authnz/debug/api-key-id?user_id=${encodeURIComponent(value)}`);
-    }
-    return requestJson('/authnz/debug/api-key-id', {
-      headers: { 'X-API-KEY': value },
-    });
-  },
-  debugGetBudgetSummary: (apiKey: string) =>
-    requestJson('/authnz/debug/budget-summary', {
-      headers: { 'X-API-KEY': apiKey },
-    }),
+  debugGetKeyTarget: (userId: number, keyId: number) => requestJson<{
+    api_key_id: number; user_id: number; name?: string | null; over_budget: boolean;
+    limits: Partial<Record<'llm_budget_day_tokens' | 'llm_budget_month_tokens' | 'llm_budget_day_usd' | 'llm_budget_month_usd', number | null>>;
+    day: { tokens: number; usd: number }; month: { tokens: number; usd: number };
+  }>(`/authnz/debug/users/${userId}/keys/${keyId}/budget`),
   debugResolvePermissions: (userId: number) =>
     requestJson<{ user_id: number; roles: string[]; effective_permissions: string[]; error?: string }>(
       '/admin/debug/resolve-permissions', { method: 'POST', body: JSON.stringify({ user_id: userId }) },

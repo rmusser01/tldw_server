@@ -12,3 +12,9 @@ it('sends the diagnostic subject and synthetic token in POST bodies to the admin
     ['/admin/debug/validate-token', { method: 'POST', body: JSON.stringify({ token: 'synthetic-token' }) }],
   ]);
 });
+
+
+it('looks up a budget using record IDs without a target authentication header', async () => {
+  await api.debugGetKeyTarget(4, 23);
+  expect(requestJson).toHaveBeenLastCalledWith('/authnz/debug/users/4/keys/23/budget');
+});

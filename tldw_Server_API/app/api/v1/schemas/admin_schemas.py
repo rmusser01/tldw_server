@@ -559,6 +559,34 @@ class ActivitySummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class KeyTargetUsage(BaseModel):
+    """Measured key usage during the stated UTC window."""
+
+    tokens: int
+    usd: float
+
+
+class KeyTargetLimits(BaseModel):
+    """Configured virtual-key token and cost limits."""
+
+    llm_budget_day_tokens: int | None = None
+    llm_budget_month_tokens: int | None = None
+    llm_budget_day_usd: float | None = None
+    llm_budget_month_usd: float | None = None
+
+
+class KeyTargetBudgetResponse(BaseModel):
+    """Safe metadata and measured usage for one scoped key record."""
+
+    api_key_id: int
+    user_id: int
+    name: str | None = None
+    limits: KeyTargetLimits
+    day: KeyTargetUsage
+    month: KeyTargetUsage
+    over_budget: bool
+
+
 class AdminPermissionDebugRequest(BaseModel):
     """Request payload for permission resolution debug endpoint."""
 

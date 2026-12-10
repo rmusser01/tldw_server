@@ -1280,18 +1280,14 @@ Get a rotation run.
 
 ## 36. Debug Tools
 
-### GET /authnz/debug/api-key-id
-Resolve API key details. Pass key via `X-API-KEY` header, or use query params `key_id` or `user_id`.
+### GET /authnz/debug/users/{userId}/keys/{keyId}/budget
 
-### GET /authnz/debug/budget-summary
-Budget summary for an API key. Pass key via `X-API-KEY` header.
+Returns the selected record’s name, owning user, UTC-day and rolling 30-day token and USD usage, configured limits and budget status. The operator authenticates with the current session. A missing key for that user returns 404. The legacy `/authnz/debug/api-key-id` and `/authnz/debug/budget-summary` routes inspect the authenticated credential itself.
 
-### GET /authnz/debug/permissions
-Resolve permissions for a user.
+### POST /admin/debug/resolve-permissions
 
-**Query:** `user_id`
+Send `{ "user_id": 17 }` to read the subject’s roles and effective permissions under the server’s user-scope check.
 
-### POST /authnz/debug/validate-token
-Validate a JWT token.
+### POST /admin/debug/validate-token
 
-**Body:** `{ token: string }`
+Send the token in the JSON `token` field. The server decodes the claims and returns separate `decoded` and `signature_verified` fields. This decoder leaves the signature unverified.

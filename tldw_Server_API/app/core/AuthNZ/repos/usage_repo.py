@@ -687,25 +687,18 @@ class AuthnzUsageRepo:
                     key_id,
                 )
             else:
-                # SQLite path: normalize timestamps to a consistent naive UTC string
-                def _sqlite_fmt(value: datetime) -> str:
-                    dt = value.astimezone(timezone.utc).replace(tzinfo=None)
-                    return dt.strftime("%Y-%m-%d %H:%M:%S")
-
-                start_str = _sqlite_fmt(start_dt)
-                end_str = _sqlite_fmt(end_dt)
                 row = await self.db_pool.fetchone(
                     """
                     SELECT
                         COALESCE(SUM(total_tokens),0) AS tokens,
                         COALESCE(SUM(total_cost_usd),0.0) AS usd
                     FROM llm_usage_log
-                    WHERE datetime(ts) >= ?
-                      AND datetime(ts) < ?
+                    WHERE julianday(ts) >= julianday(?)
+                      AND julianday(ts) < julianday(?)
                       AND key_id = ?
                     """,
-                    start_str,
-                    end_str,
+                    start_dt.isoformat(),
+                    end_dt.isoformat(),
                     key_id,
                 )
 

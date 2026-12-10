@@ -19,8 +19,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 
 vi.mock('@/lib/api-client', () => ({
   api: {
-    debugResolveApiKey: vi.fn(),
-    debugGetBudgetSummary: vi.fn(),
+    debugGetKeyTarget: vi.fn(),
     getUser: vi.fn(),
     debugResolvePermissions: vi.fn(),
     debugValidateToken: vi.fn(),
@@ -106,5 +105,22 @@ describe('DebugPage', () => {
     expect(await screen.findByText('Decoded · signature unverified')).toBeTruthy();
     expect(screen.getByText('fixture-user')).toBeTruthy();
     expect(input.value).toBe('');
+  });
+  it('looks up the requested key record and displays its measured budget without entering a credential', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.debugGetKeyTarget).mockResolvedValueOnce({ user_id: 3, api_key_id: 11, name: 'Fixture Alpha', day: { tokens: 19, usd: 0.25 }, month: { tokens: 27, usd: 0.62 }, limits: { llm_budget_day_tokens: 15 }, over_budget: true })
+      .mockRejectedValueOnce(new Error('Key not found for this user'));
+    render(<DebugPage />);
+    expect(screen.queryByPlaceholderText('tldw_...')).toBeNull();
+    const key = screen.getByLabelText('Key record ID');
+    await user.type(screen.getByLabelText('Key owner user ID'), '3');
+    await user.type(key, '11{enter}');
+    expect(await screen.findByText('Fixture Alpha')).toBeTruthy();
+    expect(screen.getByText('19 / 15 tokens')).toBeTruthy();
+    expect(api.debugGetKeyTarget).toHaveBeenCalledWith(3, 11);
+    await user.clear(key);
+    await user.type(key, '99{enter}');
+    expect(await screen.findByText('Key not found for this user')).toBeTruthy();
+    expect(screen.queryByText('Fixture Alpha')).toBeNull();
   });
 });
