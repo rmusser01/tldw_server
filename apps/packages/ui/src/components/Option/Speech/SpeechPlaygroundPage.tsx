@@ -76,6 +76,7 @@ import { TtsInspectorPanel } from "@/components/Option/Speech/TtsInspectorPanel"
 import { TtsVoiceTab } from "@/components/Option/Speech/TtsVoiceTab"
 import { TtsOutputTab } from "@/components/Option/Speech/TtsOutputTab"
 import { TtsAdvancedTab } from "@/components/Option/Speech/TtsAdvancedTab"
+import { VoiceMixer } from "@/components/Option/Speech/VoiceMixer"
 import { VoiceCloningManager } from "@/components/Option/TTS/VoiceCloningManager"
 import { RenderStrip } from "@/components/Option/Speech/RenderStrip"
 import { AudioReadinessStrip } from "@/components/Option/Audio/AudioReadinessStrip"
@@ -2230,6 +2231,10 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const [inspectorTab, setInspectorTab] = useStorage<"voice" | "output" | "advanced">("ttsInspectorTab", "voice")
   const [inspectorFocusField, setInspectorFocusField] = React.useState<string | null>(null)
 
+  const isKokoro =
+    isTldw &&
+    normalizeTtsProviderKey(activeProviderCaps?.key ?? inferredProviderKey) === "kokoro"
+
   const openInspectorAt = React.useCallback(
     (tab: "voice" | "output" | "advanced", field?: string) => {
       setInspectorOpen(true)
@@ -3613,6 +3618,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       supportsEmotion={Boolean(isTldw && activeProviderCaps?.caps.supports_emotion_control)}
                       useVoiceRoles={useVoiceRoles}
                       onVoiceRolesChange={setUseVoiceRoles}
+                      onOpenVoiceMixer={isKokoro ? () => openInspectorAt("advanced") : undefined}
                       voiceRolesContent={
                         <>
                           {voiceCards.map((card) => (
@@ -3725,6 +3731,15 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       onAllowFallbackChange={setAllowFallback}
                       isTldw={isTldw}
                       onOpenVoiceCloning={() => openInspectorAt("advanced")}
+                      voiceMixerContent={
+                        isKokoro ? (
+                          <VoiceMixer
+                            model={tldwModel || ttsSettings?.tldwTtsModel || "kokoro"}
+                            voices={providerVoices}
+                            onUseVoice={setTldwVoice}
+                          />
+                        ) : undefined
+                      }
                       voiceCloningContent={
                         <VoiceCloningManager
                           providersInfo={providersInfo}

@@ -462,7 +462,6 @@
     "emptyHistory": "Start a recording to see transcripts here. You can save any item into Notes.",
     "saveToNotes": "Save to Notes",
     "delete": "Delete",
-      "deleteFailed": "Could not delete the mix",
     "durationTag": "Duration",
     "modelTag": "Model",
     "currentTranscriptTitle": "Current session transcript",
@@ -995,6 +994,9 @@
     "noProviderDescription": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup.",
     "progressSegments": "{{completed}}/{{total}} segments",
     "mixer": {
+      "title": "Voice mixer",
+      "openMixer": "Mix a voice",
+      "deleteFailed": "Could not delete the mix",
       "previewText": "Hello, this is a preview of my custom voice mix.",
       "previewFailed": "Preview failed",
       "previewFailedBody": "Unable to generate preview.",

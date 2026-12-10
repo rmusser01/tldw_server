@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { TtsVoiceTab } from "../TtsVoiceTab"
 import { TtsOutputTab } from "../TtsOutputTab"
@@ -34,6 +34,28 @@ describe("TtsVoiceTab", () => {
     expect(screen.getByText("Provider")).toBeInTheDocument()
     expect(screen.getByText("Model")).toBeInTheDocument()
     expect(screen.getByText("Voice")).toBeInTheDocument()
+  })
+
+  it("shows Mix a voice only when handler given", () => {
+    const base = {
+      provider: "tldw",
+      model: "kokoro",
+      voice: "af_heart",
+      onProviderChange: vi.fn(),
+      onModelChange: vi.fn(),
+      onVoiceChange: vi.fn(),
+      modelOptions: [],
+      voiceOptions: [],
+      focusField: null,
+      onFocusHandled: vi.fn()
+    }
+    const { unmount } = render(<TtsVoiceTab {...base} />)
+    expect(screen.queryByRole("button", { name: "Mix a voice" })).toBeNull()
+    unmount()
+    const onOpen = vi.fn()
+    render(<TtsVoiceTab {...base} onOpenVoiceMixer={onOpen} />)
+    fireEvent.click(screen.getByRole("button", { name: "Mix a voice" }))
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -97,5 +119,26 @@ describe("TtsAdvancedTab", () => {
     )
     expect(screen.getByText("Draft editor")).toBeInTheDocument()
     expect(screen.getByText(/SSML/)).toBeInTheDocument()
+  })
+
+  it("renders voice mixer content when provided", () => {
+    render(
+      <TtsAdvancedTab
+        useDraftEditor={false}
+        onDraftEditorChange={vi.fn()}
+        useTtsJob={false}
+        onTtsJobChange={vi.fn()}
+        ssmlEnabled={false}
+        onSsmlChange={vi.fn()}
+        removeReasoning={true}
+        onRemoveReasoningChange={vi.fn()}
+        allowFallback={true}
+        onAllowFallbackChange={vi.fn()}
+        isTldw={true}
+        voiceMixerContent={<div>mixer-here</div>}
+      />
+    )
+    expect(screen.getByText("mixer-here")).toBeInTheDocument()
+    expect(screen.getByText("Voice mixer")).toBeInTheDocument()
   })
 })

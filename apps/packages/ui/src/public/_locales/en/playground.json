@@ -5301,7 +5301,13 @@
   "tts_mixer_mine": {
     "message": "My mixes"
   },
-  "stt_deleteFailed": {
+  "tts_mixer_title": {
+    "message": "Voice mixer"
+  },
+  "tts_mixer_openMixer": {
+    "message": "Mix a voice"
+  },
+  "tts_mixer_deleteFailed": {
     "message": "Could not delete the mix"
   }
 }

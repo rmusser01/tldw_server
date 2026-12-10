@@ -19,6 +19,7 @@ type Props = {
   isTldw: boolean
   onOpenVoiceCloning?: () => void
   voiceCloningContent?: React.ReactNode
+  voiceMixerContent?: React.ReactNode
 }
 
 const TOGGLE_ITEMS = (props: Props) => [
@@ -72,6 +73,15 @@ export const TtsAdvancedTab: React.FC<Props> = (props) => {
             <Switch checked={checked} onChange={onChange} />
           </div>
         ))}
+
+      {props.voiceMixerContent && (
+        <div className="border-t border-border pt-3">
+          <div className="text-sm text-text mb-2">
+            {t("playground:tts.mixer.title", "Voice mixer")}
+          </div>
+          {props.voiceMixerContent}
+        </div>
+      )}
 
       {props.isTldw && (
         <div className="border-t border-border pt-3">
