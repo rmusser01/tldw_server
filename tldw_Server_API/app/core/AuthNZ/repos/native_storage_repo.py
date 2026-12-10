@@ -34,6 +34,8 @@ from tldw_Server_API.app.core.Storage.native_storage_authority import (
 
 from ._dual_backend import execute, fetch_all
 
+_MAX_RETAINED_CATALOG_DESCRIPTORS = 2048
+
 
 class NativeStorageUnavailable(RuntimeError):
     """An original pool cannot be verified in the current AuthNZ store."""
@@ -79,9 +81,10 @@ class AuthnzNativeStorageRepo:
         await execute(conn, self._postgres, query, args)
 
     @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[Any]:
+    async def _transaction(self, *, read_only: bool = False) -> AsyncIterator[Any]:
         try:
-            async with self.db_pool.transaction() as conn:
+            transaction = self.db_pool.transaction(read_only=True) if read_only else self.db_pool.transaction()
+            async with transaction as conn:
                 yield conn
         except _NativeConflict:
             raise
@@ -379,9 +382,9 @@ class AuthnzNativeStorageRepo:
             raise NativeStorageUnavailable("invalid_native_authority_location") from None
 
     @asynccontextmanager
-    async def _authority_transaction(self) -> AsyncIterator[Any]:
+    async def _authority_transaction(self, *, read_only: bool = False) -> AsyncIterator[Any]:
         try:
-            async with self._transaction() as conn:
+            async with self._transaction(read_only=read_only) as conn:
                 await require_chat_pool_catalog(conn, postgres=self._postgres)
                 try:
                     await require_native_storage_authority_catalog(conn, postgres=self._postgres)
@@ -429,8 +432,9 @@ class AuthnzNativeStorageRepo:
 
     async def begin_authority_provisioning(
         self, *, host_id: str, canonical_root: str, subject: FrozenChatSubject, inventory_json: str,
+        require_new: bool = False,
     ) -> tuple[str, str]:
-        """Commit one original intent before its trusted caller may provision files."""
+        """Commit one original intent, or require a fresh insert for physical setup."""
         self._validate_location(host_id, canonical_root, subject)
         if canonical_root != str(managed_native_root(subject.user_id)):
             raise NativeStorageUnavailable("invalid_native_authority_location")
@@ -440,7 +444,7 @@ class AuthnzNativeStorageRepo:
             await self._authority_subject(conn, subject, live=True)
             row = await self._authority_at_location(conn, host_id, canonical_root, subject)
             if row is not None:
-                if row["state"] != "ready" or row["inventory_digest"] != digest:
+                if require_new or row["state"] != "ready" or row["inventory_digest"] != digest:
                     raise _NativeConflict("native_authority_provisioning_blocked")
                 existing = self._ready_authority(row, subject)
                 return existing.authority_id, existing.root_generation
@@ -543,6 +547,77 @@ class AuthnzNativeStorageRepo:
         if authority is None:
             raise NativeStorageUnavailable("native_authority_not_ready")
         return authority
+
+    async def read_native_catalog_owner_inventory(self) -> dict[str, tuple[dict[str, Any], ...]]:
+        """Read original live and retired routes, including unbound and unusable locations."""
+        async with self._authority_transaction(read_only=True) as conn:
+            owners = await self._rows(conn, """WITH owners AS (
+                SELECT p.original_entity_id AS user_id,p.pool_id AS user_pool_id,
+                       p.chat_owner_namespace_id AS owner_namespace_id,p.retired_at,
+                       p.user_id AS pool_user_id,u.id AS live_user_id
+                FROM native_storage_pools p LEFT JOIN users u ON u.id=p.user_id WHERE p.kind='user'
+                UNION ALL
+                SELECT u.id,NULL,NULL,NULL,u.id,u.id FROM users u
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM native_storage_pools p WHERE p.kind='user' AND p.user_id=u.id
+                )
+            ) SELECT * FROM owners ORDER BY user_id,user_pool_id LIMIT 10001""")
+            locations = await self._rows(conn, """SELECT a.authority_id,a.root_generation,a.host_id,a.canonical_root,
+                       a.user_pool_id,a.state,a.inventory_digest,p.original_entity_id AS user_id,
+                       p.chat_owner_namespace_id AS owner_namespace_id,p.kind AS pool_kind
+                FROM native_storage_authorities a LEFT JOIN native_storage_pools p ON p.pool_id=a.user_pool_id
+                ORDER BY a.authority_id LIMIT 1025""")
+            if len(owners) > 10000 or len(locations) > 1024:
+                raise _NativeConflict("native_authority_inventory_unproven")
+            for owner in owners:
+                if (
+                    type(owner["user_id"]) is not int or not 1 <= owner["user_id"] <= 2**63 - 1
+                    or owner["live_user_id"] != owner["pool_user_id"]
+                    or owner["live_user_id"] not in (None, owner["user_id"])
+                    or (owner["live_user_id"] is None) != (owner["retired_at"] is not None)
+                    or (owner["user_pool_id"] is None and owner["owner_namespace_id"] is not None)
+                ):
+                    raise _NativeConflict("native_authority_inventory_unproven")
+                del owner["pool_user_id"]
+            # Limit distinct descriptors across all retained inventories and share
+            # equal snapshots' descriptor tuples without losing their associations.
+            descriptors: dict[NativeCatalogDescriptor, NativeCatalogDescriptor] = {}
+            groups: dict[tuple[NativeCatalogDescriptor, ...], tuple[NativeCatalogDescriptor, ...]] = {}
+            # Fetch one bounded inventory value at a time. The database guards
+            # hold each row's original pool, location and inventory fixed.
+            for location in locations:
+                if location.pop("pool_kind") != "user":
+                    raise _NativeConflict("native_authority_inventory_unproven")
+                subject = FrozenChatSubject(
+                    location["user_id"], location["user_pool_id"], str(location["user_id"]),
+                    location["owner_namespace_id"],
+                )
+                self._validate_location(location["host_id"], location["canonical_root"], subject)
+                stored = await self._row(
+                    conn, "SELECT inventory_json FROM native_storage_authorities WHERE authority_id=?",
+                    location["authority_id"],
+                )
+                if stored is None:
+                    raise _NativeConflict("native_authority_inventory_unproven")
+                inventory_json = stored["inventory_json"]
+                inventory = self._inventory(
+                    inventory_json, host_id=location["host_id"], canonical_root=location["canonical_root"],
+                    subject=subject,
+                )
+                if (
+                    hashlib.sha256(inventory_json.encode("utf-8")).hexdigest() != location["inventory_digest"]
+                    or any(catalog["target_count"] or catalog["unknown_count"] for catalog in inventory["catalogs"])
+                ):
+                    raise _NativeConflict("native_authority_inventory_unproven")
+                group = []
+                for catalog in inventory["catalogs"]:
+                    descriptor = NativeCatalogDescriptor(**catalog["descriptor"])
+                    group.append(descriptors.setdefault(descriptor, descriptor))
+                    if len(descriptors) > _MAX_RETAINED_CATALOG_DESCRIPTORS:
+                        raise _NativeConflict("native_authority_inventory_unproven")
+                ordered_descriptors = tuple(group)
+                location["catalog_descriptors"] = groups.setdefault(ordered_descriptors, ordered_descriptors)
+        return {"owners": tuple(owners), "authority_locations": tuple(locations)}
 
     async def block_authority(self, *, subject: FrozenChatSubject, authority_id: str, code: str) -> None:
         """Retain a permanent bounded blocker for the exact original authority."""

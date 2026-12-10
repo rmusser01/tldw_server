@@ -92,6 +92,8 @@ async def test_sqlite_pending_is_retained_and_ready_replays_the_original_snapsho
     assert authority == await restarted.read_ready_authority(**location)
     assert authority == await _finish(restarted, location["subject"], ids)
     assert ids == await restarted.begin_authority_provisioning(**location, inventory_json=inventory)
+    with pytest.raises(NativeStorageUnavailable, match="native_authority_provisioning_blocked"):
+        await restarted.begin_authority_provisioning(**location, inventory_json=inventory, require_new=True)
     with pytest.raises(NativeStorageUnavailable, match="native_authority_provisioning_conflict"):
         await _finish(restarted, location["subject"], ids, root_inode=1009)
     assert authority == await restarted.read_ready_authority(**location)

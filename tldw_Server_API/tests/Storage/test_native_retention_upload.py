@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from urllib.parse import urlparse
 
 import pytest
@@ -29,10 +30,10 @@ from tldw_Server_API.app.core.Chat.native_chat_assets import NativeChatAssetIO
 from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner, native_asset_retention_request_digest
 from tldw_Server_API.app.api.v1.schemas.native_fork_schemas import NativeScopeV1, NativeAssetRetentionRequestV1
 
-async def exercise_registration(db, adapter, native, owner, value, attempt, admission, kwargs, content, case):
+async def exercise_registration(db, adapter, native, owner, value, admission, kwargs, content, case):
     import pytest
-    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
     from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
+    from tldw_Server_API.app.core.Chat import native_storage_provisioning as provisioning
     from tldw_Server_API.app.core.DB_Management.chacha.native_chat_asset_store import NativeRetentionStorage
     from tldw_Server_API.app.core.Storage.native_storage_authority import (
         managed_native_root, native_authority_snapshot_digest,
@@ -49,6 +50,10 @@ async def exercise_registration(db, adapter, native, owner, value, attempt, admi
     host = 'test-host'
     candidate = {key: val for key, val in kwargs.items() if key not in {'quota_owner', 'quota_service'}}
 
+    def claim_attempt():
+        with db.transaction() as conn:
+            return db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
+
     async def register(host_id=host):
         return await adapter.register_retention_candidate(
             owner, value, attempt.generation, native=native, host_id=host_id,
@@ -62,30 +67,88 @@ async def exercise_registration(db, adapter, native, owner, value, attempt, admi
         )
 
     if case == 'registration_missing':
+        attempt = claim_attempt()
         with pytest.raises(NativeStorageUnavailable):
             await register()
         assert rows() == ([], [], []) and not root.exists()
         return
 
-    count = len(rows()[1])
-    authority_id, generation = await native.begin_authority_provisioning(
-        host_id=host, canonical_root=str(root), subject=subject,
-        inventory_json=execution_json({
-            'inventory_version': 'native-catalog-inventory-v1', 'user_id': subject.user_id,
-            'user_pool_id': pool_id, 'host_id': host, 'canonical_root': str(root),
-            'catalogs': [{
-                'descriptor': {'catalog_identity': str(db.db_path), 'backend': 'sqlite',
-                    'owner_user_id': subject.user_id, 'owner_user_pool_id': pool_id},
-                'native_table_counts': {'native_chat_transfers': count},
-                'target_count': count, 'unknown_count': 0, 'non_file_count': 0, 'proven_other': [],
-            }],
-        }),
-    )
-    # This integration qualifies registry and transfer metadata on the disposable stores.
-    authority = await native.finish_authority_provisioning(
-        subject=subject, authority_id=authority_id, root_generation=generation,
-        filesystem_type='apfs', root_device=1, root_inode=2, permanent_identities=(('_locks', 1, 3),),
-    )
+    setup = dict(subject=subject, host_id=host, native=native, confirm_drained=True)
+    if case == 'registration_inventory_unknown':
+        attempt = claim_attempt()
+        with db.transaction() as conn:
+            db.native_assets.reserve_retention_candidate(owner, value, attempt.generation, conn=conn, **candidate)
+        before = rows()
+        with pytest.raises(NativeStorageUnavailable, match='native_authority_inventory_unproven'):
+            await provisioning.provision_native_storage(**setup)
+        assert rows() == before and not root.exists()
+        assert await native.db_pool.fetchval('SELECT COUNT(*) FROM native_storage_authorities') == 0
+        return
+
+    marker = root / '.native' / 'authority.json'
+    if case in {'registration_changed_after_intent', 'registration_changed_after_seal'}:
+        after_seal = case == 'registration_changed_after_seal'
+        method = 'finish_authority_provisioning' if after_seal else 'begin_authority_provisioning'
+        transition = getattr(native, method)
+
+        async def change_configured_catalog(**options):
+            result = await transition(**options)
+            os.environ['TLDW_CONTENT_DB_BACKEND'] = 'different-catalog-fixture'
+            return result
+
+        with patch.dict(os.environ), patch.object(native, method, change_configured_catalog):
+            with pytest.raises(NativeStorageUnavailable, match='native_authority_inventory_unproven'):
+                await provisioning.provision_native_storage(**setup)
+        interrupted = await native.db_pool.fetchone('SELECT state,blocker_code FROM native_storage_authorities')
+        assert interrupted is not None
+        assert dict(interrupted) == {'state': 'blocked', 'blocker_code': 'native_authority_inventory_unproven'}
+        assert root.exists() == after_seal and rows() == ([], [], [])
+        return
+
+    if case == 'registration_interrupted':
+        create = provisioning._create_native_storage_root
+
+        def interrupted(*args, **options):
+            create(*args, **options)
+            raise NativeStorageUnavailable('native_storage_identity_mismatch')
+
+        with patch.object(provisioning, '_create_native_storage_root', interrupted):
+            with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+                await provisioning.provision_native_storage(**setup)
+        first = await native.db_pool.fetchone(
+            'SELECT authority_id,root_generation,state,blocker_code FROM native_storage_authorities',
+        )
+        assert first['state'] == 'blocked' and first['blocker_code'] == 'native_storage_identity_mismatch'
+        marker_identity = marker.stat().st_ino
+        with pytest.raises(NativeStorageUnavailable, match='native_authority_not_ready'):
+            await provisioning.provision_native_storage(**setup)
+        assert marker.stat().st_ino == marker_identity and rows() == ([], [], [])
+        return
+
+    begin = native.begin_authority_provisioning
+
+    async def observe_begin(**options):
+        ids = await begin(**options)
+        assert await native.db_pool.fetchval(
+            'SELECT state FROM native_storage_authorities WHERE authority_id=?', ids[0],
+        ) == 'provisioning'
+        assert not root.exists()
+        return ids
+
+    with patch.object(native, 'begin_authority_provisioning', observe_begin):
+        authority = await provisioning.provision_native_storage(**setup)
+    authority_id, generation = authority.authority_id, authority.root_generation
+    attempt = claim_attempt()
+    if case == 'registration_root_lost':
+        marker.rename(marker.with_name('original-marker.json'))
+        with pytest.raises(NativeStorageUnavailable, match='native_storage_identity_mismatch'):
+            await register()
+        assert rows() == ([], [], []) and not marker.exists()
+        assert await native.db_pool.fetchval(
+            'SELECT state FROM native_storage_authorities WHERE authority_id=?', authority_id,
+        ) == 'blocked'
+        return
+
     storage = NativeRetentionStorage(subject, authority, quota_owner)
     if case == 'registration_legacy':
         with db.transaction() as conn:
@@ -155,7 +218,9 @@ async def exercise_registration(db, adapter, native, owner, value, attempt, admi
         with pytest.raises(ValueError, match='native_physical_registration_unsealed'):
             adapter.reclaim(*op, first.candidate_id)
         assert rows() == before
-    assert not root.exists()
+    assert not list((root / '_locks' / 'native-candidates').iterdir())
+    assert not list((root / '_uploads').iterdir())
+    assert not list((root / 'blobs' / 'v2').iterdir())
     assert (await service.native_usage(quota_owner.user_id))['bytes'] == 0
 
 async def main():
@@ -196,16 +261,16 @@ async def main():
         })
         value = value.model_copy(update={'request_digest': native_asset_retention_request_digest(value)})
         admission = db.capture_chat_write_admission()
-        with db.transaction() as conn:
-            attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
         native = AuthnzNativeStorageRepo(pool)
         kwargs = dict(reference_id='ref-a', candidate_id='candidate-one', namespace_id='a'*32,
             upload_id='upload-one', size_bytes=len(content), mime_type=mime,
             quota_owner=quota_owner, quota_service=service)
         if case.startswith('registration_'):
-            await exercise_registration(db, adapter, native, owner, value, attempt, admission, kwargs, content, case)
+            await exercise_registration(db, adapter, native, owner, value, admission, kwargs, content, case)
             print('RUNTIME_RESULT=' + json.dumps({'case': case}))
             return
+        with db.transaction() as conn:
+            attempt = db.native_forks.claim_retention_attempt(owner, value, admission=admission, conn=conn)
         if case == 'owner':
             kwargs['quota_owner'] = replace(quota_owner, owner_key='foreign')
         if case == 'wrong_account':
@@ -448,7 +513,13 @@ def _run_retention_runtime(tmp_path, request, backend, case):
 @pytest.mark.integration
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 @pytest.mark.parametrize(
-    "case", ("registration_missing", "registration_ready", "registration_legacy", "registration_rollback"),
+    "case", (
+        "registration_missing", "registration_ready", "registration_legacy", "registration_rollback",
+        "registration_inventory_unknown", "registration_interrupted", "registration_root_lost",
+        "registration_changed_after_intent", "registration_changed_after_seal",
+    ),
 )
 def test_retention_registration_freezes_ready_root_before_legacy_io(tmp_path, request, backend, case):
+    if case != "registration_missing" and sys.platform != "darwin":
+        pytest.skip("native root physical qualification covers local Darwin APFS")
     assert _run_retention_runtime(tmp_path, request, backend, case) == {"case": case}

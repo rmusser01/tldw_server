@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_schema import _compact_sql
@@ -276,12 +277,20 @@ def require_native_storage_catalog(
     _require_native_owner_policy(conn, oid, "native_chat_transfers")
 
 
-def _require_native_owner_policy(conn: Any, oid: int, table: str) -> None:
+def _configured_inventory_roles() -> set[str]:
+    """Use only explicitly enabled and allowlisted inventory roles."""
+    if os.getenv("TLDW_CONTENT_PG_ROLE_SWITCH", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return set()
+    return {role.strip() for role in os.getenv("TLDW_CONTENT_PG_ROLE_WHITELIST", "").split(",") if role.strip()}
+
+
+def _require_native_owner_policy(conn: Any, oid: int, table: str, *, inventory_role: str | None = None) -> None:
     """Recognize only direct owner RLS plus one configured exact-role SELECT."""
     policies = conn.execute(
-        "SELECT polname, polcmd, polpermissive, polroles::text AS roles, "
+        "SELECT polname, polcmd, polpermissive, polroles::text AS roles, current_user::text AS effective, "
+        "r.oid AS role_oid, r.rolname::text AS role_name, r.rolcanlogin, r.rolsuper, r.rolbypassrls, "
         "pg_get_expr(polqual, polrelid) AS qual, pg_get_expr(polwithcheck, polrelid) AS checked "
-        "FROM pg_policy WHERE polrelid = %s",
+        "FROM pg_policy p LEFT JOIN pg_roles r ON r.oid=p.polroles[1] WHERE polrelid = %s",
         (oid,),
     ).fetchall()
     owner = [row for row in policies if row["polname"] == table + "_owner"]
@@ -296,6 +305,22 @@ def _require_native_owner_policy(conn: Any, oid: int, table: str) -> None:
     ):
         raise ValueError("native_file_lifecycle_unqualified")
     extras = [row for row in policies if row["polname"] != table + "_owner"]
-    if not extras:
+    if not extras and inventory_role is None:
         return
-    raise ValueError("native_file_lifecycle_unqualified")
+    if len(extras) != 1:
+        raise ValueError("native_file_lifecycle_unqualified")
+    policy = extras[0]
+    role = policy["role_name"]
+    if (
+        role not in _configured_inventory_roles()
+        or policy["rolcanlogin"] is not False or policy["rolsuper"] is not False or policy["rolbypassrls"] is not False
+        or policy["polname"] != table + "_inventory" or policy["polcmd"] != "r"
+        or not policy["polpermissive"] or policy["checked"] is not None
+        or policy["roles"] != "{" + str(policy["role_oid"]) + "}"
+        or (inventory_role is None and policy["effective"] == role)
+        or (inventory_role is not None and (role != inventory_role or policy["effective"] != role))
+    ):
+        raise ValueError("native_file_lifecycle_unqualified")
+    literal = "'" + role.replace("'", "''") + "'"
+    if policy["qual"] != "((CURRENT_USER)::text = " + literal + "::text)":
+        raise ValueError("native_file_lifecycle_unqualified")

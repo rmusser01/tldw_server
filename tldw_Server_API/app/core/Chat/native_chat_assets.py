@@ -492,10 +492,12 @@ class NativeChatAssetIO:
         native: AuthnzNativeStorageRepo,
         host_id: str,
     ) -> NativeCandidate:
-        """Freeze ready registry metadata before future physical registration or quota allocation."""
+        """Freeze verified root metadata before physical registration or quota allocation."""
         from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import NativeStorageUnavailable
         from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
         from tldw_Server_API.app.core.Storage.native_storage_authority import managed_native_root
+
+        from .native_storage_provisioning import require_ready_native_storage_root
 
         self._require_outermost(owner)
         self._db.native_assets._quota_identity(owner, quota_owner)
@@ -515,6 +517,7 @@ class NativeChatAssetIO:
         authority = await native.read_ready_authority(
             host_id=host_id, canonical_root=str(root), subject=subject,
         )
+        await require_ready_native_storage_root(native, subject, authority)
         self._require_outermost(owner)
         _verify_configured_owner(self._db, quota_owner.user_id, admission.owner_namespace_id)
         if managed_native_root(quota_owner.user_id) != root:
