@@ -456,7 +456,9 @@ Create a shared provider key.
 **Body:** `{ scope_type: string, scope_id: number, provider: string, api_key: string }`
 
 ### DELETE /admin/keys/shared/{scopeType}/{scopeId}/{provider}
-Delete a shared provider key.
+Revoke a shared provider key and record the acting administrator, scope, provider and reason.
+Send a JSON body with a `reason` of 8–500 characters. Multi-user and enterprise sessions
+also require the acting administrator's `admin_password` or a valid `admin_reauth_token`.
 
 ### POST /admin/keys/shared/test
 Test a shared provider key.

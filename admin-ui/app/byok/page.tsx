@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { PermissionGuard } from '@/components/PermissionGuard';
+import { PermissionGuard, usePermissions } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useOrgContext } from '@/components/OrgContextSwitcher';
 import { useToast } from '@/components/ui/toast';
 import { ApiError, api } from '@/lib/api-client';
-import { subscribeAuthChange } from '@/lib/auth';
+import { isSingleUserMode, subscribeAuthChange } from '@/lib/auth';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
@@ -187,6 +187,7 @@ const PROVIDER_OPTIONS = [
 
 export default function ByokDashboardPage() {
   const { selectedOrg } = useOrgContext();
+  const { user } = usePermissions();
   const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success: toastSuccess, error: showError } = useToast();
   const [metricsLoading, setMetricsLoading] = useState(false);
@@ -221,6 +222,7 @@ export default function ByokDashboardPage() {
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const sharedKeysRequestIdRef = useRef(0);
+  const credentialScopeVersion = useRef(Symbol());
   const pendingKeyWrite = useRef<symbol | null>(null);
   const showAddKey = draftOrgId !== null && selectedOrg?.id === draftOrgId;
 
@@ -234,8 +236,11 @@ export default function ByokDashboardPage() {
 
   useLayoutEffect(() => {
     resetAddKeyForm();
+    setDeletingKey(null);
     const unsubscribe = subscribeAuthChange(() => {
+      credentialScopeVersion.current = Symbol();
       resetAddKeyForm();
+      setDeletingKey(null);
       sharedKeysRequestIdRef.current++;
       setSharedKeys([]);
       setSharedKeysError(null);
@@ -243,6 +248,7 @@ export default function ByokDashboardPage() {
     });
     return () => {
       unsubscribe();
+      credentialScopeVersion.current = Symbol();
       pendingKeyWrite.current = null;
       sharedKeysRequestIdRef.current++;
     };
@@ -618,20 +624,23 @@ export default function ByokDashboardPage() {
   };
 
   const handleDisconnectOpenAIOAuth = async () => {
+    const version = credentialScopeVersion.current;
     const result = await promptPrivilegedAction({
       title: 'Disconnect OpenAI OAuth',
-      message: 'Disconnect OAuth credentials for OpenAI?',
+      message: `Disconnect personal OpenAI OAuth for ${user?.username || 'your signed-in account'}?`,
       confirmText: 'Disconnect',
-      requirePassword: false,
+      confirmationOnly: true,
     });
-    if (!result) return;
+    if (!result || version !== credentialScopeVersion.current) return;
 
     try {
       setOpenAIOAuthAction('disconnect');
       await api.disconnectOpenAIOAuth();
+      if (version !== credentialScopeVersion.current) return;
       toastSuccess('OAuth disconnected', 'OpenAI OAuth credentials were removed.');
       await loadOpenAIOAuthStatus();
     } catch (err) {
+      if (version !== credentialScopeVersion.current) return;
       const message = err instanceof Error ? err.message : 'Failed to disconnect OpenAI OAuth.';
       showError('Disconnect failed', message);
     } finally {
@@ -674,24 +683,32 @@ export default function ByokDashboardPage() {
 
   const handleDeleteSharedKey = async (key: SharedProviderKey) => {
     const keyId = `${key.scope_type}:${key.scope_id}:${key.provider}`;
-    const result = await promptPrivilegedAction({
-      title: 'Delete Shared Key',
-      message: `Delete the shared key for "${key.provider}"? Users and orgs will fall back to their own keys.`,
-      confirmText: 'Delete',
-      requirePassword: true,
-    });
-    if (!result) return;
-
+    const version = credentialScopeVersion.current;
+    const scope = key.scope_type === 'org' ? 'organization' : 'team';
+    const needsPassword = !isSingleUserMode();
+    if (deletingKey !== null) return;
+    setDeletingKey(keyId);
     try {
-      setDeletingKey(keyId);
-      await api.deleteSharedProviderKey(key.scope_type, key.scope_id, key.provider);
+      const approval = await promptPrivilegedAction({
+        title: 'Delete Shared Key',
+        message: `Delete the shared ${key.provider} key for ${scope} ${key.scope_id}?`,
+        confirmText: 'Delete',
+        requirePassword: needsPassword,
+      });
+      if (!approval || version !== credentialScopeVersion.current) return;
+      await api.deleteSharedProviderKey(key.scope_type, key.scope_id, key.provider, {
+        reason: approval.reason,
+        ...(needsPassword ? { admin_password: approval.adminPassword } : {}),
+      });
+      if (version !== credentialScopeVersion.current) return;
       toastSuccess('Key deleted', `Shared key for ${key.provider} has been removed.`);
       void loadSharedKeys();
     } catch (err) {
+      if (version !== credentialScopeVersion.current) return;
       const message = err instanceof Error ? err.message : 'Failed to delete shared key.';
       showError('Delete failed', message);
     } finally {
-      setDeletingKey(null);
+      if (version === credentialScopeVersion.current) setDeletingKey(null);
     }
   };
 

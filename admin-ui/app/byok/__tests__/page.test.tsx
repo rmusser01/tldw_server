@@ -12,6 +12,7 @@ const toastErrorMock = vi.hoisted(() => vi.fn());
 const orgContext = vi.hoisted(() => ({ selectedOrg: null as { id: number; name: string } | null }));
 
 vi.mock('@/components/PermissionGuard', () => ({
+  usePermissions: () => ({ user: { id: 3, username: 'fixture-admin' } }),
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -363,8 +364,8 @@ describe('ByokDashboardPage', () => {
     apiMock.getSharedProviderKeys.mockResolvedValue({
       items: [
         {
-          scope_type: 'global',
-          scope_id: '*',
+          scope_type: 'org',
+          scope_id: 11,
           provider: 'openai',
           key_hint: 'sk-abc...xyz',
           created_at: '2026-01-01T00:00:00Z',
@@ -381,15 +382,67 @@ describe('ByokDashboardPage', () => {
     const cancelled = within(await prompt());
     fireEvent.click(cancelled.getByRole('button', { name: 'Cancel' }));
     expect(apiMock.deleteSharedProviderKey).not.toHaveBeenCalled();
+    await waitFor(() => expect(deleteButton).not.toBeDisabled());
     fireEvent.click(deleteButton);
     const dialog = within(await prompt());
+    expect(dialog.getByText(/organization 11/i)).toBeInTheDocument();
     fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Retire fixture key' } });
     fireEvent.change(dialog.getByLabelText('Current password'), { target: { value: 'fixture-password' } });
     fireEvent.click(dialog.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
-      expect(apiMock.deleteSharedProviderKey).toHaveBeenCalledWith('global', '*', 'openai');
+      expect(apiMock.deleteSharedProviderKey).toHaveBeenCalledWith('org', 11, 'openai', {
+        reason: 'Retire fixture key', admin_password: 'fixture-password',
+      });
     });
+  });
+
+  it('requires just the audit reason for a shared-key deletion in single-user mode', async () => {
+    document.cookie = 'admin_auth_mode=single_user; path=/';
+    try {
+      apiMock.getSharedProviderKeys.mockResolvedValue({ items: [{ scope_type: 'team', scope_id: 7, provider: 'groq' }] });
+      render(<ByokDashboardPage />);
+      fireEvent.click(await screen.findByRole('button', { name: /delete/i }));
+      const dialog = within(await screen.findByRole('dialog', { name: 'Delete Shared Key' }));
+      expect(dialog.getByText(/team 7/i)).toBeInTheDocument();
+      expect(dialog.queryByLabelText('Current password')).not.toBeInTheDocument();
+      fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Retire team fixture' } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(apiMock.deleteSharedProviderKey).toHaveBeenCalledWith(
+        'team', 7, 'groq', { reason: 'Retire team fixture' },
+      ));
+    } finally {
+      document.cookie = 'admin_auth_mode=; Max-Age=0; path=/';
+    }
+  });
+
+  it('discards a pending approval when the selected organization changes', async () => {
+    orgContext.selectedOrg = alpha;
+    apiMock.getSharedProviderKeys.mockResolvedValue({ items: [{ scope_type: 'org', scope_id: alpha.id, provider: 'groq' }] });
+    const page = render(<ByokDashboardPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /delete/i }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Shared Key' }));
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'Retire scoped fixture' } });
+    fireEvent.change(dialog.getByLabelText('Current password'), { target: { value: 'fixture-password' } });
+    orgContext.selectedOrg = beta;
+    page.rerender(<ByokDashboardPage />);
+    fireEvent.click(dialog.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(apiMock.deleteSharedProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('identifies the signed-in personal account for OAuth disconnect without collecting credentials', async () => {
+    apiMock.getOpenAIOAuthStatus.mockResolvedValue({ connected: true, auth_source: 'oauth' });
+    render(<ByokDashboardPage />);
+    const open = await screen.findByRole('button', { name: 'Disconnect' });
+    await waitFor(() => expect(open).not.toBeDisabled());
+    fireEvent.click(open);
+    const dialog = within(await screen.findByRole('dialog', { name: 'Disconnect OpenAI OAuth' }));
+    expect(dialog.getByText(/fixture-admin/)).toBeInTheDocument();
+    expect(dialog.queryByLabelText('Reason')).not.toBeInTheDocument();
+    expect(dialog.queryByLabelText('Current password')).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(apiMock.disconnectOpenAIOAuth).toHaveBeenCalledExactlyOnceWith());
   });
 
   it('does not create fake validation history when create fails', async () => {

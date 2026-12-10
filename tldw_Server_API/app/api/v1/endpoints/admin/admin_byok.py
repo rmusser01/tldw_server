@@ -11,7 +11,9 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     check_rate_limit,
     get_auth_principal,
+    get_password_service_dep,
 )
+from tldw_Server_API.app.api.v1.schemas.admin_schemas import AdminPrivilegedActionRequest
 from tldw_Server_API.app.api.v1.utils.pagination import (
     build_offset_pagination_meta,
 )
@@ -37,6 +39,7 @@ from tldw_Server_API.app.core.Provider_Credentials.repos.byok_validation_runs_re
     AuthnzByokValidationRunsRepo,
 )
 from tldw_Server_API.app.services import admin_byok_service
+from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
 from tldw_Server_API.app.services.admin_byok_validation_service import (
     AdminByokValidationService,
 )
@@ -179,10 +182,22 @@ async def admin_delete_shared_byok_key(
     scope_type: Literal["org", "team"],
     scope_id: int,
     provider: str,
+    approval: AdminPrivilegedActionRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
+    pool=Depends(get_db_pool),
+    password_service=Depends(get_password_service_dep),
 ) -> Response:
-    """Delete a shared BYOK key for a given scope and provider."""
-    await admin_byok_service.delete_shared_key(principal, scope_type, scope_id, provider)
+    """Reauthenticate the operator and audit the shared credential revocation."""
+    async with pool.transaction() as connection:
+        reason = await verify_privileged_action(
+            principal, connection, password_service,
+            reason=approval.reason,
+            admin_password=approval.admin_password,
+            admin_reauth_token=approval.admin_reauth_token,
+        )
+    await admin_byok_service.delete_shared_key(
+        principal, scope_type, scope_id, provider, audit_reason=reason,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

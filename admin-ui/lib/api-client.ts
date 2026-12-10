@@ -2118,9 +2118,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  deleteSharedProviderKey: (scopeType: string, scopeId: number, provider: string) =>
+  deleteSharedProviderKey: (scopeType: string, scopeId: number, provider: string, approval: {
+    reason: string; admin_password?: string; admin_reauth_token?: string;
+  }) =>
     requestJson(`/admin/keys/shared/${encodeURIComponent(scopeType)}/${encodeURIComponent(String(scopeId))}/${encodeURIComponent(provider)}`, {
       method: 'DELETE',
+      body: JSON.stringify(approval),
     }),
   testSharedProviderKey: (data: { scope_type: string; scope_id: number; provider: string; model?: string }) =>
     requestJson('/admin/keys/shared/test', {
