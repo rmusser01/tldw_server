@@ -110,27 +110,9 @@ def _placeholders(text: str) -> str:
     return _CREATED.sub(r"\g<1>0", text)
 
 
-def _sort_hash_ordered(value: Any) -> Any:
-    """Sort the keys under ``generation_metadata``: ``sanitize_generation_metadata`` walks a frozenset of
-    keys, so their order follows ``PYTHONHASHSEED``. Every other dict keeps its insertion order."""
-    if isinstance(value, dict):
-        return {
-            k: (_sort_keys(v) if k == "generation_metadata" else _sort_hash_ordered(v)) for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_sort_hash_ordered(v) for v in value]
-    return value
-
-
-def _sort_keys(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _sort_keys(value[k]) for k in sorted(value)}
-    return value
-
-
 def normalize(value: Any) -> Any:
-    """Plain JSON with placeholders applied; dict insertion order is kept (see ``_sort_hash_ordered``)."""
-    return _sort_hash_ordered(json.loads(_placeholders(json.dumps(_jsonable(value), ensure_ascii=False))))
+    """Plain JSON with placeholders applied; dict insertion order is kept."""
+    return json.loads(_placeholders(json.dumps(_jsonable(value), ensure_ascii=False)))
 
 
 _VOLATILE_KW = ("latency", "duration", "elapsed", "timestamp")

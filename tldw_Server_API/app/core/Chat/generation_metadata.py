@@ -64,6 +64,7 @@ USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
 GENERATION_METADATA_KEYS = frozenset(
     {"model_id", "provider", "finish_reason", "usage", "generation_status"}
 )
+_GENERATION_METADATA_KEY_ORDER = tuple(sorted(GENERATION_METADATA_KEYS))
 
 _MAX_MODEL_ID_LENGTH = 256
 _MAX_TOKEN_COUNT = 2**53
@@ -157,16 +158,16 @@ def sanitize_usage(value: Any) -> dict[str, int] | None:
 
 
 def sanitize_generation_metadata(value: Any) -> dict[str, Any]:
-    """Keep only allow-listed keys whose values are valid; drop everything else."""
+    """Keep valid allow-listed metadata in alphabetical order, including usage counts."""
     if not isinstance(value, Mapping):
         return {}
     cleaned: dict[str, Any] = {}
-    for key in GENERATION_METADATA_KEYS:
+    for key in _GENERATION_METADATA_KEY_ORDER:
         if key not in value:
             continue
         item = _clean_value(key, value[key], strict=False)
         if item is not None:
-            cleaned[key] = item
+            cleaned[key] = dict(sorted(item.items())) if key == "usage" else item
     return cleaned
 
 
