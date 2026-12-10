@@ -27,6 +27,7 @@ vi.mock('next/navigation', async () => {
 describe('useUserFilters', () => {
 
   beforeEach(() => {
+    document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
     localStorage.clear();
     window.history.replaceState(null, '', '/users');
   });
@@ -106,7 +107,6 @@ describe('useUserFilters', () => {
   });
 
   it('reacts to scoped storage events from another tab', async () => {
-    document.cookie = 'admin_session=abcdef123456';
     const { result } = renderHook(() => useUserFilters());
 
     act(() => {

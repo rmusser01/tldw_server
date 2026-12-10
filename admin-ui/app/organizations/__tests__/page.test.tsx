@@ -78,6 +78,7 @@ type ApiMock = {
 const apiMock = api as unknown as ApiMock;
 
 beforeEach(() => {
+  document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
   confirmMock.mockResolvedValue(true);
   privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();

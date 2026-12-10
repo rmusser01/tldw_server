@@ -95,7 +95,7 @@ export const setJwtSessionCookies = (
   }
   response.cookies.set({
     name: SESSION_MARKER_COOKIE,
-    value: '1',
+    value: crypto.randomUUID(),
     ...buildMarkerCookieOptions(payload.expiresIn),
   });
   response.cookies.set({
@@ -117,7 +117,7 @@ export const setApiKeySessionCookies = (
   });
   response.cookies.set({
     name: SESSION_MARKER_COOKIE,
-    value: '1',
+    value: crypto.randomUUID(),
     ...buildMarkerCookieOptions(),
   });
   response.cookies.set({

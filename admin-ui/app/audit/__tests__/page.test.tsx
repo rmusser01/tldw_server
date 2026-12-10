@@ -99,6 +99,7 @@ const baseEntry = {
 };
 
 beforeEach(() => {
+  document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
   orgContext.selectedOrg = null;
   window.localStorage.clear();
   toastSuccessMock.mockReset();
