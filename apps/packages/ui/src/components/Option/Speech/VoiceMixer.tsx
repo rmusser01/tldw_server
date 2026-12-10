@@ -156,7 +156,7 @@ export function VoiceMixer({ model, voices, onUseVoice }: Props) {
       title: t("playground:tts.mixer.deleteTitle", "Delete this mix?"),
       content: t(
         "playground:tts.mixer.deleteWarning",
-        "Screens using this mix may switch to another voice."
+        "The mix will keep working where it is already in use. Some screens, such as the TTS Playground, may switch to another voice the next time they open."
       ),
       okText: t("playground:tts.mixer.delete", "Delete"),
       okButtonProps: { danger: true },
