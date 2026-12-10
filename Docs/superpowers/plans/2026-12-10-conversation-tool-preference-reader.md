@@ -34,3 +34,15 @@ Keep the preview route unmounted. No Workspace binding writes or live dispatch; 
 - [x] Append verified evidence to [TASK-13246](../../../backlog/tasks/task-13246%20-%20Define-and-implement-Workspace-Persona-tool-profile-parity.md). Keep the commit local; do not change or arm #4453.
 
 Final selected run: 149 passed, including all 41 preference-reader cases. Registration, first-slot provisioning, a trusted writer, purge-role and restore fencing, and any deployed admission are outside this slice.
+
+### Task 2: Qualify ordinary Trash, restore and purge without activation
+
+**Files:** `tldw_Server_API/tests/DB_Management/test_conversation_tool_preferences.py` and the [reader design](../../Design/2026-12-10-conversation-tool-preference-reader.md). Do not change production code, register a schema, add a writer, or mount any route.
+
+- [x] Use the real ChaCha store and require a file-backed SQLite writer with foreign keys on. Reuse the official isolated PostgreSQL non-owner runtime fixture; install the proposed schema under the fixture owner and grant that runtime only SELECT on the private table.
+- [x] Assert Trash keeps the physical slot, restore retains the preference under a refreshed scope, and permanent purge deletes only the intended slot. Recreating the same ID must show no inherited slot and a new incarnation.
+- [x] Rerun the complete reader suite on both engines, verify static and documentation checks, and record independent Superpowers review and the remaining registration, provisioning and whole-restore bounds.
+
+Final selected run: 49 passed with no skips (43 reader cases and six Docs/Backlog checks). Both lifecycle cases passed, including purge as the PostgreSQL non-owner without direct sidecar write privileges. Superpowers re-reviewed the corrected scope teardown, tombstone epoch, committed cascade and column privilege checks. [TASK-13246](../../../backlog/tasks/task-13246%20-%20Define-and-implement-Workspace-Persona-tool-profile-parity.md) tracks the remaining prerequisites: first-slot provisioning, other purge writers and whole-database restore.
+
+No new ADR is needed for this fixture-only verification. It does not approve storage activation or revise proposed ADRs 071, 079 or 121.

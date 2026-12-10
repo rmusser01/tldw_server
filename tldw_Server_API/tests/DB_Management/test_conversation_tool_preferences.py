@@ -6,6 +6,7 @@ from pathlib import Path
 from sqlite3 import IntegrityError
 
 import pytest
+from psycopg import sql
 from psycopg.errors import CheckViolation
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
@@ -16,10 +17,11 @@ from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_tool_preference_store import _PG_CONVERSATION_EPOCH_WHEN
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.MCP_unified.modules.registry import WorkspaceToolDefinitionRevision
 from tldw_Server_API.app.core.Workspaces.conversation_tool_admission import capture_conversation_tool_disables
 from tldw_Server_API.app.core.Workspaces.conversation_tool_preference_reader import read_conversation_tool_disables
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime as migrated_runtime
 
 pytestmark = pytest.mark.integration
 
@@ -74,10 +76,25 @@ class _Target:
 def target(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_Target]:
     admin = None
     path = tmp_path / "preference.db"
+    # The PostgreSQL fixture carries its own scope through teardown; enter ours after it.
+    runtime = request.getfixturevalue("migrated_runtime") if request.param == "postgres-runtime" else None
     with scoped_context(user_id=int(_OWNER)):
         if request.param == "postgres":
             backend = request.getfixturevalue("pg_restricted_backend")
             admin = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        elif runtime is not None:
+            backend, admin = runtime.backend, runtime.admin
+            owner = DatabaseBackendFactory.create_backend(runtime.owner.config)
+            try:
+                with owner.transaction() as conn:
+                    for statement in conversation_tool_preference_schema(postgres=True):
+                        conn.execute(statement)
+            finally:
+                owner.get_pool().close_all()
+            with admin.transaction() as conn:
+                conn.execute(sql.SQL("GRANT SELECT ON public.conversation_tool_preferences TO {}").format(
+                    sql.Identifier(runtime.role),
+                ))
         else:
             backend = DatabaseBackendFactory.create_backend(
                 DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(path)),
@@ -92,8 +109,11 @@ def target(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[_Target]:
             assert scope is not None
             yield _Target(db, scope, admin)
         finally:
-            db.close_all_connections()
-            if admin is not None:
+            if runtime is None:
+                db.close_all_connections()
+            else:
+                db.close_connection()
+            if request.param == "postgres" and admin is not None:
                 admin.get_pool().close_all()
 
 
@@ -209,6 +229,98 @@ def test_parent_purge_and_recreation_use_distinct_incarnation(installed: _Target
     after = fresh.read()
     assert after is not None and before.revision != after.revision
     assert installed.read() is None
+
+
+def _physical_preference_ids(target: _Target) -> set[str]:
+    # A missing join result alone cannot prove the cascade removed the actual row.
+    if target.admin is None:
+        with target.db.transaction() as conn:
+            rows = conn.execute("SELECT conversation_id FROM conversation_tool_preferences").fetchall()
+    else:
+        with target.admin.transaction() as conn:
+            rows = conn.execute("SELECT conversation_id FROM public.conversation_tool_preferences").fetchall()
+    return {row["conversation_id"] for row in rows}
+
+
+@pytest.fixture
+def unchanged_content_scope() -> Iterator[None]:
+    with scoped_context(user_id=None) as original:
+        yield
+        assert get_scope() is original
+
+
+@pytest.mark.parametrize("target", ["sqlite", "postgres-runtime"], indirect=True)
+def test_application_trash_restore_and_purge_preserve_owned_preference_lifecycle(
+    unchanged_content_scope: None, target: _Target,
+):
+    db = target.db
+    if target.admin is None:
+        target.install()
+        assert db.get_connection().execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    else:
+        with db.transaction() as conn:
+            flags = conn.execute(
+                "SELECT current_user, pg_catalog.current_setting('app.current_user_id', true) AS owner_id, "
+                "has_table_privilege('public.conversation_tool_preferences', 'SELECT') AS can_read, "
+                "(has_table_privilege('public.conversation_tool_preferences', "
+                "'INSERT, UPDATE, DELETE, TRUNCATE') OR "
+                "has_any_column_privilege('public.conversation_tool_preferences', 'INSERT, UPDATE')) AS can_write"
+            ).fetchone()
+        assert flags["current_user"] == db.backend.config.pg_user
+        assert flags["owner_id"] == _OWNER and flags["can_read"] and not flags["can_write"]
+
+    target.seed(_DENIES)
+    before = target.read()
+    assert before is not None
+
+    neighbor_id = "neighbor-owned"
+    db.add_conversation({"id": neighbor_id, "scope_type": "workspace", "workspace_id": _WORKSPACE})
+    db.close_connection()
+    neighbor_scope = db.conversation_store.get_scope_revision(neighbor_id, owner_id=_OWNER)
+    assert neighbor_scope is not None
+    neighbor = replace(target, scope=neighbor_scope)
+    neighbor.seed(_DENIES)
+    neighbor_before = neighbor.read()
+    assert neighbor_before is not None
+
+    with db.transaction():
+        version = db.get_conversation_by_id(_CHAT)["version"]
+    assert db.soft_delete_conversation(_CHAT, version)
+    with db.transaction():
+        trashed = db.get_conversation_by_id(_CHAT, include_deleted=True)
+    assert trashed is not None and trashed["deleted"]
+    trashed_scope = replace(target.scope, scope_epoch=trashed["scope_epoch"])
+    assert trashed_scope.scope_epoch > target.scope.scope_epoch
+    assert replace(target, scope=trashed_scope).read() is None
+    assert _physical_preference_ids(target) == {_CHAT, neighbor_id}
+
+    assert db.restore_conversation(_CHAT, version + 1)
+    restored_scope = db.conversation_store.get_scope_revision(_CHAT, owner_id=_OWNER)
+    assert restored_scope is not None
+    assert restored_scope.source_incarnation_id == target.scope.source_incarnation_id
+    assert restored_scope.scope_epoch > trashed_scope.scope_epoch
+    assert target.read() is None
+    restored = replace(target, scope=restored_scope).read()
+    assert restored is not None
+    assert restored.disabled_names == before.disabled_names and restored.revision == before.revision
+
+    assert db.soft_delete_conversation(_CHAT, version + 2)
+    assert db.hard_delete_conversation(_CHAT)
+    assert _physical_preference_ids(target) == {neighbor_id}
+    assert neighbor.read() == neighbor_before
+    assert not db.hard_delete_conversation(_CHAT)
+
+    db.add_conversation({"id": _CHAT, "scope_type": "workspace", "workspace_id": _WORKSPACE})
+    db.close_connection()
+    fresh_scope = db.conversation_store.get_scope_revision(_CHAT, owner_id=_OWNER)
+    assert fresh_scope is not None
+    assert fresh_scope.source_incarnation_id != restored_scope.source_incarnation_id
+    fresh = replace(target, scope=fresh_scope)
+    assert fresh.read() is None
+    fresh.seed(_DENIES)
+    current = fresh.read()
+    assert current is not None and current.revision != before.revision
+    assert target.read() is None
 
 
 def test_different_owner_or_scope_epoch_cannot_read_old_slot(installed: _Target):
