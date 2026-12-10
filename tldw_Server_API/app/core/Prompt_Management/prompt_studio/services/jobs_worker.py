@@ -29,7 +29,7 @@ import os
 import threading
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from loguru import logger
 
@@ -53,10 +53,13 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     get_content_backend_instance,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import summary_metrics
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
+    BootstrapLease,
+    summary_metrics,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
-from tldw_Server_API.app.core.Jobs.manager import JobManager, _as_utc_datetime
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     provider_auth_is_resolved,
@@ -860,21 +863,18 @@ def _read_live_job_state(job: dict[str, Any], job_manager: JobManager) -> dict[s
 
 def _require_holdout_lease(job: dict[str, Any], manager: JobManager) -> bool:
     """Accept only an unexpired lease held by this worker, including between heartbeats."""
+    if manager.owns_live_lease(int(job["id"]), str(job.get("lease_id") or "")):
+        return True
+    _raise_holdout_lease_lost(job, manager)
+
+
+def _raise_holdout_lease_lost(job: dict[str, Any], manager: JobManager) -> NoReturn:
     live = _read_exact_job_state(job, manager)
     if live.get("cancel_requested_at") is not None or live.get("status") == "cancelled":
         raise _cancelled_job_error()
-    expiry = _as_utc_datetime(live.get("leased_until"))
-    if (
-        live.get("status") != "processing"
-        or not job.get("lease_id")
-        or live.get("lease_id") != job["lease_id"]
-        or expiry is None
-        or expiry <= manager._clock.now_utc()
-    ):
-        raise PromptStudioJobError(
-            "Prompt Studio job lease is no longer authoritative", retryable=True, failure_code="job_lease_lost"
-        )
-    return True
+    raise PromptStudioJobError(
+        "Prompt Studio job lease is no longer authoritative", retryable=True, failure_code="job_lease_lost"
+    )
 
 
 def _required_optimization_uuid(job: dict[str, Any]) -> str:
@@ -1551,8 +1551,14 @@ async def _handle_job(
                 and metrics["held_out"].get("protocol") == "bootstrap_holdout_v1"
             )
 
-            def validate_holdout_lease() -> bool:
-                return _require_holdout_lease(job, job_manager)
+            @contextlib.contextmanager
+            def lock_holdout_lease():
+                with job_manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
+                    if not owned:
+                        _raise_holdout_lease_lost(job, job_manager)
+                    yield
+
+            validate_holdout_lease = BootstrapLease(lambda: _require_holdout_lease(job, job_manager), lock_holdout_lease)
 
             async def validate_holdout_access(actor: str) -> None:
                 await _ensure_job_owner_active(user_id, auth_mode=auth_mode)

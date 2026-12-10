@@ -1,7 +1,7 @@
 ---
 id: TASK-16152
 title: Compare outputs from two saved Prompt Studio versions in Chatbook
-status: In Progress
+status: Done
 labels:
 - prompt-studio
 - chatbook
@@ -22,11 +22,11 @@ Let a Chatbook user decide whether to adopt a saved Studio prompt revision by tr
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user can select two saved versions from the same prompt lineage in the active project, with the parent preselected when available.
-- [ ] #2 One action executes both versions on the same captured variables, provider and model using the existing Studio execution path. The view identifies each version and displays its output or its own failure.
-- [ ] #3 Retrying a failed side reuses the captured input and target. A stale completion cannot replace the results of a newer comparison.
-- [ ] #4 A user can open an editable test-case draft from the input and explicitly save it to the project. Simply running or cancelling a comparison leaves both saved versions intact.
-- [ ] #5 Parent selection uses the stored project-scoped family_uuid. A surviving descendant stays in the family after a root or intermediate hard deletion. An empty provider completion offers retry on that side.
+- [x] #1 The user can select two saved versions from the same prompt lineage in the active project, with the parent preselected when available.
+- [x] #2 One action executes both versions on the same captured variables, provider and model using the existing Studio execution path. The view identifies each version and displays its output or its own failure.
+- [x] #3 Retrying a failed side reuses the captured input and target. A stale completion cannot replace the results of a newer comparison.
+- [x] #4 A user can open an editable test-case draft from the input and explicitly save it to the project. Simply running or cancelling a comparison leaves both saved versions intact.
+- [x] #5 Parent selection uses the stored project-scoped family_uuid. A surviving descendant stays in the family after a root or intermediate hard deletion. An empty provider completion offers retry on that side.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -36,19 +36,21 @@ Start in Chatbook's server-backed Studio workflow. Use the lineage read, get_pro
 Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the compare-and-save journey with TASK-16154. Existing execution is reused. Proposed ADR-153 covers the shared lineage read. Implementation is pending.
 Stage 1 uses the indexed family_uuid read and parent_version_id only to preselect the live parent. Exercise backfill, every version writer and deletions on SQLite and PostgreSQL. Existing execution is reused. ADR required: yes for the shared durable family identity in proposed Docs/ADR/153-prompt-studio-reviewed-case-provenance.md.
 Implemented the Library comparison and editable review draft. Chatbook commits a9a6f5d27e and 494f8894b8. Verified with 74 focused client tests and a loopback Studio journey at 80x24 and 140x45.
+Server 7ad81426a0; Chatbook a9a6f5d27e and 494f8894b8. Verification is recorded in Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md. The scoped server and client scans introduced no new Ruff or Bandit findings. The broader Library fixture and runtime audit also fail on the original client branch. The 74 focused client tests passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Chatbook compares two saved Studio versions on one captured input and target. It preserves each result independently, retries a failed side and opens an editable case draft from the chosen answer.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
