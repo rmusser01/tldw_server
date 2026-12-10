@@ -15,6 +15,10 @@ import pytest
 from loguru import logger
 
 from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings as persona
+
+# Imported here, before any test patches the runtime: the segmenter binds create_embeddings_batch_async by name, so a
+# first import under record_runtime_calls would keep the stub for the rest of the session.
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import TreeSegmenter
 from tldw_Server_API.tests.helpers.embedding_policy import (
     DENIAL_CASES,
     DENIED_MODEL,
@@ -289,8 +293,6 @@ def _openai_agentic(_tmp_path, _monkeypatch):
 
 
 def _openai_tree_segmenter(_tmp_path, _monkeypatch):
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import TreeSegmenter
-
     TreeSegmenter(
         configs={"EMBEDDINGS_PROVIDER": "openai", "EMBEDDINGS_MODEL": "text-embedding-3-small"},
         entries=[{"composite": "calm", "speaker": "A"}],
