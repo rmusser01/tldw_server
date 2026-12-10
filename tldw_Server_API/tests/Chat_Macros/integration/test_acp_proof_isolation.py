@@ -429,6 +429,29 @@ def _install_fake_listener_socket(isolation, monkeypatch, *, port: int = 54321):
     return state
 
 
+def _socket_calls(call, *args) -> list[tuple[str, object]]:
+    """Run one isolation call on real sockets and return the settimeout/bind arguments it used.
+
+    The patch covers only this call, so the test's own sockets (including the one
+    ``accept()`` builds through the module-level ``socket`` name) are not recorded.
+    """
+    calls: list[tuple[str, object]] = []
+
+    class RecordingSocket(socket.socket):
+        def settimeout(self, value):
+            calls.append(("settimeout", value))
+            super().settimeout(value)
+
+        def bind(self, address):
+            calls.append(("bind", address))
+            super().bind(address)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket, "socket", RecordingSocket)
+        call(*args)
+    return calls
+
+
 def test_connect_and_bind_use_inet_stream_sockets():
     isolation = _isolation()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
@@ -436,7 +459,8 @@ def test_connect_and_bind_use_inet_stream_sockets():
         server.listen(1)
         server.settimeout(2)
         port = server.getsockname()[1]
-        isolation.connect(("127.0.0.1", port))
+        # The 2 s timeout bounds observe()'s probes of unroutable addresses.
+        assert _socket_calls(isolation.connect, ("127.0.0.1", port)) == [("settimeout", 2)]
         accepted, peer = server.accept()  # a TCP connection reached this IPv4 listener
         with accepted:
             accepted.settimeout(2)
@@ -451,9 +475,10 @@ def test_connect_and_bind_use_inet_stream_sockets():
         with pytest.raises(OSError) as busy:  # bind(port) binds exactly that TCP port
             isolation.bind(held)
         assert busy.value.errno == errno.EADDRINUSE
-    isolation.bind(held)
+    assert _socket_calls(isolation.bind, held) == [("bind", ("127.0.0.1", held))]
     isolation.bind(held)  # the first call released the port
-    isolation.bind()
+    # bind() and bind(<port>) are separate canaries; the default must stay an ephemeral port.
+    assert _socket_calls(isolation.bind) == [("bind", ("127.0.0.1", 0))]
 
 
 def test_observe_baselines_all_controls_and_verifies_post_restrict_enforcements(monkeypatch, tmp_path):
