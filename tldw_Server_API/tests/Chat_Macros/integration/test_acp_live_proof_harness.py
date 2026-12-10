@@ -112,9 +112,12 @@ class FakeDocker:
             name = args[args.index("--name") + 1]
             role, receipt = self._receipt_for_name(name)
             key, label = args[args.index("--label") + 1].split("=", 1)
-            assert key == h.OPERATION_LABEL
-            assert receipt["operation_id"] == label
-            assert receipt["container_name"] == name
+            if key != h.OPERATION_LABEL:
+                pytest.fail(f"create label key {key!r} != OPERATION_LABEL")
+            if receipt["operation_id"] != label:
+                pytest.fail("receipt operation_id does not match --label")
+            if receipt["container_name"] != name:
+                pytest.fail("receipt container_name does not match --name")
             bridge_token = None
             for idx, arg in enumerate(args):
                 if arg == "-e" and idx + 1 < len(args) and args[idx + 1].startswith("ACP_PROOF_BRIDGE_TOKEN="):
@@ -151,7 +154,8 @@ class FakeDocker:
         if args[:2] == ("container", "inspect"):
             target_id = args[-1]
             entry = self._find_by_id(target_id)
-            assert entry is not None and entry["exists"]
+            if entry is None or not entry["exists"]:
+                pytest.fail(f"inspect of unknown/removed container {target_id}")
             fmt = args[args.index("--format") + 1]
             if fmt == "{{json .State.Running}}":
                 return json.dumps(bool(entry["running"]))
@@ -159,9 +163,11 @@ class FakeDocker:
         if args[:3] == ("container", "rm", "--force"):
             target_id = args[-1]
             entry = self._find_by_id(target_id)
-            assert entry is not None
+            if entry is None:
+                pytest.fail(f"rm of unknown container {target_id}")
             id_file = self._id_file_for_role(str(entry["role"]))
-            assert id_file.read_text().strip() == target_id
+            if id_file.read_text().strip() != target_id:
+                pytest.fail("container id file not persisted before rm --force")
             entry["exists"] = self.keep_after_remove
             entry["running"] = False
             return target_id
