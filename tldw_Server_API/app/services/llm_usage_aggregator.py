@@ -8,7 +8,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
-from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
+from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import ROLLUP_STORAGE_ERRORS, AuthnzUsageRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
@@ -88,8 +88,16 @@ async def _aggregator_loop(stop_event: asyncio.Event):
     interval_minutes = int(getattr(settings, "LLM_USAGE_AGGREGATOR_INTERVAL_MINUTES", 60) or 60)
     logger.info(f"Starting LLM usage aggregator task (interval: {interval_minutes} min)")
     try:
+        scan_from = None
         while not stop_event.is_set():
-            await aggregate_llm_usage_daily()
+            try:
+                repo = AuthnzUsageRepo(await get_db_pool())
+                scan_from = await repo.refresh_daily_rollups(
+                    today=datetime.now(timezone.utc).date(), scan_from=scan_from,
+                    retention_days=get_settings().LLM_USAGE_DAILY_RETENTION_DAYS, llm=True,
+                )
+            except ROLLUP_STORAGE_ERRORS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("llm_usage_daily rollup tick failed")
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=interval_minutes * 60)
             except asyncio.TimeoutError:

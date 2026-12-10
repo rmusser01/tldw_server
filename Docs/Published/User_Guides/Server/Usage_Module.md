@@ -57,6 +57,10 @@ LLM_USAGE_ENABLED=false
 - HTTP: `usage_aggregator` populates `usage_daily` by user and day. It is started automatically at app startup if `USAGE_LOG_ENABLED` is true.
 - LLM: `llm_usage_aggregator` aggregates into `llm_usage_daily`. Background aggregation runs if `LLM_USAGE_AGGREGATOR_ENABLED=true`.
 
+Each background tick refreshes the current UTC day, then repairs up to seven closed days within that stream’s daily retention window. On startup, the worker compares retained request counts with the stored counts for each reporting group. This also picks up partial daily reports from older versions. After it catches up, the worker checks yesterday for requests committed around midnight. A restart resumes from the stored totals, and a shorter raw-log retention period can limit how much history can be recovered.
+
+PostgreSQL stores usage timestamps as UTC wall time in native `timestamp` columns. Older versions could record the session’s local time when PostgreSQL used another time zone. Those older rows carry no offset. Correcting their dates requires knowing the writer’s time zone at the time of each request.
+
 Manual triggers (Admin API):
 
 - `POST /api/v1/admin/usage/aggregate?day=YYYY-MM-DD`
