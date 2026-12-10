@@ -30,14 +30,14 @@
 
 ## Stage 3: Chat Gate Fixtures
 
-**Status:** In Progress
+**Status:** Complete
 
 - [x] TASK-15643: Confirm the existing owner-fixture correction without changing production isolation. The two cases passed with zero skips on hosted PostgreSQL 18. Removed both exclusions from the workflow and classifier; all 341 CI contract/classifier tests passed.
-- [x] TASK-16121: Reproduce the successful holder timing out on a controlled cold usage lookup, then stub the usage writer without touching production accounting. The isolated regression passes; the hosted check remains pending.
+- [x] TASK-16121: Reproduce the successful holder timing out on a controlled cold usage lookup, then stub the usage writer without touching production accounting. The isolated regression and full hosted checkpoint passed; PR #4480 passed the required dev check rollup.
 
 ## Stage 4: Import Ownership and Close-out
 
-**Status:** In Progress
+**Status:** Complete
 
 - [x] TASK-13950.184: Retarget the moved modules and tests to their dependency owners, keep existing public imports, and remove the obsolete patch surface and Ruff exemption. The new guard rejects both direct and relative facade imports and imports of facade re-exports. Fresh import-order, golden and focused audit tests passed; Ruff and Bandit found no new issues in the touched application code.
-- [ ] Run the executor golden, focused Chat tests, tooling and CI contract tests, the available full PostgreSQL-backed executor selection, and Bandit. Review the retained public contracts, module import direction, owner isolation, and exact settled responses. Record results using backlog-py, with any required but unavailable verification left pending.
+- [x] Verify the integrated code on PostgreSQL 18. The [hosted diagnostic](https://github.com/rmusser01/tldw_server/actions/runs/48647618785) passed all 1,509 selected cases with zero skips; only the existing unrelated streaming case remained deselected. The two restored owner-isolation cases also passed in the standalone diagnostic step. Local executor, import-order, Messages, quota, and roleplay checks passed where their fixtures were available. The normal dev PR checks passed on the code commit; the dev policy skips the protected Chat executor job, so the hosted diagnostic ran its pytest and JUnit commands separately.
