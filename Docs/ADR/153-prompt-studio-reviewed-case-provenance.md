@@ -3,7 +3,7 @@
 **Status:** Proposed
 **Date:** 2026-12-10
 **Decision owner:** Prompt Studio maintainers, pending review
-**Related tasks:** [TASK-16154](<../../backlog/tasks/task-16154 - Capture-a-reviewed-Studio-output-as-a-prompt-family-regression-case.md>) and [TASK-16152](<../../backlog/tasks/task-16152 - Compare-outputs-from-two-saved-Prompt-Studio-versions-in-Chatbook.md>)
+**Related tasks:** [TASK-16161](<../../backlog/tasks/task-16161 - Capture-a-reviewed-Studio-output-as-a-prompt-family-regression-case.md>) and [TASK-16159](<../../backlog/tasks/task-16159 - Compare-outputs-from-two-saved-Prompt-Studio-versions-in-Chatbook.md>)
 **Related work:** [spec](../Design/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md) and [implementation plan](../superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md)
 
 ## Decision

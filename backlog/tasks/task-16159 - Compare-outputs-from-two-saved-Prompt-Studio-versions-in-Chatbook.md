@@ -1,5 +1,5 @@
 ---
-id: TASK-16152
+id: TASK-16159
 title: Compare outputs from two saved Prompt Studio versions in Chatbook
 status: Done
 labels:
@@ -33,7 +33,7 @@ Let a Chatbook user decide whether to adopt a saved Studio prompt revision by tr
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Start in Chatbook's server-backed Studio workflow. Use the lineage read, get_prompt and execute_prompt on saved IDs. Resolve the default parent by parent_version_id among live family members. Capture the input, provider and model once for both calls. Check partial failure and edits during a run with a fake provider. The compare action reuses the existing project-scoped execution API.
-Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the compare-and-save journey with TASK-16154. Existing execution is reused. Proposed ADR-153 covers the shared lineage read. Implementation is pending.
+Design and implementation plan drafted on 2026-12-10. Stages 1 and 2 deliver the compare-and-save journey with TASK-16161. Existing execution is reused. Proposed ADR-153 covers the shared lineage read. Implementation is pending.
 Stage 1 uses the indexed family_uuid read and parent_version_id only to preselect the live parent. Exercise backfill, every version writer and deletions on SQLite and PostgreSQL. Existing execution is reused. ADR required: yes for the shared durable family identity in proposed Docs/ADR/153-prompt-studio-reviewed-case-provenance.md.
 Implemented the Library comparison and editable review draft. Chatbook commits a9a6f5d27e and 494f8894b8. Verified with 74 focused client tests and a loopback Studio journey at 80x24 and 140x45.
 Server 7ad81426a0; Chatbook a9a6f5d27e and 494f8894b8. Verification is recorded in Docs/superpowers/plans/2026-12-10-prompt-studio-compare-save-and-held-out-scoring.md. The scoped server and client scans introduced no new Ruff or Bandit findings. The broader Library fixture and runtime audit also fail on the original client branch. The 74 focused client tests passed.
