@@ -1240,8 +1240,8 @@ Get notes title auto-generation settings.
 ### POST /admin/notes/title-settings
 Update notes title settings.
 
-### POST /admin/kanban/fts-maintenance
-Run Kanban FTS index maintenance.
+### POST /admin/kanban/fts/optimize?user_id={userId}
+Optimize one authorized user's Kanban full-text index. The operation completes synchronously and returns `user_id`, `action` and `status`.
 
 ### POST /admin/maintenance/rotation-runs
 Create a credential/key rotation run.

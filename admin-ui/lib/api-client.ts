@@ -2295,8 +2295,8 @@ export const api = {
   // ============================================
   // Kanban FTS Maintenance
   // ============================================
-  runKanbanFtsMaintenance: () =>
-    requestJson('/admin/kanban/fts-maintenance', {
+  runKanbanFtsMaintenance: (userId: number) =>
+    requestJson<{ user_id: number; action: 'optimize'; status: string }>(`/admin/kanban/fts/optimize?user_id=${userId}`, {
       method: 'POST',
     }),
 
