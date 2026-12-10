@@ -313,6 +313,21 @@ async def test_a_tagged_model_follows_allowed_models_on_the_server_key(engine, a
         assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, "model_not_allowed")
         assert engine == []
 
+
+@pytest.mark.parametrize(
+    "model",
+    [TAGGED, f"local_api:{TAGGED}", f"LOCAL_API:{TAGGED}", f"local:{TAGGED}"],
+    ids=["bare", "qualified", "upper_case", "local_alias"],
+)
+def test_the_policy_drops_only_the_providers_own_prefix(model):
+    """Endpoint callers pass a bare or qualified id; either way the policy is local_api's, on the tagged model."""
+    _local_store(denied_models=[TAGGED])
+
+    with pytest.raises(HTTPException) as exc:
+        provider_runtime._refuse_admin_denied_provider("local_api", model)
+
+    assert (exc.value.status_code, exc.value.detail["error_code"]) == (403, "model_denied")
+
 @pytest.mark.asyncio
 async def test_an_upstream_400_is_not_a_refusal(monkeypatch):
     class _Rejecting:
