@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.api.v1.endpoints import research_runs
+from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions, research_runs
 from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import ResearchRunCreateRequest
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
@@ -120,7 +120,7 @@ async def _assert_linked_endpoint_persists_original(target, monkeypatch):
         current_user=SimpleNamespace(id=target.user_id),
         service=target.service,
     )
-    assert receipts == [(encode_native_admission(target.token), execution_json(asdict(target.subject)))]
+    assert receipts == [(encode_native_admission(target.token), _subject_json(target))]
     receipt = target.db.get_chat_handoff(result.id)
     assert decode_native_admission(receipt.chat_admission_json, expected_client_id=str(target.user_id)) == target.token
     loaded = await research_runs.get_research_run(
@@ -209,7 +209,35 @@ async def test_linked_endpoint_refuses_missing_chat_without_run_or_job(target):
     assert target.manager.list_jobs(domain="research", owner_user_id=str(target.user_id)) == []
 
 
-def _bound_packaging(target):
+async def test_linked_intake_refuses_replacement_after_capture(target, monkeypatch):
+    accept = research_runs.accept_original_research_chat
+
+    async def replace_before_persistence(owner, chat_id):
+        accepted = await accept(owner, chat_id)
+        assert target.chat.hard_delete_conversation(chat_id)
+        assert target.chat.add_conversation({"id": chat_id, "title": "Replacement"}) == chat_id
+        return accepted
+
+    monkeypatch.setattr(research_runs, "accept_original_research_chat", replace_before_persistence)
+    with pytest.raises(HTTPException, match="research_chat_original_unavailable"):
+        await research_runs.create_research_run(
+            payload=ResearchRunCreateRequest.model_validate(
+                {"query": "Bound to original", "chat_handoff": {"chat_id": target.chat_id}}
+            ),
+            current_user=SimpleNamespace(id=target.user_id),
+            service=target.service,
+        )
+    assert target.db.list_sessions(str(target.user_id)) == []
+    assert target.manager.list_jobs(domain="research", owner_user_id=str(target.user_id)) == []
+
+
+def _subject_json(target):
+    chat = target.chat.get_conversation_by_id(target.chat_id)
+    target.chat.close_connection()
+    return execution_json({**asdict(target.subject), "source_incarnation_id": chat["source_incarnation_id"]})
+
+
+def _bound_packaging(target, *, legacy_subject=False):
     session = target.db.create_session(
         owner_user_id=str(target.user_id),
         query="Finish once",
@@ -223,7 +251,7 @@ def _bound_packaging(target):
         owner_user_id=session.owner_user_id,
         chat_id=target.chat_id,
         chat_admission_json=encode_native_admission(target.token),
-        chat_subject_json=execution_json(asdict(target.subject)),
+        chat_subject_json=execution_json(asdict(target.subject)) if legacy_subject else _subject_json(target),
     )
     pending = target.db.compare_and_set_phase(
         session,
@@ -450,6 +478,59 @@ async def test_notification_rechecks_owner_after_reserving_channel(target, monke
     assert target.db.get_chat_handoff(bound.id).handoff_status == "failed"
     with open_notifications(target.user_id) as notifications:
         assert notifications.list_user_notifications(limit=10, offset=0) == []
+
+
+@pytest.mark.parametrize("target", ["sqlite", "postgres"], indirect=True)
+async def test_delayed_research_completion_preserves_reused_chat_id(target, monkeypatch):
+    original = target.chat.get_conversation_by_id(target.chat_id)
+    bound = _bound_packaging(target)
+    user = SimpleNamespace(id=target.user_id)
+    linked = await character_chat_sessions.list_chat_linked_research_runs(
+        chat_id=target.chat_id, db=target.chat, current_user=user, research_service=target.service,
+    )
+    assert [row.run_id for row in linked.runs] == [bound.id]
+    assert target.chat.hard_delete_conversation(target.chat_id)
+    assert target.chat.add_conversation({"id": target.chat_id, "title": "Different chat"}) == target.chat_id
+    replacement = target.chat.get_conversation_by_id(target.chat_id)
+    assert replacement["source_incarnation_id"] != original["source_incarnation_id"]
+    target.chat.close_connection()
+
+    await _run_worker(
+        target, monkeypatch, lambda: target.manager.get_job(int(bound.active_job_id))["status"] == "completed"
+    )
+
+    assert target.chat.get_messages_for_conversation(target.chat_id) == []
+    handoff = target.db.get_chat_handoff(bound.id)
+    assert handoff.handoff_status == "notification_only"
+    with CollectionsDatabase.for_user(target.user_id) as notifications:
+        assert notifications.get_user_notification(handoff.delivered_notification_id).link_id == bound.id
+    response = await research_runs.get_research_run(
+        session_id=bound.id, current_user=user, service=target.service,
+    )
+    assert response.chat_id is None
+    linked = await character_chat_sessions.list_chat_linked_research_runs(
+        chat_id=target.chat_id, db=target.chat, current_user=user, research_service=target.service,
+    )
+    assert linked.runs == []
+
+
+async def test_legacy_frozen_handoff_keeps_completed_report_without_linking_chat(target, monkeypatch):
+    bound = _bound_packaging(target, legacy_subject=True)
+    user = SimpleNamespace(id=target.user_id)
+    await _run_worker(
+        target, monkeypatch, lambda: target.manager.get_job(int(bound.active_job_id))["status"] == "completed"
+    )
+
+    response = await research_runs.get_research_run(session_id=bound.id, current_user=user, service=target.service)
+    assert response.status == "completed"
+    assert response.chat_id is None
+    assert target.chat.get_messages_for_conversation(target.chat_id) == []
+    with CollectionsDatabase.for_user(target.user_id) as notifications:
+        assert notifications.list_user_notifications(limit=10, offset=0) == []
+    linked = await character_chat_sessions.list_chat_linked_research_runs(
+        chat_id=target.chat_id, db=target.chat, current_user=user, research_service=target.service,
+    )
+    assert linked.runs == []
 
 
 @pytest.mark.parametrize("target", ["postgres"], indirect=True)

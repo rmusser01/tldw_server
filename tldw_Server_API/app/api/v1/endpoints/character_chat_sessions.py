@@ -5706,12 +5706,12 @@ async def list_chat_linked_research_runs(
 ):
     """Return compact deep research run status rows linked to the chat thread."""
     try:
-        conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
+        conversation = _verify_chat_ownership(db.get_conversation_by_id(chat_id), current_user.id, chat_id)
 
         runs = research_service.list_chat_linked_runs(
             owner_user_id=str(current_user.id),
             chat_id=chat_id,
+            source_incarnation_id=conversation["source_incarnation_id"],
             terminal_limit=10,
         )
         return ChatLinkedResearchRunsListResponse(runs=runs)

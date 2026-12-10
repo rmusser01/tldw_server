@@ -126,7 +126,11 @@ def _test_chat_authority(chat_id, owner="1"):
     chat = CharactersRAGDB(str(DatabasePaths.get_chacha_db_path(owner)), client_id=owner)
     admission = chat.capture_chat_write_admission()
     return AcceptedResearchChat(
-        chat_id, admission, FrozenChatSubject(int(owner), "pool", owner, admission.owner_namespace_id), chat
+        chat_id,
+        admission,
+        FrozenChatSubject(int(owner), "pool", owner, admission.owner_namespace_id),
+        chat.get_conversation_by_id(chat_id)["source_incarnation_id"],
+        chat,
     )
 
 
@@ -550,88 +554,67 @@ def test_create_session_without_chat_handoff_has_no_linkage(tmp_path):
     assert db.get_chat_handoff(session.id) is None
 
 
-def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_update(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_update(tmp_path):
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
+        NativeAdmission,
+        encode_native_admission,
+    )
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.handoff_authority import OriginalResearchChat
     from tldw_Server_API.app.core.Research.service import ResearchService
-
-    previous_user_db_base = _set_user_db_base(monkeypatch, tmp_path / "user_dbs")
-
-    class DummyJobs:
-        def create_job(self, **kwargs):
-            return {"id": 21, "uuid": "job-21", "status": "queued"}
 
     service = ResearchService(
         research_db_path=tmp_path / "research.db",
         outputs_dir=tmp_path / "outputs",
-        job_manager=DummyJobs(),
+        job_manager=None,
     )
     db = ResearchSessionsDB(tmp_path / "research.db")
 
-    def legacy_linked_session(**values):
-        session = db.create_session(limits_json={}, **values)
-        db.create_chat_handoff(session_id=session.id, owner_user_id=session.owner_user_id, chat_id="chat_123")
+    def linked_session(owner, query, incarnation):
+        session = db.create_session(
+            owner_user_id=owner,
+            query=query,
+            source_policy="balanced",
+            autonomy_mode="checkpointed",
+            limits_json={},
+        )
+        receipt = None
+        if incarnation is not None:
+            token = NativeAdmission(owner, 0, "1" * 32)
+            subject = FrozenChatSubject(int(owner), "test-pool", owner, token.owner_namespace_id)
+            receipt = OriginalResearchChat("chat_123", token, subject, incarnation)
+        db.create_chat_handoff(
+            session_id=session.id,
+            owner_user_id=owner,
+            chat_id="chat_123",
+            chat_admission_json=encode_native_admission(receipt.admission) if receipt else None,
+            chat_subject_json=receipt.encode_subject() if receipt else None,
+        )
         return session
 
-    try:
-        _seed_chat_thread(
-            owner_user_id="owner-1",
-            chat_db_path=DatabasePaths.get_chacha_db_path("owner-1"),
-            chat_id="chat_123",
-        )
-        _seed_chat_thread(
-            owner_user_id="owner-2",
-            chat_db_path=DatabasePaths.get_chacha_db_path("owner-2"),
-            chat_id="chat_123",
-        )
-        terminal_ids: list[str] = []
-        for index in range(12):
-            session = legacy_linked_session(
-                owner_user_id="owner-1",
-                query=f"terminal query {index}",
-                source_policy="balanced",
-                autonomy_mode="checkpointed",
-            )
-            terminal_ids.append(session.id)
-            db.update_phase(
-                session.id,
-                phase="completed",
-                status="completed",
-                completed_at=f"2026-03-08T00:00:{index:02d}+00:00",
-                active_job_id=None,
-            )
-
-        active = legacy_linked_session(
-            owner_user_id="owner-1",
-            query="active query",
-            source_policy="balanced",
-            autonomy_mode="checkpointed",
-        )
+    terminal_ids: list[str] = []
+    for index in range(12):
+        session = linked_session("1", f"terminal query {index}", "live-incarnation")
+        terminal_ids.append(session.id)
         db.update_phase(
-            active.id,
-            phase="collecting",
-            status="running",
-            active_job_id="22",
-        )
-
-        other_user = legacy_linked_session(
-            owner_user_id="owner-2",
-            query="other user query",
-            source_policy="balanced",
-            autonomy_mode="checkpointed",
-        )
-        db.update_phase(
-            other_user.id,
+            session.id,
             phase="completed",
             status="completed",
-            completed_at="2026-03-08T00:02:00+00:00",
+            completed_at=f"2026-03-08T00:00:{index:02d}+00:00",
             active_job_id=None,
         )
 
-        runs = service.list_chat_linked_runs(owner_user_id="owner-1", chat_id="chat_123")
-    finally:
-        _restore_user_db_base(previous_user_db_base)
+    active = linked_session("1", "active query", "live-incarnation")
+    db.update_phase(active.id, phase="collecting", status="running", active_job_id="22")
+    # Later unrelated receipts must not consume space in the terminal window.
+    for owner, incarnation in (("2", "live-incarnation"), ("1", "prior-incarnation"), ("1", None)):
+        unrelated = linked_session(owner, "unrelated query", incarnation)
+        db.update_phase(
+            unrelated.id, phase="completed", status="completed", completed_at="2026-03-08T00:02:00+00:00",
+        )
 
+    runs = service.list_chat_linked_runs(owner_user_id="1", chat_id="chat_123", source_incarnation_id="live-incarnation")
     assert [run.run_id for run in runs] == [
         active.id,
         terminal_ids[-1],
@@ -646,7 +629,6 @@ def test_list_chat_linked_runs_returns_compact_bounded_rows_ordered_by_session_u
         terminal_ids[-10],
     ]
     assert all(run.run_id != terminal_ids[0] for run in runs)
-    assert all(run.run_id != other_user.id for run in runs)
     assert all(
         set(run.__dict__) == {
             "run_id",
@@ -670,7 +652,9 @@ def test_list_chat_linked_runs_returns_empty_list_when_chat_has_no_runs(tmp_path
         job_manager=None,
     )
 
-    assert service.list_chat_linked_runs(owner_user_id="owner-1", chat_id="missing-chat") == []
+    assert service.list_chat_linked_runs(
+        owner_user_id="1", chat_id="missing-chat", source_incarnation_id="unused-incarnation",
+    ) == []
 
 
 def test_approve_plan_review_enqueues_collecting_job(tmp_path):

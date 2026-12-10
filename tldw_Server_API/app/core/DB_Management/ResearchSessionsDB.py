@@ -15,7 +15,11 @@ from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
-from tldw_Server_API.app.core.Research.handoff_authority import ResearchHandoffRejected, read_original_research_chat
+from tldw_Server_API.app.core.Research.handoff_authority import (
+    ResearchHandoffRejected,
+    decode_original_research_chat,
+    read_original_research_chat,
+)
 from tldw_Server_API.app.core.Research.phase_dispatch import read_phase_dispatch
 
 _UNSET = object()
@@ -1053,10 +1057,26 @@ class ResearchSessionsDB:
         *,
         owner_user_id: str,
         chat_id: str,
+        source_incarnation_id: str,
         terminal_limit: int = 10,
     ) -> list[ResearchChatLinkedRunRow]:
+        """List links for the live chat incarnation before ranking terminal runs."""
         bounded_terminal_limit = max(0, int(terminal_limit))
+
+        def matches_live_chat(admission_json: str | None, subject_json: str | None) -> bool:
+            try:
+                original = decode_original_research_chat(
+                    chat_id=chat_id,
+                    owner_user_id=owner_user_id,
+                    chat_admission_json=admission_json,
+                    chat_subject_json=subject_json,
+                )
+            except ResearchHandoffRejected:
+                return False
+            return original.source_incarnation_id == source_incarnation_id
+
         with self._transaction() as conn:
+            conn.create_function("matches_live_chat", 2, matches_live_chat, deterministic=True)
             rows = conn.execute(
                 """
                 WITH linked_runs AS (
@@ -1089,6 +1109,7 @@ class ResearchSessionsDB:
                     WHERE h.owner_user_id = ?
                       AND h.chat_id = ?
                       AND s.owner_user_id = ?
+                      AND matches_live_chat(h.chat_admission_json, h.chat_subject_json)
                 )
                 SELECT
                     run_id,

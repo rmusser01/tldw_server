@@ -899,11 +899,13 @@ async def test_delete_message_maps_conflict_error_to_409(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_endpoint_lists_linked_research_runs():
+async def test_chat_endpoint_lists_linked_research_runs(monkeypatch):
     tmpdir = tempfile.mkdtemp(prefix="chacha_research_runs_")
-    os.environ["USER_DB_BASE_DIR"] = tmpdir
+    monkeypatch.setenv("USER_DB_BASE_DIR", tmpdir)
 
     try:
+        from tldw_Server_API.app.api.v1.endpoints.research_runs import get_research_service
+        from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
         from tldw_Server_API.app.main import app
         from tldw_Server_API.app.core.Research.service import ResearchService
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings
@@ -912,6 +914,8 @@ async def test_chat_endpoint_lists_linked_research_runs():
             def create_job(self, **kwargs):
                 return {"id": 31, "uuid": "job-31", "status": "queued"}
 
+        # This ASGI transport does not run the single-user startup bootstrap.
+        await ensure_single_user_rbac_seed_if_needed()
         settings = get_settings()
         headers = {"X-API-KEY": settings.SINGLE_USER_API_KEY}
 
@@ -933,13 +937,18 @@ async def test_chat_endpoint_lists_linked_research_runs():
                 outputs_dir=None,
                 job_manager=DummyJobs(),
             )
-            session = service.create_session(
-                owner_user_id="1",
-                query="Investigate linked run visibility in chat",
-                source_policy="balanced",
-                autonomy_mode="checkpointed",
-                chat_handoff={"chat_id": chat_id},
+            monkeypatch.setitem(app.dependency_overrides, get_research_service, lambda: service)
+            created = await client.post(
+                "/api/v1/research/runs",
+                headers=headers,
+                json={
+                    "query": "Investigate linked run visibility in chat",
+                    "source_policy": "balanced",
+                    "autonomy_mode": "checkpointed",
+                    "chat_handoff": {"chat_id": chat_id},
+                },
             )
+            assert created.status_code == 200, created.text
 
             response = await client.get(f"/api/v1/chats/{chat_id}/research-runs", headers=headers)
 
@@ -948,7 +957,7 @@ async def test_chat_endpoint_lists_linked_research_runs():
             assert payload == {
                 "runs": [
                     {
-                        "run_id": session.id,
+                        "run_id": created.json()["id"],
                         "query": "Investigate linked run visibility in chat",
                         "status": "queued",
                         "phase": "drafting_plan",

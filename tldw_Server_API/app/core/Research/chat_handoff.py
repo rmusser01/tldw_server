@@ -16,7 +16,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
 )
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchChatHandoffRow,
     ResearchPhaseChangedError,
@@ -63,6 +62,7 @@ def _store_chat_completion(
     *,
     session: ResearchSessionRow,
     handoff: ResearchChatHandoffRow,
+    original: OriginalResearchChat,
     message_content: str,
     conn: Any,
     require_lease: Callable[[], None],
@@ -83,15 +83,13 @@ def _store_chat_completion(
             "kind": "completion_handoff",
         }
     }
-    try:
-        chat_db.message_store._lock_history_owner(conn, handoff.chat_id, session.owner_user_id)
-    except NotFoundError as exc:
-        origin = chat_db.get_conversation_by_id(handoff.chat_id, include_deleted=True)
-        if origin is not None and origin["client_id"] != session.owner_user_id:
-            raise ResearchHandoffRejected("research_chat_original_unavailable") from exc
+    origin = chat_db.workspace_chat_startups.lock_conversation(handoff.chat_id, conn=conn)
+    if origin is not None and origin["client_id"] != session.owner_user_id:
+        raise ResearchHandoffRejected("research_chat_original_unavailable")
+    if origin is None or origin["deleted"] or origin["source_incarnation_id"] != original.source_incarnation_id:
         if chat_db.get_message_conversation_id(message_id, include_deleted=True, conn=conn) is not None:
-            raise ResearchHandoffRejected("research_chat_completion_replay_mismatch") from exc
-        raise ChatUnavailableError("originating chat is unavailable to the research run owner") from exc
+            raise ResearchHandoffRejected("research_chat_completion_replay_mismatch")
+        raise ChatUnavailableError("originating chat is unavailable to the research run owner")
 
     existing = chat_db.get_message_by_id(message_id, include_deleted=True, strict_images=True)
     if existing is not None:
@@ -156,6 +154,7 @@ def _deliver_verified_research_chat(
                     chat_db,
                     session=session,
                     handoff=handoff,
+                    original=original,
                     message_content=message_content,
                     conn=conn,
                     require_lease=require_lease,

@@ -42,7 +42,10 @@ def delivery(request, tmp_path):
         chat_id = chat.add_conversation({"character_id": 1, "title": "Origin"})
         admission = chat.capture_chat_write_admission()
         original = OriginalResearchChat(
-            chat_id, admission, FrozenChatSubject(3, "pool", owner, admission.owner_namespace_id)
+            chat_id,
+            admission,
+            FrozenChatSubject(3, "pool", owner, admission.owner_namespace_id),
+            chat.get_conversation_by_id(chat_id)["source_incarnation_id"],
         )
         db = ResearchSessionsDB(tmp_path / "research.db")
         session = db.create_session(

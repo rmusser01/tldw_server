@@ -24,12 +24,6 @@ def _register_and_login(client, *, username: str, email: str, password: str) -> 
     return {"Authorization": f"Bearer {token}"}
 
 
-def _current_user_id(client, headers: dict[str, str]) -> str:
-    me = client.get("/api/v1/users/me", headers=headers)
-    assert me.status_code == 200, me.text
-    return str(me.json()["id"])
-
-
 def _create_character_and_chat(client, headers: dict[str, str]) -> str:
     create_character = client.post(
         "/api/v1/characters/",
@@ -53,7 +47,8 @@ def _create_character_and_chat(client, headers: dict[str, str]) -> str:
     return create_chat.json()["id"]
 
 
-def test_chat_research_runs_endpoint_enforces_chat_ownership(isolated_test_environment):
+def test_chat_research_runs_endpoint_enforces_chat_ownership(isolated_test_environment, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints.research_runs import get_research_service
     from tldw_Server_API.app.core.Research.service import ResearchService
 
     class DummyJobs:
@@ -74,7 +69,6 @@ def test_chat_research_runs_endpoint_enforces_chat_ownership(isolated_test_envir
         password="Other@Pass#2024!",
     )
 
-    owner_user_id = _current_user_id(client, owner_headers)
     chat_id = _create_character_and_chat(client, owner_headers)
 
     service = ResearchService(
@@ -82,17 +76,22 @@ def test_chat_research_runs_endpoint_enforces_chat_ownership(isolated_test_envir
         outputs_dir=None,
         job_manager=DummyJobs(),
     )
-    session = service.create_session(
-        owner_user_id=owner_user_id,
-        query="Verify chat-linked research ownership",
-        source_policy="balanced",
-        autonomy_mode="checkpointed",
-        chat_handoff={"chat_id": chat_id},
+    monkeypatch.setitem(client.app.dependency_overrides, get_research_service, lambda: service)
+    created = client.post(
+        "/api/v1/research/runs",
+        headers=owner_headers,
+        json={
+            "query": "Verify chat-linked research ownership",
+            "source_policy": "balanced",
+            "autonomy_mode": "checkpointed",
+            "chat_handoff": {"chat_id": chat_id},
+        },
     )
+    assert created.status_code == 200, created.text
 
     owner_response = client.get(f"/api/v1/chats/{chat_id}/research-runs", headers=owner_headers)
     assert owner_response.status_code == 200, owner_response.text
-    assert owner_response.json()["runs"][0]["run_id"] == session.id
+    assert owner_response.json()["runs"][0]["run_id"] == created.json()["id"]
 
     other_response = client.get(f"/api/v1/chats/{chat_id}/research-runs", headers=other_headers)
     assert other_response.status_code == 404, other_response.text

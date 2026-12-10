@@ -589,12 +589,14 @@ class ResearchService:
         *,
         owner_user_id: str,
         chat_id: str,
+        source_incarnation_id: str,
         terminal_limit: int = 10,
     ) -> list[ResearchChatLinkedRunRow]:
         db = self._db_for_user(owner_user_id)
         return db.list_chat_linked_runs(
             owner_user_id=str(owner_user_id),
             chat_id=str(chat_id),
+            source_incarnation_id=source_incarnation_id,
             terminal_limit=terminal_limit,
         )
 
