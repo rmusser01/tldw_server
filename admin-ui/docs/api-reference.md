@@ -511,7 +511,7 @@ List agent configurations.
 Get a single agent config.
 
 ### POST /admin/acp/agents
-Create an agent config.
+Create an agent config in the shared ACP sessions database. Workers using the same database see the same configuration after a restart. Runtime registry entries have their own lifecycle.
 
 ### PATCH /admin/acp/agents/{configId}
 Update the supplied agent fields. Set `default_token_budget` and `default_auto_terminate_at_budget` at the top level. A supplied `parameters` object replaces that object.

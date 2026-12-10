@@ -279,9 +279,6 @@ class ACPSessionStore:
         else:
             self._db = db
         self._lock = asyncio.Lock()
-        # Agent configs — keyed by id (in-memory for now)
-        self._agent_configs: dict[int, AgentConfig] = {}
-        self._agent_config_seq = 0
         # Session TTL cleanup task
         self._cleanup_task: asyncio.Task | None = None
         # Quotas (loaded from config on first use)
@@ -846,51 +843,29 @@ class ACPSessionStore:
     # -- Agent Config CRUD --------------------------------------------------
 
     async def create_agent_config(self, data: dict[str, Any]) -> AgentConfig:
-        async with self._lock:
-            self._agent_config_seq += 1
-            now = datetime.now(timezone.utc).isoformat()
-            config = AgentConfig(
-                id=self._agent_config_seq,
-                type=data["type"],
-                name=data["name"],
-                description=data.get("description", ""),
-                system_prompt=data.get("system_prompt"),
-                allowed_tools=data.get("allowed_tools"),
-                denied_tools=data.get("denied_tools"),
-                parameters=data.get("parameters", {}),
-                requires_api_key=data.get("requires_api_key"),
-                org_id=data.get("org_id"),
-                team_id=data.get("team_id"),
-                enabled=data.get("enabled", True),
-                max_token_budget=data.get("max_token_budget"),
-                created_at=now,
-                default_token_budget=data.get("default_token_budget"),
-                default_auto_terminate_at_budget=data.get("default_auto_terminate_at_budget", True),
-            )
-            self._agent_configs[config.id] = config
+        """Persist an admin configuration separately from the ACP runtime registry."""
+        created_at = datetime.now(timezone.utc).isoformat()
+        config = AgentConfig(id=0, created_at=created_at, **data)
+        config.id = self._db.create_admin_agent_config(data, created_at)
         return config
 
     async def update_agent_config(self, config_id: int, data: dict[str, Any]) -> AgentConfig | None:
-        async with self._lock:
-            config = self._agent_configs.get(config_id)
-            if not config:
-                return None
-            for key in ("name", "description", "system_prompt", "allowed_tools",
-                        "denied_tools", "parameters", "requires_api_key",
-                        "org_id", "team_id", "enabled", "type",
-                        "default_token_budget", "default_auto_terminate_at_budget",
-                        "max_token_budget"):
-                if key in data:
-                    setattr(config, key, data[key])
-            config.updated_at = datetime.now(timezone.utc).isoformat()
-        return config
+        """Replace only supplied operator-editable settings in the shared database."""
+        settings = {
+            key: value for key, value in data.items()
+            if key in AgentConfig.__dataclass_fields__ and key not in {"id", "created_at", "updated_at"}
+        }
+        row = self._db.update_admin_agent_config(config_id, settings)
+        return AgentConfig(**row) if row is not None else None
 
     async def delete_agent_config(self, config_id: int) -> bool:
-        async with self._lock:
-            return self._agent_configs.pop(config_id, None) is not None
+        """Delete the shared editor configuration by its stable ID."""
+        return self._db.delete_admin_agent_config(config_id)
 
     async def get_agent_config(self, config_id: int) -> AgentConfig | None:
-        return self._agent_configs.get(config_id)
+        """Read an editor configuration from the shared database."""
+        row = self._db.get_admin_agent_config(config_id)
+        return AgentConfig(**row) if row is not None else None
 
     async def list_agent_configs(
         self,
@@ -899,16 +874,9 @@ class ACPSessionStore:
         team_id: int | None = None,
         enabled_only: bool = False,
     ) -> list[AgentConfig]:
-        results = []
-        for cfg in self._agent_configs.values():
-            if enabled_only and not cfg.enabled:
-                continue
-            if org_id is not None and cfg.org_id is not None and cfg.org_id != org_id:
-                continue
-            if team_id is not None and cfg.team_id is not None and cfg.team_id != team_id:
-                continue
-            results.append(cfg)
-        return results
+        """Read applicable configurations in creation order."""
+        rows = self._db.list_admin_agent_configs(org_id, team_id, enabled_only)
+        return [AgentConfig(**row) for row in rows]
 
     # -- Permission Policy CRUD --------------------------------------------
 
