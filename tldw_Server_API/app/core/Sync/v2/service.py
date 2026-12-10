@@ -28,8 +28,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
 )
-
-from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS, selected_for_device
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 
 from .adapters import (
@@ -196,8 +195,8 @@ from .security import (
 )
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
         AuthorityStageReceipt,
         CanonicalApplyReceipt,
@@ -2852,11 +2851,10 @@ class SyncV2Service:
                     )
                 ),
             )
-        from .media_originals import available as media_originals_available
-        from .chat_first_link import available as chat_first_link_available
-        from .notes_purge_receipts import capability as notes_purge_capability
-
         from .chat_files import available as chat_files_available
+        from .chat_first_link import available as chat_first_link_available
+        from .media_originals import available as media_originals_available
+        from .notes_purge_receipts import capability as notes_purge_capability
 
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
@@ -2864,7 +2862,7 @@ class SyncV2Service:
             "manual_profile_reservation_v1": reading_available(self.settings, dataset),
             "media_managed_originals_v1": media_originals_available(self, dataset),
             "notes_purge_device_proof_v1": True,
-            "chat_message_attachments_v2": files_ready,
+            CHAT_FILES: files_ready,
             "chat_first_link_capture_v1": chat_first_link_available(self, dataset),
         }
         if "client_private_v1" in self.settings.encryption_policies:
@@ -2941,14 +2939,18 @@ class SyncV2Service:
         device: SyncDeviceUpsert,
         *,
         merge_capabilities: bool = False,
+        additive_negotiation: bool = False,
     ) -> SyncDevice:
         """Validate negotiation state before every service-owned device upsert."""
 
         observed = self.store.get_device(device.user_id, device.device_id)
+        # A scoped product approval adds to this device's transport support for its other datasets.
+        patch = (
+            _atomic_negotiation_patch(observed, device.capabilities, device.capabilities)
+            if additive_negotiation else None
+        )
         submitted_capabilities = _validated_device_capabilities(
-            observed,
-            device.capabilities,
-            merge_capabilities=merge_capabilities,
+            observed, device.capabilities, merge_capabilities=merge_capabilities, negotiation_patch=patch,
         )
 
         def resolve_capabilities(current: SyncDevice | None) -> dict[str, object]:
@@ -5391,7 +5393,7 @@ class SyncV2Service:
             hold = replica_hold(self.store.db, dataset_id, device)
             if hold:
                 raise PurgeError(hold)
-        streams = self._pull_adapter_streams(device, selected_domains)
+        streams = self._pull_adapter_streams(device, selected_domains, dataset=dataset)
         if "chat.message" in selected_domains and ("chat.message", 2) not in streams and self.store.list_envelopes_after(
             dataset_id, 0, domains=["chat.message"], adapter_versions=[2], status="accepted", limit=1
         ):
@@ -6462,6 +6464,8 @@ class SyncV2Service:
             dataset_id=dataset_id,
             domain=domain,
         )
+        if device_id and domain == "chat.message" and not selected_for_device(dataset.metadata, device_id, (CHAT_FILES,)):
+            raise SyncStoreError("sync_device_domain_not_supported")
         self._validate_blob_limits(
             size_bytes=size_bytes,
             chunk_size=chunk_size,
@@ -10592,6 +10596,8 @@ class SyncV2Service:
         self,
         device: SyncDevice,
         domains: Sequence[SyncDomain],
+        *,
+        dataset: SyncDataset | None = None,
     ) -> list[tuple[SyncDomain, int]]:
         """Return mutually supported domain-version streams for a device pull."""
 
@@ -10600,6 +10606,8 @@ class SyncV2Service:
             (domain, version)
             for domain in domains
             for version in version_set.get(domain, ())
+            if (domain, version) != ("chat.message", 2) or dataset is None
+            or selected_for_device(dataset.metadata, device.device_id, (CHAT_FILES,))
         ]
         if domains and not streams:
             raise SyncStoreError("sync_device_adapter_version_not_supported")
@@ -11202,8 +11210,6 @@ class SyncV2Service:
             domain for domain in _device_requested_domains(device)
             if selected_for_device(dataset.metadata, device.device_id, (domain,))
         ]
-        if PRODUCT_SELECTIONS in dataset.metadata and not requested_by_device:
-            raise SyncStoreError("sync_device_domain_not_supported")
         device_set = set(requested_by_device)
         if domains is not None:
             unsupported = sorted(set(domains).difference(device_set))

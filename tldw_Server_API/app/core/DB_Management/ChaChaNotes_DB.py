@@ -3111,14 +3111,16 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
 
         if self.backend_type == BackendType.SQLITE:
-            if self.is_memory_db:
+            backend = self.backend
+            storage_file = backend.database_file_path if isinstance(backend, SQLiteBackend) else None
+            if storage_file is None and self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
-                with self._sqlite_schema_init_lock_for_path(self.db_path_str):
-                    if self._CURRENT_SCHEMA_VERSION >= 92 and self._owner_managed_backend and self.db_path.is_file():
+                with self._sqlite_schema_init_lock_for_path(str(storage_file) if storage_file else self.db_path_str):
+                    if self._CURRENT_SCHEMA_VERSION >= 92 and storage_file is not None and storage_file.is_file():
                         from .chacha.migrations.sync_history import preflight_sqlite_file
 
-                        preflight_sqlite_file(self.ctx, self.db_path, self._CURRENT_SCHEMA_VERSION)
+                        preflight_sqlite_file(self.ctx, storage_file, self._CURRENT_SCHEMA_VERSION)
                     self._initialize_schema_sqlite()
             feedback_schema.ensure_sqlite(self)
         elif self.backend_type == BackendType.POSTGRESQL:

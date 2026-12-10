@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncMaterializationPredecessorError,
     SyncStoreError,
 )
-from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.models import (
     DEFAULT_M1_ENCRYPTION_POLICY,
     M1_SYNC_DOMAINS,
@@ -93,7 +93,6 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     normalize_sync_timestamp,
     resolve_personal_context_ingress_result_revision,
 )
-from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
     SYNC_MUTATION_GROUP_MAX_SIZE,
 )
@@ -115,6 +114,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     notes_task_sync_is_ready,
     parse_notes_task_readiness_record,
 )
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 from .backends.base import (
@@ -6124,7 +6124,7 @@ class SyncDatabase:
 
     def get_or_create_default_personal_dataset(
         self, user_id: str, *, reading_only: bool = False, device_id: str | None = None,
-        requested_domains: Sequence[SyncDomain] = (),
+        requested_domains: Sequence[SyncDomain] = (), chat_files: bool = False, expected_dataset_id: str | None = None,
     ) -> SyncDataset:
         """Return the user's default Chatbook personal dataset, creating it if needed."""
 
@@ -6138,6 +6138,8 @@ class SyncDatabase:
                 if dataset.scope_type == "personal" and dataset.metadata.get("default_personal") is True
                 and dataset.metadata.get("client_family") == "chatbook"
             ), None)
+            if expected_dataset_id is not None and (selected is None or selected.dataset_id != expected_dataset_id):
+                raise SyncStoreError("sync_product_selection_home_changed")
             if selected is None and (reading_only or self.get_dataset(dataset_id, connection=conn) is None):
                 row = self._create_default_personal_dataset_in_transaction(
                     user_id=user_id, connection=conn, reading_only=reading_only,
@@ -6156,9 +6158,11 @@ class SyncDatabase:
                 receipts = dict(previous_receipts) if isinstance(previous_receipts, dict) else {}
                 if device_id:
                     previous = receipts.get(device_id, [])
-                    approved = sorted(set(previous).union(set(requested_domains).intersection(M1_SYNC_DOMAINS)))
-                    if approved != previous:
-                        receipts[device_id] = approved
+                    approved = set(previous).union(set(requested_domains).intersection(M1_SYNC_DOMAINS))
+                    if chat_files:
+                        approved.add(CHAT_FILES)
+                    if approved != set(previous):
+                        receipts[device_id] = sorted(approved)
                 metadata[PRODUCT_SELECTIONS] = receipts
                 if metadata == selected.metadata:
                     return selected

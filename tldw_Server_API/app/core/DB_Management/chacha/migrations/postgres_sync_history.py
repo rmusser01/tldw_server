@@ -251,19 +251,30 @@ def _postgres_revision_features(ctx: Any, conn: Any) -> tuple[bool, bool]:
     normalize = ctx.normalize_postgres_catalog_expression
     revisions = (
         (
-            "conversations", {"scope_epoch": ("bigint", True, "0")},
-            {"CHECK ((scope_epoch >= 0))"}, "conversation_scope_epoch_advance", "advance_conversation_scope_epoch",
-            POSTGRES_SCOPE_EPOCH_GUARD, POSTGRES_SCOPE_EPOCH_BODY,
+            "conversations",
+            {"scope_epoch": ("bigint", True, "0")},
+            {"CHECK ((scope_epoch >= 0))"},
+            "conversation_scope_epoch_advance",
+            "advance_conversation_scope_epoch",
+            POSTGRES_SCOPE_EPOCH_GUARD,
+            POSTGRES_SCOPE_EPOCH_BODY,
         ),
         (
-            "workspaces", {
+            "workspaces",
+            {
                 "tool_policy_profile_id": ("bigint", False, None),
                 "tool_policy_profile_eligibility_epoch": ("text", False, None),
-                "tool_policy_binding_revision": ("text", True, "replace((gen_random_uuid())::text, '-'::text, ''::text)"),
+                "tool_policy_binding_revision": (
+                    "text",
+                    True,
+                    "replace((gen_random_uuid())::text, '-'::text, ''::text)",
+                ),
             },
             {"CHECK ((tool_policy_profile_id IS NULL))", "CHECK ((tool_policy_profile_eligibility_epoch IS NULL))"},
-            "workspaces_tool_binding_revision_guard", "advance_workspace_tool_binding_revision",
-            POSTGRES_BINDING_GUARD, POSTGRES_V97_TOOL_BINDING_GUARD_BODY,
+            "workspaces_tool_binding_revision_guard",
+            "advance_workspace_tool_binding_revision",
+            POSTGRES_BINDING_GUARD,
+            POSTGRES_V97_TOOL_BINDING_GUARD_BODY,
         ),
     )
     present = []
@@ -273,54 +284,73 @@ def _postgres_revision_features(ctx: Any, conn: Any) -> tuple[bool, bool]:
                       p.policyname, p.qual, p.with_check, p.cmd, p.permissive, p.roles::text
                  FROM pg_class c JOIN pg_class m ON m.oid='db_schema_version'::regclass
                  LEFT JOIN pg_policies p ON p.tablename=c.relname AND p.schemaname=current_schema()
-                WHERE c.oid=to_regclass(%s) AND c.relkind='r'""", (table,), connection=conn,
+                WHERE c.oid=to_regclass(%s) AND c.relkind='r'""",
+            (table,),
+            connection=conn,
         ).rows
         predicate = normalize("client_id=current_setting('app.current_user_id',true)")
-        if len(policies) != 1 or not all((
-            policies[0]["relrowsecurity"], policies[0]["relforcerowsecurity"], policies[0]["owned"],
-            policies[0]["policyname"] == f"{table}_tenant_isolation", policies[0]["cmd"] == "ALL",
-            policies[0]["permissive"] == "PERMISSIVE", policies[0]["roles"] == "{public}",
-            normalize(policies[0]["qual"]) == predicate, normalize(policies[0]["with_check"]) == predicate,
-        )):
+        if len(policies) != 1 or not all(
+            (
+                policies[0]["relrowsecurity"],
+                policies[0]["relforcerowsecurity"],
+                policies[0]["owned"],
+                policies[0]["policyname"] == f"{table}_tenant_isolation",
+                policies[0]["cmd"] == "ALL",
+                policies[0]["permissive"] == "PERMISSIVE",
+                policies[0]["roles"] == "{public}",
+                normalize(policies[0]["qual"]) == predicate,
+                normalize(policies[0]["with_check"]) == predicate,
+            )
+        ):
             raise SchemaError(f"Unsupported PostgreSQL tenant policy on {table}.")
         columns = ctx.backend.execute(
             """SELECT a.attname, format_type(a.atttypid,a.atttypmod) AS typ, a.attnotnull, a.attnum,
                       a.attidentity, a.attgenerated, pg_get_expr(d.adbin,d.adrelid) AS default_expr
                  FROM pg_attribute a LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
                 WHERE a.attrelid=to_regclass(%s) AND a.attname=ANY(%s) AND NOT a.attisdropped""",
-            (table, list(expected)), connection=conn,
+            (table, list(expected)),
+            connection=conn,
         ).rows
         keys = ctx.backend.execute(
             """SELECT pg_get_constraintdef(k.oid) AS definition, k.convalidated AND NOT k.condeferrable
                       AND coalesce((to_jsonb(k)->>'conenforced')::boolean,true) AS active
                  FROM pg_constraint k WHERE k.conrelid=to_regclass(%s) AND k.contype<>'n' AND k.conkey && %s::smallint[]""",
-            (table, [c["attnum"] for c in columns]), connection=conn,
+            (table, [c["attnum"] for c in columns]),
+            connection=conn,
         ).rows
         functions = ctx.backend.execute(
             """SELECT p.oid, p.prosrc, l.lanname='plpgsql' AND p.prorettype='trigger'::regtype
                       AND p.proowner=c.relowner AND NOT p.prosecdef AND p.proconfig IS NULL AND p.pronargs=0 AS valid
                  FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang JOIN pg_class c ON c.oid=to_regclass(%s)
                 WHERE p.pronamespace=c.relnamespace AND p.proname=%s""",
-            (table, function), connection=conn,
+            (table, function),
+            connection=conn,
         ).rows
         triggers = ctx.backend.execute(
             """SELECT t.tgfoid, t.tgenabled IN ('O','A') AND NOT t.tgisinternal AS active,
                       pg_get_triggerdef(t.oid,true) AS definition, current_schema() AS schema_name
                  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
                 WHERE c.relnamespace=current_schema()::regnamespace AND t.tgname=%s""",
-            (trigger,), connection=conn,
+            (trigger,),
+            connection=conn,
         ).rows
         if not any((columns, keys, functions, triggers)):
             present.append(False)
             continue
         actual = {r["attname"]: (r["typ"], r["attnotnull"], r["default_expr"]) for r in columns}
         if (
-            actual != expected or any(r["attidentity"] or r["attgenerated"] for r in columns)
-            or {k["definition"] for k in keys} != checks or not all(k["active"] for k in keys)
-            or len(triggers) != 1 or len(functions) != 1
-            or not triggers[0]["active"] or not functions[0]["valid"]
-            or triggers[0]["tgfoid"] != functions[0]["oid"] or functions[0]["prosrc"] != body
-            or normalize(triggers[0]["definition"].replace(triggers[0]["schema_name"] + ".", "")) != normalize(guard_ddl)
+            actual != expected
+            or any(r["attidentity"] or r["attgenerated"] for r in columns)
+            or {k["definition"] for k in keys} != checks
+            or not all(k["active"] for k in keys)
+            or len(triggers) != 1
+            or len(functions) != 1
+            or not triggers[0]["active"]
+            or not functions[0]["valid"]
+            or triggers[0]["tgfoid"] != functions[0]["oid"]
+            or functions[0]["prosrc"] != body
+            or normalize(triggers[0]["definition"].replace(triggers[0]["schema_name"] + ".", ""))
+            != normalize(guard_ddl)
         ):
             raise SchemaError(f"Changed PostgreSQL revision columns or guards on {table}.")
         present.append(True)
@@ -441,7 +471,12 @@ def postgres_history(ctx: Any, conn: Any, version: int) -> str:
         raise SchemaError("Unsupported PostgreSQL Persona visual constraints in ChaCha schema.")
     scope, binding = _postgres_revision_features(ctx, conn)
     if version == 92:
-        if not scope and not binding and set(relations) in ({"document_chat_links"}, {"research_study_outputs"}) and candidates == ["checkpoint"]:
+        if (
+            not scope
+            and not binding
+            and set(relations) in ({"document_chat_links"}, {"research_study_outputs"})
+            and candidates == ["checkpoint"]
+        ):
             _guard(ctx, conn, False)
             return "predecessor"
         raise SchemaError("Unrecognized Document Workspace/Study predecessor at PostgreSQL version 92.")

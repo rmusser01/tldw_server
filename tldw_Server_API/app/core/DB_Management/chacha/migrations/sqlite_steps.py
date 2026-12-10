@@ -2517,7 +2517,9 @@ def install_conversation_scope_epoch(conn: sqlite3.Connection) -> None:
 
 
 def install_workspace_tool_binding_revision(conn: sqlite3.Connection) -> None:
-    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import SQLITE_V91_TOOL_BINDING_GUARDS
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_tool_binding_schema import (
+        SQLITE_V91_TOOL_BINDING_GUARDS,
+    )
 
     for definition in SQLITE_BINDING_COLUMNS:
         conn.execute("ALTER TABLE workspaces ADD COLUMN " + definition)

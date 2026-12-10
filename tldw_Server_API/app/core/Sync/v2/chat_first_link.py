@@ -6,12 +6,12 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import selected_for_device
+
 from . import chat_files
 from .adapters import AdapterRejected, SyncAdapterContext
 from .errors import SyncStoreError
 from .materializers.satisfied_tombstone import held_by_another_dataset, other_datasets_of_owner
-from tldw_Server_API.app.core.Sync_Contracts.manual_products import selected_for_device
-
 from .models import (
     SyncDataset,
     SyncDevice,
@@ -151,7 +151,7 @@ def qualify_peer_chat_write(
     if binary:
         try:
             if not (envelope.operation == "append" and envelope.schema_version == envelope.adapter_version == 2
-                    and _selected(device) and chat_files.selected(device) and chat_files.available(service, dataset)
+                    and _selected(device) and chat_files.selected(device, dataset) and chat_files.available(service, dataset)
                     and envelope.parent_id == envelope.payload.get("conversation_id")):
                 raise ValueError("Chat files require a negotiated adapter")
             from .server_origin import canonical_payload_hash
@@ -273,7 +273,7 @@ def chat_frontier(
     witness_cursor: int | None = None,
 ) -> dict[str, object]:
     """Return the non-echo Chat frontier and, when requested, verify an exact prior own write."""
-    _require_chat_binding(service, user_id, dataset_id, device_id)
+    dataset = _require_chat_binding(service, user_id, dataset_id, device_id)
     with service.store.projection_fence(dataset_id, CHAT_DOMAINS) as guarded:
         device = guarded.get_device(user_id, device_id)
         if device is None or device.status != "active" or not _selected(device):
@@ -283,7 +283,7 @@ def chat_frontier(
             "device_id": device_id,
             "through_server_cursor": guarded.get_chat_first_link_frontier(dataset_id, device_id),
         }
-        if chat_files.selected(device) and chat_files.available(service, service.store.get_dataset(dataset_id)):
+        if chat_files.selected(device, dataset) and chat_files.available(service, dataset):
             result["initial_pull_cursor"] = service._encode_pull_token(
                 dataset_id=dataset_id, device_id=device_id, version_set=service._pull_version_set(device),
                 watermarks=dict.fromkeys(service._pull_adapter_streams(device, CHAT_DOMAINS), 0),
@@ -295,7 +295,7 @@ def chat_frontier(
                 and witness.dataset_id == dataset_id
                 and witness.device_id == device_id
                 and witness.domain in CHAT_DOMAINS
-                and (witness.adapter_version == 1 or (witness.adapter_version == 2 and chat_files.selected(device)))
+                and (witness.adapter_version == 1 or (witness.adapter_version == 2 and chat_files.selected(device, dataset)))
                 and witness.status == "accepted"
                 and witness.apply_status == "applied"
             )
@@ -322,7 +322,7 @@ def capture_page(
     db = service.materializers["chat.conversation"].note_db
     domain: SyncDomain = "chat.conversation" if phase == "conversations" else "chat.message"
     counts = dict.fromkeys(("captured", "projected", "held", "waiting"), 0)
-    binary = chat_files.available(service, dataset) and chat_files.selected(service.store.get_device(user_id, device_id))
+    binary = chat_files.available(service, dataset) and chat_files.selected(service.store.get_device(user_id, device_id), dataset)
     prepared = {}
     pending_files = set()
     if binary and phase == "messages":
@@ -352,7 +352,7 @@ def capture_page(
         current_device = guarded.get_device(user_id, device_id)
         if current_device is None or current_device.status != "active" or not _selected(current_device):
             raise SyncStoreError("Chat library was not found or is not accessible")
-        binary = binary and chat_files.selected(current_device)
+        binary = binary and chat_files.selected(current_device, dataset)
         others = other_datasets_of_owner(guarded, dataset_id)
         context = SyncAdapterContext(
             get_head=lambda domain, object_id: guarded.get_current_head(dataset_id, domain, object_id),

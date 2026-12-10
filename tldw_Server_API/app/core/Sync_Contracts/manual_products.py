@@ -5,12 +5,14 @@ from collections.abc import Mapping, Sequence
 from .models import M1_SYNC_DOMAINS
 from .reading_bookmarks import READING_ONLY_DATASET
 
+CHAT_FILES = "chat_message_attachments_v2"
 PRODUCT_SELECTIONS = "explicit_product_selection_v1"
+_SCOPED_DOMAINS = frozenset((*M1_SYNC_DOMAINS, CHAT_FILES))
 
 
 def selected_for_device(metadata: Mapping, device_id: str, domains: Sequence[str]) -> bool:
     """Check scoped M1 selections on managed homes, preserving earlier home contracts."""
-    required = set(domains).intersection(M1_SYNC_DOMAINS)
+    required = _SCOPED_DOMAINS.intersection(domains)
     if metadata.get(READING_ONLY_DATASET) is True:
         return not required
     if PRODUCT_SELECTIONS not in metadata:
