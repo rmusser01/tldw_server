@@ -7,9 +7,11 @@ import ctypes
 import errno
 import json
 import os
+import socket
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -198,15 +200,10 @@ def test_restrict_applies_exact_fs_and_tcp_port_rules_and_no_new_privs(monkeypat
     events: list[str] = []
     created_masks: list[tuple[int, int]] = []
 
-    class FakeCDLL:
-        def __init__(self, _name, use_errno=False):
-            assert use_errno is True
-            self.syscall = FakeSyscall()
-
-        def prctl(self, option, arg2, arg3, arg4, arg5):
-            assert (option, arg2, arg3, arg4, arg5) == (38, 1, 0, 0, 0)
-            events.append("prctl")
-            return 0
+    def prctl(option, arg2, arg3, arg4, arg5):
+        assert (option, arg2, arg3, arg4, arg5) == (38, 1, 0, 0, 0)
+        events.append("prctl")
+        return 0
 
     class FakeSyscall:
         restype = None
@@ -252,12 +249,19 @@ def test_restrict_applies_exact_fs_and_tcp_port_rules_and_no_new_privs(monkeypat
     def fake_close(fd):
         closed.append(fd)
 
-    monkeypatch.setattr(isolation.ctypes, "CDLL", FakeCDLL)
+    syscall = FakeSyscall()
+
+    def fake_cdll(_name, use_errno=False):
+        assert use_errno is True
+        return SimpleNamespace(syscall=syscall, prctl=prctl)
+
+    monkeypatch.setattr(isolation.ctypes, "CDLL", fake_cdll)
     monkeypatch.setattr(isolation.os, "O_PATH", 0x200000, raising=False)
     monkeypatch.setattr(isolation.os, "open", fake_open)
     monkeypatch.setattr(isolation.os, "close", fake_close)
 
     assert isolation.restrict() == abi
+    assert syscall.restype is ctypes.c_long
 
     expected_fs_mask = ((1 << 15) - 1) | ((1 << 15) if abi >= 5 else 0)
     assert created_masks == [(expected_fs_mask, 0b11)]
@@ -329,11 +333,13 @@ def test_restrict_closes_fds_and_attributes_error_on_rule_failure(monkeypatch):
                 return 0
             raise AssertionError(f"unexpected syscall {nr} {args}")
 
-    class FakeCDLL:
-        def __init__(self, _name, use_errno=False):
-            self.syscall = FakeSyscall()
+    syscall = FakeSyscall()
 
-    monkeypatch.setattr(isolation.ctypes, "CDLL", FakeCDLL)
+    def fake_cdll(_name, use_errno=False):
+        assert use_errno is True
+        return SimpleNamespace(syscall=syscall)
+
+    monkeypatch.setattr(isolation.ctypes, "CDLL", fake_cdll)
     monkeypatch.setattr(isolation.os, "O_PATH", 0x200000, raising=False)
     monkeypatch.setattr(isolation.os, "open", lambda _p, _f: 88)
     monkeypatch.setattr(isolation.os, "close", closed.append)
@@ -342,6 +348,7 @@ def test_restrict_closes_fds_and_attributes_error_on_rule_failure(monkeypatch):
         isolation.restrict()
 
     assert err.value.errno == errno.EINVAL
+    assert syscall.restype is ctypes.c_long
     assert 77 in closed
     assert 88 in closed
 
@@ -422,48 +429,31 @@ def _install_fake_listener_socket(isolation, monkeypatch, *, port: int = 54321):
     return state
 
 
-def test_connect_and_bind_use_inet_stream_sockets(monkeypatch):
+def test_connect_and_bind_use_inet_stream_sockets():
     isolation = _isolation()
-    calls: list[tuple[str, object]] = []
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(2)
+        port = server.getsockname()[1]
+        isolation.connect(("127.0.0.1", port))
+        accepted, peer = server.accept()  # a TCP connection reached this IPv4 listener
+        with accepted:
+            accepted.settimeout(2)
+            assert accepted.recv(1) == b""  # EOF: connect() closed its socket
+        assert peer[0] == "127.0.0.1"
+    with pytest.raises(OSError):  # listener gone: a real connect, and its error propagates
+        isolation.connect(("127.0.0.1", port))
 
-    class FakeSocket:
-        def __init__(self, family, kind):
-            calls.append(("init", (family, kind)))
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            calls.append(("exit", None))
-            return False
-
-        def settimeout(self, timeout):
-            calls.append(("settimeout", timeout))
-
-        def connect(self, address):
-            calls.append(("connect", address))
-
-        def bind(self, address):
-            calls.append(("bind", address))
-
-    monkeypatch.setattr(isolation.socket, "socket", FakeSocket)
-
-    isolation.connect(("127.0.0.1", 17379))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        held = holder.getsockname()[1]
+        with pytest.raises(OSError) as busy:  # bind(port) binds exactly that TCP port
+            isolation.bind(held)
+        assert busy.value.errno == errno.EADDRINUSE
+    isolation.bind(held)
+    isolation.bind(held)  # the first call released the port
     isolation.bind()
-    isolation.bind(4096)
-
-    assert calls == [
-        ("init", (isolation.socket.AF_INET, isolation.socket.SOCK_STREAM)),
-        ("settimeout", 2),
-        ("connect", ("127.0.0.1", 17379)),
-        ("exit", None),
-        ("init", (isolation.socket.AF_INET, isolation.socket.SOCK_STREAM)),
-        ("bind", ("127.0.0.1", 0)),
-        ("exit", None),
-        ("init", (isolation.socket.AF_INET, isolation.socket.SOCK_STREAM)),
-        ("bind", ("127.0.0.1", 4096)),
-        ("exit", None),
-    ]
 
 
 def test_observe_baselines_all_controls_and_verifies_post_restrict_enforcements(monkeypatch, tmp_path):
@@ -1027,22 +1017,19 @@ def test_main_rejects_missing_or_empty_config(monkeypatch):
 
 def test_exec_canary_spawns_with_empty_env_and_rejects_nonzero_exit(monkeypatch):
     isolation = _isolation()
-
-    spawn_calls: list[tuple[str, list[str], dict[str, str]]] = []
-
-    def fake_posix_spawn(path, argv, env):
-        spawn_calls.append((path, argv, env))
-        return 4242
-
-    monkeypatch.setattr(isolation.os, "posix_spawn", fake_posix_spawn)
-    monkeypatch.setattr(isolation.os, "waitpid", lambda pid, opts: (pid, 0))
-
-    isolation.exec_canary("/bin/sh", "-c", "exit 0")
-    assert spawn_calls == [("/bin/sh", ["/bin/sh", "-c", "exit 0"], {})]
-
-    monkeypatch.setattr(isolation.os, "waitpid", lambda pid, opts: (pid, 1 << 8))
+    monkeypatch.setenv("ACP_PROOF_LEAK_PROBE", "leak")
+    # The interpreter itself may add LC_CTYPE (PEP 538) and, on macOS, __CF_USER_TEXT_ENCODING.
+    probe = (
+        "import os, sys; "
+        f"ok = sys.orig_argv[:2] == [{sys.executable!r}, '-I'] "
+        "and set(os.environ) <= {'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}; "
+        "sys.exit(0 if ok else 3)"
+    )
+    isolation.exec_canary(sys.executable, "-I", "-c", probe)
     with pytest.raises(RuntimeError, match="exited unsuccessfully"):
-        isolation.exec_canary("/bin/true")
+        isolation.exec_canary(sys.executable, "-I", "-c", "raise SystemExit(1)")
+    with pytest.raises(RuntimeError, match="exited unsuccessfully"):  # control: the probe can fail
+        isolation.exec_canary(sys.executable, "-I", "-c", probe.replace("ok = ", "ok = False and "))
 
 
 def test_observe_fails_if_external_port_already_eacces_before_restrict(monkeypatch, tmp_path):
