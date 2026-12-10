@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
@@ -218,6 +219,133 @@ async def test_repo_can_crud_permission_profile_and_policy_assignment(tmp_path, 
     assert deleted is True
     missing = await repo.get_policy_assignment(int(assignment["id"]))
     assert missing is None
+
+
+@pytest_asyncio.fixture
+async def workspace_profile_repo(tmp_path, monkeypatch, fresh_services):
+    """Use a disposable SQLite AuthNZ store for strict policy read tests."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    db_path = tmp_path / "workspace_profiles.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    reset_settings()
+    pool = await get_db_pool()
+    ensure_authnz_tables(db_path)
+    repo = McpHubRepo(pool)
+    await repo.ensure_tables()
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_tracks_current_same_owner_document(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Workspace tool profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={"denied_tools": ["media.search"]},
+        actor_id=7,
+    )
+    profile_id = profile["id"]
+    fetch = repo.get_workspace_tool_profile_document
+
+    assert await fetch(profile_id, owner_user_id=7) == {"denied_tools": ["media.search"]}
+    assert await fetch(profile_id, owner_user_id=8) is None
+    assert await fetch(profile_id + 1, owner_user_id=7) is None
+
+    await repo.update_permission_profile(profile_id, policy_document={}, actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) == {}
+
+    await repo.update_permission_profile(profile_id, is_active=False, actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) is None
+
+    await repo.update_permission_profile(profile_id, is_active=True, owner_scope_type="org", actor_id=7)
+    assert await fetch(profile_id, owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_rejects_linked_path_scope(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    path_scope = await repo.create_path_scope_object(
+        name="Current Workspace root",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        path_scope_document={"path_scope_mode": "workspace_root"},
+        actor_id=7,
+    )
+    profile = await repo.create_permission_profile(
+        name="Path-bound profile",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        path_scope_object_id=path_scope["id"],
+        policy_document={},
+        actor_id=7,
+    )
+
+    assert await repo.get_workspace_tool_profile_document(profile["id"], owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_document",
+    [
+        "{",
+        "null",
+        "[]",
+        '"not an object"',
+        '{"denied_tools":["media.search"],"denied_tools":[]}',
+        '{"allowed_tools":[NaN]}',
+        '{"allowed_tools":[1e400]}',
+        b"{}",
+    ],
+)
+async def test_workspace_profile_read_never_defaults_invalid_stored_document(
+    workspace_profile_repo,
+    raw_document: str | bytes,
+) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Malformed profile fixture",
+        owner_scope_type="user",
+        owner_scope_id=7,
+        mode="custom",
+        policy_document={},
+        actor_id=7,
+    )
+    await repo.db_pool.execute(
+        "UPDATE mcp_permission_profiles SET policy_document_json = ? WHERE id = ?",
+        (raw_document, profile["id"]),
+    )
+
+    assert await repo.get_workspace_tool_profile_document(profile["id"], owner_user_id=7) is None
+
+
+@pytest.mark.asyncio
+async def test_workspace_profile_read_rejects_invalid_ids_and_active_flag(workspace_profile_repo) -> None:
+    repo = workspace_profile_repo
+    profile = await repo.create_permission_profile(
+        name="Strict read fixture",
+        owner_scope_type="user",
+        owner_scope_id=1,
+        mode="custom",
+        policy_document={},
+        actor_id=1,
+    )
+    profile_id = profile["id"]
+    fetch = repo.get_workspace_tool_profile_document
+    for invalid_id in (True, str(profile_id), 0, 2**31):
+        assert await fetch(invalid_id, owner_user_id=1) is None
+    for invalid_owner in (True, "1", 0, 2**31):
+        assert await fetch(profile_id, owner_user_id=invalid_owner) is None
+
+    await repo.db_pool.execute("UPDATE mcp_permission_profiles SET is_active = 2 WHERE id = ?", (profile_id,))
+    assert await fetch(profile_id, owner_user_id=1) is None
 
 
 @pytest.mark.asyncio
