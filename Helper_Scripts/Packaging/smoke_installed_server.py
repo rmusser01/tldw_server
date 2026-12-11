@@ -81,6 +81,15 @@ def main() -> None:
     if graph.counts()["nodes"] != 0:
         raise RuntimeError("Expected an empty CodeGraph database")
 
+    # The extra -- forwards --help to the packaged audio helper through the installed CLI.
+    from tldw_Server_API.cli.evals_cli import main as evals_cli
+
+    result = evals_cli.main(
+        args=["watchlists", "audio-smoke", "--", "--help"], prog_name="tldw-evals", standalone_mode=False
+    )
+    if result not in (None, 0):
+        raise RuntimeError(f"Installed Watchlists audio smoke command returned {result}")
+
 
 if __name__ == "__main__":
     with TemporaryDirectory() as scratch, chdir(scratch):
