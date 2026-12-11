@@ -1273,6 +1273,11 @@ vi.mock("../ComposerToolbar", async importOriginal => {
         onClick={() => setSelectedSystemPrompt?.("prompt-2")}>
         Change system prompt
       </button>
+      <button
+        type="button"
+        onClick={() => setSelectedSystemPrompt?.(undefined)}>
+        Clear selected system prompt
+      </button>
     </div>
   )
 
@@ -7458,6 +7463,21 @@ describe("PlaygroundForm role-play starter", () => {
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
     ])
+  })
+
+  it("keeps typed instructions when no library prompt was selected", async () => {
+    const user = userEvent.setup()
+    playgroundFormMessageOptionState.value = {
+      ...createMessageOptionState(),
+      selectedSystemPrompt: null
+    }
+    chatModelSettingsState.systemPrompt = "Typed instructions"
+
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Clear selected system prompt" }))
+
+    expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
   })
 
   it("does not crash role-play state derivation when document context is null", () => {
