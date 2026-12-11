@@ -195,7 +195,10 @@ def test_chat_only_pull_returns_only_independently_owned_chat_content_while_note
 
     harness, dataset, ledger, _, _ = enrolled
     client = harness.client
-    batch = [_note_envelope(dataset_id=dataset), _conversation_envelope(dataset_id=dataset)]
+    batch = [
+        _note_envelope(dataset_id=dataset),
+        _conversation_envelope(dataset_id=dataset, payload={"title": "Personal chat"}),
+    ]
     accepted = client.post(BASE + "/push", json={"dataset_id": dataset, "device_id": "device-a", "envelopes": batch})
     assert len(accepted.json()["accepted"]) == 2, accepted.text
     ledger.location.path.unlink()
