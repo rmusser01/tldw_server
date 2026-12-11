@@ -2602,6 +2602,14 @@ def _migrate_from_v95_to_v96_sqlite(ctx, conn) -> None:
     conn.execute("UPDATE db_schema_version SET version=96 WHERE schema_name=? AND version=95", (ctx.schema_name,))
 
 
+def _migrate_from_v96_to_v97_sqlite(ctx, conn) -> None:
+    from ..research_chat_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute("UPDATE db_schema_version SET version=97 WHERE schema_name=? AND version=96", (ctx.schema_name,))
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2699,4 +2707,5 @@ SQLITE_STEPS: dict[int, str] = {
     93: "_migrate_from_v93_to_v94_sqlite",
     94: "_migrate_from_v94_to_v95_sqlite",
     95: "_migrate_from_v95_to_v96_sqlite",
+    96: "_migrate_from_v96_to_v97_sqlite",
 }

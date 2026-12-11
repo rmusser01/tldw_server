@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import notes_purge_cleanup as purge
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
+from tldw_Server_API.app.core.DB_Management import research_chat_exchange as chat
 from tldw_Server_API.app.core.DB_Management import research_source_exchange as sources
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags
@@ -19,7 +20,6 @@ from tldw_Server_API.app.core.Sync.v2.materializers.satisfied_tombstone import h
 from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
 from tldw_Server_API.app.core.Sync.v2.notes_provenance import source_note_payload
 from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
-from tldw_Server_API.app.core.Sync_Contracts.manual_products import selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import encoded, fingerprint
 from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import (
     FEATURE,
@@ -121,9 +121,7 @@ def _promote(service, db, dataset, device, epoch, uid):
             ):
                 raise BookmarkConflict
             try:
-                tags = json.loads(row["keywords_json"])
-                if not isinstance(tags, list):
-                    raise ValueError
+                tags, messages = research_quick_note_tags.split_keywords(row["keywords_json"])
                 if namespace is None:
                     namespace = _native_namespace(service, owner, dataset.dataset_id)
                 uid = portable_origin(namespace, ws, row)
@@ -135,7 +133,8 @@ def _promote(service, db, dataset, device, epoch, uid):
                     ).fetchone()
                 ):
                     raise BookmarkConflict
-                entry = validate_link({"note_id": uid, "tags": sorted(tags), "sources": [], "messages": []})
+                entry = validate_link({"note_id": uid, "tags": sorted(tags), "sources": [], "messages": messages})
+                _references(db, conn, dataset, device, ws, entry, targets)
                 _, size = canonical_payload_hash(
                     source_note_payload({"title": row["title"], "content": row["content"]})
                 )
@@ -155,9 +154,9 @@ def _promote(service, db, dataset, device, epoch, uid):
                 semantic_dataset_id=dataset.dataset_id,
             )
             conn.execute(
-                """INSERT INTO research_quick_note_links(owner_id,workspace_id,native_note,note_id,tags_json)
-                   VALUES(?,?,?,?,?)""",
-                (owner, ws, row["id"], entry["note_id"], json.dumps(entry["tags"])),
+                """INSERT INTO research_quick_note_links(owner_id,workspace_id,native_note,note_id,tags_json,messages_json)
+                   VALUES(?,?,?,?,?,?)""",
+                (owner, ws, row["id"], entry["note_id"], json.dumps(entry["tags"]), json.dumps(entry["messages"])),
             )
             conn.execute(
                 """UPDATE workspace_notes SET title='',content='',keywords_json='[]',version=version+1
@@ -240,7 +239,7 @@ def _with_media(db, required):
         yield targets
 
 
-def _references(service, db, conn, dataset, device, ws, link, targets):
+def _references(db, conn, dataset, device, ws, link, targets):
     for ref in link["sources"]:
         if targets is None or not media_originals.device_selected(
             targets, db.owner_user_id, dataset.dataset_id, device
@@ -259,39 +258,7 @@ def _references(service, db, conn, dataset, device, ws, link, targets):
         ):
             raise BookmarkConflict
     for ref in link["messages"]:
-        domains = ("chat.message", "chat.conversation")
-        actor = service._require_registered_device(db.owner_user_id, device)
-        if not (
-            set(domains) <= set(actor.capabilities.get("requested_domains", ()))
-            and selected_for_device(dataset.metadata, device, domains)
-        ):
-            raise BookmarkConflict
-        joined = conn.execute(
-            """SELECT m.version AS mv,c.version AS cv,c.id AS cid FROM messages m JOIN conversations c
-               ON c.id=m.conversation_id WHERE m.id=? AND c.workspace_id=? AND c.scope_type='workspace'
-               AND c.client_id=? AND NOT m.deleted AND NOT c.deleted""",
-            (ref, ws, db.owner_user_id),
-        ).fetchone()
-        if not joined:
-            raise BookmarkConflict
-        for domain, oid, version in (
-            ("chat.message", ref, joined["mv"]),
-            ("chat.conversation", joined["cid"], joined["cv"]),
-        ):
-            head = service.store.get_current_head(dataset.dataset_id, domain, oid)
-            if (
-                not head
-                or head.apply_status != "applied"
-                or head.operation == "tombstone"
-                or head.object_revision != version
-            ):
-                raise BookmarkConflict
-            if domain == "chat.message" and head.payload.get("conversation_id") != joined["cid"]:
-                raise BookmarkConflict
-            if domain == "chat.conversation" and (
-                head.payload.get("scope_type") != "workspace" or head.payload.get("workspace_id") != ws
-            ):
-                raise BookmarkConflict
+        chat.require_message(db, conn, dataset.dataset_id, device, ws, ref)
 
 
 @contextmanager
@@ -332,7 +299,7 @@ def _resolve_link(service, db, conn, dataset, device, ws, row, targets):
     except (TypeError, ValueError) as exc:
         raise BookmarkConflict from exc
     _note_target(service, db, conn, dataset.dataset_id, link["note_id"])
-    _references(service, db, conn, dataset, device, ws["id"], link, targets)
+    _references(db, conn, dataset, device, ws["id"], link, targets)
     return link
 
 
@@ -488,7 +455,7 @@ def put(service, db, dataset, device, epoch, uid, mutation, expected_head, recor
         # Never replay a stale reference after its original Note has been purged or replaced.
         for link in record["notes"]:
             _note_target(service, db, conn, dataset.dataset_id, link["note_id"])
-            _references(service, db, conn, dataset, device, ws["id"], link, targets)
+            _references(db, conn, dataset, device, ws["id"], link, targets)
         done = conn.execute(
             "SELECT request_hash,accepted_head FROM research_quick_note_receipts WHERE owner_id=? AND dataset_id=? AND device_id=? AND mutation_id=?",
             key,

@@ -2996,6 +2996,7 @@ export interface WorkspaceUndoSnapshot {
 type CaptureNoteMode = "append" | "replace"
 
 interface CaptureToNoteInput {
+  messageRef?: { workspaceId: string; messageId: string }
   provenance?: WorkspaceNote["pendingKnowledgeProvenance"]
   title?: string
   content: string
@@ -4050,6 +4051,14 @@ const coerceWorkspaceNoteForRehydrate = (candidate: unknown): WorkspaceNote => {
           tags: candidate.workspaceTagBase.tags,
         } : undefined,
     ...knowledgeNoteHead(candidate),
+    pendingMessageRefs:
+      isRecord(candidate.pendingMessageRefs) &&
+      typeof candidate.pendingMessageRefs.workspaceId === "string" &&
+      Array.isArray(candidate.pendingMessageRefs.ids) &&
+      candidate.pendingMessageRefs.ids.length <= 20 &&
+      candidate.pendingMessageRefs.ids.every((id) => typeof id === "string" && id.trim() && id.length <= 1024)
+        ? { workspaceId: candidate.pendingMessageRefs.workspaceId, ids: candidate.pendingMessageRefs.ids }
+        : undefined,
     pendingKnowledgeProvenance:
       validateKnowledgeNoteProvenance(candidate.pendingKnowledgeProvenance) ||
       undefined,

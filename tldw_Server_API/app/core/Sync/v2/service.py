@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
 from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
 from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
@@ -2868,6 +2869,7 @@ class SyncV2Service:
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
             OWNED_WORKSPACES: reading_available(self.settings, dataset),
+            RESEARCH_CHAT: reading_available(self.settings, dataset),
             RESEARCH_QUICK_NOTES: reading_available(self.settings, dataset) and quick_notes_available(self, dataset, purge_features, user_id),
             RESEARCH_SOURCES: reading_available(self.settings, dataset) and media_originals_available(self, dataset),
             PERSONAL_COLLECTIONS: reading_available(self.settings, dataset),

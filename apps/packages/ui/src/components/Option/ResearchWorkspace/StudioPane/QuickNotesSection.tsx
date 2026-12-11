@@ -385,6 +385,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
           isDirty: binding.latest.isDirty,
           metadata: {
             ...knowledgeNoteHead(binding.latest),
+            pendingMessageRefs: binding.latest.pendingMessageRefs,
             pendingKnowledgeProvenance:
               binding.latest.pendingKnowledgeProvenance,
             quickNotesAuthorityId: binding.authorityId,
@@ -1281,10 +1282,17 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
           knowledge_provenance: payload.knowledge_provenance
         })
       if (draftWorkspaceTag) payload.workspace_tag = draftWorkspaceTag
+      if (draft.pendingMessageRefs && (draft.pendingMessageRefs.workspaceId !== workspaceId ||
+          noteWriteWorkspaceId !== workspaceId || serverWorkspaceId !== workspaceId)) {
+        throw new Error("Reopen the original workspace before saving captured messages.")
+      }
       if (workspaceId && noteWriteWorkspaceId === workspaceId) {
         if (serverWorkspaceId === workspaceId) delete payload.keywords
         payload.research_workspace_id = workspaceId
         payload.research_workspace_tags = normalizeKeywords(draft.keywords)
+        if (draft.pendingMessageRefs) {
+          payload.research_workspace_message_ids = draft.pendingMessageRefs.ids
+        }
         if (draft.workspaceTagBase?.workspaceId === workspaceId) payload.expected_workspace_link_version = draft.workspaceTagBase.version
       }
 
@@ -1486,6 +1494,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
             quickNotesAuthorityId: authorityId,
             quickNotesWorkspaceId: workspaceId,
             quickNotesWorkspaceTag: draftWorkspaceTag,
+            pendingMessageRefs: draft.pendingMessageRefs,
             pendingKnowledgeProvenance: draft.pendingKnowledgeProvenance,
           },
           backlinkConversationId: null,
@@ -1590,6 +1599,13 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       attemptedOperation = pending;
       const saved = await bgRequest<NoteListItem>({ ...request, path: pending.path, method: pending.method, headers: { ...request.headers, ...pending.headers }, body: pending.body })
       if (!isCurrent()) return
+      const sentMessages = pending.body.research_workspace_message_ids
+      if (Array.isArray(sentMessages) && (
+        saved.research_workspace_link?.workspace_id !== workspaceId ||
+        !sentMessages.every((id) => saved.research_workspace_link?.message_ids?.includes(id))
+      )) {
+        throw new Error("The server did not confirm the message links. Retry the saved draft.")
+      }
       if (pending.body.research_workspace_id) window.dispatchEvent(new CustomEvent("research-quick-notes-changed", { detail: workspaceId }))
       const latest = useWorkspaceStore.getState().currentNote
       if (pending.draft.pendingKnowledgeProvenance && pending.body.knowledge_provenance &&
@@ -1630,7 +1646,10 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       noteId = saved.id
       pending.noteId = saved.id;
       if (draftBindingRef.current) draftBindingRef.current.noteId = saved.id;
-      const unchanged = quickNotesDraftMatchesWrite(
+      const remaining = latest.pendingMessageRefs?.ids.filter(
+        (id) => !Array.isArray(sentMessages) || !sentMessages.includes(id)
+      )
+      const unchanged = !remaining?.length && quickNotesDraftMatchesWrite(
         {
           ...latest,
           metadata: {
@@ -1655,6 +1674,9 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
       } else {
         setCurrentNote({
           ...latest,
+          pendingMessageRefs: remaining?.length && latest.pendingMessageRefs
+            ? { ...latest.pendingMessageRefs, ids: remaining }
+            : undefined,
           pendingNoteWriteKey: operationKey,
           ...(latest.pendingKnowledgeProvenance &&
           knowledgeNoteProvenanceMatches(
@@ -1885,6 +1907,7 @@ export const QuickNotesSection: React.FC<QuickNotesSectionProps> = ({ onCollapse
           version: entry.baseVersion!,
           isDirty: true,
           pendingNoteWriteKey: key,
+          pendingMessageRefs: entry.metadata.pendingMessageRefs,
           pendingKnowledgeProvenance: entry.metadata.pendingKnowledgeProvenance,
         };
         setCurrentNote(resumed);

@@ -3,8 +3,9 @@ import type { WorkspaceNote } from "@/types/workspace"
 
 export interface ResearchQuickNoteLinkFields {
   workspace_tags?: string[]
+  workspace_message_ids?: string[]
   workspace_link_version?: number | null
-  research_workspace_link?: { workspace_id: string; tags: string[]; version: number } | null
+  research_workspace_link?: { workspace_id: string; tags: string[]; message_ids?: string[]; version: number } | null
 }
 
 export const researchQuickNoteTagBase = (

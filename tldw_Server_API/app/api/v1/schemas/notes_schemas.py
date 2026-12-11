@@ -120,11 +120,27 @@ class NoteBase(BaseModel):
 
 class ResearchWorkspaceNoteWrite(BaseModel):
     research_workspace_tags: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
+    research_workspace_message_ids: list[Annotated[str, Field(min_length=1, max_length=1024)]] | None = Field(
+        default=None,
+        max_length=20,
+        description="Append saved message references to this Research workspace's Note link.",
+    )
     expected_workspace_link_version: int | None = Field(default=None, ge=1)
     research_workspace_id: str | None = Field(
         default=None, min_length=1, max_length=128,
         description="Explicitly attach this canonical Note to the authenticated Research workspace.",
     )
+
+    @model_validator(mode="after")
+    def validate_workspace_messages(self):
+        ids = self.research_workspace_message_ids
+        if ids is not None and (
+            not self.research_workspace_id
+            or len(ids) != len(set(ids))
+            or any(value != value.strip() or "\0" in value for value in ids)
+        ):
+            raise ValueError("Research message IDs must be unique and belong to an explicit workspace")
+        return self
 
 
 class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
@@ -292,6 +308,7 @@ class ResearchWorkspaceLinkHead(BaseModel):
     workspace_id: str
     version: int
     tags: list[str]
+    message_ids: list[str] = Field(default_factory=list)
 
 
 class NoteResponse(NoteBase):
@@ -691,6 +708,7 @@ class ResearchQuickNoteResult(NoteResponse):
     workspace_note_id: int | None = None
     membership_version: int | None = None
     workspace_tags: list[str] = Field(default_factory=list)
+    workspace_message_ids: list[str] = Field(default_factory=list)
     workspace_link_version: int | None = None
 
 

@@ -268,3 +268,44 @@ def test_native_workspace_note_routes_reject_changed_authenticated_account(tmp_p
             assert db.get_note_by_id(note_id)["content"] == "Preserved body"
     finally:
         db.close_all_connections()
+
+
+def test_native_message_references_require_acknowledged_workspace_chat(home):
+    import base64
+    import json
+
+    from tldw_Server_API.app.core.DB_Management import research_chat_exchange as chat
+
+    server, authority, *_ = home
+    db, client = server.chacha_db, server.client
+    client.app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    dataset, device = authority["dataset_id"], "device-a"
+    db.workspace_store.upsert_workspace("study", "Study")
+    epoch = parents.selection(db, dataset, device)["owner_epoch"]
+    parents.selection(db, dataset, device, enable_epoch=epoch)
+    (parent,) = parents.scan(db, dataset, device, epoch, None, 10)["items"]
+    args = {"dataset_id": dataset, "device_id": device, "owner_epoch": epoch}
+    assert client.post(PATH + "/enable", json=args).is_success
+    thread = db.add_conversation({"scope_type": "workspace", "workspace_id": "study", "title": "Discussion"})
+    message = db.add_message({"conversation_id": thread, "sender": "assistant", "content": "Response"})
+    encoded = base64.urlsafe_b64encode(message.encode()).decode().rstrip("=")
+    keywords = ["Field", "research-message-id:" + encoded]
+    native = db.workspace_store.add_workspace_note("study", {"title": "Log", "content": "Detail", "keywords": keywords})
+    assert client.post(PATH + "/scan", json=args).json()["held_ids"] == [parent["id"]]
+    assert db.workspace_store.get_workspace_note("study", native["id"]) == native
+
+    chat.selection(db, dataset, device, enable_epoch=epoch)
+    assert client.post(PATH + "/scan", json=args).json()["held_ids"] == [parent["id"]]
+    assert chat.scan(db, dataset, device, epoch, None, 10)["items"]
+    scan = client.post(PATH + "/scan", json=args)
+    assert scan.is_success, scan.text
+    (item,) = scan.json()["items"]
+    (link,) = item["record"]["notes"]
+    assert link["messages"] == [message] and link["tags"] == ["Field"]
+    saved = db.workspace_store.get_workspace_note("study", native["id"])
+    assert saved["canonical_note_id"] == link["note_id"]
+    assert json.loads(saved["keywords_json"]) == keywords
+    db.soft_delete_message(message, expected_version=1)
+    lost = client.post(PATH + "/scan", json=args).json()
+    assert lost["held_ids"] == [parent["id"]] and lost["items"] == []
+    assert db.get_note_by_id(link["note_id"])["content"] == "Detail"

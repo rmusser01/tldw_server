@@ -1105,6 +1105,10 @@ def _postgres_schema_is_current(
             from .research_quick_note_schema import verify_postgres as verify_quick_notes
 
             verify_quick_notes(ctx, conn)
+        if current_version >= 103:
+            from .research_chat_schema import verify_postgres as verify_research_chat
+
+            verify_research_chat(ctx, conn)
     if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)

@@ -578,9 +578,16 @@ def _apply_quick_note_attachment(db, note_in, note_id, key, *, validate_only=Fal
         raise HTTPException(status_code=422, detail="Research Quick Notes require an Idempotency-Key")
     try:
         return browser_attachment(
-            db.workspace_store, note_in.research_workspace_id, note_id, key.strip(),
-            note_in.research_workspace_tags, note_in.expected_workspace_link_version,
-            validate_only=validate_only, receipt_only=receipt_only, conn=conn,
+            db.workspace_store,
+            note_in.research_workspace_id,
+            note_id,
+            key.strip(),
+            note_in.research_workspace_tags,
+            note_in.expected_workspace_link_version,
+            message_ids=note_in.research_workspace_message_ids,
+            validate_only=validate_only,
+            receipt_only=receipt_only,
+            conn=conn,
         )
     except ConflictError as exc:
         if conn is not None:
@@ -608,7 +615,10 @@ def _quick_note_product_guard(db, note_in, note_id, key):
 def _quick_note_request_fields(note_in) -> dict:
     if not note_in.research_workspace_id:
         return {}
-    return note_in.model_dump(include={"research_workspace_id", "research_workspace_tags", "expected_workspace_link_version"})
+    fields = {"research_workspace_id", "research_workspace_tags", "expected_workspace_link_version"}
+    if note_in.research_workspace_message_ids is not None:
+        fields.add("research_workspace_message_ids")
+    return note_in.model_dump(include=fields)
 
 
 def _active_notes_sync_service(current_user: User) -> SyncV2Service | None:
