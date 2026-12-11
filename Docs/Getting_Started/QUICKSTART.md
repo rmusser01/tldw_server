@@ -281,6 +281,10 @@ setup_completed = false
 
 Restart the server, then visit http://localhost:8000/setup.
 
+If the setup API returns HTTP 503 with `first_run_state_unavailable`, check that the server can read its configuration directory and retry. Saved progress stays in `first_run_state.json`.
+
+If the file contains invalid JSON, invalid UTF-8, or a state that fails validation, setup saves its original bytes as `first_run_state.json.corrupt-<sha256>` and publishes a blocked recovery state. Stop setup writers before manually restoring a known-good copy. The adjacent `.guard` file persists across runs, including after writers exit.
+
 ---
 
 ## Troubleshooting

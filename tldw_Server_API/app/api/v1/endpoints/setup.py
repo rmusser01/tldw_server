@@ -82,7 +82,7 @@ from tldw_Server_API.app.api.v1.schemas.setup_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.exceptions import BadRequestError, InvalidFirstRunTransition
+from tldw_Server_API.app.core.exceptions import BadRequestError, FirstRunStateReadError, InvalidFirstRunTransition
 from tldw_Server_API.app.core.Setup import (
     audio_pack_service,
     audio_profile_service,
@@ -335,7 +335,10 @@ def _first_run_store() -> FirstRunStateStore:
 
 
 async def _run_first_run_store_call(callback: Callable[[FirstRunStateStore], Any]) -> Any:
-    return await asyncio.to_thread(lambda: callback(_first_run_store()))
+    try:
+        return await asyncio.to_thread(lambda: callback(_first_run_store()))
+    except FirstRunStateReadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="first_run_state_unavailable") from exc
 
 
 async def get_setup_mcp_tools_service() -> SetupMcpToolsService:
