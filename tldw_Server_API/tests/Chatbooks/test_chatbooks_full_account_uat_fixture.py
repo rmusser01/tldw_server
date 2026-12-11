@@ -39,6 +39,12 @@ _NOTIFICATION_ENDPOINTS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _use_native_account_chroma(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Account backups exercise persistent collections across fixture phases."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+
+
 def _load_fixture_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("chatbooks_full_account_uat_fixture", SCRIPT_PATH)
     if spec is None or spec.loader is None:
@@ -177,7 +183,6 @@ async def test_fixture_round_trip_verifies_full_inventory_and_exact_embeddings(
     from chromadb.api.models.Collection import Collection
 
     fixture = _load_fixture_module()
-    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     native_shapes = []
     original_get = Collection.get
 
@@ -252,7 +257,6 @@ def test_fixture_uses_public_media_vector_operation() -> None:
 @pytest.mark.asyncio
 async def test_archive_restores_only_reported_embedding_prefix(tmp_path, monkeypatch):
     fixture = _load_fixture_module()
-    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setenv("CHATBOOKS_EMBEDDING_EXPORT_MAX_CHUNKS", "1")
     prepared = await fixture.prepare(tmp_path)
     expected = json.loads(Path(prepared["expected_path"]).read_text(encoding="utf-8"))
