@@ -1,7 +1,7 @@
 # Reverse-image search tools and provider contracts
 
 Date: 2026-09-05
-Backlog: TASK-16182 (dev port); original design tracked under TASK-13409 on the source branch.
+Backlog: TASK-16188 (dev port); original design tracked under TASK-13409 on the source branch.
 Recovered from: commit `836d2648b7` (original TASK-13175 now collides with unrelated records; those records are unchanged).
 Revision date: 2026-10-01
 Status: Approved design and three rounds of review corrections; implementation planning authorized.
