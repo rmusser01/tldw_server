@@ -100,6 +100,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
   const mount = () => render(
     <NotificationLifecycleProvider><Probe /></NotificationLifecycleProvider>
   )
+  const bootstrapReads = ["/api/v1/notifications", "/api/v1/notifications/unread-count"]
   const expectState = (state: string) => waitFor(() =>
     expect(screen.getByTestId("lifecycle")).toHaveTextContent(state)
   )
@@ -195,7 +196,8 @@ describe("notification rotation through actual storage and WebUI transport", () 
     await expectState("unavailable")
     await act(async () => rotate(channel))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("unavailable")
-    expect(requests).toHaveLength(1)
+    // The cursor read, then the denied count (#4270); nothing after it.
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(bootstrapReads)
   })
 
   it("does not recover auth-required for another target's rotation", async () => {
@@ -208,7 +210,8 @@ describe("notification rotation through actual storage and WebUI transport", () 
       sourceRefreshToken: original.refreshToken, ...rotated
     }))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("auth-required")
-    expect(requests).toHaveLength(1)
+    // The cursor read, then the denied count (#4270); nothing after it.
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(bootstrapReads)
   })
 
   it("withholds an invalidated effective pair even when legacy bearer stores remain", async () => {
