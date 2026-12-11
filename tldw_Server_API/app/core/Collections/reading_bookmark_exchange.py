@@ -138,6 +138,11 @@ def available(settings, dataset=None) -> bool:
 
 
 def check_binding(service, db, user: str, dataset_id: str, device_id: str) -> None:
+    check_owner_binding(service, db.user_id, user, dataset_id, device_id)
+
+
+def check_owner_binding(service, owner_id: str, user: str, dataset_id: str, device_id: str) -> None:
+    """Require the product owner, registered Chatbook installation and reserved personal home."""
     from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 
     try:
@@ -147,7 +152,7 @@ def check_binding(service, db, user: str, dataset_id: str, device_id: str) -> No
         raise BookmarkSelectionError from exc
     default = service._profile_manager()._default_personal_dataset(user)
     if (
-        db.user_id != user
+        owner_id != user
         or device.client_type != "chatbook"
         or dataset.owner_user_id != user
         or default is None

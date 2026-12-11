@@ -828,16 +828,19 @@ class WorkspaceStore:
         *,
         description: str | None = None,
         metadata_json: str | None = None,
+        archived: bool | None = None,
         study_materials_policy: str = "general",
         workspace_profile: str | None = None,
         initial_assistant_opt_out: bool = False,
+        create_only: bool = False,
     ) -> dict[str, Any]:
         """Create a workspace or update the existing row in place.
 
         If the workspace already exists (and is not deleted), the provided
         mutable fields are applied to the existing row using optimistic locking.
         Internal import callers may opt out on creation when the source cannot
-        represent a Persona choice; this never changes an existing row's choice.
+        represent a Persona choice. With create_only, an existing identity is a
+        conflict even when another writer reserves it during this transaction.
 
         Returns:
             A dict representing the workspace row.
@@ -857,11 +860,15 @@ class WorkspaceStore:
         )
         existing = self.get_workspace(workspace_id)
         if existing is not None:
+            if create_only:
+                raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id)
             updates: dict[str, Any] = {}
             if existing.get("name") != name:
                 updates["name"] = name
             if description is not None and existing.get("description") != description:
                 updates["description"] = description
+            if archived is not None and bool(existing.get("archived")) != archived:
+                updates["archived"] = archived
             if metadata_json is not None and existing.get("metadata_json") != metadata_json:
                 updates["metadata_json"] = metadata_json
             if existing.get("study_materials_policy") != normalized_policy:
@@ -880,8 +887,8 @@ class WorkspaceStore:
         query = (
             "INSERT INTO workspaces "
             "(id, name, description, metadata_json, study_materials_policy, workspace_profile, "
-            "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?)"
+            "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none, archived) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)"
         )
         params = (
             workspace_id,
@@ -894,6 +901,7 @@ class WorkspaceStore:
             now,
             client_id,
             initial_assistant_opt_out,
+            bool(archived),
         )
         try:
             with self._ctx.transaction() as conn:
@@ -908,6 +916,8 @@ class WorkspaceStore:
             # Race condition: another thread inserted between our check and insert.
             existing = self.get_workspace(workspace_id)
             if existing is not None:
+                if create_only:
+                    raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id) from exc
                 return existing
             if self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
                 raise ConflictError(  # noqa: TRY003

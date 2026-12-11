@@ -1,6 +1,7 @@
 import React from "react"
 import { Button } from "@/components/Common/Button"
 import type { WorkspaceProfile } from "@/services/tldw/domains/workspace-api"
+import { WorkspaceMetadataFields } from "./WorkspaceMetadataFields"
 
 type WorkspaceCreateDialogProps = {
   open: boolean
@@ -8,7 +9,11 @@ type WorkspaceCreateDialogProps = {
   submitting?: boolean
   error?: string | null
   onClose: () => void
-  onSubmit: (name: string, profile: WorkspaceProfile) => Promise<void> | void
+  onSubmit: (
+    name: string,
+    profile: WorkspaceProfile,
+    description: string
+  ) => Promise<void> | void
 }
 
 const profileTitle: Record<WorkspaceProfile, string> = {
@@ -30,9 +35,13 @@ export const WorkspaceCreateDialog = ({
   onSubmit
 }: WorkspaceCreateDialogProps) => {
   const [name, setName] = React.useState("")
+  const [description, setDescription] = React.useState("")
 
   React.useEffect(() => {
-    if (open) setName("")
+    if (open) {
+      setName("")
+      setDescription("")
+    }
   }, [open, profile])
 
   if (!open) return null
@@ -51,7 +60,7 @@ export const WorkspaceCreateDialog = ({
         onSubmit={(event) => {
           event.preventDefault()
           if (!trimmedName || submitting) return
-          void onSubmit(trimmedName, profile)
+          void onSubmit(trimmedName, profile, description)
         }}
       >
         <div className="space-y-1">
@@ -61,19 +70,12 @@ export const WorkspaceCreateDialog = ({
           <p className="text-sm text-text-muted">{profileDescription[profile]}</p>
         </div>
 
-        <label className="mt-4 block text-sm font-medium text-text" htmlFor="workspace-create-name">
-          Workspace name
-        </label>
-        <input
-          id="workspace-create-name"
-          className={[
-            "mt-1 w-full rounded-md border border-border bg-surface",
-            "px-3 py-2 text-sm text-text outline-none",
-            "focus:border-primary focus:ring-2 focus:ring-primary/20"
-          ].join(" ")}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          autoFocus
+        <WorkspaceMetadataFields
+          idPrefix="workspace-create"
+          name={name}
+          description={description}
+          onNameChange={setName}
+          onDescriptionChange={setDescription}
         />
 
         {error && <p className="mt-3 text-sm text-danger">{error}</p>}

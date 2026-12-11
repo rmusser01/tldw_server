@@ -38,6 +38,7 @@ export interface WorkspaceManagerProjectRoot {
 export interface WorkspaceManagerItem {
   id: string
   name: string
+  description?: string | null
   archived: boolean
   profile: WorkspaceManagerProfile
   attentionState: WorkspaceManagerAttention
@@ -94,6 +95,7 @@ export const normalizeWorkspaceManagerItem = (
   return {
     id: workspace.id,
     name: workspace.name || workspace.banner_title || workspace.id,
+    description: workspace.description,
     archived: Boolean(workspace.archived),
     profile,
     attentionState,

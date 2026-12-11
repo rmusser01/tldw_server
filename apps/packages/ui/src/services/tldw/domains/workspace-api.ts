@@ -133,6 +133,7 @@ export interface WorkspaceEffectiveAssistantDefaultApiPayload {
 export interface WorkspaceApiResponse {
   id: string
   name: string | null
+  description?: string | null
   archived: boolean
   study_materials_policy: "general" | "workspace"
   workspace_profile: WorkspaceProfile
@@ -633,12 +634,15 @@ export interface WorkspaceNoteApiResponse {
 
 export interface WorkspaceUpsertRequest {
   name: string
+  description?: string | null
+  archived?: boolean
   study_materials_policy?: "general" | "workspace"
   workspace_profile?: WorkspaceProfile
 }
 
 export interface WorkspacePatchRequest {
   name?: string | null
+  description?: string | null
   archived?: boolean | null
   study_materials_policy?: "general" | "workspace" | null
   workspace_profile?: WorkspaceProfile | null

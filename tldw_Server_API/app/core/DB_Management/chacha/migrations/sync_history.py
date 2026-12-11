@@ -272,7 +272,11 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
             if version > target_version:
                 raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
             if version >= 87:
-                sqlite_history(conn, version)
+                sqlite_history(conn, min(version, 93))
+                if version >= 94:
+                    from ..owned_workspace_schema import verify_sqlite
+
+                    verify_sqlite(conn)
             else:
                 verify_sqlite_predecessor(conn, version)
 

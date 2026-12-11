@@ -155,6 +155,7 @@ from tldw_Server_API.app.core.Sync.v2.security import (
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
+from .owned_workspace_sync import install as install_owned_workspaces
 from .personal_collections import install_exchange as install_personal_collections
 from .prompt_artifact_sync import install as install_prompt_artifacts
 from .reading_bookmark_sync import install as install_reading_bookmarks
@@ -194,6 +195,7 @@ def get_sync_v2_profile_service(
 
 
 install_reading_bookmarks(router, get_sync_v2_service, _sync_user_id)
+install_owned_workspaces(router, get_sync_v2_service, _sync_user_id)
 install_personal_collections(router, get_sync_v2_service, _sync_user_id)
 install_prompt_artifacts(router, get_sync_v2_service, _sync_user_id)
 

@@ -38,7 +38,7 @@ def test_both_installed_histories_preserve_data_on_upgrade_and_reopen(tmp_path, 
         db = CharactersRAGDB(path, "300001")
         try:
             c = db.get_connection()
-            assert db._get_db_version(c) == 93
+            assert db._get_db_version(c) == db._CURRENT_SCHEMA_VERSION
             assert c.execute("SELECT content FROM notes WHERE id='old-note'").fetchone()[0] == "Iridium bookmark"
             assert c.execute("SELECT COUNT(*) FROM notes_fts WHERE notes_fts MATCH 'Iridium'").fetchone()[0] == 1
             assert (
@@ -89,7 +89,7 @@ def test_conflicting_released_v92_databases_preserve_pins_and_receipts(tmp_path,
         db = CharactersRAGDB(path, "300001")
         try:
             with db.transaction() as conn:
-                assert db._get_db_version(conn) == 93
+                assert db._get_db_version(conn) == db._CURRENT_SCHEMA_VERSION
                 for query in ("SELECT pinned_at FROM notes WHERE id='old-note'",
                               "SELECT pinned_at FROM conversations WHERE id='old-chat'"):
                     assert conn.execute(query).fetchone()[0] == ("2026-12-11T08:00:00+00:00" if history == "dev" else None)
@@ -158,7 +158,7 @@ def test_failed_upgrade_rolls_back_all_fork_steps_and_retries(tmp_path, history)
         c.commit()
     db = CharactersRAGDB(path, "300001")
     try:
-        assert db._get_db_version(db.get_connection()) == 93
+        assert db._get_db_version(db.get_connection()) == db._CURRENT_SCHEMA_VERSION
     finally:
         db.close_connection()
 

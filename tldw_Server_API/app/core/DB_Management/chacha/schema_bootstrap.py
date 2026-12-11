@@ -1092,7 +1092,11 @@ def _postgres_schema_is_current(
     if current_version >= 99:
         from .migrations.postgres_sync_history import postgres_history
 
-        postgres_history(ctx, conn, current_version)
+        postgres_history(ctx, conn, min(current_version, 99))
+        if current_version >= 100:
+            from .owned_workspace_schema import verify_postgres
+
+            verify_postgres(ctx, conn)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):
@@ -1216,6 +1220,8 @@ def _initialize_schema_postgres(ctx):
             from .migrations.postgres_sync_history import upgrade_postgres
 
             upgrade_postgres(ctx, conn, current_version)
+            for source in range(99, target_version):
+                getattr(postgres_steps, postgres_steps.POSTGRES_STEPS[source])(ctx, conn)
             ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
                 raise SchemaError("Joined PostgreSQL schema failed readiness verification.")

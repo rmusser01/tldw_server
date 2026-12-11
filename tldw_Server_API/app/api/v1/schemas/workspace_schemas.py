@@ -471,6 +471,7 @@ def _validate_json_size(value: Any, *, field_name: str, max_bytes: int) -> Any:
 
 class WorkspaceUpsertRequest(BaseModel):
     name: str
+    description: str | None = None
     archived: bool = False
     study_materials_policy: Literal["general", "workspace"] = "general"
     workspace_profile: WorkspaceProfile = "research"
@@ -486,6 +487,7 @@ class WorkspaceUpsertRequest(BaseModel):
 
 class WorkspacePatchRequest(BaseModel):
     name: str | None = None
+    description: str | None = None
     archived: bool | None = None
     study_materials_policy: Literal["general", "workspace"] | None = None
     workspace_profile: WorkspaceProfile | None = None
@@ -526,6 +528,7 @@ class WorkspacePatchRequest(BaseModel):
 class WorkspaceResponse(BaseModel):
     id: str
     name: str | None = None
+    description: str | None = None
     archived: bool = False
     study_materials_policy: Literal["general", "workspace"] = "general"
     workspace_profile: WorkspaceProfile = "research"
