@@ -1,0 +1,115 @@
+name: Chat cleanup PostgreSQL diagnostic
+
+# TASK-13950.214, verification for PR #4628 only. No protected check is published.
+on:
+  push:
+    branches: [codex/chat-cleanup-postgres-verify]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-chat-postgres:
+    name: Chat cleanup PostgreSQL verification (diagnostic only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18-bookworm
+        env:
+          POSTGRES_USER: tldw_user
+          POSTGRES_PASSWORD: diagnostic_test_only
+          POSTGRES_DB: tldw_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U tldw_user -d tldw_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 8
+    env:
+      CHAT_GATE_TARGET: 97205e0d25171e0b5ab02e48df4f2ec98958052e
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TEST_MODE: 'true'
+      DISABLE_HEAVY_STARTUP: '1'
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      TLDW_TEST_POSTGRES_REQUIRED: '1'
+      TLDW_TEST_NO_DOCKER: '1'
+      POSTGRES_TEST_HOST: 127.0.0.1
+      POSTGRES_TEST_USER: tldw_user
+      POSTGRES_TEST_PASSWORD: diagnostic_test_only
+      POSTGRES_TEST_DB: tldw_test
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.CHAT_GATE_TARGET }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm the test target
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_head="$(git rev-parse HEAD)"
+          test "$actual_head" = "$CHAT_GATE_TARGET"
+          printf 'CHAT_GATE_HEAD: %s\n' "$actual_head"
+
+      - name: Install PortAudio
+        uses: ./.github/actions/setup-ffmpeg
+        with:
+          install-ffmpeg: 'false'
+          install-portaudio: 'true'
+
+      - name: Set up Python and development dependencies
+        uses: ./.github/actions/setup-python-deps
+        with:
+          python-version: '3.12'
+          use-uv: 'true'
+          enable-pip-cache: 'true'
+          cache-dependency-path: |
+            pyproject.toml
+            uv.lock
+          extras: dev
+
+      - name: Run the exact chat-executors gate selection
+        shell: bash
+        env:
+          POSTGRES_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          import yaml
+
+          workflow = yaml.safe_load(Path(".github/workflows/backend-required.yml").read_text())
+          steps = workflow["jobs"]["chat-executors"]["steps"]
+          run = next(step["run"] for step in steps if step.get("name") == "Chat executors golden and chat service tests")
+          subprocess.run(["bash", "-e", "-o", "pipefail", "-c", run], check=True)
+          PY
+
+      - name: List passing PostgreSQL cases
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from defusedxml.ElementTree import fromstring
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "chat-executors.xml"
+          cases = [
+              case for case in fromstring(report.read_bytes()).iter("testcase")
+              if "postgres" in case.get("name", "").partition("[")[2].lower()
+          ]
+          if len(cases) < 65:
+              raise SystemExit(f"Expected at least 65 PostgreSQL cases; found {len(cases)}.")
+          for case in cases:
+              node = f"{case.get('classname')}::{case.get('name')}"
+              if any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  raise SystemExit(f"PostgreSQL case did not pass: {node}")
+              print(f"CHAT_PG_PASS: {node}")
+          print(f"CHAT_PG_COUNT: {len(cases)}")
+          PY
