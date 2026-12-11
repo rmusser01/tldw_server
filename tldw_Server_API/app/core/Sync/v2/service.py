@@ -31,13 +31,14 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
-from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
-from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
-from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.prompt_artifacts import FEATURE as PROMPT_ARTIFACTS
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import FEATURE as READING_BOOKMARKS
 from tldw_Server_API.app.core.Sync_Contracts.reading_content import FEATURE as READING_CONTENT
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import DETAILS_FEATURE as RESEARCH_CHAT_DETAILS
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
+from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
+from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 
 from .adapters import (
     ATTACHMENT_REF_SERVER_AVAILABILITY,
@@ -2863,13 +2864,15 @@ class SyncV2Service:
         from .chat_files import available as chat_files_available
         from .chat_first_link import available as chat_first_link_available
         from .media_originals import available as media_originals_available
-        from .notes_purge_receipts import capability as notes_purge_capability, quick_notes_available
+        from .notes_purge_receipts import capability as notes_purge_capability
+        from .notes_purge_receipts import quick_notes_available
 
         purge_features = notes_purge_capability(self, dataset)
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
             OWNED_WORKSPACES: reading_available(self.settings, dataset),
             RESEARCH_CHAT: reading_available(self.settings, dataset),
+            RESEARCH_CHAT_DETAILS: reading_available(self.settings, dataset),
             RESEARCH_QUICK_NOTES: reading_available(self.settings, dataset) and quick_notes_available(self, dataset, purge_features, user_id),
             RESEARCH_SOURCES: reading_available(self.settings, dataset) and media_originals_available(self, dataset),
             PERSONAL_COLLECTIONS: reading_available(self.settings, dataset),

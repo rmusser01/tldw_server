@@ -10,6 +10,40 @@ FEATURE = "research_workspace_chat_v1"
 ROUTE = "/api/v1/sync/research-workspace-chat"
 MAX_BYTES = 4 * 1024 * 1024
 MAX_MESSAGES = 4096
+DETAILS_FEATURE = "research_workspace_chat_details_v2"
+DETAILS_ROUTE = ROUTE + "-details"
+CHUNK_BYTES = 256 * 1024
+_DETAIL_FIELDS = {"attachments", "tools", "citations"}
+
+
+def attachment_scope(workspace_id: str, conversation_id: str) -> str:
+    """Bind ordered slots to the exact portable parent independently of device IDs."""
+    return fingerprint(["research-chat-files-v2", workspace_id, conversation_id])
+
+
+def version(messages: list[dict]) -> int:
+    """Retain the same head for an unchanged text-only graph."""
+    return 2 if any(_DETAIL_FIELDS.intersection(m) for m in messages) else 1
+
+
+def _validate_details(record: dict) -> None:
+    from ..DB_Management.research_chat_citations import validate_citations
+    from .chat_files import MAX_TOTAL_BYTES, validate_descriptors
+    from .research_chat_tools import validate_tools
+
+    scope = attachment_scope(record["workspace_id"], record["id"])
+    total = 0
+    for message in record["messages"]:
+        if message["deleted"] and _DETAIL_FIELDS.intersection(message):
+            raise ValueError("Deleted messages cannot carry details")
+        if "attachments" in message:
+            files = message["attachments"]
+            validate_descriptors(scope, message["id"], files)
+            total += sum(f["size_bytes"] for f in files)
+            if total > MAX_TOTAL_BYTES:
+                raise ValueError("Workspace conversation attachments exceed the byte limit")
+        validate_citations(message)
+    validate_tools(record["messages"])
 
 
 def _token(value: str) -> str:
@@ -41,7 +75,7 @@ def _check_graph(messages: list[dict]) -> None:
     parents = {}
     previous = None
     for row in messages:
-        if not isinstance(row, dict) or row.keys() != {
+        if not isinstance(row, dict) or row.keys() - _DETAIL_FIELDS != {
             "id",
             "parent_message_id",
             "sender",
@@ -78,7 +112,7 @@ def _check_graph(messages: list[dict]) -> None:
         resolved.update(chain)
 
 
-def validate_record(record: dict) -> dict:
+def validate_record(record: dict, *, details: bool = False) -> dict:
     """Validate complete conversation revisions before comparing or installing them."""
     if not isinstance(record, dict) or record.keys() != {
         "v",
@@ -96,7 +130,7 @@ def validate_record(record: dict) -> dict:
     messages = record["messages"]
     if (
         type(record["v"]) is not int
-        or record["v"] != 1
+        or record["v"] not in ((1, 2) if details else (1,))
         or type(record["deleted"]) is not bool
         or str(UUID(workspace)) != workspace
         or record["created_at"] != timestamp(record["created_at"])
@@ -115,4 +149,8 @@ def validate_record(record: dict) -> dict:
     _check_graph(messages)
     if len(encoded(record)) > MAX_BYTES:
         raise ValueError("Research conversation exceeds the exchange limit")
+    if record["v"] != version(messages):
+        raise ValueError("Research conversation revision does not match its messages")
+    if record["v"] == 2:
+        _validate_details(record)
     return record

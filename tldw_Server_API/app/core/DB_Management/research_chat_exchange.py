@@ -1,15 +1,19 @@
-"""Owner-locked native workspace text histories, conditional edits and Quick Note evidence."""
+"""Owner-locked native workspace histories, conditional edits and Quick Note evidence."""
 
 from __future__ import annotations
 
 import json
 from graphlib import TopologicalSorter
 
+from tldw_Server_API.app.core.Chat.generation_metadata import GENERATION_METADATA_KEYS, validate_generation_metadata
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
+from tldw_Server_API.app.core.DB_Management import research_chat_files as files
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
+    DETAILS_FEATURE,
     FEATURE,
     MAX_BYTES,
     MAX_MESSAGES,
@@ -18,13 +22,14 @@ from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
     portable_id,
     timestamp,
     validate_record,
+    version,
 )
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, details=False):
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     key = (db.owner_user_id, dataset, device)
-    if enroll:
+    if enroll and not details:
         conn.execute(
             """INSERT INTO research_chat_devices(owner_id,dataset_id,device_id) VALUES(?,?,?)
                ON CONFLICT DO NOTHING""",
@@ -37,15 +42,39 @@ def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True):
         ).fetchone()
         is not None
     )
+    if details:
+        if not selected:
+            raise BookmarkSelectionError
+        if enroll:
+            conn.execute(
+                """INSERT INTO research_chat_detail_devices(owner_id,dataset_id,device_id) VALUES(?,?,?)
+                   ON CONFLICT DO NOTHING""",
+                key,
+            )
+        selected = _details_selected(conn, key)
     if require and not selected:
         raise BookmarkSelectionError
     return {**scope, "selected": selected}
 
 
-def selection(db: CharactersRAGDB, dataset: str, device: str, *, enable_epoch: str | None = None) -> dict:
+def _details_selected(conn, key):
+    return (
+        conn.execute(
+            "SELECT 1 FROM research_chat_detail_devices WHERE owner_id=? AND dataset_id=? AND device_id=?",
+            key,
+        ).fetchone()
+        is not None
+    )
+
+
+def selection(
+    db: CharactersRAGDB, dataset: str, device: str, *, enable_epoch: str | None = None, details: bool = False
+) -> dict:
     """Require parent enrollment before independently selecting workspace histories."""
     with parents._transaction(db) as conn:
-        return _scope(db, conn, dataset, device, enable_epoch, enroll=enable_epoch is not None, require=False)
+        return _scope(
+            db, conn, dataset, device, enable_epoch, enroll=enable_epoch is not None, require=False, details=details
+        )
 
 
 def _workspace(db, conn, workspace):
@@ -78,7 +107,43 @@ def _reserve(db, conn, cid=None):
     )
 
 
-def _messages(db, conn, cid):
+def _capture_metadata(db, conn, workspace, message, calls, extra):
+    """Project only recorded sidecars and keep execution and local generation state private."""
+    from ..Sync_Contracts.research_chat_tools import capture_tools
+    from .research_chat_citations import capture_citations
+
+    role = message["sender"].casefold()
+    for field in ("sender_role", "sender_name"):
+        sender = extra.pop(field, role)
+        if not isinstance(sender, str) or sender.casefold() != role:
+            raise BookmarkConflict
+    images = sum(1 for d in message.get("attachments", ()) if d["mime_type"].startswith("image/"))
+    if "image_details" in extra:
+        options = extra.pop("image_details")
+        if (
+            not isinstance(options, list)
+            or len(options) != images
+            or any(x not in ("low", "high", "auto") for x in options)
+        ):
+            raise BookmarkConflict
+    if extra.get("content_placeholder_reason") == "image_attachment":
+        if not images or role != "user":
+            raise BookmarkConflict
+        extra.pop("content_placeholder_reason")
+    generation = validate_generation_metadata({k: extra.pop(k) for k in GENERATION_METADATA_KEYS if k in extra})
+    if generation.get("generation_status", "complete") != "complete":
+        raise BookmarkConflict
+    tools = capture_tools(calls, extra)
+    if tools is not None:
+        message["tools"] = tools
+    citations = capture_citations(db, conn, workspace, extra)
+    if citations is not None:
+        message["citations"] = citations
+    if extra:
+        raise BookmarkConflict
+
+
+def _messages(db, conn, cid, workspace, details):
     # Bound the entire fetch before reading text into Python. Native writes serialize
     # on the conversation row, including metadata, attachments and history changes.
     size = "octet_length({})" if db.backend_type == BackendType.POSTGRESQL else "length(CAST({} AS BLOB))"
@@ -111,34 +176,54 @@ def _messages(db, conn, cid):
         (cid,),
     ).fetchall()
     messages, versions = [], {}
+    total_files = 0
     for row in rows:
         authority = json.loads(row["history_admission_json"] or "{}")
         if (
             not isinstance(authority, dict)
             or authority.get("settled", True) is not True
-            or row["has_assets"]
-            or json.loads(row["tool_calls_json"] or "null")
-            or json.loads(row["extra_json"] or "{}") not in ({}, None)
             or not isinstance(row["sender"], str)
-            or row["sender"].casefold() in {"tool", "function"}
         ):
             raise BookmarkConflict
-        messages.append(
-            {
-                "id": row["id"],
-                "parent_message_id": row["parent_message_id"],
-                "sender": row["sender"],
-                "timestamp": timestamp(row["timestamp"]),
-                "content": row["content"],
-                "deleted": bool(row["deleted"]),
-            }
-        )
+        message = {
+            "id": row["id"],
+            "parent_message_id": row["parent_message_id"],
+            "sender": row["sender"],
+            "timestamp": timestamp(row["timestamp"]),
+            "content": row["content"],
+            "deleted": bool(row["deleted"]),
+        }
+        if not message["deleted"]:
+            calls = json.loads(row["tool_calls_json"] or "null")
+            extra = json.loads(row["extra_json"] or "{}")
+            if extra is None:
+                extra = {}
+            if not isinstance(extra, dict) or (calls is not None and not isinstance(calls, list)):
+                raise BookmarkConflict
+            if not details and (
+                row["has_assets"] or calls or extra or row["sender"].casefold() in {"tool", "function"}
+            ):
+                raise BookmarkConflict
+            if row["has_assets"]:
+                attachments = files.capture(conn, workspace, cid, row["id"])
+                total_files += sum(d["size_bytes"] for d in attachments)
+                if total_files > MAX_TOTAL_BYTES:
+                    raise BookmarkConflict
+                message["attachments"] = attachments
+                # Legacy image-only turns can have a NULL native text column.
+                if message["content"] is None:
+                    message["content"] = ""
+            if calls or extra:
+                _capture_metadata(db, conn, workspace, message, calls or None, extra)
+            if row["sender"].casefold() in {"tool", "function"} and "tools" not in message:
+                raise BookmarkConflict
+        messages.append(message)
         versions[row["id"]] = row["version"]
     messages.sort(key=lambda msg: (msg["timestamp"], msg["id"]))
     return messages, versions
 
 
-def _read(db, conn, link, ws):
+def _read(db, conn, link, ws, *, details=False):
     """Read the original native incarnation only. Keep local startup and execution state private."""
     # Only backend-specific SQL constants are interpolated, including the
     # byte count that keeps oversized native titles outside the projection.
@@ -165,10 +250,10 @@ def _read(db, conn, link, ws):
         if link["portable_id"] not in (None, uid):
             raise BookmarkConflict
         deleted = bool(row["deleted"])
-        messages, versions = ([], {}) if deleted else _messages(db, conn, cid)
+        messages, versions = ([], {}) if deleted else _messages(db, conn, cid, link["portable_workspace"], details)
         record = validate_record(
             {
-                "v": 1,
+                "v": version(messages),
                 "id": cid,
                 "workspace_id": link["portable_workspace"],
                 "created_at": timestamp(row["created_at"]),
@@ -176,7 +261,8 @@ def _read(db, conn, link, ws):
                 "state": None if deleted else row["state"],
                 "deleted": deleted,
                 "messages": messages,
-            }
+            },
+            details=details,
         )
     except (TypeError, ValueError, RecursionError) as exc:
         raise BookmarkConflict from exc
@@ -211,16 +297,18 @@ def _seen(conn, owner, dataset, device, uid, head):
     )
 
 
-def _cursor(scope, lower, upper):
-    return f"{fingerprint([FEATURE, scope, lower, upper])}.{lower}.{upper}"
+def _cursor(scope, lower, upper, details):
+    return f"{fingerprint([DETAILS_FEATURE if details else FEATURE, scope, lower, upper])}.{lower}.{upper}"
 
 
-def scan(db: CharactersRAGDB, dataset: str, device: str, epoch: str, after: str | None, limit: int) -> dict:
+def scan(
+    db: CharactersRAGDB, dataset: str, device: str, epoch: str, after: str | None, limit: int, *, details: bool = False
+) -> dict:
     """Return complete histories up to a stable high-water mark and page byte budget."""
     if not 1 <= limit <= 100:
         raise ValueError("Invalid Research Chat page size")
     with parents._transaction(db) as conn:
-        scope = _scope(db, conn, dataset, device, epoch)
+        scope = _scope(db, conn, dataset, device, epoch, details=details)
         owner = db.owner_user_id
         if after is None:
             _reserve(db, conn)
@@ -232,7 +320,7 @@ def scan(db: CharactersRAGDB, dataset: str, device: str, epoch: str, after: str 
         else:
             _, low, high = after.split(".")
             lower, upper = int(low), int(high)
-            if not 0 < lower <= upper < 2**63 or _cursor(scope, lower, upper) != after:
+            if not 0 < lower <= upper < 2**63 or _cursor(scope, lower, upper, details) != after:
                 raise ValueError("Invalid Research Chat cursor")
         rows = conn.execute(
             """SELECT * FROM research_chat_items WHERE owner_id=? AND scan_id>? AND scan_id<=?
@@ -243,17 +331,17 @@ def scan(db: CharactersRAGDB, dataset: str, device: str, epoch: str, after: str 
         following = None
         for index, link in enumerate(rows):
             if index == limit:
-                following = _cursor(scope, last, upper)
+                following = _cursor(scope, last, upper, details)
                 break
             try:
                 ws = _workspace(db, conn, link["portable_workspace"])
-                item, _, _ = _read(db, conn, link, ws)
+                item, _, _ = _read(db, conn, link, ws, details=details)
             except BookmarkConflict:
                 held += 1
             else:
                 size = len(encoded(item))
                 if used and used + size > MAX_BYTES:
-                    following = _cursor(scope, last, upper)
+                    following = _cursor(scope, last, upper, details)
                     break
                 used += size
                 _observe(conn, owner, dataset, device, item)
@@ -262,11 +350,21 @@ def scan(db: CharactersRAGDB, dataset: str, device: str, epoch: str, after: str 
         return {**scope, "items": items, "held": held, "next": following}
 
 
-def ancestry(db: CharactersRAGDB, dataset: str, device: str, epoch: str, uid: str, head: str, ancestor: str) -> dict:
+def ancestry(
+    db: CharactersRAGDB,
+    dataset: str,
+    device: str,
+    epoch: str,
+    uid: str,
+    head: str,
+    ancestor: str,
+    *,
+    details: bool = False,
+) -> dict:
     """Prove this device has observed the ancestor in this native incarnation."""
     parents._uuid(uid)
     with parents._transaction(db) as conn:
-        scope = _scope(db, conn, dataset, device, epoch)
+        scope = _scope(db, conn, dataset, device, epoch, details=details)
         link = conn.execute(
             "SELECT * FROM research_chat_items WHERE owner_id=? AND portable_id=?",
             (db.owner_user_id, uid),
@@ -274,7 +372,7 @@ def ancestry(db: CharactersRAGDB, dataset: str, device: str, epoch: str, uid: st
         if not link:
             raise BookmarkConflict
         ws = _workspace(db, conn, link["portable_workspace"])
-        current, _, _ = _read(db, conn, link, ws)
+        current, _, _ = _read(db, conn, link, ws, details=details)
         if head != current["head"]:
             raise BookmarkConflict
         found = _seen(conn, db.owner_user_id, dataset, device, uid, ancestor)
@@ -296,15 +394,39 @@ def require_message(
     ).fetchone()
     if not link or workspace_id != _workspace(db, conn, link["portable_workspace"]):
         raise BookmarkConflict
-    item, _, _ = _read(db, conn, link, workspace_id)
+    item, _, _ = _read(
+        db, conn, link, workspace_id, details=_details_selected(conn, (db.owner_user_id, dataset_id, device))
+    )
     if not _seen(conn, db.owner_user_id, dataset_id, device, item["id"], item["head"]) or not any(
         m["id"] == message_id and not m["deleted"] for m in item["record"]["messages"]
     ):
         raise BookmarkConflict
 
 
-def _apply_messages(db, conn, cid, before, versions, messages):
-    """Install a validated graph, preserving even redacted parents and equal-time edges."""
+def _install_metadata(db, conn, workspace, old, message):
+    """Replace portable fields only. Keep native sender and generation details on edits."""
+    from ..Sync_Contracts.research_chat_tools import capture_tools, restore_tools
+    from .research_chat_citations import restore_citations
+
+    mid = message["id"]
+    previous = (db.get_message_metadata(mid, conn=conn) or {}) if old else {}
+    extra = previous.get("extra") or {}
+    capture_tools(previous.get("tool_calls"), extra)
+    extra.pop("workspace_rag_sources_v1", None)
+    if old.get("attachments") != message.get("attachments"):
+        extra.pop("image_details", None)
+        if extra.get("content_placeholder_reason") == "image_attachment":
+            extra.pop("content_placeholder_reason")
+    calls = restore_tools(message.get("tools"), extra)
+    if "citations" in message:
+        restore_citations(db, conn, workspace, message["citations"], extra)
+    if not db.add_message_metadata(mid, calls, extra or None, conn=conn):
+        raise BookmarkConflict
+
+
+def _apply_messages(db, conn, before, versions, record, key, epoch, expected_head):
+    """Install a validated graph and its original files in one native transaction."""
+    cid, workspace, messages = record["id"], record["workspace_id"], record["messages"]
     previous = {m["id"]: m for m in before}
     desired = {m["id"]: m for m in messages}
     if not previous.keys() <= desired.keys():
@@ -321,8 +443,6 @@ def _apply_messages(db, conn, cid, before, versions, messages):
             db.soft_delete_message(mid, versions[mid], conn=conn)
         else:
             db.update_message(mid, {"content": new["content"]}, versions[mid], conn=conn)
-    if len(previous) == len(desired):
-        return
     # Native add_message requires a live parent and a non-empty body. First link
     # can legitimately include an already deleted parent, so insert the validated
     # text rows in dependency order and advance the native history fence once.
@@ -335,8 +455,6 @@ def _apply_messages(db, conn, cid, before, versions, messages):
         if mid in previous:
             continue
         m = desired[mid]
-        if m["sender"].casefold() in {"tool", "function"}:
-            raise BookmarkConflict
         saved = conn.execute(
             """INSERT INTO messages(id,conversation_id,parent_message_id,sender,content,timestamp,
                last_modified,client_id,version,deleted) VALUES(?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING""",
@@ -354,11 +472,26 @@ def _apply_messages(db, conn, cid, before, versions, messages):
         )
         if saved.rowcount != 1:
             raise BookmarkConflict
-    db.message_store._advance_history_version(conn, cid)
+    if len(previous) != len(desired):
+        db.message_store._advance_history_version(conn, cid)
+    for mid, message in desired.items():
+        old = previous.get(mid, {})
+        if message["deleted"] or old == message:
+            continue
+        if message["sender"].casefold() in {"tool", "function"} and "tools" not in message:
+            raise BookmarkConflict
+        changed_files = old.get("attachments") != message.get("attachments")
+        if changed_files:
+            originals = files.consume(conn, key, epoch, workspace, cid, message, expected_head)
+            files.install(db, conn, mid, originals)
+        if any(old.get(k) != message.get(k) for k in ("tools", "citations")) or (
+            old and changed_files and db.get_message_metadata(mid, conn=conn)
+        ):
+            _install_metadata(db, conn, workspace, old, message)
 
 
-def _apply(db, conn, dataset, device, uid, expected_head, record):
-    owner = db.owner_user_id
+def _apply(db, conn, receipt_key, epoch, uid, expected_head, record, details):
+    owner, dataset, device, _ = receipt_key
     cid, workspace = record["id"], record["workspace_id"]
     ws = _workspace(db, conn, workspace)
     key = (owner, cid)
@@ -394,11 +527,11 @@ def _apply(db, conn, dataset, device, uid, expected_head, record):
         link = conn.execute(query, key).fetchone()
         if not link:
             raise BookmarkConflict
-        _apply_messages(db, conn, cid, [], {}, record["messages"])
+        _apply_messages(db, conn, [], {}, record, receipt_key, epoch, expected_head)
     else:
         if link["portable_workspace"] != workspace or not _seen(conn, owner, dataset, device, uid, expected_head):
             raise BookmarkConflict
-        current, version, versions = _read(db, conn, link, ws)
+        current, version, versions = _read(db, conn, link, ws, details=details)
         before = current["record"]
         if expected_head != current["head"] or before["created_at"] != record["created_at"]:
             raise BookmarkConflict
@@ -411,8 +544,8 @@ def _apply(db, conn, dataset, device, uid, expected_head, record):
             changes = {k: record[k] for k in ("title", "state") if before[k] != record[k]}
             if changes:
                 db.update_conversation(cid, changes, version)
-            _apply_messages(db, conn, cid, before["messages"], versions, record["messages"])
-    item, _, _ = _read(db, conn, link, ws)
+            _apply_messages(db, conn, before["messages"], versions, record, receipt_key, epoch, expected_head)
+    item, _, _ = _read(db, conn, link, ws, details=details)
     if item["record"] != record:
         raise BookmarkConflict
     return item
@@ -427,16 +560,18 @@ def put(
     mutation: str,
     expected_head: str | None,
     record: dict,
+    *,
+    details: bool = False,
 ) -> dict:
     """Commit one conditional history with its exact retry receipt in the native database."""
     parents._uuid(uid)
     parents._uuid(mutation)
-    validate_record(record)
+    validate_record(record, details=details)
     if portable_id(record["id"]) != uid:
         raise BookmarkConflict
     intent = fingerprint([epoch, uid, expected_head, record])
     with parents._transaction(db) as conn:
-        scope = _scope(db, conn, dataset, device, epoch)
+        scope = _scope(db, conn, dataset, device, epoch, details=details)
         key = (db.owner_user_id, dataset, device, mutation)
         done = conn.execute(
             """SELECT request_hash,accepted_head FROM research_chat_receipts
@@ -448,8 +583,8 @@ def put(
                 raise BookmarkConflict
             return {**scope, "id": uid, "head": done["accepted_head"], "record": record}
         try:
-            item = _apply(db, conn, dataset, device, uid, expected_head, record)
-        except (ConflictError, InputError) as exc:
+            item = _apply(db, conn, key, epoch, uid, expected_head, record, details)
+        except (ConflictError, InputError, ValueError) as exc:
             raise BookmarkConflict from exc
         _observe(conn, db.owner_user_id, dataset, device, item)
         conn.execute(
@@ -457,4 +592,114 @@ def put(
                VALUES(?,?,?,?,?,?)""",
             (*key, intent, item["head"]),
         )
+        if details:
+            files.release(conn, key)
         return {**scope, **item}
+
+
+def _file_parent(db, conn, dataset, device, workspace, cid, head):
+    """Resolve an observed conditional parent or a collision-free first-link identity."""
+    ws = _workspace(db, conn, workspace)
+    owner = db.owner_user_id
+    link = conn.execute(
+        "SELECT * FROM research_chat_items WHERE owner_id=? AND conversation_id=?", (owner, cid)
+    ).fetchone()
+    if head is None:
+        if link or conn.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
+            raise BookmarkConflict
+        return None
+    if (
+        not link
+        or link["portable_workspace"] != workspace
+        or not _seen(conn, owner, dataset, device, portable_id(cid), head)
+    ):
+        raise BookmarkConflict
+    item, _, _ = _read(db, conn, link, ws, details=True)
+    if item["head"] != head or item["record"]["deleted"]:
+        raise BookmarkConflict
+    return item["record"]
+
+
+def upload(
+    db: CharactersRAGDB,
+    *,
+    dataset_id: str,
+    device_id: str,
+    owner_epoch: str,
+    workspace_id: str,
+    conversation_id: str,
+    message_id: str,
+    position: int,
+    descriptor: dict,
+    mutation_id: str,
+    expected_head: str | None,
+    index: int,
+    data_base64: str,
+    quota: int | None = None,
+) -> None:
+    """Stage one verified slot for a conditional Research Chat write under device consent."""
+    parents._uuid(mutation_id)
+    parents._uuid(workspace_id)
+    with parents._transaction(db) as conn:
+        _scope(db, conn, dataset_id, device_id, owner_epoch, details=True)
+        key = (db.owner_user_id, dataset_id, device_id, mutation_id)
+        data = files.decode_chunk(workspace_id, conversation_id, message_id, position, descriptor, index, data_base64)
+        done = conn.execute(
+            """SELECT accepted_head FROM research_chat_receipts
+               WHERE owner_id=? AND dataset_id=? AND device_id=? AND mutation_id=?""",
+            key,
+        ).fetchone()
+        if done:
+            # A lost acknowledgement can replay all chunks after the native head moved.
+            # Require the original workspace and conversation, without re-opening a completed transfer.
+            if not conn.execute(
+                """SELECT 1 FROM research_chat_items i JOIN research_chat_heads h
+                   ON i.owner_id=h.owner_id AND i.portable_id=h.portable_id
+                   WHERE h.owner_id=? AND h.dataset_id=? AND h.device_id=? AND h.head=?
+                     AND i.portable_workspace=? AND i.conversation_id=?""",
+                (db.owner_user_id, dataset_id, device_id, done["accepted_head"], workspace_id, conversation_id),
+            ).fetchone():
+                raise BookmarkConflict
+            return
+        _file_parent(db, conn, dataset_id, device_id, workspace_id, conversation_id, expected_head)
+        prior = conn.execute("SELECT conversation_id,deleted FROM messages WHERE id=?", (message_id,)).fetchone()
+        if prior and (prior["conversation_id"] != conversation_id or prior["deleted"]):
+            raise BookmarkConflict
+        files.stage(
+            conn,
+            key,
+            owner_epoch,
+            workspace_id,
+            conversation_id,
+            message_id,
+            position,
+            descriptor,
+            expected_head,
+            index,
+            data,
+            quota,
+        )
+
+
+def download(
+    db: CharactersRAGDB,
+    *,
+    dataset_id: str,
+    device_id: str,
+    owner_epoch: str,
+    workspace_id: str,
+    conversation_id: str,
+    message_id: str,
+    position: int,
+    head: str,
+    index: int,
+) -> bytes:
+    """Read only a live original at a revision previously observed by this installation."""
+    with parents._transaction(db) as conn:
+        _scope(db, conn, dataset_id, device_id, owner_epoch, details=True)
+        record = _file_parent(db, conn, dataset_id, device_id, workspace_id, conversation_id, head)
+        if record:
+            for message in record["messages"]:
+                if message["id"] == message_id and not message["deleted"]:
+                    return files.download(conn, message, position, index)
+        raise BookmarkConflict

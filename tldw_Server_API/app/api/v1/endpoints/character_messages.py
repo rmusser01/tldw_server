@@ -746,11 +746,21 @@ async def send_message(
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
         elif originals:
-            created_id = await run_in_threadpool(db.add_message, {
-                "conversation_id": chat_id, "sender": sender_override, "content": message_data.content or "",
-                "parent_message_id": message_data.parent_message_id, "client_id": str(current_user.id),
-                "original_files": originals,
-            })
+            def save_originals() -> str:
+                """Persist workspace references together with all ordered files or neither."""
+                with db.transaction() as conn:
+                    mid = db.add_message({
+                        "conversation_id": chat_id, "sender": sender_override, "content": message_data.content or "",
+                        "parent_message_id": message_data.parent_message_id, "client_id": str(current_user.id),
+                        "original_files": originals,
+                    }, conn=conn)
+                    if message_data.metadata_extra is not None and not db.set_message_metadata_extra(
+                        mid, message_data.metadata_extra, conn=conn
+                    ):
+                        raise InputError("Could not preserve workspace message references.")
+                    return mid
+
+            created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
             created_id = _Character_Chat_Lib_facade.post_message_to_conversation(

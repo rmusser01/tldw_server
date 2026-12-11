@@ -1304,8 +1304,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 97  # Research workspace Chat receipts and provenance
-    _POSTGRES_SCHEMA_VERSION = 103
+    _CURRENT_SCHEMA_VERSION = 98  # Research Chat detail consent and file staging
+    _POSTGRES_SCHEMA_VERSION = 104
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3240,6 +3240,10 @@ class CharactersRAGDB:
                     from .chacha.research_chat_schema import verify_sqlite as verify_research_chat
 
                     verify_research_chat(conn)
+                if current_db_version >= 98:
+                    from .chacha.research_chat_details_schema import verify_sqlite as verify_research_chat_details
+
+                    verify_research_chat_details(conn)
             else:
                 # Take the writer lock and re-read the version. The SQLite
                 # v88 table-copy procedure requires FK actions off before BEGIN.
