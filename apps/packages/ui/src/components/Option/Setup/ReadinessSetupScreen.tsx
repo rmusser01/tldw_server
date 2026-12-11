@@ -204,6 +204,11 @@ export const ReadinessSetupScreen: React.FC<ReadinessSetupScreenProps> = ({
     [lanes]
   )
   const overlays = preview?.overlays || status?.active_overlays || profiles?.active_overlays || []
+  const polledProvision = status?.operation_id && (!provisionResult || status.operation_id === provisionResult.operation_id)
+    ? status
+    : null
+  const provisionStatus = polledProvision?.operation_status || provisionResult?.operation_status || provisionResult?.status
+  const recovery = polledProvision?.last_provision?.recovery
   const emptyValue = t("setupReadiness.valueNotSet", "Not set")
   const errorDescription = errorKey
     ? t(errorKey, error || "Readiness request failed.")
@@ -441,20 +446,17 @@ export const ReadinessSetupScreen: React.FC<ReadinessSetupScreenProps> = ({
               </DesignSystemAlert>
             )}
 
-            {provisionResult && (
+            {provisionStatus && (
               <DesignSystemAlert
-                variant="success"
+                variant={provisionStatus === "failed" || recovery ? "warning" : provisionStatus === "completed" ? "success" : "info"}
                 title={t("setupReadiness.provision.statusTitle", "Provision status: {{status}}", {
-                  status: t(
-                    statusKey(provisionResult.operation_status || provisionResult.status),
-                    formatStatus(provisionResult.operation_status || provisionResult.status)
-                  )
+                  status: t(statusKey(provisionStatus), formatStatus(provisionStatus))
                 })}
               >
-                {t(
+                {recovery || (["running", "queued"].includes(provisionStatus) && t(
                   "setupReadiness.provision.description",
                   "Readiness provisioning has started. Refresh or watch the status cards for progress."
-                )}
+                ))}
               </DesignSystemAlert>
             )}
 

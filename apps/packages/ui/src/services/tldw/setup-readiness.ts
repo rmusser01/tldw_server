@@ -62,6 +62,7 @@ export type SetupReadinessStatusResponse = SetupReadinessProfilesResponse & {
   started_at?: string | null
   completed_at?: string | null
   errors?: unknown[]
+  last_provision?: { recovery?: string } | null
 }
 
 export type SetupReadinessSelection = {
@@ -201,7 +202,7 @@ export const requestSetupReadinessJson = async <T,>(
     timeoutMs: init?.timeoutMs,
     abortSignal: init?.signal,
     responseType: init?.responseType,
-    noAuth: Object.values(FIRST_RUN_PATHS).includes(path),
+    noAuth: Object.values(FIRST_RUN_PATHS).includes(toAllowedPath(path.split("?")[0])),
     returnResponse: true
   })
   if (!response?.ok) {
@@ -224,11 +225,14 @@ export const getSetupReadinessProfiles = (
   )
 
 export const getSetupReadinessStatus = (
-  options: { mode?: SetupReadinessClientMode } = {}
-) =>
-  requestSetupReadinessJson<SetupReadinessStatusResponse>(
-    setupReadinessPathsForMode(options.mode).status
-  )
+  options: { mode?: SetupReadinessClientMode; operationId?: string } = {}
+) => {
+  const base = setupReadinessPathsForMode(options.mode).status
+  const path = options.operationId
+    ? toAllowedPath(`${base}?operation_id=${encodeURIComponent(options.operationId)}`)
+    : base
+  return requestSetupReadinessJson<SetupReadinessStatusResponse>(path)
+}
 
 export const previewSetupReadiness = (
   request: SetupReadinessPreviewRequest,
