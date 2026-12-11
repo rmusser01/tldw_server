@@ -668,8 +668,7 @@ def test_active_service_lookup_propagates_store_failure(monkeypatch) -> None:
             list_datasets_for_user=lambda _user_id: (_ for _ in ()).throw(SyncStoreError("lookup failed"))
         )
     )
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _user_id: True)
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _user_id: failing_service)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _user_id: failing_service)
 
     with pytest.raises(SyncStoreError, match="lookup failed"):
         server_origin.get_active_server_origin_sync_service_for_user("user-1")
@@ -682,11 +681,11 @@ def test_active_service_lookup_returns_none_only_for_authoritative_inactive_stat
 ) -> None:
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _user_id: storage_exists)
     monkeypatch.setattr(
         factory,
-        "sync_v2_service_for_user",
-        lambda _user_id: SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _owner: [])),
+        "existing_sync_v2_service_for_user",
+        lambda _user_id: SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _owner: []))
+        if storage_exists else None,
     )
 
     assert server_origin.get_active_server_origin_sync_service_for_user("user-1") is None
