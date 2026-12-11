@@ -155,7 +155,15 @@ class PersonaStateStore:
             )  # noqa: TRY003
         return status
 
-    def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None:
+    def _auxiliary_schema_ready(self) -> bool:
+        """The facade publishes a target only after its schema initialization succeeds."""
+        return self._db._backend_target_key(self.backend) in self._db._bootstrapped_backend_targets
+
+    def _ensure_persona_live_voice_session_summaries_table(
+        self, *, connection: Any | None = None, force: bool = False
+    ) -> None:
+        if connection is None and not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -463,7 +471,9 @@ class PersonaStateStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def _ensure_persona_setup_events_table(self) -> None:
+    def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None:
+        if not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -506,38 +516,50 @@ class PersonaStateStore:
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
-            self.backend.execute(
-                """
-                CREATE TABLE IF NOT EXISTS persona_setup_events(
-                  id BIGSERIAL PRIMARY KEY,
-                  event_id TEXT NOT NULL UNIQUE,
-                  user_id BIGINT NOT NULL,
-                  persona_id TEXT NOT NULL,
-                  run_id TEXT NOT NULL,
-                  event_type TEXT NOT NULL,
-                  event_key TEXT,
-                  step TEXT,
-                  completion_type TEXT,
-                  detour_source TEXT,
-                  action_target TEXT,
-                  metadata_json TEXT,
-                  created_at TEXT NOT NULL
+            schema_ready = """
+                SELECT to_regclass('persona_setup_events') IS NOT NULL
+                   AND to_regclass('idx_persona_setup_events_event_key') IS NOT NULL
+                   AND to_regclass('idx_persona_setup_events_persona_created') IS NOT NULL AS ready
+            """
+            if self.execute_query(schema_ready, read_only=True).fetchone()["ready"]:
+                return
+            # Concurrent CREATE TABLE IF NOT EXISTS can still race on the BIGSERIAL sequence.
+            with self.transaction(preserve_existing=True) as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext('tldw.persona_setup_events.bootstrap'))")
+                if conn.execute(schema_ready).fetchone()["ready"]:
+                    return
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS persona_setup_events(
+                      id BIGSERIAL PRIMARY KEY,
+                      event_id TEXT NOT NULL UNIQUE,
+                      user_id BIGINT NOT NULL,
+                      persona_id TEXT NOT NULL,
+                      run_id TEXT NOT NULL,
+                      event_type TEXT NOT NULL,
+                      event_key TEXT,
+                      step TEXT,
+                      completion_type TEXT,
+                      detour_source TEXT,
+                      action_target TEXT,
+                      metadata_json TEXT,
+                      created_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_setup_events_event_key
-                ON persona_setup_events(user_id, persona_id, run_id, event_key)
-                WHERE event_key IS NOT NULL
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
-                ON persona_setup_events(user_id, persona_id, created_at, id)
-                """
-            )
+                conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_setup_events_event_key
+                    ON persona_setup_events(user_id, persona_id, run_id, event_key)
+                    WHERE event_key IS NOT NULL
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
+                    ON persona_setup_events(user_id, persona_id, created_at, id)
+                    """
+                )
             return
 
         raise NotImplementedError(
