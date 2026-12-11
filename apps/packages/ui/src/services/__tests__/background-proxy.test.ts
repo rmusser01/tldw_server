@@ -4780,6 +4780,97 @@ describe("background proxy GET coalescing", () => {
     expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
   })
 
+  describe("single-user API keys (W9-1)", () => {
+    // A complete device credential, so config resolution keeps the key.
+    const singleUser = (apiKey: string) => ({
+      serverUrl: "https://server.example.test",
+      authMode: "single-user",
+      authSource: "manual",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: "https://server.example.test",
+      apiKey
+    })
+    const readProviders = async () => {
+      const { bgRequest } = await importProxy()
+      return Promise.all([
+        bgRequest({ path: "/api/v1/config/providers", method: "GET" }),
+        bgRequest({ path: "/api/v1/config/providers", method: "GET" })
+      ])
+    }
+
+    beforeEach(() => {
+      mocks.getRuntimeSingleUserApiKeyOverride.mockReset()
+      mocks.tldwRequest.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+    })
+
+    it("partitions concurrent identical GETs by configured API key", async () => {
+      mocks.storageGet
+        .mockResolvedValueOnce(singleUser("account-a-key"))
+        .mockResolvedValueOnce(singleUser("account-b-key"))
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("partitions concurrent identical GETs by the runtime API key they send", async () => {
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser("stored-key") : null
+      )
+      mocks.getRuntimeSingleUserApiKeyOverride
+        .mockReturnValueOnce("runtime-key-a")
+        .mockReturnValueOnce("runtime-key-b")
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("still coalesces concurrent identical GETs that send the same API key", async () => {
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser("shared-key") : null
+      )
+      await readProviders()
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not reuse one API key's 429 cooldown for another", async () => {
+      let currentConfig = singleUser("account-a-key")
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? currentConfig : null
+      )
+      mocks.tldwRequest
+        .mockResolvedValueOnce({ ok: false, status: 429, error: "rate_limited" })
+        .mockResolvedValueOnce({ ok: true, status: 200, data: { account: "b" } })
+      const { bgRequest } = await importProxy()
+
+      await expect(
+        bgRequest({ path: "/api/v1/persona/profiles", method: "GET" })
+      ).rejects.toMatchObject({ status: 429 })
+      currentConfig = singleUser("account-b-key")
+
+      await expect(
+        bgRequest({ path: "/api/v1/persona/profiles", method: "GET" })
+      ).resolves.toEqual({ account: "b" })
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    })
+
+    it("keeps the API key itself out of the coalescing key", async () => {
+      const apiKey = "raw-single-user-secret-value"
+      mocks.storageGet.mockImplementation(async (key) =>
+        key === "tldwConfig" ? singleUser(apiKey) : null
+      )
+      const mapSet = vi.spyOn(Map.prototype, "set")
+      try {
+        await readProviders()
+        const keys = mapSet.mock.calls
+          .map(([key]) => key)
+          .filter((key): key is string => typeof key === "string")
+        expect(keys.some((key) => key.includes("/api/v1/config/providers"))).toBe(true)
+        expect(keys.filter((key) => key.includes(apiKey))).toEqual([])
+      } finally {
+        mapSet.mockRestore()
+      }
+    })
+  })
+
   it("keeps same-scope GET coalescing after resolving configuration", async () => {
     const currentConfig = {
       serverUrl: "https://server.example.test",
