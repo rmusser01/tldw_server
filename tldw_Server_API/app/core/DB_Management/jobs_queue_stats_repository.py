@@ -155,3 +155,57 @@ class JobsQueueStatsRepository:
             f"FROM jobs WHERE {where_sql}"
         )
         return self._fetch_one(sql, [warn_param, *params])
+
+    def slo_percentiles(
+        self, window_hours: int, limit: int, after: tuple[str, ...] | None
+    ) -> list[dict[str, Any]]:
+        """Return six exact duration/queue percentiles for at most one ordered page.
+
+        The ranks count each metric's non-NULL samples independently. A missing
+        metric stays NULL for the publisher, including groups with no timings.
+        """
+        if limit <= 0:
+            return []
+        if self._pg:
+            recent = "completed_at >= NOW() - ? * INTERVAL '1 hour'"
+            latency = "EXTRACT(EPOCH FROM (j.acquired_at - j.created_at))"
+            duration = "EXTRACT(EPOCH FROM (j.completed_at - COALESCE(j.started_at, j.acquired_at)))"
+            window = window_hours
+        else:
+            recent = "julianday(completed_at) >= julianday('now', ?)"
+            latency = "strftime('%s', j.acquired_at) - strftime('%s', j.created_at)"
+            duration = "strftime('%s', j.completed_at) - strftime('%s', COALESCE(j.started_at, j.acquired_at))"
+            window = f"{-window_hours:+d} hours"
+        keys = "domain, queue, job_type, COALESCE(owner_user_id, '')"
+        seek = f"AND ({keys}) > (?, ?, ?, ?)" if after is not None else ""
+        # Only fixed dialect expressions enter the query. All window and page values are bound.
+        sql = f"""
+            WITH selected AS (
+                SELECT DISTINCT domain, queue, job_type, COALESCE(owner_user_id, '') AS owner
+                FROM jobs WHERE status = 'completed' AND {recent} {seek}
+                ORDER BY domain, queue, job_type, owner LIMIT ?
+            ), samples AS (
+                SELECT g.*, {latency} AS latency, {duration} AS duration
+                FROM selected g JOIN jobs j
+                  ON (j.domain, j.queue, j.job_type, COALESCE(j.owner_user_id, '')) =
+                     (g.domain, g.queue, g.job_type, g.owner)
+                WHERE j.status = 'completed' AND {recent}
+            ), ranked AS (
+                SELECT samples.*,
+                    ROW_NUMBER() OVER (grp ORDER BY latency NULLS LAST) AS latency_rank,
+                    ROW_NUMBER() OVER (grp ORDER BY duration NULLS LAST) AS duration_rank,
+                    COUNT(latency) OVER grp AS latency_count, COUNT(duration) OVER grp AS duration_count
+                FROM samples WINDOW grp AS (PARTITION BY domain, queue, job_type, owner)
+            )
+            SELECT domain, queue, job_type, owner AS owner_user_id,
+                MAX(latency) FILTER (WHERE latency_rank = 1 + (latency_count - 1) * 50 / 100) AS latency_p50,
+                MAX(latency) FILTER (WHERE latency_rank = 1 + (latency_count - 1) * 90 / 100) AS latency_p90,
+                MAX(latency) FILTER (WHERE latency_rank = 1 + (latency_count - 1) * 99 / 100) AS latency_p99,
+                MAX(duration) FILTER (WHERE duration_rank = 1 + (duration_count - 1) * 50 / 100) AS duration_p50,
+                MAX(duration) FILTER (WHERE duration_rank = 1 + (duration_count - 1) * 90 / 100) AS duration_p90,
+                MAX(duration) FILTER (WHERE duration_rank = 1 + (duration_count - 1) * 99 / 100) AS duration_p99
+            FROM ranked GROUP BY domain, queue, job_type, owner ORDER BY domain, queue, job_type, owner
+        """  # nosec B608
+        if self._pg:
+            sql = sql.replace("?", "%s")
+        return self._fetch_all(sql, [window, *(after or ()), limit, window])

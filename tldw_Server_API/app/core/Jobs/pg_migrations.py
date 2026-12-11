@@ -1776,6 +1776,11 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 k.execute(
                     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at)"
                 )
+                k.execute(
+                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_completed_slo_groups "
+                    "ON jobs(domain, queue, job_type, COALESCE(owner_user_id, ''), completed_at) "
+                    "WHERE status = 'completed'"
+                )
                 # Optional partial index to speed common hot-path queries
                 with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
                     k.execute("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_hot ON jobs(domain, queue, job_type, priority, available_at, created_at) WHERE status IN ('queued','processing')")

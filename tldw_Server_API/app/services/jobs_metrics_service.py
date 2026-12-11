@@ -25,9 +25,11 @@ import asyncio
 import os
 import time
 from sqlite3 import Error as SQLiteError
+from threading import Event
 from typing import Any
 
 from loguru import logger
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.Jobs.metrics import set_queue_gauges
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -48,22 +50,12 @@ _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_PG_ERRORS,
 )
 
 
 def _is_truthy(v: str | None) -> bool:
     return is_truthy(v)
-
-
-def _estimate_percentiles(avg: Any, mx: Any) -> tuple[float, float, float]:
-    """Estimate (p50, p90, p99) from SQL-aggregated average and max values."""
-    try:
-        avg_f = float(avg) if avg is not None else 0.0
-        max_f = float(mx) if mx is not None else 0.0
-    except (TypeError, ValueError, KeyError, IndexError):
-        return (0.0, 0.0, 0.0)
-    spread = max(0.0, max_f - avg_f)
-    return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
 
 
 async def _wait_for_stop_or_timeout(stop_event: asyncio.Event, timeout: float) -> None:
@@ -223,7 +215,7 @@ async def run_jobs_metrics_reconcile(stop_event) -> None:
         await _wait_for_stop_or_timeout(stop_event, interval)
 
 
-async def run_jobs_metrics_gauges(stop_event) -> None:
+async def run_jobs_metrics_gauges(stop_event: asyncio.Event) -> None:
     """Compute SLO percentile gauges for queue latency and duration per owner.
 
     Controlled by env:
@@ -235,6 +227,7 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     if not _is_truthy(os.getenv("JOBS_SLO_ENABLE")):
         return
     try:
+        from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
         from tldw_Server_API.app.core.Jobs.metrics import ensure_jobs_metrics_registered
         from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
     except ImportError:
@@ -246,7 +239,6 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
         return
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
-    jm = JobManager(backend=backend, db_url=db_url)
     try:
         interval = float(os.getenv("JOBS_METRICS_INTERVAL_SEC", "60") or "60")
     except (TypeError, ValueError):
@@ -260,76 +252,49 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     except (TypeError, ValueError):
         max_groups = 100
 
-    def _set_gauges(d: str, q: str, jt: str, owner: str, qlat_p: tuple[float,float,float], dur_p: tuple[float,float,float]):
-        labels = {"domain": d, "queue": q, "job_type": jt or "", "owner_user_id": owner or ""}
-        reg.set_gauge("jobs.queue_latency_p50_seconds", float(qlat_p[0]), labels)
-        reg.set_gauge("jobs.queue_latency_p90_seconds", float(qlat_p[1]), labels)
-        reg.set_gauge("jobs.queue_latency_p99_seconds", float(qlat_p[2]), labels)
-        reg.set_gauge("jobs.duration_p50_seconds", float(dur_p[0]), labels)
-        reg.set_gauge("jobs.duration_p90_seconds", float(dur_p[1]), labels)
-        reg.set_gauge("jobs.duration_p99_seconds", float(dur_p[2]), labels)
+    if max_groups <= 0 or stop_event.is_set():
+        return
 
-    while not stop_event.is_set():
-        try:
-            conn = jm._connect()
+    group_labels = ("domain", "queue", "job_type", "owner_user_id")
+    repository = None
+    stopping = Event()
+
+    def read_page(after: tuple[str, ...] | None) -> list[dict[str, Any]]:
+        # JobManager initializes the schema. The worker owns both initialization
+        # and the connection used for the read. It never publishes gauges.
+        nonlocal repository
+        if stopping.is_set():
+            return []
+        if repository is None:
+            repository = JobsQueueStatsRepository(JobManager(backend=backend, db_url=db_url))
+        if stopping.is_set():
+            return []
+        rows = repository.slo_percentiles(window_h, max_groups, after)
+        if not rows and after is not None and not stopping.is_set():
+            rows = repository.slo_percentiles(window_h, max_groups, None)
+        return rows
+
+    async def poll() -> None:
+        after = None
+        while not stop_event.is_set():
             try:
-                # SQL-side aggregation: per-group avg/max instead of
-                # materializing every completed job in the window (the old
-                # Python percentile scan was O(N log N) every interval).
-                # p50 ~= avg, p90/p99 ~= avg + (max-avg)*0.8/0.96 estimates.
-                rows = []
-                if jm.backend == "postgres":
-                    with jm._pg_cursor(conn) as cur:
-                        cur.execute(
-                            (
-                                "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
-                                "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_avg, "
-                                "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_max, "
-                                "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_avg, "
-                                "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_max "
-                                "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval) "
-                                "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
-                            ),
-                            (int(window_h),),
-                        )
-                        rows = cur.fetchall() or []
-                else:
-                    rows = conn.execute(
-                        (
-                            "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
-                            "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_avg, "
-                            "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_max, "
-                            "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_avg, "
-                            "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_max "
-                            "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?) "
-                            "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
-                        ),
-                        (f"-{int(window_h)} hours",),
-                    ).fetchall() or []
+                rows = await asyncio.to_thread(read_page, after)
+                if stop_event.is_set():
+                    return
+                for row in rows:
+                    labels = {key: row[key] for key in group_labels}
+                    for p in (50, 90, 99):
+                        reg.set_gauge(f"jobs.queue_latency_p{p}_seconds", float(row[f"latency_p{p}"] or 0), labels)
+                        reg.set_gauge(f"jobs.duration_p{p}_seconds", float(row[f"duration_p{p}"] or 0), labels)
+                after = tuple(rows[-1][key] for key in group_labels) if len(rows) == max_groups else None
+            except _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS as e:
+                logger.bind(error_type=type(e).__name__).debug("Jobs SLO gauges loop error")
+            await _wait_for_stop_or_timeout(stop_event, interval)
 
-                _COLS = ("owner_user_id", "domain", "queue", "job_type",
-                         "qlat_avg", "qlat_max", "dur_avg", "dur_max")
-
-                def _value(row: Any, index: int) -> Any:
-                    if isinstance(row, dict):
-                        return row[_COLS[index]]
-                    return row[index]
-
-                for count, row in enumerate(rows, 1):
-                    owner = _value(row, 0)
-                    d = _value(row, 1)
-                    q = _value(row, 2)
-                    jt = _value(row, 3)
-                    _set_gauges(
-                        str(d or ""), str(q or ""), str(jt or ""), str(owner or ""),
-                        _estimate_percentiles(_value(row, 4), _value(row, 5)),
-                        _estimate_percentiles(_value(row, 6), _value(row, 7)),
-                    )
-                    if count >= max_groups:
-                        break
-            finally:
-                with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                    conn.close()
-        except _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS as e:
-            logger.bind(error_type=type(e).__name__).debug("Jobs SLO gauges loop error")
-        await _wait_for_stop_or_timeout(stop_event, interval)
+    async with asyncio.TaskGroup() as tasks:
+        poller = tasks.create_task(poll())
+        try:
+            await stop_event.wait()
+        finally:
+            stopping.set()
+            poller.cancel()

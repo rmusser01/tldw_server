@@ -418,6 +418,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(leased_until);
 CREATE INDEX IF NOT EXISTS idx_jobs_owner_status ON jobs(owner_user_id, status, created_at);
 -- Cover ready vs scheduled scans
 CREATE INDEX IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_completed_slo_groups
+  ON jobs(domain, queue, job_type, COALESCE(owner_user_id, ''), completed_at) WHERE status = 'completed';
 
 -- Keep updated_at current
 CREATE TRIGGER IF NOT EXISTS trg_jobs_updated_at
