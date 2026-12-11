@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from fastapi import Request
 from fastapi.testclient import TestClient
 
@@ -24,7 +25,7 @@ from tldw_Server_API.tests.chat_macros_test_helpers import FakeJobManager
 pytestmark = pytest.mark.integration
 
 PREFIX = "/api/v1/chat/macros"
-TEST_USER_ID = 4242
+from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import sqlite_receipt_setup as sqlite_receipt_setup
 
 
 @dataclass(slots=True)
@@ -34,28 +35,26 @@ class MacroApiClient:
     user_base: Path
 
 
-@pytest.fixture()
-def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[MacroApiClient]:
+@pytest_asyncio.fixture()
+async def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sqlite_receipt_setup) -> Iterator[MacroApiClient]:
     from tldw_Server_API.app.main import app as fastapi_app
 
-    user_base = tmp_path / "user_databases" / str(TEST_USER_ID)
-    user_base.mkdir(parents=True)
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
-
-    db = CharactersRAGDB(db_path=user_base / "ChaChaNotes.db", client_id="chat_macros_api_test")
+    user_id = sqlite_receipt_setup["user_id"]
+    db = sqlite_receipt_setup["db"]
+    user_base = DatabasePaths.get_user_base_directory(user_id)
     principal = AuthPrincipal(
         kind="user",
-        user_id=TEST_USER_ID,
+        user_id=user_id,
         username="macro-api-user",
         roles=["user"],
         permissions=["chat.macros.read", "chat.macros.write"],
-        subject=f"user:{TEST_USER_ID}",
+        subject=f"user:{user_id}",
         token_type="access",
     )
 
     async def override_principal(request: Request) -> AuthPrincipal:
         request.state.auth = AuthContext(principal=principal)
-        request.state.user_id = TEST_USER_ID
+        request.state.user_id = user_id
         return principal
 
     def override_chacha_db() -> CharactersRAGDB:
@@ -397,18 +396,12 @@ def test_run_endpoint_enqueues_background_job(api_client: MacroApiClient):
     assert queued["domain"] == "chat_macros"
     assert queued["queue"] == "default"
     assert queued["job_type"] == "chat_macro_run"
-    assert queued["owner_user_id"] == str(TEST_USER_ID)
+    assert queued["owner_user_id"] == api_client.db.client_id
     assert queued["payload"]["macro_run_id"] == run["run_id"]
-    assert queued["payload"]["user_id"] == str(TEST_USER_ID)
-    assert queued["payload"]["macro_digest"]
-    assert queued["payload"]["normalized_args"] == {
-        "preset": "general",
-        "keep_forks": False,
-        "mode": "background",
-        "output_profile": "default",
-        "include_branches": False,
-        "question": ["Check blockers"],
-    }
+    stored = ChatMacroRepository(api_client.db).get_run(run["run_id"])
+    assert queued["payload"] == {"macro_run_id": run["run_id"], "chat_admission_json": stored.chat_admission_json}
+    assert stored.normalized_args["question"] == ["Check blockers"]
+    assert "chat_admission_json" not in created.text
 
 
 def test_run_endpoint_returns_503_when_jobs_manager_is_unavailable(api_client: MacroApiClient):
@@ -432,3 +425,155 @@ def test_run_endpoint_returns_503_when_jobs_manager_is_unavailable(api_client: M
 
     assert created.status_code == 503, created.text
     assert created.json()["detail"] == "Jobs manager unavailable."
+
+
+def test_rest_original_precedes_held_macro_lookup(api_client, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
+
+    entered, release = threading.Event(), threading.Event()
+    captured = []
+    actual_capture = api_client.db.capture_chat_write_admission
+    actual_lookup = ChatMacrosService.get_macro
+
+    def capture():
+        original = actual_capture()
+        captured.append(original)
+        return original
+
+    def lookup(self, name):
+        entered.set()
+        assert release.wait(timeout=10)
+        return actual_lookup(self, name)
+
+    monkeypatch.setattr(api_client.db, "capture_chat_write_admission", capture)
+    monkeypatch.setattr(ChatMacrosService, "get_macro", lookup)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(api_client.client.post, f"{PREFIX}/run", json={"macro_name": "wrapup"})
+        try:
+            assert entered.wait(timeout=10)
+            assert len(captured) == 1
+            with api_client.db.transaction() as conn:
+                closed = api_client.db.native_owners.close_admission(
+                    api_client.db.client_id, expected_epoch=captured[0].epoch, conn=conn
+                )
+                api_client.db.native_owners.reopen_admission(api_client.db.client_id, closed_epoch=closed, conn=conn)
+        finally:
+            release.set()
+        response = future.result(timeout=10)
+    assert response.status_code == 409, response.text
+    assert len(captured) == 1
+    assert api_client.db.execute_query("SELECT COUNT(*) FROM chat_macro_runs").fetchone()[0] == 0
+
+
+def test_erased_public_detail_is_minimal_and_authored_macro_survives(api_client):
+    from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
+    from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+
+    db = api_client.db
+    repository = ChatMacroRepository(db)
+    service = ChatMacrosService(
+        user_id=db.client_id, repository=repository, storage=ChatMacroStorage(api_client.user_base)
+    )
+    authored = service.create_macro("daily_digest", _macro_yaml())
+    repository.save_settings(db.client_id, {"authored": "keep"})
+    original = db.capture_chat_write_admission()
+    run = repository.create_run(
+        user_id=db.client_id,
+        macro_name="private",
+        macro_command="private",
+        normalized_args={"private": "question"},
+        admission=original,
+    )
+    repository.upsert_branch(run.run_id, step_id="one", output_text="private")
+    repository.store_final_output(run.run_id, final_output="private", final_output_format="markdown")
+    with db.transaction() as conn:
+        closed = db.native_owners.close_admission(db.client_id, expected_epoch=original.epoch, conn=conn)
+        repository.mark_run_erased(run.run_id, closed_epoch=closed, conn=conn)
+        db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+    response = api_client.client.get(f"{PREFIX}/runs/{run.run_id}")
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["status"] == "cancelled"
+    assert response.json()["branches"] == []
+    assert "private" not in response.text
+    assert "chat_admission_json" not in response.text
+    assert "erased_epoch" not in response.text
+    assert service.get_macro("daily_digest").digest == authored.digest
+    assert repository.get_settings(db.client_id) == {"authored": "keep"}
+
+
+@pytest.mark.parametrize("damage", ["table", "guard"])
+def test_rest_dependency_preserves_native_availability_refusal(api_client: MacroApiClient, monkeypatch, damage):
+    """Actual dependency failures stay bounded before route preparation or enqueue."""
+    from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
+
+    manager = FakeJobManager()
+    app = api_client.client.app
+    app.dependency_overrides[try_get_job_manager] = lambda: manager
+    actual_lookup = ChatMacrosService.get_macro
+    looked_up = []
+
+    def lookup(self, name):
+        looked_up.append(name)
+        return actual_lookup(self, name)
+
+    monkeypatch.setattr(ChatMacrosService, "get_macro", lookup)
+    with api_client.db.transaction() as conn:
+        if damage == "table":
+            conn.execute("DROP TABLE chat_macro_run_branches")
+            conn.execute("DROP TABLE chat_macro_runs")
+        else:
+            conn.execute("DROP TRIGGER chat_macro_identity_guard")
+    # The fixture already owns the app lifespan; this transport only makes requests.
+    transport = TestClient(app, raise_server_exceptions=False)
+    try:
+        response = transport.post(f"{PREFIX}/run", json={"macro_name": "wrapup", "mode": "background"})
+        assert response.status_code == 409, response.text
+        assert "native_owner_macro_catalog_invalid" in response.text
+        assert looked_up == []
+        assert manager.created == []
+    finally:
+        transport.close()
+        app.dependency_overrides.pop(try_get_job_manager, None)
+
+
+def test_legacy_macro_detail_is_owned_and_display_only_before_erasure(api_client, monkeypatch):
+    monkeypatch.delenv("CHAT_ERASURE_ENABLED", raising=False)
+    db = api_client.db
+    with db.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO chat_macro_runs(run_id,user_id,macro_name,macro_command,status,final_output) "
+            "VALUES (?,?,'archived','archived','completed',?)",
+            [("legacy-owned", db.client_id, "Saved summary"), ("legacy-foreign", "999999", "Other owner")],
+        )
+        conn.execute(
+            "INSERT INTO chat_macro_run_branches(branch_id,run_id,step_id,output_text) "
+            "VALUES ('legacy-step','legacy-owned','summary','Saved branch')"
+        )
+
+    route = f"{PREFIX}/runs/legacy-owned"
+    response = api_client.client.get(route)
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["final_output"] == "Saved summary"
+    assert response.json()["branches"][0]["output"] == "Saved branch"
+    assert api_client.client.get(f"{PREFIX}/runs/legacy-foreign").status_code == 404
+    assert api_client.client.post(f"{route}/cancel").status_code == 409
+
+    monkeypatch.setenv("CHAT_ERASURE_ENABLED", "true")
+    assert api_client.client.get(route).status_code == 409
+    monkeypatch.delenv("CHAT_ERASURE_ENABLED")
+
+    token = db.capture_chat_write_admission()
+    with db.transaction() as conn:
+        db.native_owners.acknowledge_writer_cutover(
+            owner_namespace_id=token.owner_namespace_id, expected_epoch=token.epoch, protocol_version=1, conn=conn,
+        )
+    assert api_client.client.get(route).status_code == 409
+    with db.transaction() as conn:
+        closed = db.native_owners.close_admission(db.client_id, expected_epoch=token.epoch, conn=conn)
+    assert api_client.client.get(route).status_code == 409
+    with db.transaction() as conn:
+        db.native_owners.reopen_admission(db.client_id, closed_epoch=closed, conn=conn)
+    assert api_client.client.get(route).status_code == 409

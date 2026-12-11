@@ -14,6 +14,11 @@ _TRUE_VALUES = {"1", "true", "yes", "y", "on"}
 _FALSE_VALUES = {"0", "false", "no", "n", "off"}
 
 
+def chat_erasure_enabled() -> bool:
+    """Read the shared cutover switch for the private chat erasure flow."""
+    return parse_bool(resolve(("CHAT_ERASURE_ENABLED",)).value, default=False)
+
+
 @dataclass(frozen=True)
 class ChatConfig:
     enable_provider_fallback: bool

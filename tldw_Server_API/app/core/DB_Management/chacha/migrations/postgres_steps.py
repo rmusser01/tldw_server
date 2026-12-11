@@ -2555,6 +2555,18 @@ def _migrate_from_v100_to_v101_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Native terminal settlement version changed during migration.")
 
 
+def _migrate_from_v101_to_v102_postgres(ctx, conn: Any) -> None:
+    """Retain macro-run original admission and protect erased execution identities."""
+    from ..macro_admission_schema import install_macro_admission_catalog
+
+    install_macro_admission_catalog(conn, postgres=True, base_ddl=schema_sql._CHAT_MACROS_SCHEMA_SQL)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version=102 WHERE schema_name=%s AND version=101", (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Macro original admission version changed during migration.")
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2589,4 +2601,5 @@ POSTGRES_STEPS: dict[int, str] = {
     98: "_migrate_from_v98_to_v99_postgres",
     99: "_migrate_from_v99_to_v100_postgres",
     100: "_migrate_from_v100_to_v101_postgres",
+    101: "_migrate_from_v101_to_v102_postgres",
 }

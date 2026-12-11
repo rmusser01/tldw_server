@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import suppress
+import re
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.Chat.command_router import reserved_core_command_names
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
@@ -17,7 +19,10 @@ from tldw_Server_API.app.core.Chat_Macros.executor import ChatMacroExecutor, Mac
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import decode_native_admission
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation, owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -33,35 +38,48 @@ def chat_macro_jobs_queue() -> str:
     return (os.getenv("CHAT_MACROS_JOBS_QUEUE") or "default").strip() or "default"
 
 
+@owns_chacha_checkouts
+async def capture_macro_admission(owner_user_id: int, db: Any) -> ChatCopyAuthority:
+    """Freeze the configured owner epoch and bind its permanent quota namespace."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import AuthnzNativeStorageRepo
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import _verify_configured_owner
+
+    _verify_configured_owner(db, owner_user_id)
+    admission = await asyncio.to_thread(db.capture_chat_write_admission)
+    native = AuthnzNativeStorageRepo(await get_db_pool())
+    pool_id = await native.subject_pool_identity(owner_user_id)
+    await native.bind_chat_store_namespace(user_pool_id=pool_id, owner_namespace_id=admission.owner_namespace_id)
+    return ChatCopyAuthority(
+        FrozenChatSubject(owner_user_id, pool_id, admission.client_id, admission.owner_namespace_id),
+        admission,
+    )
+
+
 def enqueue_chat_macro_run_job(
     *,
+    repository: ChatMacroRepository,
+    subject: FrozenChatSubject,
     macro_run_id: str,
-    user_id: str,
-    macro_digest: str | None,
-    normalized_args: dict[str, Any],
     job_manager: JobManager | None = None,
     priority: int = 5,
 ) -> dict[str, Any]:
-    """Enqueue a background job for one stored chat macro run."""
-
+    """Derive a content-free delivery only from the guarded persisted original."""
+    with repository.admitted_run(macro_run_id) as (_conn, run, original):
+        if re.fullmatch(r"[1-9][0-9]*", run.user_id) is None or len(run.user_id) > 19 or int(run.user_id) > 2**63 - 1:
+            raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+        authority = ChatCopyAuthority(subject, original)
     jm = job_manager or JobManager()
-    run_id = str(macro_run_id)
-    owner_user_id = str(user_id)
-    payload = {
-        "macro_run_id": run_id,
-        "user_id": owner_user_id,
-        "macro_digest": macro_digest,
-        "normalized_args": dict(normalized_args or {}),
-    }
     return jm.create_job(
         domain=CHAT_MACROS_DOMAIN,
         queue=chat_macro_jobs_queue(),
         job_type=CHAT_MACROS_JOB_TYPE,
-        payload=payload,
-        owner_user_id=owner_user_id,
+        payload={"macro_run_id": run.run_id, "chat_admission_json": run.chat_admission_json},
+        owner_user_id=run.user_id,
         priority=priority,
         max_retries=1,
-        idempotency_key=f"chat_macro_run:{run_id}",
+        idempotency_key=f"chat_macro_run:{run.run_id}",
+        chat_copy_admission=authority,
     )
 
 
@@ -71,20 +89,16 @@ async def handle_chat_macro_job(job: dict[str, Any]) -> dict[str, Any]:
     payload = _validated_payload(job)
     run_id = str(payload["macro_run_id"])
     user_id = str(payload["user_id"])
-    user_id_int = int(user_id)
     chat_db = None
     executor = None
     try:
-        chat_db = await get_chacha_db_for_user_id(
-            user_id_int,
-            client_id=f"chat-macro-worker-{user_id_int}",
-        )
-        # The run is not wrapped in one operation: its branches write concurrently, and one
-        # operation would give them one connection and one transaction depth. Each ChaCha
-        # step owns its own operation instead (here, the executor and post-back).
+        _, chat_db = await _load_original_macro_repository(job)
+        # Each branch owns an independent checkout through the executor.
         executor = chacha_operation(independent=True)(build_chat_macro_executor)(chat_db=chat_db, user_id=user_id)
         run = await executor.execute_run(run_id)
         return {"macro_run_id": run.run_id, "status": run.status}
+    except ConflictError:
+        raise
     except Exception:  # noqa: BLE001 - preserve the worker error after terminalizing the run
         if executor is not None:
             try:
@@ -95,6 +109,8 @@ async def handle_chat_macro_job(job: dict[str, Any]) -> dict[str, Any]:
                     error_code="unexpected_execution_error",
                     error_message="Macro execution failed unexpectedly.",
                 )
+            except ConflictError:
+                raise
             except Exception as status_exc:  # noqa: BLE001 - original worker failure takes precedence
                 logger.error(
                     "Failed to mark chat macro run {} terminal after worker error: {}",
@@ -125,11 +141,12 @@ async def should_cancel_chat_macro_job(
     if not cancel_requested:
         return False
 
-    reason = str(current.get("cancellation_reason") or "requested")
-    payload = job.get("payload") or current.get("payload") or {}
-    run_id = str(payload.get("macro_run_id") or "").strip()
-    if run_id:
-        await _mark_macro_run_cancelled(run_id, payload=payload, repository=repository)
+    reason = "requested"
+    accepted = _validated_payload(job)
+    latest = _validated_payload(current)
+    if accepted != latest:
+        raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+    await _mark_macro_run_cancelled(job, repository=repository)
 
     if current.get("cancel_requested_at"):
         try:
@@ -148,6 +165,8 @@ def build_chat_macro_executor(
 ) -> ChatMacroExecutor:
     """Build the executor used by the Jobs worker."""
 
+    if str(user_id) != chat_db.client_id:
+        raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
     repository = ChatMacroRepository(chat_db)
     repository.ensure_ready()
     service = ChatMacrosService(
@@ -196,10 +215,7 @@ def post_chat_macro_final_output(
     if repository.db is not chat_db:
         raise MacroStorageError("macro repository and message writes must use the same database")
 
-    with chat_db.transaction():
-        run = repository.get_run(run_id)
-        if run is None:
-            raise MacroStorageError(f"macro run not found: {run_id}")
+    with repository.admitted_run(run_id) as (conn, run, _admission):
         if not run.conversation_id:
             return ""
 
@@ -222,8 +238,9 @@ def post_chat_macro_final_output(
                     "conversation_id": run.conversation_id,
                     "sender": "assistant",
                     "content": content,
-                    "client_id": f"chat_macro:{run.user_id}",
-                }
+                    "client_id": run.user_id,
+                },
+                conn=conn,
             )
             if not message_id:
                 raise MacroStorageError("failed to persist chat macro final message")
@@ -245,7 +262,7 @@ def post_chat_macro_final_output(
                 "post_idempotency_key": post_idempotency_key,
             }
         }
-        if not chat_db.add_message_metadata(message_id, extra=metadata):
+        if not chat_db.add_message_metadata(message_id, extra=metadata, conn=conn):
             raise MacroStorageError(f"failed to persist chat macro metadata for message {message_id}")
         return message_id
 
@@ -259,62 +276,98 @@ def _default_job_manager() -> JobManager:
 
 
 def _validated_payload(job: dict[str, Any]) -> dict[str, Any]:
-    domain = str(job.get("domain") or CHAT_MACROS_DOMAIN).strip()
-    job_type = str(job.get("job_type") or CHAT_MACROS_JOB_TYPE).strip()
-    if domain != CHAT_MACROS_DOMAIN or job_type != CHAT_MACROS_JOB_TYPE:
+    """Validate the immutable delivery locator against its canonical Job owner."""
+    if job.get("domain") != CHAT_MACROS_DOMAIN or job.get("job_type") != CHAT_MACROS_JOB_TYPE:
         raise ValueError("unsupported_chat_macro_job")
+    payload = job.get("payload")
+    owner = job.get("owner_user_id")
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"macro_run_id", "chat_admission_json"}
+        or type(owner) is not str
+        or re.fullmatch(r"[1-9][0-9]*", owner) is None
+        or len(owner) > 19
+        or int(owner) > 2**63 - 1
+        or type(payload.get("macro_run_id")) is not str
+        or not 1 <= len(payload["macro_run_id"]) <= 128
+        or payload["macro_run_id"].strip() != payload["macro_run_id"]
+    ):
+        raise ValueError("invalid_chat_macro_job_payload")
+    try:
+        admission = decode_native_admission(payload["chat_admission_json"], expected_client_id=owner)
+    except ValueError as exc:
+        raise ConflictError("native_owner_macro_admission_invalid", entity="chat_macro_runs") from exc
+    return {"macro_run_id": payload["macro_run_id"], "user_id": owner, "admission": admission}
 
-    payload = job.get("payload") or {}
-    if not isinstance(payload, dict):
-        raise ValueError("invalid_chat_macro_job_payload")
 
-    run_id = str(payload.get("macro_run_id") or "").strip()
-    user_id = str(payload.get("user_id") or job.get("owner_user_id") or "").strip()
-    if not run_id or not user_id:
-        raise ValueError("invalid_chat_macro_job_payload")
-    normalized_args = payload.get("normalized_args") or {}
-    if not isinstance(normalized_args, dict):
-        raise ValueError("invalid_chat_macro_job_payload")
-    return {
-        "macro_run_id": run_id,
-        "user_id": user_id,
-        "macro_digest": payload.get("macro_digest"),
-        "normalized_args": normalized_args,
-    }
+@owns_chacha_checkouts(independent=True)
+async def _load_original_macro_repository(
+    job: dict[str, Any],
+    *,
+    repository: ChatMacroRepository | None = None,
+) -> tuple[ChatMacroRepository, Any | None]:
+    """Resolve retained namespace before opening configured execution storage."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import (
+        AuthnzNativeStorageRepo,
+        NativeStorageUnavailable,
+    )
+
+    payload = _validated_payload(job)
+    original = payload["admission"]
+    try:
+        subject = await AuthnzNativeStorageRepo(await get_db_pool()).resolve_original_chat_subject(
+            client_id=original.client_id,
+            owner_namespace_id=original.owner_namespace_id,
+        )
+    except (ValueError, NativeStorageUnavailable) as exc:
+        raise ConflictError("native_owner_macro_subject_unavailable", entity="chat_macro_runs") from exc
+    owned_db = None
+    try:
+        if repository is None:
+            try:
+                owned_db = await get_chacha_db_for_owner(
+                    subject.user_id, expected_owner_namespace_id=original.owner_namespace_id
+                )
+            except HTTPException as exc:
+                # The configured HTTP dependency wraps cold-open DB conflicts.
+                # Internal deferred writers preserve the original terminal leaf.
+                if isinstance(exc.__cause__, ConflictError) and exc.__cause__.args in (
+                    ("native_owner_mismatch",),
+                    ("native_owner_namespace_missing",),
+                    ("native_owner_namespace_stale",),
+                ):
+                    raise exc.__cause__ from None
+                raise
+            repository = ChatMacroRepository(owned_db)
+        if repository.db.client_id != payload["user_id"]:
+            raise ConflictError("native_owner_mismatch", entity="chat_macro_runs")
+        await asyncio.to_thread(repository.get_publishable_run, payload["macro_run_id"], admission=original)
+        return repository, owned_db
+    except BaseException:
+        _close_worker_database(owned_db)
+        raise
 
 
 @owns_chacha_checkouts
 async def _mark_macro_run_cancelled(
-    run_id: str,
+    job: dict[str, Any],
     *,
-    payload: dict[str, Any],
     repository: ChatMacroRepository | None,
 ) -> None:
+    """Mirror cancellation only into the original run and release our borrower."""
     owned_db = None
-    repo = repository
     try:
-        if repo is None:
-            raw_user_id = str(payload.get("user_id") or "").strip()
-            if not raw_user_id:
-                logger.debug("Cannot mirror chat macro cancellation for {} without user_id.", run_id)
-                return
-            user_id = int(raw_user_id)
-            owned_db = await get_chacha_db_for_user_id(
-                user_id,
-                client_id=f"chat-macro-cancel-{user_id}",
-            )
-            repo = ChatMacroRepository(owned_db)
-            await asyncio.to_thread(repo.ensure_ready)
-        with suppress(MacroStorageError):
-            await asyncio.to_thread(repo.request_cancel, run_id)
-        with suppress(MacroStorageError):
-            await asyncio.to_thread(
-                repo.update_run_status,
-                run_id,
-                status="cancelled",
-                error_code="cancelled",
-                error_message="Macro job was cancelled before execution completed.",
-            )
+        repo, owned_db = await _load_original_macro_repository(job, repository=repository)
+        run_id = _validated_payload(job)["macro_run_id"]
+        await asyncio.to_thread(repo.request_cancel, run_id)
+        await asyncio.to_thread(
+            repo.update_run_status,
+            run_id,
+            status="cancelled",
+            error_code="cancelled",
+            error_message="Macro job was cancelled before execution completed.",
+        )
     finally:
         _close_worker_database(owned_db)
 

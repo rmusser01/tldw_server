@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 from .acp_adapter import resolve_acp_branch_capability, select_branch_strategy
@@ -70,8 +71,13 @@ class ChatMacroExecutor:
         self.post_back = post_back
 
     async def execute_run(self, run_id: str) -> MacroRunRecord:
-        """Execute one pending macro run and return the saved run record."""
-        run = await self._repo_call("get_run", run_id)
+        """Return a fresh result fenced by the run's stored original admission."""
+        await self._execute_run(run_id)
+        return await self._repo_call("get_publishable_run", run_id)
+
+    async def _execute_run(self, run_id: str) -> MacroRunRecord:
+        """Execute one pending macro run using its original admission."""
+        run = await self._repo_call("get_publishable_run", run_id)
         if run is None:
             raise MacroStorageError(f"macro run not found: {run_id}")
         if run.status == "completed":
@@ -159,6 +165,8 @@ class ChatMacroExecutor:
                 model_selection=model_selection,
                 normalized_args=run.normalized_args,
             )
+        except ConflictError:
+            raise
         except Exception:  # noqa: BLE001 - persistence failures must terminally fail the run
             return await self._repo_call(
                 "update_run_status",
@@ -170,7 +178,7 @@ class ChatMacroExecutor:
 
         completed = [branch for branch in branches if branch.status == "completed"]
         failed = [branch for branch in branches if branch.status != "completed"]
-        latest = await self._repo_call("get_run", run_id)
+        latest = await self._repo_call("get_publishable_run", run_id)
         if (
             latest is not None
             and (latest.status == "cancel_requested" or latest.cancel_requested_at)
@@ -212,6 +220,8 @@ class ChatMacroExecutor:
                 failed_branches=failed,
                 branch_outputs=completed if _include_branch_outputs(run.normalized_args, profile) else [],
             )
+        except ConflictError:
+            raise
         except Exception as exc:  # noqa: BLE001 - merge failure should preserve branch detail
             if await self._run_cancel_requested(run_id):
                 await self._repo_call(
@@ -325,6 +335,9 @@ class ChatMacroExecutor:
         results = await asyncio.gather(*(run_step(step) for step in steps), return_exceptions=True)
         failures = [result for result in results if isinstance(result, BaseException)]
         if failures:
+            for failure in failures:
+                if isinstance(failure, ConflictError):
+                    raise failure
             raise MacroStorageError("one or more branch results could not be persisted") from failures[0]
         return [result for result in results if isinstance(result, MacroBranchRecord)]
 
@@ -333,7 +346,7 @@ class ChatMacroExecutor:
         run_id: str,
         step: MacroStep,
     ) -> MacroBranchRecord | None:
-        current = await self._repo_call("get_run", run_id)
+        current = await self._repo_call("get_publishable_run", run_id)
         if current is None or (current.status != "cancel_requested" and not current.cancel_requested_at):
             return None
         return await self._repo_call(
@@ -363,7 +376,7 @@ class ChatMacroExecutor:
         )
 
     async def _run_cancel_requested(self, run_id: str) -> bool:
-        current = await self._repo_call("get_run", run_id)
+        current = await self._repo_call("get_publishable_run", run_id)
         return current is not None and (
             current.status == "cancel_requested" or bool(current.cancel_requested_at)
         )
@@ -395,7 +408,7 @@ class ChatMacroExecutor:
                 final_message_id=str(final_message_id),
                 post_idempotency_key=post_idempotency_key,
             )
-        return await self._repo_call("get_run", run.run_id) or run
+        return await self._repo_call("get_publishable_run", run.run_id)
 
     async def _run_branch_with_retries(
         self,
@@ -433,6 +446,8 @@ class ChatMacroExecutor:
             except LLMPolicyRefusal as exc:  # moderation is deterministic: a failed branch, never retried
                 last_error_code, last_error = "llm_policy_refused", str(exc.detail)
                 break
+            except ConflictError:
+                raise
             except Exception as exc:  # noqa: BLE001 - branch failures are recorded per branch
                 last_error_code = "branch_failed"
                 last_error = redact_sensitive_text(str(exc) or type(exc).__name__)

@@ -122,6 +122,7 @@ from .backends.base import (
 )
 from .backends.base import DatabaseError as BackendDatabaseError
 from .backends.factory import DatabaseBackendFactory
+from .Sync_DB_chat_erasure import ChatCopyOriginal, SyncChatAuthorityError, SyncChatCopyStore, is_chat_copy
 
 SYNC_DB_FILENAME = "Sync_v2.db"
 SYNC_APPLY_STATUSES: set[str] = {
@@ -2496,22 +2497,41 @@ class SyncDatabase:
         *,
         sqlite_path: str | Path | None = None,
         user_id: int | str | None = None,
+        existing_only: bool = False,
     ) -> None:
+        self._existing_copy_path: Path | None = None
+        self._existing_copy_identity: tuple[int, int] | None = None
         if backend is not None:
             self.backend = backend
         else:
-            self.backend = DatabaseBackendFactory.create_backend(
-                self._build_config(sqlite_path=sqlite_path, user_id=user_id)
-            )
-        self.ensure_schema()
+            config = self._build_config(sqlite_path=sqlite_path, user_id=user_id, existing_only=existing_only)
+            if existing_only and config.backend_type == BackendType.SQLITE:
+                try:
+                    path = Path(config.sqlite_path).expanduser().absolute()
+                    if not path.is_file():
+                        raise SyncChatAuthorityError("copy_store_unavailable")
+                    stat = path.stat()
+                    self._existing_copy_path = path
+                    self._existing_copy_identity = stat.st_dev, stat.st_ino
+                    config = replace(config, sqlite_path=f"{path.as_uri()}?mode=rw")
+                except (OSError, TypeError, ValueError):
+                    raise SyncChatAuthorityError("copy_store_unavailable") from None
+            self.backend = DatabaseBackendFactory.create_backend(config)
+        self.chat_copies = SyncChatCopyStore(self)
+        self.ensure_schema(existing_only=existing_only)
 
     def _build_config(
         self,
         *,
         sqlite_path: str | Path | None,
         user_id: int | str | None,
+        existing_only: bool = False,
     ) -> DatabaseConfig:
-        default_path = _default_sync_db_path(user_id)
+        default_path = (
+            DatabasePaths.resolve_user_base_directory(user_id) / SYNC_DB_FILENAME
+            if existing_only
+            else _default_sync_db_path(user_id)
+        )
         custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
         custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
 
@@ -2548,7 +2568,8 @@ class SyncDatabase:
             )
 
         # lgtm[py/path-injection] default_path is built under the normalized per-user database root.
-        default_path.parent.mkdir(parents=True, exist_ok=True)
+        if not existing_only:
+            default_path.parent.mkdir(parents=True, exist_ok=True)
         return DatabaseConfig(
             backend_type=BackendType.SQLITE,
             sqlite_path=str(default_path),
@@ -2558,7 +2579,27 @@ class SyncDatabase:
     def backend_type(self) -> BackendType | None:
         return getattr(getattr(self.backend, "config", None), "backend_type", None)
 
-    def ensure_schema(self) -> None:
+    def require_chat_copy_storage(self, *, connection: Any) -> None:
+        """Keep recovery on the observed SQLite file throughout each transaction."""
+        if self._existing_copy_path is None:
+            return
+        try:
+            stat = self._existing_copy_path.stat()
+        except OSError:
+            raise SyncChatAuthorityError("copy_store_unavailable") from None
+        if (
+            (stat.st_dev, stat.st_ino) != self._existing_copy_identity
+            or getattr(connection, "file_identity", None) != self._existing_copy_identity
+        ):
+            raise SyncChatAuthorityError("copy_store_unavailable")
+
+    def verify_existing_chat_copy_storage(self) -> None:
+        """Recheck the configured store even when the existing-only loader is warm."""
+        with self.backend.transaction() as connection:
+            self.require_chat_copy_storage(connection=connection)
+            self.chat_copies.require_residual_catalog(connection=connection)
+
+    def ensure_schema(self, *, existing_only: bool = False) -> None:
         """Create Sync v2 tables and indexes if they do not exist."""
 
         schema = (
@@ -2567,12 +2608,20 @@ class SyncDatabase:
             else SYNC_SQLITE_SCHEMA
         )
         with self.backend.transaction() as conn:
+            self.require_chat_copy_storage(connection=conn)
             if self.backend_type == BackendType.POSTGRESQL:
                 self.execute(
                     "SELECT pg_advisory_xact_lock(?)",
                     (SYNC_VERSIONED_DEVICE_STATE_MIGRATION_LOCK_KEY,),
                     connection=conn,
                 )
+            self.chat_copies.preflight_migration(existing_only=existing_only, connection=conn)
+            if existing_only:
+                if not self.backend.table_exists("sync_schema_migrations", connection=conn):
+                    raise SyncChatAuthorityError("copy_catalog_invalid")
+                self.chat_copies.migrate(connection=conn)
+                self.require_chat_copy_storage(connection=conn)
+                return
             current_heads_existed = self.backend.table_exists(
                 "sync_current_heads", connection=conn
             )
@@ -2600,7 +2649,10 @@ class SyncDatabase:
             self._ensure_key_record_rotation_columns(connection=conn)
             self._ensure_key_record_user_id_index(connection=conn)
         with self.backend.transaction() as conn:
+            self.require_chat_copy_storage(connection=conn)
             self._migrate_versioned_device_state(connection=conn)
+            self.chat_copies.migrate(connection=conn)
+            self.require_chat_copy_storage(connection=conn)
 
     def _create_schema_tables(self, schema: str, *, connection: Any) -> None:
         """Create fixed Sync tables and indexes without committing SQLite bootstrap.
@@ -2716,8 +2768,13 @@ class SyncDatabase:
 
     def put_conversation_keyword_intent(
         self, dataset_id: str, group_id: str, intent: Mapping[str, Any], *, connection: Any,
+        chat_authority: ChatCopyOriginal | None = None,
     ) -> None:
         """Keep owner-local recovery fields private to the pending journal group."""
+        dataset = self._require_dataset(dataset_id, connection=connection)
+        admission_json, _ = self.chat_copies.require_write(dataset["owner_user_id"], chat_authority, connection=connection)
+        if admission_json is not None and intent.get("chat_admission") != admission_json:
+            raise SyncChatAuthorityError("authority_mismatch")
         self.execute(
             "INSERT INTO sync_conversation_keyword_intents(dataset_id,group_id,intent_json) VALUES (?,?,?) "
             "ON CONFLICT(dataset_id,group_id) DO NOTHING",
@@ -3014,6 +3071,7 @@ class SyncDatabase:
             connection=connection,
         )
         cursor = int(envelope_row["server_sequence"])
+        self._require_chat_envelope_mutation(cursor, connection=connection)
         result = self.execute(
             """
             UPDATE sync_envelopes
@@ -3109,6 +3167,7 @@ class SyncDatabase:
         for row in rows:
             previous_apply_status = str(row.get("apply_status") or "pending")
             cursor = int(row["server_sequence"])
+            self._require_chat_envelope_mutation(cursor, connection=connection)
             self.execute(
                 """
                 UPDATE sync_envelopes
@@ -7851,6 +7910,9 @@ class SyncDatabase:
                 "Sync envelope idempotency keys refer to different envelopes"
             )
 
+        if any(row is not None and row["status"] == "erased" for row in (client_row, sequence_row)):
+            raise SyncChatAuthorityError("copy_erased")
+
         if client_row is not None:
             if (
                 _envelope_fingerprint_from_row(client_row)
@@ -7958,6 +8020,8 @@ class SyncDatabase:
         envelope: SyncEnvelopeCreate,
         *,
         connection: Any | None = None,
+        chat_authority: ChatCopyOriginal | None = None,
+        require_chat_authority: bool = False,
     ) -> SyncEnvelope:
         self._validate_envelope_contract(envelope)
         with self.backend.transaction(connection) as conn:
@@ -7973,6 +8037,8 @@ class SyncDatabase:
                 connection=conn,
             )
             if existing is not None:
+                if is_chat_copy(envelope.domain, envelope.payload):
+                    self._require_chat_envelope_mutation(existing["server_sequence"], connection=conn)
                 return _envelope_from_row(existing)
 
             self._require_no_unresolved_materialization_conflict(
@@ -7982,7 +8048,48 @@ class SyncDatabase:
             )
             self._require_expected_current_head(envelope, connection=conn)
             self._require_provenance_lifecycle(envelope, connection=conn)
-            return self._insert_envelope_in_transaction(envelope, connection=conn)
+            return self._insert_envelope_in_transaction(
+                envelope, connection=conn, chat_authority=chat_authority, require_chat_authority=require_chat_authority,
+            )
+
+    def chat_envelope_original(
+        self, server_cursor: int, *, connection: Any | None = None,
+    ) -> tuple[str, ChatCopyOriginal | None] | None:
+        """Read the original owner and admission of one already accepted copy."""
+        row = _first(self.execute(
+            """SELECT e.*,d.owner_user_id
+                 FROM sync_envelopes e LEFT JOIN sync_datasets d ON d.dataset_id=e.dataset_id
+                WHERE e.server_sequence=?""",
+            (server_cursor,), connection=connection,
+        ))
+        if row is None:
+            return None
+        if row["status"] == "erased":
+            if row.get("chat_subject_json") is not None or row.get("chat_admission_json") is not None or row["domain"] in {"chat.conversation", "chat.message"}:
+                raise SyncChatAuthorityError("copy_erased")
+            return None
+        if row.get("chat_subject_json") is None and row.get("chat_admission_json") is None and not is_chat_copy(
+            row["domain"], decode_json(row["payload_json"], default={}),
+        ):
+            return None
+        owner = row["owner_user_id"]
+        if owner is None:
+            raise SyncChatAuthorityError("authority_mismatch")
+        return owner, self.chat_copies.stored_authority(row, owner=owner)
+
+    def _require_chat_envelope_mutation(self, server_cursor: int, *, connection: Any) -> None:
+        original = self.chat_envelope_original(server_cursor, connection=connection)
+        if original is not None:
+            self.chat_copies.require_write(*original, connection=connection)
+            if self.chat_envelope_original(server_cursor, connection=connection) != original:
+                raise SyncChatAuthorityError("authority_mismatch")
+
+    def _require_chat_conflict_mutation(self, conflict: Mapping[str, Any], *, connection: Any) -> None:
+        if conflict["server_sequence"] is not None:
+            self._require_chat_envelope_mutation(conflict["server_sequence"], connection=connection)
+        elif conflict["domain"] in {"chat.conversation", "chat.message"}:
+            dataset = self._require_dataset(conflict["dataset_id"], connection=connection)
+            self.chat_copies.require_write(dataset["owner_user_id"], None, connection=connection)
 
     def insert_claimed_conflict_resolution_envelope(
         self,
@@ -8033,7 +8140,7 @@ class SyncDatabase:
                     envelope.dataset_id, envelope.mutation_group_id, connection=conn,
                 )
                 if existing_rows:
-                    return self._matched_mutation_group_replay(plan, existing_rows)[0]
+                    return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)[0]
             existing = self._find_existing_envelope_for_idempotency(
                 envelope,
                 connection=conn,
@@ -8085,7 +8192,13 @@ class SyncDatabase:
                     member, connection=conn, planned_heads=planned_heads, plan=plan,
                 )
                 planned_heads[(member.domain, member.object_id)] = member
-            inserted = [self._insert_envelope_in_transaction(member, connection=conn) for member in plan]
+            chat_authority = self.chat_copies.stored_authority(
+                source_row, owner=dataset_row["owner_user_id"],
+            ) if is_chat_copy(envelope.domain, envelope.payload) else None
+            inserted = [
+                self._insert_envelope_in_transaction(member, connection=conn, chat_authority=chat_authority)
+                for member in plan
+            ]
             return inserted[0]
 
     def list_latest_applied_heads(
@@ -8361,7 +8474,21 @@ class SyncDatabase:
         envelope: SyncEnvelopeCreate,
         *,
         connection: Any,
+        chat_authority: ChatCopyOriginal | None = None,
+        require_chat_authority: bool = False,
     ) -> SyncEnvelope:
+        admission_json = subject_json = None
+        if is_chat_copy(envelope.domain, envelope.payload):
+            if require_chat_authority and chat_authority is None:
+                raise SyncChatAuthorityError("authority_required")
+            if envelope.routing_metadata.keys() & {"chat_admission_json", "chat_subject_json"}:
+                raise SyncChatAuthorityError("authority_invalid")
+            dataset = self._get_dataset_row_for_update(envelope.dataset_id, connection=connection)
+            if dataset is None:
+                raise SyncChatAuthorityError("authority_mismatch")
+            admission_json, subject_json = self.chat_copies.require_write(
+                dataset["owner_user_id"], chat_authority, connection=connection,
+            )
         authority = envelope.routing_metadata.get("personal_context_authority")
         protected_conflict_candidate = (
             envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
@@ -8391,9 +8518,9 @@ class SyncDatabase:
                 payload_ciphertext, payload_json, payload_clear_json, payload_hash,
                 payload_size_bytes, created_at_client, received_at_server, deleted,
                 encryption_metadata_json, adapter_version, status, apply_status,
-                apply_error_code, apply_error_message, applied_at
+                apply_error_code, apply_error_message, applied_at, chat_admission_json, chat_subject_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 envelope.dataset_id,
@@ -8436,6 +8563,8 @@ class SyncDatabase:
                 envelope.apply_error_code,
                 envelope.apply_error_message,
                 envelope.applied_at,
+                admission_json,
+                subject_json,
             ),
             connection=connection,
         )
@@ -8551,6 +8680,8 @@ class SyncDatabase:
         envelopes: Sequence[SyncEnvelopeCreate],
         *,
         connection: Any | None = None,
+        chat_authority: ChatCopyOriginal | None = None,
+        require_chat_authority: bool = False,
         trusted_notes_organization_bootstrap_id: str | None = None,
         trusted_notes_task_bootstrap_id: str | None = None,
         trusted_notes_task_coordinator: bool = False,
@@ -8628,7 +8759,7 @@ class SyncDatabase:
                     connection=conn,
                 )
                 if existing_rows:
-                    return self._matched_mutation_group_replay(plan, existing_rows)
+                    return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
 
                 for envelope in plan:
                     existing = self._find_existing_envelope_for_idempotency(
@@ -8665,7 +8796,9 @@ class SyncDatabase:
                         planned_heads[key] = envelope
 
                 return [
-                    self._insert_envelope_in_transaction(envelope, connection=conn)
+                    self._insert_envelope_in_transaction(
+                        envelope, connection=conn, chat_authority=chat_authority, require_chat_authority=require_chat_authority,
+                    )
                     for envelope in plan
                 ]
         except SyncHeadConflictError:
@@ -8675,9 +8808,9 @@ class SyncDatabase:
                     mutation_group_id,
                     connection=conn,
                 )
-            if not existing_rows:
-                raise
-            return self._matched_mutation_group_replay(plan, existing_rows)
+                if not existing_rows:
+                    raise
+                return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
         except BackendDatabaseError as exc:
             if not _is_mutation_group_step_unique_error(exc):
                 raise
@@ -8687,9 +8820,9 @@ class SyncDatabase:
                     mutation_group_id,
                     connection=conn,
                 )
-            if not existing_rows:
-                raise
-            return self._matched_mutation_group_replay(plan, existing_rows)
+                if not existing_rows:
+                    raise
+                return self._matched_mutation_group_replay(plan, existing_rows, connection=conn)
 
     def _has_existing_mutation_group(
         self,
@@ -8806,7 +8939,11 @@ class SyncDatabase:
         self,
         plan: Sequence[SyncEnvelopeCreate],
         existing_rows: Sequence[dict[str, Any]],
+        *,
+        connection: Any,
     ) -> list[SyncEnvelope]:
+        if any(row["status"] == "erased" for row in existing_rows):
+            raise SyncChatAuthorityError("copy_erased")
         if len(plan) != len(existing_rows) or any(
             _envelope_fingerprint_from_create(envelope)
             != _envelope_fingerprint_from_row(row)
@@ -8815,6 +8952,9 @@ class SyncDatabase:
             raise SyncIdempotencyConflictError(
                 "Sync mutation group idempotency key was reused with different content"
             )
+        for row in existing_rows:
+            if row["domain"] in {"chat.conversation", "chat.message", "notes.keyword_link"}:
+                self._require_chat_envelope_mutation(row["server_sequence"], connection=connection)
         return [_envelope_from_row(row) for row in existing_rows]
 
     def list_mutation_group(
@@ -9366,6 +9506,7 @@ class SyncDatabase:
         now = utcnow_iso()
         applied_at = now if apply_status == "applied" else None
         with self.backend.transaction(connection) as conn:
+            self._require_chat_envelope_mutation(server_cursor, connection=conn)
             self.execute(
                 """
                 UPDATE sync_envelopes
@@ -10597,7 +10738,11 @@ class SyncDatabase:
     ) -> SyncConflict:
         now = utcnow_iso()
         with self.backend.transaction(connection) as conn:
-            self._require_dataset_domain(conflict.dataset_id, conflict.domain, connection=conn)
+            dataset = self._require_dataset_domain(conflict.dataset_id, conflict.domain, connection=conn)
+            if conflict.server_sequence is not None:
+                self._require_chat_envelope_mutation(conflict.server_sequence, connection=conn)
+            elif conflict.domain in {"chat.conversation", "chat.message"}:
+                self.chat_copies.require_write(dataset["owner_user_id"], None, connection=conn)
             existing = _first(
                 self.execute(
                     "SELECT * FROM sync_conflicts WHERE conflict_id = ?",
@@ -10871,6 +11016,7 @@ class SyncDatabase:
             if _conflict_row_has_resolution_claim(existing):
                 raise SyncStoreError("Sync conflict resolution is already claimed")
 
+            self._require_chat_conflict_mutation(existing, connection=conn)
             result = self.execute(
                 """
                 UPDATE sync_conflicts
@@ -11026,6 +11172,7 @@ class SyncDatabase:
                 if _matches_resolution(existing):
                     return _conflict_from_row(existing)
                 raise SyncStoreError("Sync conflict is already resolved")
+            self._require_chat_conflict_mutation(existing, connection=conn)
             if _conflict_row_has_resolution_claim(
                 existing
             ) and not _conflict_row_matches_resolution_claim(

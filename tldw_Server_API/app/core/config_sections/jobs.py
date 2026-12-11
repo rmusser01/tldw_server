@@ -4,6 +4,8 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
+
 from .precedence import resolve
 from .types import ConfigParserLike
 
@@ -81,6 +83,21 @@ def _parse_csv(raw: object) -> list[str]:
 def data_tables_jobs_queue() -> str:
     """Resolve the queue shared by Data Tables admission and the worker."""
     return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
+
+
+def jobs_database_url() -> str:
+    """Return the configured Jobs DSN for both worker and existing-store access."""
+    return resolve(("JOBS_DB_URL",), blank_env=True).value or ""
+
+
+def jobs_counters_enabled() -> bool:
+    """Return whether lifecycle counters are enabled."""
+    return parse_bool(resolve(("JOBS_COUNTERS_ENABLED",)).value, default=False)
+
+
+def jobs_events_outbox_enabled() -> bool:
+    """Return whether lifecycle events are written to the durable outbox."""
+    return parse_bool(resolve(("JOBS_EVENTS_OUTBOX",)).value, default=False)
 
 
 def load_jobs_config(

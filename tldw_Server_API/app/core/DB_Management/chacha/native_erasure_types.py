@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
+    from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeAssetRetentionRequestV1
     from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaOwner
     from tldw_Server_API.app.core.Storage.native_storage_authority import NativeStorageAuthority
 
@@ -167,3 +169,19 @@ class NativeAssetSettlementSource:
     transfer: dict[str, Any] | None
     authority: NativeStorageAuthority | None
     quota_owner: NativeQuotaOwner | None
+
+
+@dataclass(frozen=True)
+class ChatErasureCandidate:
+    """Original inputs for internal adapter execution, never a delivery payload."""
+
+    candidate_id: str
+    attempt_generation: int
+    state: str
+    owner: AuthorizedNativeOwner
+    operation_kind: str
+    operation_id: str
+    request_digest: str
+    request: NativeAssetRetentionRequestV1
+    quota_owner: NativeQuotaOwner
+    host_id: str

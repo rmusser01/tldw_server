@@ -316,6 +316,7 @@ def _conversation_keyword_transaction(
     domains = ("notes.keyword", "notes.keyword_link")
     group_id = server_origin_mutation_batch_group_id(dataset_id=dataset.dataset_id, source=source, idempotency_key=key)
     service = copy(coordinator.service)
+    service.store = service.store.for_chat_owner(db, admission)
     # The factory may open another product handle for the same owner. All projections
     # must join the transaction that owns this conversation's checked version.
     service.materializers = {
@@ -324,14 +325,14 @@ def _conversation_keyword_transaction(
     }
     try:
         with ExitStack() as product:
-            # Acquire Sync before the product writer. Keep the product transaction open
-            # until Sync has durably accepted a replayable group with pending checkpoints.
+            # Keep the original product admission through Sync acceptance and commit
+            # the product only once the pending group is recoverable.
+            conn = product.enter_context(db.savepoint_transaction())
+            db.require_chat_write_admission(admission, conn=conn)
+            db.conversation_store.require_write_target(target, conn=conn)
             with service.store.projection_fence(
                 dataset.dataset_id, domains, defer_projection_checkpoints=True,
             ) as guarded_store:
-                conn = product.enter_context(db.savepoint_transaction())
-                db.require_chat_write_admission(admission, conn=conn)
-                db.conversation_store.require_write_target(target, conn=conn)
                 existing_group = guarded_store.list_mutation_group(dataset.dataset_id, group_id)
                 if any(
                     member.apply_status == "superseded" and member.apply_error_code == "chat_keyword_target_obsolete"

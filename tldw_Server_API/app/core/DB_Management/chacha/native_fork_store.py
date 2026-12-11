@@ -336,15 +336,19 @@ class NativeForkStore:
         self._require_active_transaction(conn)
         if not isinstance(request, NativeAssetRetentionRequestV1):
             raise NativeForkStoreError("invalid_retention_request")
+        if owner.client_id != self._db.client_id:
+            raise NativeForkStoreError("operation_owner_mismatch")
+        kind = "native_asset_retention_v1"
+        if self._db.native_owners.is_erased_key(owner.client_id, kind, request.operation_id, conn=conn):
+            return NativeOperationResult("gone")
         request = NativeAssetRetentionRequestV1.model_validate(request.model_dump(mode="json"))
-        if owner.client_id != self._db.client_id or request.owner_key != owner.owner_key or request.scope != owner.scope:
+        if request.owner_key != owner.owner_key or request.scope != owner.scope:
             raise NativeForkStoreError("operation_owner_mismatch")
         if native_asset_retention_request_digest(request) != request.request_digest:
             raise NativeForkStoreError("operation_id_conflict")
         canonical = json.dumps(
             request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
-        kind = "native_asset_retention_v1"
         conn.execute("SAVEPOINT native_retention_reservation")
         try:
             result = self.reserve_operation(
@@ -889,20 +893,18 @@ class NativeForkStore:
         )
 
         self._require_active_transaction(conn)
+        if owner.client_id != self._db.client_id:
+            raise NativeForkStoreError("operation_owner_mismatch")
+        if self._db.native_owners.is_erased_key(owner.client_id, "native_fork_v1", request.operation_id, conn=conn):
+            return NativeOperationResult("gone")
         request = NativeForkRequestV1.model_validate(request.model_dump(mode="json"))
-        if (
-            request.owner_key != owner.owner_key
-            or request.scope != owner.scope
-            or owner.client_id != self._db.client_id
-        ):
+        if request.owner_key != owner.owner_key or request.scope != owner.scope:
             raise NativeForkStoreError("operation_owner_mismatch")
         if native_fork_request_digest(request) != request.request_digest:
             raise NativeForkStoreError("operation_id_conflict")
         canonical = json.dumps(
             request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
-        if self._db.native_owners.is_erased_key(owner.client_id, "native_fork_v1", request.operation_id, conn=conn):
-            return NativeOperationResult("gone")
         row = self._row(owner, "native_fork_v1", request.operation_id, conn=conn)
         if self._db.native_owners.is_erased_key(owner.client_id, "native_fork_v1", request.operation_id, conn=conn):
             return NativeOperationResult("gone")

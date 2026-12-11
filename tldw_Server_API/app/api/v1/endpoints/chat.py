@@ -203,6 +203,7 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 from tldw_Server_API.app.core.config_llm_providers import (
     get_api_keys,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import ConversationWriteTarget
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -1800,6 +1801,7 @@ def _create_chat_macro_run_payload(
     request_data: ChatCompletionRequest,
     service: ChatMacrosService,
     item: ChatMacroCatalogItem,
+    authority: ChatCopyAuthority,
     raw_args: str | None,
     selected_provider: str | None,
     selected_model: str | None,
@@ -1837,6 +1839,7 @@ def _create_chat_macro_run_payload(
     )
     run = service.repository.create_run(
         user_id=service.user_id,
+        admission=authority.admission,
         macro_name=item.name,
         macro_command=item.command,
         macro_source=item.source,
@@ -1854,10 +1857,9 @@ def _create_chat_macro_run_payload(
     )
     try:
         enqueue_chat_macro_run_job(
+            repository=service.repository,
+            subject=authority.subject,
             macro_run_id=run.run_id,
-            user_id=service.user_id,
-            macro_digest=item.digest,
-            normalized_args=normalized_args,
             job_manager=job_manager,
         )
     except (MacroStorageError, TypeError, ValueError, RuntimeError) as exc:

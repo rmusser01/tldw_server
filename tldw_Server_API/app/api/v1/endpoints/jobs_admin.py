@@ -1388,6 +1388,20 @@ async def get_job_detail(
     job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid is not None else None)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("domain") == "chat_macros" and job.get("job_type") == "chat_macro_run":
+        # Return the operational record without the archived execution carrier.
+        public = {key: job[key] for key in JobItem.model_fields if key in job}
+        public["archived"] = bool(job.get("archived", False))
+        payload = job.get("payload")
+        run_id = payload.get("macro_run_id") if isinstance(payload, dict) else None
+        public["payload"] = {"macro_run_id": run_id} if isinstance(run_id, str) and len(run_id) <= 128 else {}
+        result = job.get("result")
+        public["result"] = None
+        if isinstance(result, dict):
+            status = result.get("status")
+            if status in {"queued", "running", "completed", "failed", "cancelled"}:
+                public["result"] = {"macro_run_id": run_id, "status": status}
+        return JobDetailResponse(**public)
     return JobDetailResponse(**job)
 
 

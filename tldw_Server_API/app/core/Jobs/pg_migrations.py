@@ -9,6 +9,10 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    ensure_chat_jobs_copy_rls,
+    ensure_chat_jobs_copy_schema,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
@@ -1737,6 +1741,9 @@ def _install_jobs_schema_pg(dsn: str) -> None:
             except required_migration_exceptions:
                 # Best-effort; existing installs may restrict optional columns.
                 pass
+        with conn.transaction(), conn.cursor() as copy_cur:
+            _configure_pg_archive_migration_session(copy_cur)
+            ensure_chat_jobs_copy_schema(copy_cur, postgres=True)
         # Audit before creating the standalone archive indexes.
         slides_diagnostic: str | None = "ambiguous_generation_legacy_row"
         with conn.transaction(), conn.cursor() as audit_cur:
@@ -2115,7 +2122,11 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                             _sql.Identifier(role),
                         )
                     )
-                    for resource_table in ("job_resource_heads", "job_resource_request_receipts"):
+                    for resource_table in (
+                        "job_resource_heads", "job_resource_request_receipts",
+                        "job_chat_copy_fences", "job_chat_copy_identities",
+                        "job_chat_copy_retired_parents",
+                    ):
                         cur.execute(
                             _sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(
                                 _sql.Identifier(schema_name),
@@ -2147,6 +2158,9 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
             ):
                 _enable_rls(_table)
             admin_expr, domain_filter, owner_filter = build_jobs_rls_predicates()
+            ensure_chat_jobs_copy_rls(
+                cur, admin_expr=admin_expr, owner_filter=owner_filter, domain_filter=domain_filter,
+            )
             from .operations.postgres.resource import ensure_resource_rls
 
             ensure_resource_rls(

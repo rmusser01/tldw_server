@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+from asyncio import to_thread
 from base64 import urlsafe_b64encode
 from collections.abc import Mapping
+from copy import copy
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
@@ -14,6 +17,10 @@ from urllib.parse import urlparse
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
@@ -21,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SYNC_DB_FILENAME, SyncDatabase
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
@@ -48,6 +56,7 @@ from .domain_adapters.notes_task_activity import NotesTaskActivityDomainAdapter
 from .domain_adapters.personal_context import PersonalContextDomainAdapter
 from .domain_adapters.source_cache import SourceCacheAdapter
 from .domain_adapters.workspaces import WorkspacesDomainAdapter
+from .errors import SyncStoreError
 from .materializers import (
     AttachmentRefMaterializer,
     ChatConversationMaterializer,
@@ -128,11 +137,7 @@ def default_sync_v2_registry() -> SyncAdapterRegistry:
 def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
     """Build a Sync v2 service for a user using cached storage wiring."""
 
-    store = _sync_v2_store_for_user(
-        user_id,
-        os.getenv("SYNC_V2_DATABASE_URL", "").strip(),
-        os.getenv("SYNC_V2_SQLITE_PATH", "").strip(),
-    )
+    store = configured_sync_v2_store_for_user(user_id)
     note_db = _chacha_notes_db_for_user(user_id)
     adapters = default_sync_v2_registry()
     settings = _sync_v2_settings_from_env()
@@ -431,14 +436,102 @@ def sync_v2_storage_exists_for_user(user_id: str) -> bool:
     return default_path.exists()
 
 
+def configured_sync_v2_store_for_user(user_id: str, *, existing_only: bool = False) -> SyncV2Store:
+    """Resolve the same configured journal for API, workers and erasure."""
+    return _sync_v2_store_for_user(
+        user_id,
+        os.getenv("SYNC_V2_DATABASE_URL", "").strip(),
+        os.getenv("SYNC_V2_SQLITE_PATH", "").strip(),
+        existing_only,
+    )
+
+
+async def scoped_chat_sync_service(
+    service: SyncV2Service,
+    user_id: str,
+    *,
+    db: CharactersRAGDB | None = None,
+    capture: bool = False,
+    admission: NativeAdmission | None = None,
+) -> SyncV2Service:
+    """Bind a real Sync request to configured Chat and its original trusted admission."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.native_storage_repo import (
+        AuthnzNativeStorageRepo,
+        NativeStorageUnavailable,
+    )
+    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
+        capture_owner_chat_write_admission,
+        get_chacha_db_for_owner,
+    )
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+
+    if service.store._configured_user_id is None:
+        return service
+    if service.store._configured_user_id != user_id or not user_id.isascii() or not user_id.isdecimal():
+        raise SyncChatAuthorityError("authority_mismatch")
+    if db is None:
+        db = await get_chacha_db_for_owner(int(user_id))
+    if db.client_id != user_id or db.owner_user_id != user_id:
+        raise SyncChatAuthorityError("authority_mismatch")
+    authority = None
+    try:
+        if capture and admission is None:
+            admission = await capture_owner_chat_write_admission(int(user_id), db)
+        if admission is not None:
+            subject = await AuthnzNativeStorageRepo(await get_db_pool()).resolve_original_chat_subject(
+                client_id=admission.client_id, owner_namespace_id=admission.owner_namespace_id,
+            )
+            authority = ChatCopyAuthority(subject, admission)
+    except ConflictError as exc:
+        if exc.args != ("native_owner_admission_closed",):
+            raise SyncChatAuthorityError("authority_mismatch") from None
+        # A closed owner may have a durable exact replay that needs to consult its own original.
+    except (NativeStorageUnavailable, ValueError):
+        raise SyncChatAuthorityError("authority_invalid") from None
+    scoped = copy(service)
+    scoped.store = service.store.for_chat_owner(db, authority)
+    scoped.materializers = {
+        domain: replace(materializer, note_db=db)
+        if isinstance(materializer, (ChatConversationMaterializer, ChatMessageMaterializer, NotesOrganizationMaterializer))
+        else materializer
+        for domain, materializer in service.materializers.items()
+    }
+    return scoped
+
+
+async def configured_sync_v2_copy_store_for_owner(subject: FrozenChatSubject) -> SyncV2Store:
+    """Resolve the original owner's configured journal and known auxiliary copy location."""
+    from .chat_h4_continuity import CHAT_H4_DB_FILENAME
+
+    if type(subject) is not FrozenChatSubject:
+        raise SyncChatAuthorityError("authority_required")
+    try:
+        store = copy(await to_thread(
+            configured_sync_v2_store_for_user,
+            subject.client_id,
+            existing_only=True,
+        ))
+        await to_thread(store.db.verify_existing_chat_copy_storage)
+        store._chat_h4_path = DatabasePaths.resolve_user_base_directory(subject.user_id) / CHAT_H4_DB_FILENAME
+        return store
+    except SyncChatAuthorityError:
+        raise
+    except (BackendDatabaseError, OSError, RuntimeError, ValueError, SyncStoreError):
+        raise SyncChatAuthorityError("copy_store_unavailable") from None
+
+
 @lru_cache(maxsize=256)
 def _sync_v2_store_for_user(
     user_id: str,
     database_url: str,
     sqlite_path: str,
+    existing_only: bool = False,
 ) -> SyncV2Store:
     del database_url, sqlite_path
-    return SyncV2Store(SyncDatabase(user_id=user_id))
+    store = SyncV2Store(SyncDatabase(user_id=user_id, existing_only=existing_only))
+    store._configured_user_id = user_id
+    return store
 
 
 @lru_cache(maxsize=256)

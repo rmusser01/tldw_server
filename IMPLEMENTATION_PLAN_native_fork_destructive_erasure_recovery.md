@@ -18,6 +18,10 @@ On December 11 the draft rebased onto `dev` at `ec917419f92a84f72e0021abcb00a28a
 
 The next December 11 rebase includes the Chat executor follow-ups at `dev` `2c529961e261982a933bd26e5b605f25543d3e48`. The 32 published patches match the previous draft in `git range-diff`. Five selected-history API smoke tests passed on this base.
 
+Task 11 continues on `dev` `6e2303f2e4a7023a2e9d2f89bb758dffae057242`, after the account-lock startup change. The draft rebase keeps both the new startup test-isolation guard and the native quota grant guard. Twelve focused startup and seven PostgreSQL quota tests passed on this base.
+
+The Task 11 checkpoint also includes the Workspace tool-preference and AuthNZ test-cache merges through dev `6aa66903be3b8aa976b57ce82522041dda082200`. The rebase compatibility selection passed 17 SQLite and three restricted PostgreSQL cases.
+
 - **In the draft:** frozen AuthNZ request and account authority (SQLite 114), configured ChaCha owner and erasure storage (SQLite 93, PostgreSQL 99), immutable original recipient authority in shared-chat receipts (SQLite 94, PostgreSQL 100), Research schema and atomic linked-session creation, guarded completion delivery and terminal replay, and the PostgreSQL cluster transaction fix. Combined qualification of the remaining writers is pending.
 - **Resume at Task 8:** trace each remaining writer from acceptance to persistence. Carry original admission through enrichment callbacks, history and batch processing, note linking, and maintenance and test support paths. Retain December's fork/retention and quota ownership, Research phase leases, and Sync savepoints. Port or requalify the earlier request/turn, import, Sync and macro changes where the current writer needs them. Add focused regressions for stale work after closure and for fresh healthy writes before closing Task 8.
 - **Permanent deletion:** Task 9 connects shared purge to durable candidate cleanup. Ordinary permanent deletion removes the chat immediately and records durable cleanup for retry. Task 10 completes private settlement under the original root and guard and qualifies enrollment against the resulting terminal records. Tasks 11–14 cover configured erasure, DSR recovery, Jobs delivery, and coordinated cutover.
@@ -679,9 +683,20 @@ Imports use existing `hashlib`, `io`, `datetime/timedelta`, `uuid4`, quota/asset
 **Goal:** Drain/purge/redact/settle/verify/reopen through durable phases; recover DSR without retargeting or repeating acknowledged work.
 **Success Criteria:** Both scopes/backends, zero candidates, graph-independent residuals, original request completion and mixed-category crash recovery.
 **Tests:** Tasks11–12 stateful phase/barrier and actual API/service/repository tests.
-**Status:** Not Started.
+**Status:** In Progress. TASK-13261.4.3.13 tracks Task 11 on draft PR #4393.
 
 ### Task 11: Configured-owner erasure phases and residual inventory
+
+1. Bind verified AuthNZ execution to the original configured ChaCha owner and retain the completion on replay.
+2. Purge the closed owner's graph and sweep its local managed copies, with durable native asset work and exact ChaCha phase transitions.
+3. Close and sweep the configured Sync and Jobs copy stores. Restore the reviewed original-admission contracts at their current writer seams. The old October implementation fixtures need to be adapted to the December configured runtime.
+4. Verify every configured inventory and exact terminal receipt, then reopen each local fence before reopening the same ChaCha epoch. This order keeps fresh writers closed until their destination fences are ready. Preserve the disabled cutover pending combined writer qualification.
+
+**December 11 checkpoint.** The private driver reloads the stored AuthNZ receipt and opens the configured ChaCha owner by its original namespace. Purge and native-operation redaction retain operation-first lock order. The SQLite verifier checks qualified delete triggers and looks for orphaned FTS postings. Verification checks both the settled receipts and the staging and final directories on the enrolled APFS root. The driver repeats the same-epoch proof and local copy checks before reopening the owner.
+
+The configured Sync and Jobs copy stores keep closed-epoch fences and account for archived payloads and sidecars. The macro port adds original admission after the existing SQLite 95 and PostgreSQL 101 settlement migrations at SQLite 96 and PostgreSQL 102. ImportJob diagnostics with an exact original admission can be retired while retaining the user source path. Unqualified imports, known H4 copy state with unproved contents, and absent or damaged configured stores block verification. Restore the reviewed import and hydration producer port and qualify H4 copies before this task is closed. Combined ordinary writer admission remains a cutover gate.
+
+The current fixture path is `tests/Chat/test_native_chat_erasure.py`. It reuses the existing AuthNZ receipt, native asset settlement, and restricted PostgreSQL fixtures from this branch. The exact root binding, operation-before-owner lock order, and the late ImportJob copy regression are exercised through the configured phase driver.
 
 **Files:** Create `core/Chat/native_chat_erasure.py`; extend `chacha/native_erasure_store.py`, `native_owner_store.py`, `native_fork_store.py` erased-key-first paths; modify `api/v1/API_Deps/ChaCha_Notes_DB_Deps.py:460,784,883` expected-namespace owner loader; existing macro/Sync/Jobs repositories for narrowly scoped owner chat payload redaction; no raw service SQL. Test new `tests/Chat/test_native_chat_erasure.py`, `tests/DB_Management/test_chat_erasure_residuals.py`, existing DSR/native paths.
 

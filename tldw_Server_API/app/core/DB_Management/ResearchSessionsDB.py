@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -13,6 +14,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Callable
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Research.handoff_authority import (
@@ -1154,6 +1156,72 @@ class ResearchSessionsDB:
         if handoff is None:
             raise KeyError(session_id)
         return handoff
+
+    def redact_owner_chat_payloads(self, subject: FrozenChatSubject, *, closed_epoch: int, limit: int) -> int:
+        """Retire exact chat handoffs while preserving the original Research sessions."""
+        if (
+            not isinstance(subject, FrozenChatSubject) or type(closed_epoch) is not int or closed_epoch < 1
+            or type(limit) is not int or not 1 <= limit <= 1000
+        ):
+            raise ValueError("native_erasure_research_copy_unqualified")
+        with self._erasure_handoff_transaction(write=True) as conn:
+            rows = conn.execute(
+                "SELECT session_id,owner_user_id,chat_id,chat_admission_json,chat_subject_json "
+                "FROM research_chat_handoffs WHERE owner_user_id=? ORDER BY session_id LIMIT ?",
+                (subject.client_id, limit),
+            ).fetchall()
+            for row in rows:
+                try:
+                    original = decode_original_research_chat(
+                        chat_id=row["chat_id"], owner_user_id=row["owner_user_id"],
+                        chat_admission_json=row["chat_admission_json"], chat_subject_json=row["chat_subject_json"],
+                    )
+                except ResearchHandoffRejected:
+                    raise ValueError("native_erasure_research_copy_unqualified") from None
+                if original.subject != subject or original.admission.epoch >= closed_epoch:
+                    raise ValueError("native_erasure_research_copy_unqualified")
+                conn.execute(
+                    "DELETE FROM research_chat_handoffs WHERE session_id=? AND owner_user_id=?",
+                    (row["session_id"], subject.client_id),
+                )
+            return len(rows)
+
+    def verify_owner_chat_payloads_erased(self, subject: FrozenChatSubject) -> None:
+        """Require the original store and an empty managed chat handoff inventory."""
+        if not isinstance(subject, FrozenChatSubject):
+            raise ValueError("native_erasure_research_copy_unqualified")
+        with self._erasure_handoff_transaction() as conn:
+            if conn.execute(
+                "SELECT 1 FROM research_chat_handoffs WHERE owner_user_id=? LIMIT 1", (subject.client_id,),
+            ).fetchone() is not None:
+                raise ValueError("native_erasure_research_copy_incomplete")
+
+    @contextmanager
+    def _erasure_handoff_transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        """Use the exact existing qualified catalog for destructive work or proof."""
+        error = "native_erasure_research_copy_unqualified"
+        try:
+            original = self.db_path.lstat()
+            if not stat.S_ISREG(original.st_mode):
+                raise ValueError(error)
+            uri = self.db_path.absolute().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                catalog = _research_catalog(conn)
+                if _HANDOFF_MARKER not in catalog:
+                    raise ValueError(error)
+                try:
+                    _require_research_catalog(conn, catalog)
+                except (ValueError, RuntimeError):
+                    raise ValueError(error) from None
+                yield conn
+                current = self.db_path.lstat()
+                if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+                    raise ValueError(error)
+        except (OSError, sqlite3.Error):
+            raise ValueError(error) from None
 
     def mark_chat_handoff_notification_only(
         self,

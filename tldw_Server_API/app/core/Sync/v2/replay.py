@@ -7,6 +7,8 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
+
 from .errors import SyncMaterializationBusyError, SyncMaterializationPredecessorError
 from .materializers import MaterializationResult, SyncMaterializer
 from .models import SyncDomain, SyncEnvelope
@@ -259,7 +261,7 @@ class SyncReplayRepairer:
                     accumulators=accumulators,
                     store=guarded_store,
                 )
-        except (SyncMaterializationBusyError, SyncMaterializationPredecessorError) as exc:
+        except (SyncChatAuthorityError, SyncMaterializationBusyError, SyncMaterializationPredecessorError) as exc:
             if group:
                 _accumulator(accumulators, group[0].domain).skipped_count += 1
             return _group_result(

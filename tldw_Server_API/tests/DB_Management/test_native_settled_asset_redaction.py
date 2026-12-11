@@ -134,6 +134,7 @@ def test_terminal_guard_migrates_exact_predecessor(engine, request, tmp_path, mo
     backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config")) if pg else None
     kwargs = {"db_path": tmp_path / "predecessor.db", "client_id": "1", "owner_user_id": "1", "backend": backend}
     version_attribute = "_POSTGRES_SCHEMA_VERSION" if pg else "_CURRENT_SCHEMA_VERSION"
+    current_version = getattr(CharactersRAGDB, version_attribute)
     try:
         with monkeypatch.context() as old:
             old.setattr(CharactersRAGDB, version_attribute, version - 1)
@@ -149,7 +150,7 @@ def test_terminal_guard_migrates_exact_predecessor(engine, request, tmp_path, mo
         current = CharactersRAGDB(**kwargs)
         try:
             with current.transaction() as conn:
-                assert conn.execute(CHAT_VERSION_SQL).fetchone()["version"] == version
+                assert conn.execute(CHAT_VERSION_SQL).fetchone()["version"] == current_version
                 assert qualify_chat_catalogs(conn, postgres=pg, require_erasure=True, require_settlement=True) == (True, True)
                 assert dict(conn.execute("SELECT * FROM native_chat_asset_candidates").fetchone()) == candidate
         finally:
@@ -249,6 +250,8 @@ def test_exact_current_marker_cannot_replace_settlement_guards(engine, request, 
                     )
             finally:
                 source.close_connection()
+        # Exercise the original deployed exact-current path for this marker.
+        monkeypatch.setattr(CharactersRAGDB, version_attribute, version)
         current = CharactersRAGDB(**kwargs)
         try:
             assert current.get_note_by_id(note_id)["title"] == "Ordinary note"

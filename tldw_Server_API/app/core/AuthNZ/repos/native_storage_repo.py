@@ -565,6 +565,18 @@ class AuthnzNativeStorageRepo:
             raise NativeStorageUnavailable("native_authority_not_ready")
         return authority
 
+    async def read_erasure_ready_authorities(self, subject: FrozenChatSubject) -> tuple[NativeStorageAuthority, ...]:
+        """Resolve every retained root for the exact original owner without provisioning."""
+        async with self._authority_transaction(read_only=True) as conn:
+            await self._authority_subject(conn, subject)
+            rows = await self._rows(
+                conn, "SELECT * FROM native_storage_authorities WHERE user_pool_id=? ORDER BY authority_id LIMIT 1025",
+                subject.user_pool_id,
+            )
+            if len(rows) > 1024:
+                raise NativeStorageUnavailable("native_authority_inventory_unproven")
+            return tuple(self._ready_authority(row, subject) for row in rows)
+
     async def read_native_catalog_owner_inventory(self) -> dict[str, tuple[dict[str, Any], ...]]:
         """Read original live and retired routes, including unbound and unusable locations."""
         async with self._authority_transaction(read_only=True) as conn:

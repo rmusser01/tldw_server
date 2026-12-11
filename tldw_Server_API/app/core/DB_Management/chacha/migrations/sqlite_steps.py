@@ -2585,6 +2585,18 @@ def _migrate_from_v94_to_v95_sqlite(ctx, conn: sqlite3.Connection) -> None:
         raise SchemaError("Native terminal settlement version changed during migration.")
 
 
+def _migrate_from_v95_to_v96_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Retain macro-run original admission and protect erased execution identities."""
+    from ..macro_admission_schema import install_macro_admission_catalog
+
+    install_macro_admission_catalog(conn, postgres=False, base_ddl=schema_sql._CHAT_MACROS_SCHEMA_SQL)
+    changed = conn.execute(
+        "UPDATE db_schema_version SET version=96 WHERE schema_name=? AND version=95", (ctx.schema_name,),
+    ).rowcount
+    if changed != 1:
+        raise SchemaError("Macro original admission version changed during migration.")
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2681,4 +2693,5 @@ SQLITE_STEPS: dict[int, str] = {
     92: "_migrate_from_v92_to_v93_sqlite",
     93: "_migrate_from_v93_to_v94_sqlite",
     94: "_migrate_from_v94_to_v95_sqlite",
+    95: "_migrate_from_v95_to_v96_sqlite",
 }

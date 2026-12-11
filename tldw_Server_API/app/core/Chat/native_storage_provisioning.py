@@ -379,6 +379,17 @@ def verify_native_storage_root(authority: NativeStorageAuthority) -> None:
         pass
 
 
+def verify_reclaimed_native_storage_root(authority: NativeStorageAuthority) -> None:
+    """Require empty staging and final namespaces in the pinned enrolled root."""
+    with _open_verified_native_storage_root(authority) as (_, directories, check), _physical_errors():
+        _require_contents(directories[""], ".native", "_locks", "_uploads", "blobs")
+        _require_contents(directories["_locks"], "native-candidates")
+        _require_contents(directories["_uploads"])
+        _require_contents(directories["blobs"], "v2")
+        _require_contents(directories["blobs/v2"])
+        check()
+
+
 async def _create_after_intent(
     root: Path,
     subject: FrozenChatSubject,

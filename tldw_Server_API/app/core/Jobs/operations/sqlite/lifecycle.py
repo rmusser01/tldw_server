@@ -9,6 +9,10 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    CHAT_COPY_DOMAINS,
+    managed_job_copy_eligible_sql,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
     workflow_enrollment_projection,
 )
@@ -169,6 +173,8 @@ def _candidate_sql(
             "(workflow_capability_version IS NULL AND available_at<=DATETIME(?)))"
         )
     sql += _dependency_condition()
+    if command.domain in CHAT_COPY_DOMAINS:
+        sql += " AND " + managed_job_copy_eligible_sql(postgres=False)
     params: list[Any] = [command.domain, command.queue, now_sql]
     if command.owner_user_id:
         sql += " AND owner_user_id = ?"

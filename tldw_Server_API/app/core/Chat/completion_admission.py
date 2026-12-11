@@ -1077,18 +1077,27 @@ async def finish_chat_completion_admission(state: ChatCompletionCall, deps: Any)
 async def _run_chat_macro_if_requested(state: ChatCompletionCall, deps: Any) -> Response | None:
     """Admission A4a: answer a chat macro request with its durable run; otherwise resolve the input moderation chat type."""
     if state.chat_macro_intent is not None:
+        from tldw_Server_API.app.core.Chat_Macros.jobs import capture_macro_admission
+
         macro_command = str(state.chat_macro_intent["command"])
         try:
+            service = state.chat_macro_intent["service"]
+            authority = await capture_macro_admission(int(service.user_id), service.repository.db)
             macro_payload = await asyncio.to_thread(
                 deps._create_chat_macro_run_payload,
                 request_data=state.request_data,
-                service=state.chat_macro_intent["service"],
+                service=service,
+                authority=authority,
                 item=state.chat_macro_intent["item"],
                 raw_args=state.chat_macro_intent.get("raw_args"),
                 selected_provider=state.selected_provider,
                 selected_model=state.selected_model,
                 job_manager=state.job_manager,
             )
+        except ConflictError as exc:
+            from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+
+            raise map_db_error_to_http(exc) from exc
         except MacroValidationError as macro_error:
             macro_payload = deps._chat_macro_error_payload(
                 request_data=state.request_data,

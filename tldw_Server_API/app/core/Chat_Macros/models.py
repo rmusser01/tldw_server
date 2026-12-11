@@ -148,6 +148,8 @@ class MacroDefinition(_StrictModel):
 
 
 class MacroRunRecord(_StrictModel):
+    chat_admission_json: str | None = Field(default=None, exclude=True, repr=False)
+    erased_epoch: int | None = Field(default=None, exclude=True, repr=False)
     run_id: str
     user_id: str
     macro_name: str

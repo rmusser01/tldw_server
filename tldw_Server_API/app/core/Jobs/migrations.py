@@ -20,6 +20,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import ensure_chat_jobs_copy_schema
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
@@ -1371,15 +1372,8 @@ def _upgrade_legacy_admin_webhook_archives_sqlite(
             )
 
 
-def ensure_jobs_tables(db_path: Path | None = None) -> Path:
-    """Ensure the jobs table exists in the given SQLite database.
-
-    Args:
-        db_path: Optional path to the SQLite database; defaults to Databases/jobs.db
-
-    Returns:
-        Path to the database used
-    """
+def resolve_jobs_db_path(db_path: Path | None = None) -> Path:
+    """Resolve the configured SQLite Jobs store path without creating it."""
     if db_path is None:
         environment_path = str(os.getenv("JOBS_DB_PATH") or "").strip()
         if environment_path:
@@ -1402,6 +1396,12 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                 db_path = (Path(_gpr()) / db_path).resolve()
         except _JOBS_PATH_EXCEPTIONS:
             db_path = Path(db_path)
+    return db_path
+
+
+def ensure_jobs_tables(db_path: Path | None = None) -> Path:
+    """Ensure the Jobs schema exists in the configured SQLite database."""
+    db_path = resolve_jobs_db_path(db_path)
     with contextlib.suppress(_JOBS_PATH_EXCEPTIONS):
         db_path.parent.mkdir(parents=True, exist_ok=True)
     archive_locator_verified = False
@@ -1557,6 +1557,7 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                         "standalone audit result could not be persisted"
                     ) from persistence_error
             _ensure_sqlite_archive_batch_read_indexes(conn)
+            ensure_chat_jobs_copy_schema(conn, postgres=False)
             archive_locator_verified = True
             with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
                 conn.execute(SQLITE_ARCHIVE_CURSOR_INDEX_SQL)

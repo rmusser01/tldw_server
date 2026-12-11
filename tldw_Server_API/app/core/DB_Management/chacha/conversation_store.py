@@ -2301,6 +2301,7 @@ class ConversationStore:
         expected_scope: tuple[str, str | None] | None = None,
         require_deleted: bool = False,
         expected_version: int | None = None,
+        erasure_epoch: int | None = None,
     ) -> bool:
         """Purge a verified owned conversation and atomically retain cleanup work."""
         from .native_fork_store import NativeForkStoreError
@@ -2310,6 +2311,8 @@ class ConversationStore:
         try:
             db.workspace_chat_startups.require_outermost()
         except WorkspaceStartupError:
+            if erasure_epoch is not None:
+                raise
             outermost = False
         else:
             outermost = True
@@ -2335,7 +2338,8 @@ class ConversationStore:
                 with self._ctx.savepoint_transaction() as conn:
                     return self._purge_owned_conversation(
                         conversation_id, target, outermost=outermost, require_deleted=require_deleted,
-                        expected_version=expected_version, expected_scope_epoch=expected_scope_epoch, conn=conn,
+                        expected_version=expected_version, expected_scope_epoch=expected_scope_epoch,
+                        erasure_epoch=erasure_epoch, conn=conn,
                     )
             except _NativePurgeBindingsChanged as exc:
                 if not outermost or attempt == 2:
@@ -2350,7 +2354,7 @@ class ConversationStore:
 
     def _purge_owned_conversation(
         self, conversation_id: str, target: Any, *, outermost: bool, require_deleted: bool,
-        expected_version: int | None, expected_scope_epoch: int | None, conn: Any,
+        expected_version: int | None, expected_scope_epoch: int | None, erasure_epoch: int | None, conn: Any,
     ) -> bool:
         """Acquire operation, owner, workspace, conversation, then asset graph locks."""
         db, client_id = self._ctx.db, self._ctx.client_id
@@ -2358,6 +2362,10 @@ class ConversationStore:
             client_id, conversation_id, conn=conn, lock=outermost,
         )
         native = bool(operations) or db.native_assets.has_conversation_assets(conversation_id, conn=conn)
+        erasure = (
+            db.native_erasure._settlement_epoch(erasure_epoch, phase="purge", conn=conn)
+            if erasure_epoch is not None else None
+        )
         if native:
             if not outermost:
                 raise ConflictError("native_purge_transaction_required", entity="conversations")
@@ -2390,10 +2398,17 @@ class ConversationStore:
             for candidate_id, generation in released.candidates:
                 db.native_erasure.ensure_candidate_work(candidate_id, generation, conn=conn)
             db.native_forks.mark_child_gone(client_id, conversation_id, conn=conn)
+        if erasure is not None:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?", (conversation_id,),
+            ).fetchone()["n"]
         db.workspace_chat_startups.mark_hard_deleted(conversation_id, conn=conn)
-        return conn.execute(
+        removed = conn.execute(
             "DELETE FROM conversations WHERE id = ? AND client_id = ?", (conversation_id, client_id),
         ).rowcount == 1
+        if removed and erasure is not None:
+            db.native_erasure._count_purged_messages(erasure, count, conn=conn)
+        return removed
 
     def search_conversations_by_title(
         self,

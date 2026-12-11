@@ -1315,8 +1315,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 95  # Verified native terminal settlement
-    _POSTGRES_SCHEMA_VERSION = 101
+    _CURRENT_SCHEMA_VERSION = 96  # Original macro admission and erased execution identities
+    _POSTGRES_SCHEMA_VERSION = 102
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3489,10 +3489,18 @@ class CharactersRAGDB:
     @classmethod
     def _require_current_native_catalog(cls, conn: Any, *, postgres: bool) -> None:
         """Verify the native catalog required by the configured schema version."""
+        from .chacha.macro_admission_schema import (
+            POSTGRES_MACRO_ADMISSION_VERSION,
+            SQLITE_MACRO_ADMISSION_VERSION,
+            require_macro_admission_catalog,
+        )
         from .chacha.native_catalog_convergence import qualify_chat_catalogs
         from .chacha.native_settlement_schema import POSTGRES_SETTLEMENT_VERSION, SQLITE_SETTLEMENT_VERSION
 
         version = cls._POSTGRES_SCHEMA_VERSION if postgres else cls._CURRENT_SCHEMA_VERSION
+        macro_version = POSTGRES_MACRO_ADMISSION_VERSION if postgres else SQLITE_MACRO_ADMISSION_VERSION
+        if version >= macro_version:
+            require_macro_admission_catalog(conn, postgres=postgres, base_ddl=cls._CHAT_MACROS_SCHEMA_SQL)
         qualify_chat_catalogs(
             conn, postgres=postgres, require_storage=True, require_erasure=True,
             require_settlement=version >= (POSTGRES_SETTLEMENT_VERSION if postgres else SQLITE_SETTLEMENT_VERSION),
@@ -3545,6 +3553,12 @@ class CharactersRAGDB:
                     sqlite_schema._verify_required_fts_tables_sqlite(self.ctx, conn)
                     verify_persona_transcript_sqlite(conn)
                     return
+        if current_db_version == 95 and target_version >= 96:
+            from .chacha.macro_admission_schema import require_macro_admission_catalog
+
+            require_macro_admission_catalog(
+                conn, postgres=False, base_ddl=self._CHAT_MACROS_SCHEMA_SQL, predecessor=True,
+            )
         if 86 <= current_db_version < target_version and target_version >= 93:
             from .chacha.native_catalog_convergence import qualify_chat_catalogs
             from .chacha.native_settlement_schema import SQLITE_SETTLEMENT_VERSION

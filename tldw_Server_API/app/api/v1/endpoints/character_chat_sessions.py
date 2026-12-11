@@ -280,6 +280,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+from tldw_Server_API.app.core.DB_Management.Sync_DB_chat_erasure import SyncChatAuthorityError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.routing import (
@@ -308,6 +309,7 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.factory import scoped_chat_sync_service
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
     SyncServerOriginIdempotencyConflictError,
@@ -896,6 +898,8 @@ def _safe_replace_placeholders(value: Any, char_name: str, user_name: str) -> st
 
 
 def _chat_sync_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, SyncChatAuthorityError):
+        return HTTPException(status_code=409, detail={"error_code": exc.error_code, "message": exc.error_code})
     if isinstance(exc, SyncServerOriginIdempotencyConflictError):
         envelope = exc.envelope
         return HTTPException(
@@ -4717,6 +4721,11 @@ async def create_chat_session(
         sync_service = _active_chat_sync_service(current_user, scope)
         if document and sync_service is not None:
             raise HTTPException(409, detail={"code": "sync_owner_unsupported", "message": "Document chats cannot be saved with this Sync v2 profile."})
+        if sync_service is not None:
+            try:
+                sync_service = await scoped_chat_sync_service(sync_service, owner_id, db=db, capture=True)
+            except SyncChatAuthorityError as exc:
+                raise _chat_sync_http_error(exc) from exc
         if client_chat_id is not None:
             create_fingerprint = conversation_create_fingerprint(
                 session_data.model_dump(mode="json", exclude_unset=True, exclude={"id"}),
@@ -8364,6 +8373,7 @@ async def update_chat_session(
             projected = dict(conversation)
             projected.update(allowed_update)
             try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
                 capture_server_origin_mutation(
                     sync_service,
                     user_id=str(current_user.id),
@@ -8763,6 +8773,7 @@ async def delete_chat_session(
         sync_service = _active_chat_sync_service(current_user, scope)
         if sync_service is not None:
             try:
+                sync_service = await scoped_chat_sync_service(sync_service, str(current_user.id), db=db, capture=True)
                 child_messages: list[dict[str, Any]] = []
                 fetch_offset = 0
                 fetch_limit = 100

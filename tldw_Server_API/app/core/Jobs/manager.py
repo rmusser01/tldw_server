@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -18,6 +19,21 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.jobs import (
+    jobs_counters_enabled,
+    jobs_database_url,
+    jobs_events_outbox_enabled,
+)
+from tldw_Server_API.app.core.DB_Management.chat_assets_jobs_repository import (
+    CHAT_COPY_DOMAINS,
+    CHAT_COPY_SCOPES,
+    STORE_UNAVAILABLE,
+    ChatJobsCopyError,
+    ChatJobsCopyRepository,
+    dependency_cancellation_reason_sql,
+    managed_job_copy_eligible_sql,
+    require_chat_jobs_copy_schema,
+)
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     retry_failed_job_admission as _retry_failed_job_admission,
 )
@@ -77,6 +93,7 @@ from .migrations import (
     _ensure_sqlite_archive_batch_read_indexes,
     ensure_jobs_tables,
     normalize_slides_archive_projection,
+    resolve_jobs_db_path,
     slides_archive_indexes_ready_sqlite,
     slides_archive_projection_ready_sqlite,
     slides_archive_values_equal,
@@ -168,6 +185,9 @@ from .resource_policy import reject_resource_required, validate_resource_command
 from .tracing import job_span
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject
+    from tldw_Server_API.app.core.DB_Management.chacha.chat_copy_authority import ChatCopyAuthority
+
     from .operations.workflow_contracts import (
         WorkflowAdmissionCommand,
         WorkflowAdmissionInputs,
@@ -611,6 +631,7 @@ class JobManager:
         db_url: str | None = None,
         clock: JobManager.Clock | None = None,
         enforce_leases: bool | None = None,
+        _existing_chat_copy_store: bool = False,
     ):
         """Initialize JobManager.
 
@@ -618,7 +639,7 @@ class JobManager:
         """
         # Determine backend from explicit arg or env URL
         if backend is None:
-            env_url = os.getenv("JOBS_DB_URL", "")
+            env_url = jobs_database_url()
             if (db_url and str(db_url).startswith("postgres")) or env_url.startswith("postgres"):
                 self.backend = "postgres"
                 self.db_url = db_url or env_url
@@ -643,13 +664,17 @@ class JobManager:
                 self.db_url = negotiate_pg_dsn(self.db_url)
             except _JOB_NONCRITICAL_EXCEPTIONS:
                 pass
-            skip_schema = JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
+            skip_schema = _existing_chat_copy_store or JobManager._is_truthy(os.getenv("JOBS_PG_SKIP_SCHEMA_INIT"))
             if not skip_schema:
                 ensure_jobs_tables_pg(self.db_url)
             self.db_path = Path(":memory:")  # unused
         else:
             # Prefer explicit db_path, then env override for tests (JOBS_DB_PATH), otherwise default
-            if db_path is not None:
+            if _existing_chat_copy_store:
+                self.db_path = resolve_jobs_db_path(db_path)
+                if not self.db_path.is_file():
+                    raise ChatJobsCopyError(STORE_UNAVAILABLE)
+            elif db_path is not None:
                 self.db_path = ensure_jobs_tables(db_path)
             else:
                 env_db_path = os.getenv("JOBS_DB_PATH")
@@ -773,18 +798,94 @@ class JobManager:
             pass
 
     # Connection helper
-    def _connect(self, *, check_same_thread: bool = True):
+    @classmethod
+    def for_chat_copy_erasure(cls) -> JobManager:
+        """Resolve the existing worker-configured store without provisioning it."""
+        db_url = jobs_database_url().strip()
+        if db_url and not db_url.startswith(("postgres", "sqlite")):
+            raise ChatJobsCopyError(STORE_UNAVAILABLE)
+        return cls(db_url=db_url or None, _existing_chat_copy_store=True)
+
+    def _connect(self, *, check_same_thread: bool = True, require_existing: bool = False):
         if self.backend == "postgres":
             import psycopg
 
             conn = psycopg.connect(self.db_url)
             return conn
-        conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
+        if require_existing:
+            try:
+                conn = sqlite3.connect(
+                    f"{self.db_path.resolve().as_uri()}?mode=rw", uri=True,
+                    check_same_thread=check_same_thread,
+                )
+            except sqlite3.OperationalError:
+                raise ChatJobsCopyError(STORE_UNAVAILABLE) from None
+        else:
+            conn = sqlite3.connect(self.db_path, check_same_thread=check_same_thread)
         # Apply pragmatic SQLite settings for concurrent read/write under tests and dev
         with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
             configure_sqlite_connection(conn)
         conn.row_factory = sqlite3.Row
         return conn
+
+    @contextlib.contextmanager
+    def _chat_copy_transaction(self, subject: FrozenChatSubject) -> Iterator[ChatJobsCopyRepository]:
+        """Use the configured Jobs backend and the trusted private erasure scope."""
+        with contextlib.closing(self._connect(require_existing=True)) as conn:
+            if self.backend == "postgres":
+                from psycopg import IsolationLevel
+
+                conn.isolation_level = IsolationLevel.READ_COMMITTED
+                with self.scoped_rls_context(
+                    is_admin=True, domain_allowlist=None, owner_user_id=subject.client_id,
+                ), conn, self._pg_cursor(conn) as cur:
+                    require_chat_jobs_copy_schema(cur, postgres=True)
+                    yield ChatJobsCopyRepository(cur, postgres=True)
+            else:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    require_chat_jobs_copy_schema(conn, postgres=False)
+                    yield ChatJobsCopyRepository(conn, postgres=False)
+
+    def _change_chat_copy_fence(
+        self, subject: FrozenChatSubject, *, closed_epoch: int, operation: Callable[..., None],
+    ) -> None:
+        with self._chat_copy_transaction(subject) as copies:
+            operation(copies, subject, closed_epoch=closed_epoch)
+
+    async def close_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Close the configured Jobs admission gate for the frozen subject."""
+        await asyncio.to_thread(
+            self._change_chat_copy_fence, subject, closed_epoch=closed_epoch, operation=ChatJobsCopyRepository.close,
+        )
+
+    async def reopen_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Reopen only the same verified Jobs epoch."""
+        await asyncio.to_thread(
+            self._change_chat_copy_fence, subject, closed_epoch=closed_epoch, operation=ChatJobsCopyRepository.reopen,
+        )
+
+    async def verify_owner_chat_copy_fence(self, subject: FrozenChatSubject, *, closed_epoch: int) -> None:
+        """Require a closed fence and no remaining managed or unqualified copies."""
+        await asyncio.to_thread(
+            self._change_chat_copy_fence, subject, closed_epoch=closed_epoch, operation=ChatJobsCopyRepository.verify,
+        )
+
+    def _redact_owner_chat_payloads(self, subject: FrozenChatSubject, *, closed_epoch: int, limit: int) -> int:
+        with self._chat_copy_transaction(subject) as copies:
+            affected, scopes = copies.redact(subject, closed_epoch=closed_epoch, limit=limit)
+            if jobs_counters_enabled():
+                for domain, queue, job_type in sorted(scopes):
+                    _reconcile_lifecycle_counter_row(
+                        copies.executor, backend=self.backend, domain=domain, queue=queue, job_type=job_type,
+                    )
+            return affected
+
+    async def redact_owner_chat_payloads(
+        self, subject: FrozenChatSubject, *, closed_epoch: int, limit: int,
+    ) -> int:
+        """Redact a bounded batch under the exact closed Jobs copy fence."""
+        return await asyncio.to_thread(self._redact_owner_chat_payloads, subject, closed_epoch=closed_epoch, limit=limit)
 
     @staticmethod
     def _sqlite_missing_column_error(exc: Exception, column: str) -> bool:
@@ -2909,31 +3010,56 @@ class JobManager:
         job_uuid: str | None,
         conn: Any | None = None,
     ) -> None:
+        """Record a post-acquisition breach while its exact parent still admits copies."""
         try:
+            managed = (domain, job_type) in CHAT_COPY_SCOPES
+            if managed and job_uuid is None:
+                return
             own_conn = conn is None
             if own_conn:
                 conn = self._connect()
             try:
                 msg = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
-                bind = "%s" if self.backend == "postgres" else "?"
+                postgres = self.backend == "postgres"
+                bind = "%s" if postgres else "?"
                 sql = (
                     "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
                     f"SELECT id, uuid, {bind}, {bind} FROM jobs "  # nosec B608
-                    f"WHERE id = {bind} AND domain = {bind} AND uuid = {bind}"
+                    f"WHERE id = {bind} AND uuid = {bind} AND domain = {bind} AND queue = {bind} AND job_type = {bind}"
                 )
-                params = ("tag", msg, int(job_id), domain, job_uuid)
-                if self.backend == "postgres":
+                params = ("tag", msg, int(job_id), job_uuid, domain, queue, job_type)
+                attrs = {"kind": kind, "value": float(value), "threshold": float(threshold)}
+
+                def record(executor: Any) -> dict[str, Any] | None:
+                    copies = ChatJobsCopyRepository(executor, postgres=postgres)
+                    parent = copies.require_attachment_admission(int(job_id), job_uuid)
+                    if executor.execute(sql, params).rowcount != 1:
+                        return None
+                    if managed and parent is not None and jobs_events_outbox_enabled():
+                        _insert_lifecycle_event(
+                            executor, backend=self.backend, event_type="job.sla_breached", job=parent, attrs=attrs,
+                        )
+                    return parent
+
+                if postgres:
                     with self._pg_transaction(conn) if own_conn else contextlib.nullcontext():
                         with self._pg_cursor(conn) as cur:
-                            cur.execute(sql, params)
+                            recorded = record(cur)
                 else:
                     with conn if own_conn else contextlib.nullcontext():
-                        conn.execute(sql, params)
+                        if not conn.in_transaction:
+                            conn.execute("BEGIN IMMEDIATE")
+                        recorded = record(conn)
+                if managed and recorded is None:
+                    return
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    emit_job_event(
+                    observer = observe_job_event if managed else emit_job_event
+                    observer(
                         "job.sla_breached",
-                        job={"id": int(job_id), "domain": domain, "queue": queue, "job_type": job_type},
-                        attrs={"kind": kind, "value": float(value), "threshold": float(threshold)},
+                        job=recorded if managed else {
+                            "id": int(job_id), "domain": domain, "queue": queue, "job_type": job_type,
+                        },
+                        attrs=attrs,
                     )
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     increment_sla_breach({"domain": domain, "queue": queue, "job_type": job_type}, kind)
@@ -4011,6 +4137,7 @@ class JobManager:
         fair_share_exempt: bool = False,
         quota_exempt: bool = False,
         job_uuid: _uuid.UUID | None = None,
+        chat_copy_admission: ChatCopyAuthority | None = None,
     ) -> AdmissionResult:
         """Run the complete admission pipeline and return its typed outcome.
 
@@ -4230,6 +4357,7 @@ class JobManager:
                     advisory_xact_lock_key=advisory_xact_lock_key,
                     replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
+                    **({"chat_copy_admission": chat_copy_admission} if chat_copy_admission is not None else {}),
                 )
                 if result.outcome not in {
                     OperationOutcome.APPLIED,
@@ -4329,6 +4457,7 @@ class JobManager:
                                 slides_generation or owner_scope_admission is not None or cancellable_upload
                             ),
                             pre_admission_lookup=pre_admission_lookup,
+                            **({"chat_copy_admission": chat_copy_admission} if chat_copy_admission is not None else {}),
                         )
                         if result.outcome not in {
                             OperationOutcome.APPLIED,
@@ -4383,6 +4512,7 @@ class JobManager:
         fair_share_exempt: bool = False,
         quota_exempt: bool = False,
         job_uuid: _uuid.UUID | None = None,
+        chat_copy_admission: ChatCopyAuthority | None = None,
     ) -> dict[str, Any]:
         """Create a job using the typed admission pipeline and legacy mapping."""
 
@@ -4406,6 +4536,7 @@ class JobManager:
             fair_share_exempt=fair_share_exempt,
             quota_exempt=quota_exempt,
             job_uuid=job_uuid,
+            **({"chat_copy_admission": chat_copy_admission} if chat_copy_admission is not None else {}),
         )
         return self._map_admission_result(result)
 
@@ -4739,7 +4870,7 @@ class JobManager:
                             "THEN dependency.status END AS terminal_status, "
                             "CASE WHEN dependency.status IN "
                             "('completed','failed','cancelled','quarantined') "
-                            "THEN dependency.cancellation_reason END AS cancellation_reason "
+                            f"THEN {dependency_cancellation_reason_sql('dependency')} END AS cancellation_reason "  # nosec B608
                             "FROM jobs AS child CROSS JOIN jobs AS dependency "
                             "WHERE child.uuid = %s AND dependency.uuid = %s "
                             "AND child.status = 'queued' "
@@ -4781,7 +4912,7 @@ class JobManager:
                             "THEN dependency.status END, "
                             "CASE WHEN dependency.status IN "
                             "('completed','failed','cancelled','quarantined') "
-                            "THEN dependency.cancellation_reason END "
+                            f"THEN {dependency_cancellation_reason_sql('dependency')} END "  # nosec B608
                             "FROM jobs AS child CROSS JOIN jobs AS dependency "
                             "WHERE child.uuid = ? AND dependency.uuid = ? "
                             "AND child.status = 'queued' "
@@ -6737,6 +6868,8 @@ class JobManager:
         try:
             if self.backend == "postgres":
                 where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())"]
+                if domain is None or domain in CHAT_COPY_DOMAINS:
+                    where.append(managed_job_copy_eligible_sql(postgres=True))
                 params: list[Any] = []
                 for column, value in scope:
                     if value is not None:
@@ -6851,6 +6984,8 @@ class JobManager:
                     "(leased_until IS NULL OR leased_until <= "
                     "STRFTIME('%Y-%m-%d %H:%M:%f','now'))",
                 ]
+                if domain is None or domain in CHAT_COPY_DOMAINS:
+                    where.append(managed_job_copy_eligible_sql(postgres=False))
                 params = []
                 for column, value in scope:
                     if value is not None:
@@ -8188,6 +8323,8 @@ class JobManager:
                             return False
                         if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
                             return False
+                        if not ChatJobsCopyRepository(cur, postgres=True).allows_copy_publication(base):
+                            return False
                         st = str(base.get("status"))
                         ct = base.get("completion_token")
                         if st in {"completed", "failed", "cancelled", "quarantined"}:
@@ -8469,6 +8606,8 @@ class JobManager:
                     ):
                         return False
                     if not mutation.worker_allowed(int(job_id), worker_id, lease_id, expected_uuid):
+                        return False
+                    if not ChatJobsCopyRepository(conn, postgres=False).allows_copy_publication(base):
                         return False
                     st = str(base.get("status"))
                     ct = base.get("completion_token")
@@ -9836,7 +9975,7 @@ class JobManager:
                 "THEN terminal_job.status ELSE 'cancelled' END, "
                 "depends_on_cancellation_reason = CASE WHEN terminal_job.status IN "
                 "('completed','failed','cancelled','quarantined') "
-                "THEN terminal_job.cancellation_reason ELSE 'pruned' END "
+                f"THEN {dependency_cancellation_reason_sql('terminal_job')} ELSE 'pruned' END "  # nosec B608
                 "FROM jobs AS terminal_job WHERE "
                 "terminal_job.uuid = dependency_edge.depends_on_job_uuid AND "
                 "terminal_job.id = ANY(%s)"
@@ -10137,6 +10276,8 @@ class JobManager:
                             if value:
                                 where_parts.append(f"{column} = %s")
                                 params.append(value)
+                        if domain is None or domain in CHAT_COPY_DOMAINS:
+                            where_parts.append(managed_job_copy_eligible_sql(postgres=True, allow_redacted=True))
                         where_clause = " WHERE " + " AND ".join(where_parts)
                         if dry_run and detail_top_k > 0:
                             cur.execute(
@@ -10249,6 +10390,8 @@ class JobManager:
                     if job_type:
                         where_parts.append("job_type = ?")
                         params.append(job_type)
+                    if domain is None or domain in CHAT_COPY_DOMAINS:
+                        where_parts.append(managed_job_copy_eligible_sql(postgres=False, allow_redacted=True))
                     where_clause = " WHERE " + " AND ".join(where_parts)
                     # Diagnostics in TEST_MODE: show which rows match the prune filter (SQLite)
                     try:
@@ -10340,7 +10483,7 @@ class JobManager:
                             "SELECT terminal_job.status FROM jobs AS terminal_job "
                             "WHERE terminal_job.uuid = job_dependencies.depends_on_job_uuid) IN "
                             "('completed','failed','cancelled','quarantined') "
-                            "THEN (SELECT terminal_job.cancellation_reason FROM jobs AS terminal_job "
+                            f"THEN (SELECT {dependency_cancellation_reason_sql('terminal_job')} FROM jobs AS terminal_job "  # nosec B608
                             "WHERE terminal_job.uuid = job_dependencies.depends_on_job_uuid) "
                             "ELSE 'pruned' END "
                             "WHERE depends_on_job_uuid IN ("
@@ -11835,11 +11978,17 @@ class JobManager:
         )
         with contextlib.closing(self._connect()) as conn:
             if self.backend == "postgres":
+                from psycopg import IsolationLevel
+
+                conn.isolation_level = IsolationLevel.READ_COMMITTED
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                    ChatJobsCopyRepository(cur, postgres=True).require_attachment_admission(int(job_id), job_uuid)
                     cur.execute(query, tuple(args))
                     row = cur.fetchone()
             else:
                 with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    ChatJobsCopyRepository(conn, postgres=False).require_attachment_admission(int(job_id), job_uuid)
                     row = conn.execute(query, tuple(args)).fetchone()
         return int(row["id"]) if row else 0
 
