@@ -25,6 +25,7 @@ Make the existing More tools menu reachable from the /chat composer bottom bar w
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 This is a scoped layout change within the existing composer. The existing menu and persistence controls retain their contracts, so no ADR is needed.
 Verified all 111 focused Vitest tests, scoped ESLint, and the mobile Chromium sticky-composer smoke test. The desktop Chromium capture shows More tools immediately left of History, and the dark-theme smoke passed the /chat checks before timing out on the later /chatbooks heading. The real-server cockpit suite was listed but not run. Bandit found no Python files in scope.
+Draft PR [#4561](https://github.com/rmusser01/tldw_server/pull/4561) targets dev. Scoped ESLint passed on the PR branch. The focused Vitest run passed 110 of 111 tests, and the Ctrl+Shift+U New Chat failure reproduced with the untouched dev toolbar. ADR-151 governs the existing chat workbench. The toolbar placement requires no new ADR.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
