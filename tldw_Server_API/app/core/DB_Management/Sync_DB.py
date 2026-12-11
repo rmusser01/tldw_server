@@ -9553,6 +9553,33 @@ class SyncDatabase:
             raise SyncStoreError(f"Sync envelope not found for server cursor: {server_cursor}")
         return _envelope_from_row(row)
 
+    def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope], *, connection: Any) -> list[SyncEnvelope]:
+        """Restore prior heads for a native placement which failed in its first product transaction."""
+        from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
+            RESEARCH_MEMBERSHIP_CHANGED,
+            unpublished_research_step,
+        )
+
+        root = group[0]
+        if (
+            root.domain != "notes.note" or root.apply_status != "conflict"
+            or root.apply_error_code != RESEARCH_MEMBERSHIP_CHANGED
+            or any(not unpublished_research_step(item) for item in group)
+            or any(item.apply_status != "pending" for item in group[1:])
+        ):
+            raise SyncStoreError("Invalid rejected Research placement")
+        retired = []
+        for item in group:
+            retired.append(self.mark_envelope_apply_status(
+                item.server_cursor, apply_status="superseded", apply_error_code=RESEARCH_MEMBERSHIP_CHANGED,
+                connection=connection,
+            ))
+            self._repoint_current_head_from_unprojected_row(
+                {"server_sequence": item.server_cursor, "dataset_id": item.dataset_id,
+                 "domain": item.domain, "entity_id": item.object_id}, connection=connection,
+            )
+        return retired
+
     def has_pending_personal_context_authority(
         self,
         dataset_id: str,

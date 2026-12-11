@@ -388,6 +388,24 @@ describe("migrated Research Workspace restoration", () => {
   );
 });
 
+it("restores editable relation tags at the observed link version after a canonical body changes", async () => {
+  const originalRequest = boundary.request.getMockImplementation()!;
+  boundary.request.mockImplementation(async (request) => {
+    if (request.path.endsWith("/context")) return { ...context(), capabilities: { versioned_quick_note_unlink: true } };
+    if (request.path.includes("/notes/research-workspace/")) return [{
+      id: "canonical", workspace_note_id: 14, workspace_tags: ["mineral"], workspace_link_version: 4, membership_version: 10
+    }];
+    if (request.path === "/api/v1/notes/canonical") return {
+      id: "canonical", title: "Basalt", content: "Fresh body", version: 8, keywords: ["library-only"]
+    };
+    return originalRequest(request);
+  });
+  await expect(restore()).resolves.toBe(true);
+  expect(useWorkspaceStore.getState().currentNote).toMatchObject({
+    id: "canonical", version: 8, keywords: ["mineral"],
+    workspaceTagBase: { workspaceId: "original", tags: ["mineral"], version: 4 },
+  });
+});
 it.each(["active", "deleted"])("resolves exact owned %s history after a lightweight search", async state => {
   const history = { origin: "knowledge_qa", research: { workspace_id: "original", import_id: "import-a", sources: [] } }
   boundary.request.mockImplementation(async ({ path }: { path: string }) => {

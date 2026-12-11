@@ -757,7 +757,7 @@ const BrowserSpeechArtifactViewer: React.FC<BrowserSpeechArtifactViewerProps> = 
   )
 }
 
-const renderQuickNotesSection = (onCollapse: () => void) => (
+const renderQuickNotesSection = (onCollapse: () => void, serverWorkspaceId?: string | null, noteWriteWorkspaceId?: string | null) => (
   <Suspense
     fallback={
       <div className="flex min-h-[220px] flex-1 items-center justify-center border-t border-border px-4 py-3 text-sm text-text-muted">
@@ -765,7 +765,7 @@ const renderQuickNotesSection = (onCollapse: () => void) => (
       </div>
     }
   >
-    <QuickNotesSection onCollapse={onCollapse} />
+    <QuickNotesSection onCollapse={onCollapse} serverWorkspaceId={serverWorkspaceId} noteWriteWorkspaceId={noteWriteWorkspaceId} />
   </Suspense>
 )
 
@@ -774,6 +774,8 @@ const renderQuickNotesSection = (onCollapse: () => void) => (
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface StudioPaneProps {
+  serverWorkspaceId?: string | null
+  noteWriteWorkspaceId?: string | null
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Callback to focus or open the workspace Sources pane/tab */
@@ -790,6 +792,7 @@ interface StudioPaneProps {
  * StudioPane - Right pane for generating outputs
  */
 export const StudioPane: React.FC<StudioPaneProps> = ({
+  serverWorkspaceId, noteWriteWorkspaceId,
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
@@ -3228,7 +3231,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
       <div className={notesExpanded ? "flex min-h-[220px] flex-1 flex-col" : "shrink-0"}>
         {notesExpanded ? (
-          renderQuickNotesSection(() => setNotesExpanded(false))
+          renderQuickNotesSection(() => setNotesExpanded(false), serverWorkspaceId, noteWriteWorkspaceId)
         ) : (
           <h3>
             <button

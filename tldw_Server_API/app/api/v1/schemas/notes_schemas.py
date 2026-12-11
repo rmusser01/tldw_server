@@ -118,7 +118,16 @@ class NoteBase(BaseModel):
     message_id: str | None = Field(None, description="Optional message ID backlink")
 
 
-class NoteCreate(NoteBase, NoteProvenanceWrite):
+class ResearchWorkspaceNoteWrite(BaseModel):
+    research_workspace_tags: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
+    expected_workspace_link_version: int | None = Field(default=None, ge=1)
+    research_workspace_id: str | None = Field(
+        default=None, min_length=1, max_length=128,
+        description="Explicitly attach this canonical Note to the authenticated Research workspace.",
+    )
+
+
+class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
     # Override to allow optional title when auto_title is used
     title: str | None = Field(
         None,
@@ -185,7 +194,7 @@ class NoteCreate(NoteBase, NoteProvenanceWrite):
         return result
 
 
-class NoteUpdate(NoteProvenanceWrite):
+class NoteUpdate(NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
     title: str | None = Field(None, min_length=1, max_length=255, description="New title for the note")
     content: str | None = Field(None, min_length=1, max_length=5000000, description="New content for the note (max 5MB)")
     conversation_id: str | None = Field(None, description="Optional conversation ID backlink")
@@ -279,7 +288,14 @@ class NoteFoldersListResponse(BaseModel):
     count: int = Field(default=0, ge=0, description="Number of returned folders")
 
 
+class ResearchWorkspaceLinkHead(BaseModel):
+    workspace_id: str
+    version: int
+    tags: list[str]
+
+
 class NoteResponse(NoteBase):
+    research_workspace_link: ResearchWorkspaceLinkHead | None = Field(default=None, exclude_if=lambda value: value is None)
     content: str = Field(..., description="Note body; portable export may add or remove provenance markers")
     knowledge_provenance_state: Literal["unsupported", "absent", "active", "deleted"] = "unsupported"
     knowledge_provenance_version: ProvenanceVersion | None = None
@@ -669,6 +685,13 @@ class NoteSearchResult(NoteResponse):
             "the matched terms. Null when only the title matched, for tag-only and title-only searches."
         ),
     )
+
+
+class ResearchQuickNoteResult(NoteResponse):
+    workspace_note_id: int | None = None
+    membership_version: int | None = None
+    workspace_tags: list[str] = Field(default_factory=list)
+    workspace_link_version: int | None = None
 
 
 class NotesSearchResponse(NotesListResponse):

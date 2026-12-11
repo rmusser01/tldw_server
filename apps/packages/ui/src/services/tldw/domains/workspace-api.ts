@@ -397,6 +397,7 @@ export interface WorkspaceRootsResponse {
 }
 
 export interface WorkspaceCapabilitiesResponse {
+  versioned_quick_note_unlink?: boolean
   workspace_id: string
   workspace_profile: WorkspaceProfile
   workspace_kind: string
@@ -624,6 +625,8 @@ export interface ResearchWorkspaceOutputStatusResponse
 }
 
 export interface WorkspaceNoteApiResponse {
+  canonical_note_id?: string | null
+  canonical_version?: number | null
   id: number
   workspace_id: string
   title: string

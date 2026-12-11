@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     UniqueConstraintError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
@@ -52,6 +53,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     WorkspaceSourceSavedViewNotFoundError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
@@ -1098,6 +1100,7 @@ class WorkspaceStore:
             WorkspaceCloneSnapshot,
         )
 
+        require_existing_product_owner(self._ctx.db)
         if not isinstance(workspace_id, str) or not workspace_id.strip():
             raise CloneSnapshotUnavailable(cleanup_state="complete")
 
@@ -1187,9 +1190,8 @@ class WorkspaceStore:
                 (workspace_id,),
             )
             note_rows = read_rows(
-                "SELECT * FROM workspace_notes WHERE workspace_id = ? AND deleted = ? "
-                "ORDER BY last_modified DESC",
-                (workspace_id, active_value),
+                research_quick_notes.project_sql(self._ctx) + " AND w.deleted = ? ORDER BY last_modified DESC",
+                (self._ctx.owner_user_id, workspace_id, active_value),
             )
             artifact_rows = read_rows(
                 "SELECT * FROM workspace_artifacts WHERE workspace_id = ? ORDER BY created_at DESC",
@@ -6170,6 +6172,16 @@ class WorkspaceStore:
             note = dict(row)
         return note
 
+    def link_canonical_quick_note(self, workspace_id: str, note_id: str, *, owner_id: str, tags: list[str] | None = None) -> dict | None:
+        """Return the workspace row for an explicit canonical attachment."""
+        require_existing_product_owner(self._ctx.db)
+        return research_quick_notes.link(self, workspace_id, note_id, owner_id, tags)
+
+    def search_research_quick_notes(self, workspace_id: str, tag: str, query: str, limit: int, offset: int = 0) -> list[dict]:
+        """Read the canonical Notes available to the Research editor."""
+        require_existing_product_owner(self._ctx.db)
+        return research_quick_notes.search(self._ctx, workspace_id, tag, query, limit, offset)
+
     def _get_workspace_note(
         self,
         workspace_id: str,
@@ -6177,13 +6189,13 @@ class WorkspaceStore:
         *,
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
-        deleted_clause = "" if include_deleted else " AND deleted = 0"
+        require_existing_product_owner(self._ctx.db)
+        deleted_clause = "" if include_deleted else " AND NOT w.deleted"
         cursor = self._ctx.execute_query(
-            f"SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ?{deleted_clause}",  # nosec B608
-            (workspace_id, note_id),
+            research_quick_notes.project_sql(self._ctx) + " AND w.id=?" + deleted_clause,
+            (self._ctx.owner_user_id, workspace_id, note_id),
         )
-        row = cursor.fetchone()
-        return dict(row) if row else None
+        return research_quick_notes.projection(cursor.fetchone())
 
     def get_workspace_note(
         self,
@@ -6197,11 +6209,12 @@ class WorkspaceStore:
 
     def list_workspace_notes(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all non-deleted notes for a workspace."""
+        require_existing_product_owner(self._ctx.db)
         cursor = self._ctx.execute_query(
-            "SELECT * FROM workspace_notes WHERE workspace_id = ? AND deleted = 0 ORDER BY last_modified DESC",
-            (workspace_id,),
+            research_quick_notes.project_sql(self._ctx) + " AND NOT w.deleted ORDER BY last_modified DESC",
+            (self._ctx.owner_user_id, workspace_id),
         )
-        return [dict(row) for row in cursor.fetchall()]
+        return [research_quick_notes.projection(row) for row in cursor.fetchall()]
 
     def update_workspace_note(
         self,
@@ -6212,14 +6225,16 @@ class WorkspaceStore:
         expected_version: int,
     ) -> dict[str, Any]:
         """Update a workspace note with optimistic locking."""
-        existing = self._get_workspace_note(workspace_id, note_id)
+        existing = self._get_workspace_note(workspace_id, note_id, include_deleted=True)
         if existing is None:
             raise ConflictError(  # noqa: TRY003
                 f"Workspace note '{note_id}' not found.",
                 entity="workspace_notes",
                 entity_id=str(note_id),
             )
-        if existing["version"] != expected_version:
+        if existing.get("canonical_note_id"):
+            return research_quick_notes.update(self, workspace_id, existing, updates, expected_version)
+        if existing["deleted"] or existing["version"] != expected_version:
             raise ConflictError(  # noqa: TRY003
                 f"Note '{note_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspace_notes",
@@ -6234,9 +6249,11 @@ class WorkspaceStore:
                 params.append(updates[col])
         query = (
             f"UPDATE workspace_notes SET {', '.join(set_clauses)} "  # nosec B608 - column names are fixed above
-            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 RETURNING *"
+            "WHERE workspace_id = ? AND id = ? AND version = ? AND deleted = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM research_quick_note_links l WHERE l.native_note=workspace_notes.id "
+            "AND l.workspace_id=workspace_notes.workspace_id AND l.owner_id=?) RETURNING *"
         )
-        params.extend([workspace_id, note_id, expected_version])
+        params.extend([workspace_id, note_id, expected_version, self._ctx.owner_user_id])
         with self._ctx.transaction() as conn:
             updated = conn.execute(query, tuple(params)).fetchone()
             if updated is None:
@@ -6247,10 +6264,26 @@ class WorkspaceStore:
                 )
             return dict(updated)
 
-    def delete_workspace_note(self, workspace_id: str, note_id: int) -> None:
+    def delete_workspace_note(self, workspace_id: str, note_id: int, *, expected_version: int | None = None) -> None:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
+            if expected_version is not None:
+                lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                native = conn.execute(
+                    "SELECT version,deleted FROM workspace_notes WHERE workspace_id=? AND id=?" + lock,  # nosec B608 - fixed lock suffix
+                    (workspace_id, note_id),
+                ).fetchone()
+                link = conn.execute(
+                    "SELECT note_id FROM research_quick_note_links WHERE owner_id=? AND workspace_id=? AND native_note=?",
+                    (self._ctx.owner_user_id, workspace_id, note_id),
+                ).fetchone()
+                revision = native["version"] if native and not native["deleted"] else None
+                if link and revision is not None:
+                    target = conn.execute("SELECT version FROM notes WHERE id=? AND NOT deleted" + lock, (link["note_id"],)).fetchone()  # nosec B608 - fixed lock suffix
+                    revision = revision + target["version"] - 1 if target is not None else None
+                if revision != expected_version:
+                    raise ConflictError("Quick Note version mismatch", entity="workspace_notes", entity_id=str(note_id))
             conn.execute(
                 "UPDATE workspace_notes SET deleted = 1, last_modified = ?, version = version + 1 "
                 "WHERE workspace_id = ? AND id = ? AND deleted = 0",

@@ -18,7 +18,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 
 from .errors import SyncMaterializationContractError, SyncStoreError
 from .materializers.base import MaterializationResult
-from .materializers.guarded_product_mutation import GuardedProductMutation
+from .materializers.guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
+    has_guard_required_routing_key,
+)
 from .materializers.notes import NotesMaterializer
 from .models import (
     SyncDataset,
@@ -141,7 +145,8 @@ def notes_provenance_bootstrap_matches_source(
 
 
 def project_notes_provenance(
-    envelope: SyncEnvelope, *, store: SyncV2Store, note_db: CharactersRAGDB
+    envelope: SyncEnvelope, *, store: SyncV2Store, note_db: CharactersRAGDB,
+    guarded_mutation: GuardedProductMutation | None = None,
 ) -> MaterializationResult:
     """Commit both product records before atomically checkpointing both Sync states."""
     core = NotesMaterializer(note_db)
@@ -185,15 +190,33 @@ def project_notes_provenance(
                 ),
             )
         )
+    guarded_parent = next((
+        member for member, _ in pending
+        if member.domain == "notes.note" and has_guard_required_routing_key(member.routing_metadata)
+    ), None)
+    if guarded_parent is not None:
+        if guarded_mutation is None or not guarded_mutation.supports_step(
+            "notes.note", guarded_parent.operation, guarded_parent.routing_metadata
+        ):
+            raise SyncMaterializationContractError()
+        guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
     try:
-        with note_db.transaction() as conn:
+        with note_db.savepoint_transaction() if guarded_parent is not None else note_db.transaction() as conn:
+            if guarded_parent is not None:
+                guarded_mutation.before(conn)
             for member, projected_state in pending:
                 if is_notes_provenance_bootstrap(member, str(note_db.owner_user_id)):
                     if not notes_provenance_bootstrap_matches_source(note_db, member):
                         raise SyncStoreError("notes_provenance_bootstrap_source_changed")
                     continue
                 if member.domain == "notes.note":
-                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn, store=store)
+                    if guarded_parent is not None and core.verify_research_receipt(conn, member, projected_state.object_revision, guarded_mutation):
+                        continue
+                    receipt = None
+                    if guarded_parent is not None and member.base_server_cursor is None:
+                        receipt = core.first_create_receipt(member, store, projected_state.object_revision)
+                    core.project_product(member, object_revision=projected_state.object_revision, conn=conn,
+                                         store=store, first_create_receipt=receipt)
                 else:
                     # Applied parent state is authoritative at this projection position;
                     # a later accepted delete may already be the durable current head.
@@ -212,6 +235,13 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
+            if guarded_parent is not None and guarded_mutation.after is not None:
+                guarded_mutation.after(conn, guarded_parent.object_id)
+    except ResearchNoteMembershipConflict:
+        store.mark_envelope_apply_status(
+            guarded_parent.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed"
+        )
+        return MaterializationResult(status="conflict", error_code="research_note_membership_changed")
     except Exception:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
         for _, projected_state in pending:
             store.mark_envelope_apply_status(

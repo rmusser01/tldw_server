@@ -4040,6 +4040,15 @@ const coerceWorkspaceNoteForRehydrate = (candidate: unknown): WorkspaceNote => {
           (keyword): keyword is string => typeof keyword === "string",
         )
       : [],
+    workspaceTagBase: isRecord(candidate.workspaceTagBase) && typeof candidate.workspaceTagBase.workspaceId === "string" &&
+      typeof candidate.workspaceTagBase.version === "number" && Number.isSafeInteger(candidate.workspaceTagBase.version) &&
+      Array.isArray(candidate.workspaceTagBase.tags) && candidate.workspaceTagBase.tags.every((tag) => typeof tag === "string")
+      ? {
+          workspaceId: candidate.workspaceTagBase.workspaceId,
+          authority: typeof candidate.workspaceTagBase.authority === "string" ? candidate.workspaceTagBase.authority : undefined,
+          version: candidate.workspaceTagBase.version,
+          tags: candidate.workspaceTagBase.tags,
+        } : undefined,
     ...knowledgeNoteHead(candidate),
     pendingKnowledgeProvenance:
       validateKnowledgeNoteProvenance(candidate.pendingKnowledgeProvenance) ||

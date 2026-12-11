@@ -31,6 +31,7 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS, selected_for_device
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
+from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
 from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.prompt_artifacts import FEATURE as PROMPT_ARTIFACTS
@@ -65,6 +66,7 @@ from .materializers import MaterializationResult, SyncMaterializer
 from .materializers.guarded_product_mutation import (
     GuardedProductMutation,
     has_guard_required_routing_key,
+    unpublished_research_step,
 )
 from .models import (
     DEFAULT_M1_ENCRYPTION_POLICY,
@@ -2860,11 +2862,13 @@ class SyncV2Service:
         from .chat_files import available as chat_files_available
         from .chat_first_link import available as chat_first_link_available
         from .media_originals import available as media_originals_available
-        from .notes_purge_receipts import capability as notes_purge_capability
+        from .notes_purge_receipts import capability as notes_purge_capability, quick_notes_available
 
+        purge_features = notes_purge_capability(self, dataset)
         files_ready = chat_files_available(self, dataset)
         compatibility_flags: dict[str, bool] = {
             OWNED_WORKSPACES: reading_available(self.settings, dataset),
+            RESEARCH_QUICK_NOTES: reading_available(self.settings, dataset) and quick_notes_available(self, dataset, purge_features, user_id),
             RESEARCH_SOURCES: reading_available(self.settings, dataset) and media_originals_available(self, dataset),
             PERSONAL_COLLECTIONS: reading_available(self.settings, dataset),
             PROMPT_ARTIFACTS: reading_available(self.settings, dataset),
@@ -2915,7 +2919,7 @@ class SyncV2Service:
             ) | ({"chat.message": [1, 2]} if files_ready and dataset is not None else {}),
             quota=quota,
             supports_attachments=self.settings.supports_attachments,
-            features=notes_purge_capability(self, dataset),
+            features=purge_features,
             compatibility_flags=compatibility_flags,
             server_time=self.clock() or None,
             warnings=warnings,
@@ -10220,21 +10224,20 @@ class SyncV2Service:
                     dataset,
                     envelope,
                 )
-            if guarded_mutation is None:
-                from .materializers.notes import NotesMaterializer
-                from .notes_provenance import is_notes_provenance_bootstrap, project_notes_provenance, provenance_pair
-                if isinstance(materializer, NotesMaterializer) and (len(provenance_pair(envelope, store)) == 2 or is_notes_provenance_bootstrap(envelope, str(materializer.note_db.owner_user_id))):
-                    result = project_notes_provenance(envelope, store=store, note_db=materializer.note_db)
-                else:
-                    result = materializer.apply(clear_envelope, store=store)
-            else:
+            from .materializers.notes import NotesMaterializer
+            from .notes_provenance import is_notes_provenance_bootstrap, project_notes_provenance, provenance_pair
+            if guarded_mutation is not None:
                 guarded_mutation.require_identity(envelope.domain, envelope.object_id)
-                result = materializer.apply(
-                    clear_envelope,
-                    store=store,
-                    guarded_mutation=guarded_mutation,
-                )
-            if result.status == "conflict":
+            if isinstance(materializer, NotesMaterializer) and (
+                len(provenance_pair(envelope, store)) == 2
+                or is_notes_provenance_bootstrap(envelope, str(materializer.note_db.owner_user_id))
+            ):
+                result = project_notes_provenance(envelope, store=store, note_db=materializer.note_db, guarded_mutation=guarded_mutation)
+            elif guarded_mutation is None:
+                result = materializer.apply(clear_envelope, store=store)
+            else:
+                result = materializer.apply(clear_envelope, store=store, guarded_mutation=guarded_mutation)
+            if result.status == "conflict" and result.error_code != "research_note_membership_changed":
                 self._store_materialization_conflict(
                     envelope.dataset_id,
                     self._envelope_snapshot(envelope, store=store),
@@ -10653,6 +10656,8 @@ class SyncV2Service:
         envelope: SyncEnvelope,
     ) -> SyncEnvelope:
         """Expose the applied Notes revision while preserving the stored replay fingerprint."""
+        if unpublished_research_step(envelope):
+            raise SyncStoreError("research_note_placement_pending")
         if (
             envelope.domain != "notes.note"
             or envelope.object_revision is not None
@@ -11451,6 +11456,8 @@ class SyncV2Service:
             )
             if not page:
                 break
+            if any(unpublished_research_step(envelope) for envelope in page):
+                raise SyncStoreError("research_note_placement_pending")
             envelopes.extend(page)
             if len(envelopes) > max_candidates:
                 raise SyncStoreError("sync_restore_candidate_limit_exceeded")

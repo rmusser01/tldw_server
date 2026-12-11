@@ -1513,6 +1513,12 @@ def test_inline_note_create_captures_one_complete_ordered_group(
     stored_note = chacha_db.get_note_by_id(note["id"])
     assert stored_note is not None
     assert stored_note["version"] == 1
+    # The canonical Note has to prove its physical origin to a later Research
+    # placement even when its initial save also authored keywords or folders.
+    from tldw_Server_API.app.core.DB_Management.research_quick_note_exchange import _note_target
+
+    with chacha_db.transaction() as conn:
+        _note_target(sync_service, chacha_db, conn, group[0].dataset_id, note["id"])
 
 
 def _organization_labels(note: dict) -> tuple[list[str], list[str]]:

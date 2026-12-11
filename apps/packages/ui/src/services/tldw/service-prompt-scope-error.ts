@@ -129,6 +129,8 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/workspaces\/[^/]+\/outputs\/[A-Za-z0-9_-]+$/.test(pathname)) return requestMethod === "GET"
   if (/^\/api\/v1\/workspaces\/[^/]+$/.test(pathname)) return ["GET", "PUT"].includes(requestMethod)
   if (/^\/api\/v1\/workspaces\/[^/]+\/sources$/.test(pathname)) return ["GET", "POST"].includes(requestMethod)
+  if (/^\/api\/v1\/notes\/research-workspace\/[^/]+$/.test(pathname)) return requestMethod === "GET"
+  if (/^\/api\/v1\/workspaces\/[^/]+\/notes\/[1-9][0-9]*\/versions\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "DELETE"
   if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/layout$/.test(pathname)) return requestMethod === "PATCH"
   if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/selection$/.test(pathname)) return requestMethod === "PUT"
   if (pathname === "/api/v1/data-tables/generate") return requestMethod === "POST"

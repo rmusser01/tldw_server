@@ -98,6 +98,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -174,7 +175,9 @@ from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
 
-router = APIRouter()
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+router = APIRouter(route_class=NotesPublicationRoute)
 
 WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
@@ -668,6 +671,8 @@ def _workspace_artifact_version_for_export(
 def _note_to_response(note: dict) -> WorkspaceNoteResponse:
     """Convert a workspace note DB row dict to a WorkspaceNoteResponse schema."""
     return WorkspaceNoteResponse(
+        canonical_note_id=note.get("canonical_note_id"),
+        canonical_version=note.get("canonical_version"),
         id=note["id"],
         workspace_id=note["workspace_id"],
         title=note["title"],
@@ -2818,7 +2823,7 @@ async def delete_artifact(
 @router.get(
     "/{workspace_id}/notes",
     response_model=list[WorkspaceNoteResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace notes",
 )
 async def list_notes(
@@ -2839,7 +2844,7 @@ async def list_notes(
     "/{workspace_id}/notes",
     response_model=WorkspaceNoteResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add note to workspace",
 )
 async def add_note(
@@ -2860,7 +2865,7 @@ async def add_note(
 @router.put(
     "/{workspace_id}/notes/{note_id}",
     response_model=WorkspaceNoteResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace note",
 )
 async def update_note(
@@ -2877,6 +2882,8 @@ async def update_note(
         updates["keywords_json"] = json.dumps(body.keywords)
     try:
         note = db.workspace_store.update_workspace_note(workspace_id, note_id, updates, expected_version=body.version)
+    except ResearchQuickNoteCheckpointPending as exc:
+        raise HTTPException(status_code=503, detail="Research Note checkpoint pending. Retry the same update.") from exc
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to update workspace note") from exc
     return _note_to_response(note)
@@ -2885,7 +2892,7 @@ async def update_note(
 @router.delete(
     "/{workspace_id}/notes/{note_id}",
     status_code=204,
-    dependencies=[Depends(WORKSPACES_DELETE_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)],
     summary="Delete workspace note",
 )
 async def delete_note(
@@ -2900,6 +2907,22 @@ async def delete_note(
         db.workspace_store.delete_workspace_note(workspace_id, note_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace note") from exc
+
+
+@router.delete(
+    "/{workspace_id}/notes/{note_id}/versions/{expected_version}", status_code=204,
+    dependencies=[Depends(require_expected_user_if_present), Depends(WORKSPACES_DELETE_RATE_LIMIT)], summary="Remove the observed workspace note association",
+)
+async def unlink_workspace_note_version(
+    workspace_id: str, note_id: int, expected_version: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    current_user: User = Depends(get_request_user),
+):
+    _require_workspace(db, workspace_id)
+    try:
+        db.workspace_store.delete_workspace_note(workspace_id, note_id, expected_version=expected_version)
+    except (ConflictError, InputError, CharactersRAGDBError) as exc:
+        raise map_db_error_to_http(exc, default_detail="Workspace note changed") from exc
 
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────

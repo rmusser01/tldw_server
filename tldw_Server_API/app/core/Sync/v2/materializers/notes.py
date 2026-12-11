@@ -25,7 +25,11 @@ from ..models import (
 )
 from ..store import SyncV2Store
 from .base import MaterializationResult
-from .guarded_product_mutation import GuardedProductMutation, has_guard_required_routing_key
+from .guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
+    has_guard_required_routing_key,
+)
 from .satisfied_tombstone import (
     held_by_another_dataset,
     is_foreign_device_tombstone,
@@ -188,33 +192,16 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            first_create_receipt = None
-            native_create = (
-                envelope.device_id == _SERVER_ORIGIN_DEVICE_ID and envelope.operation == "upsert"
-                and envelope.base_server_cursor is None and envelope.routing_metadata.get("source") == "server_api"
-                and envelope.routing_metadata.get("server_owner_user_id") == str(self.note_db.owner_user_id)
-            )
-            if current_state is None and (is_first_link_peer_create(store.get_dataset(envelope.dataset_id), envelope) or native_create):
-                if held_by_another_dataset(store, dataset_id=envelope.dataset_id, domain=self.domain, object_id=object_id):
-                    raise NoteAdoptionRequired("Another dataset holds this Notes identity", entity="notes")
-                identity = [
-                    envelope.dataset_id,
-                    object_id,
-                    envelope.device_id,
-                    envelope.client_envelope_id,
-                    envelope.server_cursor,
-                    object_revision,
-                    object_hash,
-                ]
-                first_create_receipt = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+            first_create_receipt = self.first_create_receipt(envelope, store, object_revision) if current_state is None else None
             if guarded_mutation is None:
                 self.project_product(envelope, object_revision=object_revision, conn=None, store=store, first_create_receipt=first_create_receipt)
             else:
                 with self.note_db.savepoint_transaction() as conn:
                     guarded_mutation.before(conn)
-                    self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
-                    if guarded_mutation.after is not None:
-                        guarded_mutation.after(conn, object_id)
+                    if not self.verify_research_receipt(conn, envelope, object_revision, guarded_mutation):
+                        self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
+                        if guarded_mutation.after is not None:
+                            guarded_mutation.after(conn, object_id)
             deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(
@@ -232,6 +219,12 @@ class NotesMaterializer:
                 envelope.server_cursor,
                 apply_status="applied",
             )
+        except ResearchNoteMembershipConflict:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed",
+                apply_error_message="The Research Note membership changed",
+            )
+            return MaterializationResult(status="conflict", error_code="research_note_membership_changed")
         except CapturedNoteSourceChanged:
             result = _conflict_result(reason="notes_first_link_source_changed", envelope=envelope, current_state=current_state)
             store.mark_envelope_apply_status(
@@ -268,6 +261,42 @@ class NotesMaterializer:
             )
 
         return MaterializationResult(status="applied")
+
+    @staticmethod
+    def verify_research_receipt(conn, envelope, revision, guard):
+        """A lost checkpoint can publish an exact committed Note without rewriting its body."""
+        if guard.committed_receipt is None or not guard.committed_receipt(conn):
+            return False
+        if not (envelope.operation == "upsert" and envelope.device_id == _SERVER_ORIGIN_DEVICE_ID
+                and envelope.routing_metadata.get("source") in {"notes-api", "research-workspace-note-edit"}):
+            raise SyncMaterializationContractError()
+        current = conn.execute(
+            "SELECT version,title,content,conversation_id,message_id FROM notes WHERE id=? AND NOT deleted",
+            (envelope.object_id,),
+        ).fetchone()
+        if (not current or current["version"] != revision or any(
+            current[field] != envelope.payload.get(field) for field in ("title", "content", "conversation_id", "message_id")
+        )):
+            raise CapturedNoteSourceChanged("The committed Research Note changed", entity="notes")
+        return True
+
+    def first_create_receipt(self, envelope: SyncEnvelope, store: SyncV2Store, revision: int) -> str | None:
+        """Bind an initial native or peer creation to the durable journal identity."""
+        native_create = (
+            envelope.device_id == _SERVER_ORIGIN_DEVICE_ID and envelope.operation == "upsert"
+            and envelope.base_server_cursor is None
+            and (envelope.routing_metadata.get("source") == "server_api" or (
+                envelope.routing_metadata.get("source") == "notes-api" and envelope.mutation_group_id is not None
+            ))
+            and envelope.routing_metadata.get("server_owner_user_id") == str(self.note_db.owner_user_id)
+        )
+        if not (native_create or is_first_link_peer_create(store.get_dataset(envelope.dataset_id), envelope)):
+            return None
+        if held_by_another_dataset(store, dataset_id=envelope.dataset_id, domain=self.domain, object_id=envelope.object_id):
+            raise NoteAdoptionRequired("Another dataset holds this Notes identity", entity="notes")
+        identity = [envelope.dataset_id, envelope.object_id, envelope.device_id, envelope.client_envelope_id,
+                    envelope.server_cursor, revision, envelope.payload_hash or ""]
+        return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
     def _apply_unheld_tombstone(
         self,

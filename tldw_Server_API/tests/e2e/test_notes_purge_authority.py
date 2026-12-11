@@ -47,11 +47,16 @@ def digest(value):
 
 @pytest.fixture
 def home(journal, tmp_path_factory, tmp_path, monkeypatch, request):
+    return provision_home(journal, tmp_path_factory, tmp_path, monkeypatch, reserved=getattr(request, "param", None) == "reserved")
+
+
+def provision_home(journal, tmp_path_factory, tmp_path, monkeypatch, *, reserved=False):
+    """Provision the real external ledger for the supplied authenticated product and journal."""
     client = journal.client
     proofs = {name: secrets.token_hex(32) for name in ("device-a", "device-b")}
     for device, proof in proofs.items():
         assert register(client, device, proof).status_code == 200
-    if getattr(request, "param", None) == "reserved":
+    if reserved:
         reserved = client.post(BASE + "/profile/bootstrap", json={
             "mode": "offline_sync", "device_id": "device-a", "requested_domains": [],
             "client_instance": {"manual_profile_reservation_v1": True},

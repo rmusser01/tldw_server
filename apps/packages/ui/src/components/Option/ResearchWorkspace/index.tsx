@@ -1,3 +1,6 @@
+import { researchQuickNotesPath, researchQuickNoteTagBase, type ResearchQuickNoteLinkFields } from "@/services/research-quick-notes"
+import { requestScopeFields, servicePromptAuthorityKey } from "@/services/tldw/domains/service-prompts"
+import { knowledgeNoteHead, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
 import type { SourceLayoutWitness } from "./source-layout";
 import { bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec";
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts";
@@ -377,7 +380,7 @@ type WorkspaceNoteKeywordLike =
       name?: string
     }
 
-type WorkspaceNoteSearchItem = {
+type WorkspaceNoteSearchItem = ResearchQuickNoteLinkFields & {
   id?: string | number
   title?: string
   content?: string
@@ -395,6 +398,11 @@ type WorkspaceNotesSearchResponse =
       results?: WorkspaceNoteSearchItem[]
       items?: WorkspaceNoteSearchItem[]
     }
+
+type SearchableWorkspaceNote = WorkspaceGlobalSearchNoteDocument & {
+  workspaceTagBase?: ReturnType<typeof researchQuickNoteTagBase>
+  readScope?: { authority: string; signal: AbortSignal }
+}
 
 type WorkspaceStorageUsageState = {
   usedBytes: number
@@ -1195,7 +1203,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const [transferSourcesRequest, setTransferSourcesRequest] =
     React.useState<TransferSourcesModalLaunchRequest | null>(null)
   const [workspaceSearchNotes, setWorkspaceSearchNotes] = React.useState<
-    WorkspaceGlobalSearchNoteDocument[]
+    SearchableWorkspaceNote[]
   >([])
   const globalSearchInputRef = React.useRef<InputRef | null>(null)
 
@@ -1351,6 +1359,10 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const workspaceServerReconcileQueueRef = React.useRef<Map<string, Promise<void>>>(new Map())
   const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
     React.useState<string | null>(null)
+  const linkedQuickNotesWorkspaceId =
+    workspaceId && serverWorkspaceIdentity === workspaceId &&
+    workspaceCapabilities?.workspace_id === workspaceId && workspaceCapabilities.versioned_quick_note_unlink
+      ? workspaceId : null
   const isMountedRef = React.useRef(false)
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
@@ -2392,17 +2404,22 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       return
     }
 
-    let cancelled = false
-
+    const controller = new AbortController()
     const loadWorkspaceSearchNotes = async () => {
+      let scope: ServicePromptSnapshot | undefined
       try {
+        if (linkedQuickNotesWorkspaceId) scope = await loadServicePromptSnapshot([], { signal: controller.signal })
         const response = await bgRequest<WorkspaceNotesSearchResponse>({
-          path: buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
+          ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
+          path: linkedQuickNotesWorkspaceId
+            ? researchQuickNotesPath(linkedQuickNotesWorkspaceId, normalizedWorkspaceTag, WORKSPACE_NOTE_SEARCH_LIMIT)
+            : buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
           method: "GET"
         })
-        if (cancelled) return
+        if (controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
 
-        const noteById = new Map<string | number, WorkspaceGlobalSearchNoteDocument>()
+        const noteById = new Map<string | number, SearchableWorkspaceNote>()
+        const readScope = scope && { authority: servicePromptAuthorityKey(scope.requestScope), signal: controller.signal }
         for (const note of pickNotesArray(response)) {
           if (
             !(typeof note.id === "string" && note.id.trim()) &&
@@ -2410,29 +2427,40 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           ) {
             continue
           }
+          const workspaceTagBase = linkedQuickNotesWorkspaceId
+            ? researchQuickNoteTagBase(linkedQuickNotesWorkspaceId, note, readScope?.authority) : undefined
           noteById.set(note.id, {
             id: note.id,
             title: note.title || "",
             content: note.content || "",
-            keywords: extractNoteKeywords(note),
+            keywords: workspaceTagBase?.tags ?? extractNoteKeywords(note),
+            workspaceTagBase,
+            readScope,
             isDraft: false
           })
         }
 
         setWorkspaceSearchNotes(Array.from(noteById.values()))
       } catch {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setWorkspaceSearchNotes([])
         }
+      } finally {
+        scope?.release()
       }
     }
 
+    const refresh = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === workspaceId) void loadWorkspaceSearchNotes()
+    }
+    window.addEventListener("research-quick-notes-changed", refresh)
     void loadWorkspaceSearchNotes()
 
     return () => {
-      cancelled = true
+      window.removeEventListener("research-quick-notes-changed", refresh)
+      controller.abort()
     }
-  }, [workspaceId, workspaceTag])
+  }, [workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
 
   const hydrateAndFocusNote = React.useCallback(
     async (result: WorkspaceGlobalSearchResult) => {
@@ -2441,16 +2469,28 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
         (typeof result.noteId === "string" || Number.isFinite(result.noteId)) &&
         currentNote?.id !== result.noteId
       ) {
+        const listed = workspaceSearchNotes.find(item => item.id === result.noteId)
+        let scope: ServicePromptSnapshot | undefined
         try {
+          if (listed?.readScope) {
+            scope = await loadServicePromptSnapshot([], { signal: listed.readScope.signal })
+            if (servicePromptAuthorityKey(scope.requestScope) !== listed.readScope.authority) return
+          }
           const note = await bgRequest<WorkspaceNoteSearchItem>({
+            ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
             path: buildWorkspaceNotePath(result.noteId),
             method: "GET"
           })
+          if (!isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
+              useWorkspaceStore.getState().workspaceId !== workspaceId || String(note.id) !== String(result.noteId)) return
+          const workspaceTagBase = listed?.workspaceTagBase
           loadNote({
             id: result.noteId,
             title: note.title || "",
-            content: note.content || "",
-            keywords: extractNoteKeywords(note),
+            content: retainKnowledgeNoteProvenance(note.content || "", note),
+            ...knowledgeNoteHead(note),
+            keywords: workspaceTagBase?.tags ?? extractNoteKeywords(note),
+            workspaceTagBase,
             version:
               typeof note.version === "number" && Number.isFinite(note.version)
                 ? note.version
@@ -2458,12 +2498,14 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           })
         } catch {
           // Keep focus behavior even when loading the target note fails.
+        } finally {
+          scope?.release()
         }
       }
 
       focusWorkspaceNote(result.noteField || "content")
     },
-    [currentNote?.id, focusWorkspaceNote, loadNote]
+    [currentNote?.id, focusWorkspaceNote, loadNote, workspaceId, workspaceSearchNotes]
   )
 
   const focusWorkspacePane = React.useCallback(
@@ -4111,6 +4153,8 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           <VisitedPane visible={showStudio}>
             <Suspense fallback={<WorkspacePaneFallback testId="workspace-studio-pane" />}>
               <StudioPane
+                serverWorkspaceId={linkedQuickNotesWorkspaceId}
+                noteWriteWorkspaceId={serverWorkspaceIdentity === workspaceId ? workspaceId : null}
                 onHide={tabbed ? closeComparison : () => setRightPaneCollapsed(true)}
                 onRequestSources={() => focusWorkspacePane("sources")}
                 researchWorkspaceCapabilities={researchWorkspaceCapabilities}
