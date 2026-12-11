@@ -152,3 +152,25 @@ async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_ser
         user_ids=None,
     )
     assert set(team_only_ids) == {int(admin_id), int(member_id)}
+
+    async def unexpected_member_listing(team_ids):
+        pytest.fail(f"Empty selection enumerated members of teams {team_ids}")
+
+    monkeypatch.setattr(admin_profiles_service, "_load_team_user_ids", unexpected_member_listing)
+    empty_team_ids = await _load_bulk_user_candidates(
+        principal=principal, org_id=org_id, team_id=team_id, role=None, is_active=None, search=None, user_ids=[],
+    )
+    assert empty_team_ids == []  # nosec B101
+
+    # An explicit empty selection still validates the requested tenant boundary.
+    other_team = await create_team(org_id=org_id, name=f"Unmanaged team {suffix}")
+    for scope_filters, expected_status in (
+        ({"org_id": org_id + 1000, "team_id": None}, 403),
+        ({"org_id": org_id, "team_id": team_id + 1000}, 404),
+        ({"org_id": org_id, "team_id": other_team["id"]}, 403),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            await _load_bulk_user_candidates(
+                principal=principal, **scope_filters, role=None, is_active=None, search=None, user_ids=[],
+            )
+        assert denied.value.status_code == expected_status  # nosec B101
