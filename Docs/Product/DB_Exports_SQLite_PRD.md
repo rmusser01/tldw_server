@@ -64,7 +64,7 @@ Provide an admin-only, full-export workflow that bundles per-dataset backups cre
      - `app_version` (string, e.g. `"0.1.0"`), `manifest_version` (integer, initially `1`).
      - `timestamp` (ISO 8601 UTC), `user_id` (int or `null` for global-only bundles).
      - `datasets` (list of dataset key strings included).
-     - `files` (list of objects: `{"filename": "...", "dataset": "...", "size_bytes": N, "hash": "...", "hash_algorithm": "sha256"}`).
+     - `files` maps each root filename to a record containing `dataset`, `size_bytes`, `sha256` and `hash_algorithm`. Each selected dataset has exactly one corresponding file.
      - `schema_versions` (object mapping dataset key to its schema version integer, see Section 5.5).
      - `platform` (object: `{"os": "...", "python_version": "...", "sqlite_version": "..."}`).
    - Compressed into `.zip` with predictable naming: `tldw-backup-bundle-<user_id>-<timestamp>.zip` (e.g. `tldw-backup-bundle-1-20260112_101530-4e1c88d9c5874dac93d74835dd3bc1f1.zip`). For global-only bundles, `<user_id>` is replaced with `global`.
@@ -77,7 +77,7 @@ Provide an admin-only, full-export workflow that bundles per-dataset backups cre
    - **Dry-run mode**: accept a `dry_run` boolean (default `false`). When `true`, the endpoint validates the manifest, checksums, schema compatibility, and disk space without restoring anything. Returns a detailed compatibility report. Addresses US4 (support engineer validation).
    - **App version validation**: compare `manifest.app_version` against the running server version. Warn (in response) if the major version differs. Block import if `manifest.manifest_version` is higher than the server supports.
    - **Schema compatibility**: check per-dataset schema versions against current constants (see Section 5.5). Block downgrade unless `allow_downgrade: true` is provided. When `allow_downgrade` is used, the server runs the standard migration path (`_migrate_schema()` or equivalent) **after** restore to bring the older schema up to the current version. The import fails and rolls back if migration fails.
-   - Create pre-import safety snapshots per dataset using existing restore safeguards.
+   - Finish every required pre-import safety snapshot before the first restore. If any snapshot fails, return `safety_snapshot_failed` and leave every live dataset unchanged.
    - On failure, revert **all** affected datasets atomically and surface error details including which dataset failed and why.
 5. **Storage & Retention**
    - Store bundle artifacts under `TLDW_DB_BACKUP_PATH` (default `./tldw_DB_Backups`) in a `bundles/` subdirectory.
@@ -86,7 +86,7 @@ Provide an admin-only, full-export workflow that bundles per-dataset backups cre
 6. **Access Control & Quotas**
    - Admin auth only; enforce `user_id` for per-user datasets.
    - **Rate limits**: at most 1 concurrent bundle operation (export or import) server-wide. Additionally, limit to 5 bundle exports and 5 bundle imports per hour per admin user. Return `429 Too Many Requests` with `Retry-After` header when exceeded.
-   - **Disk space pre-check**: before starting an export, estimate the required space as `sum(dataset file sizes) * 2` (raw copies + ZIP overhead) and verify that the staging volume has at least that much free space. Before starting an import, require `bundle_size * 3` free space (extraction + pre-import safety snapshots + restored files). Return `507 Insufficient Storage` with a human-readable message if the check fails.
+   - **Disk space pre-check**: before starting an export, estimate the required space as `sum(dataset file sizes) * 2` (raw copies + ZIP overhead) and verify that the staging volume has at least that much free space. For imports, sum the expanded staging bytes and estimated snapshot and restore costs on each local volume. Return `507 Insufficient Storage` with a human-readable message if the check fails.
 7. **Observability**
    - Structured log entries (`backup.bundle.create`, `.completed`, `.failed`).
    - Audit events capturing bundle export/import attempts and outcomes.
@@ -149,6 +149,21 @@ The service assembles each archive in a private directory on the backup volume a
 
 #### Import bundle
 `POST /api/v1/admin/backups/bundles/import` → multipart file upload + JSON options.
+
+[ADR-299](../ADR/299-admin-bundle-import-admission.md) proposes the import checks below. Use trusted operator backups. A matching digest detects corruption but cannot establish who created the archive.
+
+Each ZIP must contain a single root `manifest.json` and exactly the regular files it declares. The importer accepts stored and deflated members. It rejects duplicate keys, ambiguous names, extra members, mismatched lengths and invalid SHA-256 digests. Version 1 requires recorded sizes and available schema versions. Legacy version 0 can omit sizes and schema versions. Missing hash algorithm labels default to SHA-256. Version 2 retains the [offline PostgreSQL recovery contract](../ADR/079-explicit-postgresql-database-recovery-scope.md).
+
+Set positive integer limits on the API host. Invalid or nonpositive values retain the defaults. Limits apply to the upload copied by this endpoint and to archive validation. Configure upstream multipart or reverse proxy limits separately.
+
+| Environment setting | Default | What it counts |
+| --- | --- | --- |
+| `TLDW_BUNDLE_MAX_UPLOAD_BYTES` | 17179869184 (16 GiB) | Entire ZIP, including metadata |
+| `TLDW_BUNDLE_MAX_EXPANDED_BYTES` | 34359738368 (32 GiB) | Sum of uncompressed members, including the manifest |
+| `TLDW_BUNDLE_MAX_MEMBERS` | 7 | Manifest plus up to six dataset files |
+| `TLDW_BUNDLE_MAX_MANIFEST_BYTES` | 1048576 (1 MiB) | Uncompressed JSON |
+
+Exceeding a limit returns HTTP 413 with `bundle_limit_exceeded`. The importer also caps ZIP directory reads at 1 MiB. When importing a large valid backup, allow room for the existing database, journals, staging and all safety snapshots. Disk space estimates cover local volumes only. Check PostgreSQL server capacity separately.
 
 Options (as form field or query params):
 ```json
@@ -287,7 +302,7 @@ Feature flag and default behavior: align with Admin Data Ops configuration (TBD)
 | Import overwrites data irreversibly | High | Mandatory pre-import snapshot, confirmation dialogs, audit trail, dry-run mode |
 | Schema downgrade silently breaks runtime | High | `allow_downgrade` runs forward migration after restore; rollback on migration failure (Section 5.5) |
 | Disk space exhaustion during export | Medium | Pre-check requires 2x dataset size free; returns `507` with message (Section 3.1.6) |
-| Disk space exhaustion during import | Medium | Pre-check requires 3x bundle size free (extraction + snapshots + restore); returns `507` (Section 3.1.6) |
+| Disk space exhaustion during import | Medium | Check staging, snapshots and live restore costs on each volume. Return `507` for insufficient space. |
 | Large exports block main event loop | Medium | Stream archives, enforce size limits; async jobs in Phase 4 |
 | Partial staging artifacts left after failure | Medium | `try/finally` cleanup in all bundle operations (Section 5.6) |
 | Schema drift between releases | Medium | Per-dataset schema version registry + manifest versioning + migration path detection |

@@ -181,6 +181,7 @@ def test_later_dataset_failure_rolls_postgres_back_through_its_snapshot_owner(re
         manifest = json.loads(incoming.read("manifest.json"))
     media = b"SQLite format 3\0" + bytes(100)
     manifest["datasets"].append("media")
+    manifest["schema_versions"]["media"] = 1
     manifest["files"]["media.db"] = {
         "dataset": "media",
         "size_bytes": str(len(media)),
