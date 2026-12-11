@@ -164,6 +164,8 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
         pre_claims: list[str] = []
         if state.media_db_path and (state.result.documents or []):
             from tldw_Server_API.app.core.config import settings as _settings
+            from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+            from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 
             with up.managed_media_database(
                 client_id=str(_settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
@@ -189,10 +191,12 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 media_ids = list(dict.fromkeys(media_ids))[:5]
                 if media_ids:
                     # Fetch a small number of claims per media
+                    visible, filters = claim_visibility(get_scope())
                     for mid in media_ids:
                         rows = db.execute_query(
-                            "SELECT claim_text FROM Claims WHERE media_id = ? AND deleted = 0 LIMIT ?",
-                            (int(mid), int(rcfg.verification.claims_max)),
+                            "SELECT claim_text FROM Claims c JOIN Media m ON m.id = c.media_id "  # nosec B608
+                            f"WHERE c.media_id = ? AND {visible} LIMIT ?",
+                            (int(mid), *filters, int(rcfg.verification.claims_max)),
                         ).fetchall()
                         pre_claims.extend([r[0] for r in rows])
         if pre_claims:
