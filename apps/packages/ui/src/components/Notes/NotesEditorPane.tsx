@@ -239,6 +239,9 @@ export interface NotesEditorPaneProps {
   activeWikilinkQuery: ActiveWikilinkQuery | null
   wikilinkSuggestions: WikilinkCandidate[]
   wikilinkCandidates?: WikilinkCandidate[]
+  /** Server title matches for the current [[query, beyond the loaded list page. */
+  wikilinkServerCandidates?: WikilinkCandidate[]
+  onRichWikilinkQueryChange?: (query: string) => void
   wikilinkSuggestionDisplayCounts: Map<string, number>
   wikilinkSelectionIndex: number
   onCreateNoteFromWikilink?: (title: string) => void
@@ -456,6 +459,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   activeWikilinkQuery,
   wikilinkSuggestions,
   wikilinkCandidates = [],
+  wikilinkServerCandidates,
+  onRichWikilinkQueryChange,
   wikilinkSuggestionDisplayCounts,
   wikilinkSelectionIndex,
   onCreateNoteFromWikilink,
@@ -635,7 +640,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     if (!activeRichWikilink) return [] as WikilinkCandidate[]
     const q = activeRichWikilink.query.trim().toLowerCase()
     const currentId = selectedId != null ? String(selectedId) : null
-    const pool = wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions
+    const pool = [
+      ...(wikilinkCandidates.length > 0 ? wikilinkCandidates : wikilinkSuggestions),
+      ...(wikilinkServerCandidates ?? [])
+    ]
     const seen = new Set<string>()
     return pool
       .filter((candidate) => {
@@ -647,7 +655,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         return true
       })
       .slice(0, 8)
-  }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkSuggestions])
+  }, [activeRichWikilink, selectedId, wikilinkCandidates, wikilinkServerCandidates, wikilinkSuggestions])
+
+  const richWikilinkQueryText = activeRichWikilink?.query.trim() ?? ''
+  React.useEffect(() => {
+    onRichWikilinkQueryChange?.(richWikilinkQueryText)
+  }, [onRichWikilinkQueryChange, richWikilinkQueryText])
 
   const richWikilinkDisplayCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
@@ -738,7 +751,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
 
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
   const wikilinkSuggestionsOpen =
-    Boolean(activeWikilinkQuery) && wikilinkSuggestions.length > 0
+    Boolean(activeWikilinkQuery) &&
+    (wikilinkSuggestions.length > 0 ||
+      Boolean(onCreateNoteFromWikilink && activeWikilinkQuery?.query.trim()))
   const wikilinkCombobox = useComposerCombobox({
     open: wikilinkSuggestionsOpen,
     count: wikilinkSuggestions.length,

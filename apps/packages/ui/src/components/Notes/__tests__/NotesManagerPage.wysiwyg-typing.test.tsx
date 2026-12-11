@@ -271,6 +271,11 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
             last_modified: "2026-10-03T00:00:00Z"
           }
         }
+        if (path.startsWith("/api/v1/notes/search/?")) {
+          const query = (new URLSearchParams(path.split("?")[1]).get("query") || "").toLowerCase()
+          const items = [{ id: "note-far", title: "Far away note", content: "", version: 1 }]
+          return { items: items.filter((item) => item.title.toLowerCase().includes(query)) }
+        }
         if (path.startsWith("/api/v1/notes/?")) {
           return {
             items: Object.entries(serverNotes).map(([id, note]) => ({
@@ -396,6 +401,28 @@ describe("NotesManagerPage WYSIWYG typing (NE-01)", { timeout: 60_000 }, () => {
       expect(screen.queryByTestId("notes-wysiwyg-editor")).not.toBeInTheDocument()
     })
     expect(screen.getByPlaceholderText(MARKDOWN_PLACEHOLDER)).toHaveValue("| a | b |\n| --- | --- |\n| 1 | 2 |")
+  })
+
+  it("suggests notes beyond the loaded page while typing a Rich [[link (R2-LNK-01)", async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByPlaceholderText(MARKDOWN_PLACEHOLDER)
+
+    const editor = await openWysiwygEditor()
+    await user.click(editor)
+    await user.type(editor, "See [[[[Far")
+    // A browser leaves the caret in the text node; jsdom leaves it on the element.
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+    let textNode: Node | null = null
+    while (walker.nextNode()) textNode = walker.currentNode
+    const caret = document.createRange()
+    caret.setStart(textNode!, textNode!.textContent!.length)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(caret)
+    fireEvent.keyUp(editor, { key: "r" })
+    expect(await screen.findByRole("button", { name: /\+ Create note/ })).toBeInTheDocument()
+
+    expect(await screen.findByRole("option", { name: "Far away note" }, { timeout: 5_000 })).toBeInTheDocument()
   })
 
   it("replaces the WYSIWYG content with the server version on a conflict reload", async () => {

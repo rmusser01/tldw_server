@@ -3462,6 +3462,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         activeWikilinkQuery={wl.activeWikilinkQuery}
         wikilinkSuggestions={wl.wikilinkSuggestions}
         wikilinkCandidates={wl.wikilinkCandidates}
+        wikilinkServerCandidates={wl.serverWikilinkCandidates}
+        onRichWikilinkQueryChange={wl.setRichWikilinkQueryText}
         wikilinkSuggestionDisplayCounts={wl.wikilinkSuggestionDisplayCounts}
         wikilinkSelectionIndex={wl.wikilinkSelectionIndex}
         onCreateNoteFromWikilink={(noteTitle) => {

@@ -472,6 +472,15 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     })
   })
 
+  it("offers + Create note while typing a link to a title no note has (R2-LNK-02)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+
+    // This file's t() mock does not interpolate {{title}}.
+    expect(await screen.findByRole("button", { name: /\+ Create note/ })).toBeInTheDocument()
+  })
+
   it("offers to create the note for an unresolved link", async () => {
     renderPage()
 

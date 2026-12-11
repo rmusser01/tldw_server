@@ -51,4 +51,22 @@ test.describe("Notes round 2", () => {
     await authedPage.getByRole("button", { name: "Save note" }).click()
     await expect.poll(async () => (await readNote(api, String(created.id))).content).toBe(`${body}Z`)
   })
+
+  test("R2-LNK-02: a Markdown [[link to a missing title offers + Create note", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    await warmBackendOnce(createSeedApi(request))
+    const title = generateTestId("uxr-r2-missing")
+
+    await authedPage.goto("/notes")
+    await authedPage.getByRole("button", { name: "New note" }).first().click()
+    const editor = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
+    await editor.click()
+    await authedPage.keyboard.type(`See [[${title}`)
+
+    await expect(authedPage.getByRole("button", { name: `+ Create note "${title}"` })).toBeVisible()
+  })
 })
