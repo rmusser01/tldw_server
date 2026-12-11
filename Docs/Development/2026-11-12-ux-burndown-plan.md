@@ -246,6 +246,48 @@ they run in this order, one wave at a time:
   XP-18 tab pins.
 - **Wave 12:** #3182, the Sync v2 outbox (backend, L) [20].
 
+### Waves 12–17: finishing the workstream (2026-12-11)
+
+The owner asked for every remaining item to be finished [33, 38]. The
+inventory, re-checked against dev `7afe0a73fc`, is
+`2026-11-12-ux-burndown/remaining-items-triage.md`. It holds each item's
+status, evidence, files and draft overlaps. Waves 12, 13 and 14 run in
+parallel, because their files don't overlap.
+
+- **Wave 12, now:** #3182, the server Sync v2 outbox (backend, L).
+  Lanes 12A schema and store, then 12B drain, 12C completion wiring and
+  12D worker in parallel, then 12E deferred tombstones [35]. The scope is in
+  `2026-11-12-ux-burndown/wave12-outbox-scope.md`.
+- **Wave 13, now** (frontend):
+  - 13A: #4270, #4271, the request-budget baseline and the coalescing key;
+  - 13B: the saved-filter cap [40] and NL-12;
+  - 13C: small chat fixes (the raw scope code on Stop, the "Reply not
+    confirmed" wording, the draft carry, the Notes permission check);
+  - 13D: the palette hint, Notes Dock naming and the tint contrast [41].
+- **Wave 14, now:**
+  - 14A: the Graph, meaning #3558 and the event-loop build;
+  - 14B: Notes and Chatbooks data (semantic advance, the link/unlink
+    version, the payload flag, id-first conflicts [42]).
+- **Wave 12b, after Wave 12:** server-settled turns for Sync owners [37],
+  saved system rows in the model context [45], and the CM-04 (3) design
+  note.
+- **Wave 12c, after Wave 12:** the other chat and note writers, and the
+  conversation-update routing [33].
+- **Waves 15 and 16, after the #3132 drafts:**
+  - 15: Wave 10's frontend (10C–10E);
+  - 16: #3609, export with images and XP-06 slice 2, Undo [43], AX-11,
+    the payload trim, then the locale mirror.
+  - The lanes are in the inventory. When Waves 12 to 14 are done, the
+    drafts are looked at again [38].
+- **Wave 11, after Wave 12 and the side-panel drafts:** conversation
+  pins [47], D7 P7, and the pins UI.
+- **Wave 17, after Wave 11:** the Sync v2 pin domain [36].
+- **Not code:**
+  - #3705's notice [44];
+  - screenshots for [41];
+  - the VoiceOver pass (NVDA needs Windows);
+  - the real-server /chat gate.
+
 ## Owner decisions
 
 **Answered 2026-11-19:** the owner accepted the recommended answer for every
@@ -341,6 +383,49 @@ question below ("go with your recommendations"):
     records when auto-purge first ran, and notes already in Trash get 30
     days from then. Notes trashed later follow the normal 30 days.
 
+**Answered 2026-12-11** (Waves 12 to 17, all as recommended; the evidence
+is in `2026-11-12-ux-burndown/wave12-outbox-scope.md` and
+`2026-11-12-ux-burndown/remaining-items-triage.md`). The owner asked for
+every remaining item to be finished in this workstream:
+
+33. #3182 is wider than the issue says: about nine other chat writers, the
+    conversation updates and several note writers also skip Sync v2. All of
+    them are fixed here, in stages. Wave 12 builds the server outbox and
+    wires the `/chat/completions` save; Wave 12c wires the other writers and
+    routes the conversation updates. No follow-up issue is left behind.
+34. Rows a completion saves are published as stored, as text. Image bytes
+    stay on the server.
+35. Direct deletes that couldn't publish (message delete, chat delete, the
+    note purge) get a durable id-only tombstone through the outbox.
+36. The Sync v2 pin domain gets its own wave (17), after Wave 11's
+    conversation pins. This replaces "lands with #3182" in 29.
+37. Server-settled turns for Sync owners (revisiting 23) are Wave 12b, once
+    the outbox has run on dev by itself.
+38. Build everything the #3132 drafts don't block first (Waves 12 to 14,
+    12b and 12c), then look at the drafts again. This refines 30.
+39. A lane that touches a draft's files but none of its edited lines is
+    built now, and the draft rebases.
+40. Saved filters: the client enforces the server's 20-token cap on the
+    combined list, with an inline reason. Older filters with more tags are
+    trimmed on load, with a notice.
+41. Light status text on /15 and /20 tints is derived against /20 to about
+    4.6:1. The owner signs off on screenshots, together with the light
+    `text-primary` shade.
+42. Chatbooks import decides conflicts by id when the chat has one. Title
+    matching stays only for manifests without ids.
+43. Undo: Notes' bulk-tag Undo becomes inline. The shared Undo toast pauses
+    on hover and focus and its Undo is keyboard-reachable; other surfaces
+    keep the toast.
+44. #3705: a small, code-only notice for merges into dev outside the
+    queue, then the issue closes. The queue job doesn't regenerate the
+    OpenAPI fingerprint. No repo settings change.
+45. Saved system rows go into the server's model context, and error rows
+    never do. Sources at settlement (CM-04 (3)) get a short design note
+    before any work.
+46. The extension composer's extra auth/me on multi-user is accepted and
+    documented.
+47. Conversation pins (XP-18) are REST, mirroring note pins, after Wave 12.
+
 The original questions:
 
 
@@ -397,6 +482,11 @@ Other work:
 - Code review of the wave branch before the PR (superpowers code-reviewer).
 - Land with the strict-dev loop: merge dev when it moves, re-run a flaky
   E2E Critical at most twice.
+- From Wave 12 on, waves run in parallel and land by arming them in the
+  merge queue. Each wave keeps its log in its own file
+  (`2026-11-12-ux-burndown/waveNN-log.md`) and doesn't edit this plan's
+  Status table or decisions. Those change only in small docs PRs, so
+  waves landing close together don't conflict.
 
 ## Wave 5 log
 
@@ -994,4 +1084,10 @@ existing drift.
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
 | 9 | Landed (#3953, 2026-12-04) |
 | 10 | Backend landed (#4529, 2026-12-11). Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
-| 11–12 | Planned (see "Waves 9–12") |
+| 11 | Planned: after Wave 12 and the side-panel drafts (see "Waves 12–17") |
+| 12 | In progress: #3182 outbox; scope in `2026-11-12-ux-burndown/wave12-outbox-scope.md` |
+| 12b, 12c | Planned: after Wave 12 [33, 37] |
+| 13 | In progress: frontend fixes (see "Waves 12–17") |
+| 14 | In progress: Graph and Notes data |
+| 15, 16 | Planned: after the #3132 drafts [30, 38] |
+| 17 | Planned: the Sync v2 pin domain, after Wave 11 [36] |
