@@ -88,7 +88,6 @@ vi.mock("../playground-features", () => ({
   SystemPromptTemplatesButton: () => (
     <button type="button">System prompt templates</button>
   ),
-  SystemPromptTemplatesModal: () => null,
   SessionCostEstimation: () => <button type="button">Session cost</button>
 }))
 
@@ -140,7 +139,7 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   voiceChatEnabled: false,
   speechTooltip: "Dictation",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
+  onOpenInstructions: vi.fn(),
   selectedModel: "mira-model",
   currentProvider: "openai",
   resolvedProviderKey: "openai",
@@ -226,7 +225,7 @@ describe("Casual task-based customization", () => {
       within(region).getByRole("button", { name: "Generation style" })
     ).toBeVisible()
     expect(
-      within(region).getByRole("button", { name: "System prompts" })
+      within(region).getByRole("button", { name: "Instructions" })
     ).toBeVisible()
   })
 

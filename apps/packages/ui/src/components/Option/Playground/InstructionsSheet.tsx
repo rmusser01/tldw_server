@@ -1,9 +1,10 @@
-import { Button, Input, Modal, Tabs, notification } from "antd"
+import { Button, Input, Modal, Tabs } from "antd"
 import React from "react"
 import { useTranslation } from "react-i18next"
 
 import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
 import type { Prompt } from "@/db/dexie/types"
+import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
 import {
   describeInstructions,
@@ -75,6 +76,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   renderImprove
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
+  const notification = useAntdNotification()
   const [draft, setDraft] = React.useState<InstructionsDraft | null>(null)
   const [search, setSearch] = React.useState("")
   const [tab, setTab] = React.useState(current.libraryId ? "library" : "templates")

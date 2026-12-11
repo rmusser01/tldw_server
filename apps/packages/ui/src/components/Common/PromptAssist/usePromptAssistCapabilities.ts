@@ -22,11 +22,11 @@ export function usePromptImproveCapability(
   const capability: PromptAssistCapability = !promptCapabilities
     ? "unknown"
     : promptCapabilities.availability === "available" &&
-        promptCapabilities.prompt_improvement_v1.supported
+        promptCapabilities.prompt_improvement_v1?.supported
       ? "supported"
       : "unsupported"
   const limits =
-    promptCapabilities?.prompt_improvement_v1.supported === true
+    promptCapabilities?.prompt_improvement_v1?.supported === true
       ? promptCapabilities.prompt_improvement_v1.limits
       : null
   return { capability, limits }

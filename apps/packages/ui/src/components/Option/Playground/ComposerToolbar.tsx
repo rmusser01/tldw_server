@@ -35,8 +35,6 @@ import {
   ParameterPresets,
   ParameterPresetsDropdown,
   SessionCostEstimation,
-  SystemPromptTemplatesModal,
-  type PromptTemplate,
 } from "./playground-features";
 import {
   openModelSelector,
@@ -113,8 +111,8 @@ export type ComposerToolbarProps = {
   voiceChatEnabled: boolean;
   speechTooltip: string;
   onDictationToggle: () => void;
-  // Pro-only: parameter presets & templates
-  onTemplateSelect: (template: PromptTemplate) => void;
+  /** Opens the Instructions sheet. */
+  onOpenInstructions: () => void;
   // Pro-only: cost estimation
   selectedModel: string | null;
   currentProvider?: string | null;
@@ -213,7 +211,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     voiceChatEnabled,
     speechTooltip,
     onDictationToggle,
-    onTemplateSelect,
+    onOpenInstructions,
     selectedDocumentsCount,
     uploadedFilesCount,
     serverChatId,
@@ -278,7 +276,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
   }, [optionsExpanded, optionsLoading, onToggleOptions]);
   const [appendFormattingGuidePrompt, setAppendFormattingGuidePrompt] =
     useStorage(PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, false);
-  const [systemPromptsOpen, setSystemPromptsOpen] = React.useState(false);
   const [generationStyleOpen, setGenerationStyleOpen] = React.useState(false);
   // Retained hidden controls and detached portals are both invalid return targets.
   // Repair only focus still owned by that disappearing control, never another task.
@@ -349,7 +346,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     assistantPickerOpen,
     promptPickerOpen,
     nestedDisclosureOpen,
-    systemPromptsOpen,
     generationStyleOpen,
     props.focusFallbackRef,
   ]);
@@ -509,7 +505,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           !nestedDisclosureOpen &&
           !assistantPickerOpen &&
           !promptPickerOpen &&
-          !systemPromptsOpen &&
           !generationStyleOpen &&
           !(event.target as HTMLElement).closest(
             '[role="dialog"], [role="listbox"], [role="menu"]',
@@ -524,16 +519,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       }}
       className={`w-full ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE}`}
     >
-      <SystemPromptTemplatesModal
-        open={systemPromptsOpen}
-        onClose={() => setSystemPromptsOpen(false)}
-        onSelect={(template: PromptTemplate) => {
-          onTemplateSelect(template);
-          setSystemPromptsOpen(false);
-        }}
-        systemPrompt={systemPrompt}
-        onSystemPromptChange={setSystemPrompt}
-      />
       <Modal
         title={t("playground:presets.title", "Generation style") as string}
         open={generationStyleOpen}
@@ -794,13 +779,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 <span aria-hidden="true" className="h-4 w-px bg-border" />
                 <button
                   type="button"
-                  onClick={
-                    rolePlayActions?.onOpenSystemPrompts ??
-                    (() => setSystemPromptsOpen(true))
-                  }
+                  data-testid="composer-instructions-button"
+                  onClick={onOpenInstructions}
                   className={controlClass}
                 >
-                  {t("playground:templates.button", "System prompts")}
+                  {t("playground:composer.instructions", "Instructions")}
                 </button>
                 {promptAssistAction}
               </div>

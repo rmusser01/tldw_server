@@ -4,11 +4,7 @@ import {
   type AssistantSelectTab,
   type AssistantSelectOpenDetail,
 } from "@/utils/assistant-select-events";
-import {
-  dispatchOpenPromptSelect,
-  OPEN_PROMPT_SELECT_EVENT,
-  type PromptSelectOpenDetail,
-} from "@/utils/prompt-select-events";
+import { dispatchOpenInstructions } from "@/utils/instructions-events";
 
 export {
   OPEN_ASSISTANT_SELECT_EVENT,
@@ -101,10 +97,10 @@ export const openAssistantSelector = (
   });
 };
 
-export const openPromptSelector = (
+export const openInstructions = (
   options: { returnFocusSelector?: string } = {},
 ) => {
-  dispatchOpenPromptSelect({
+  dispatchOpenInstructions({
     returnFocusSelector: options.returnFocusSelector,
     source: "playground-cockpit",
   });

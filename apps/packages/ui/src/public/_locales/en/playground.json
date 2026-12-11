@@ -2955,13 +2955,13 @@
     "message": "Quick prompt"
   },
   "cockpit_selectPrompt": {
-    "message": "Select prompt"
+    "message": "Edit instructions"
   },
   "cockpit_systemPrompt": {
     "message": "System prompt"
   },
   "cockpit_clearPrompt": {
-    "message": "Clear prompt"
+    "message": "Clear instructions"
   },
   "cockpit_conversationSession": {
     "message": "Conversation session"
@@ -3324,7 +3324,7 @@
     "message": "Prompt management"
   },
   "cockpit_prompt": {
-    "message": "Prompt"
+    "message": "Instructions"
   },
   "cockpit_reviewModelSettings": {
     "message": "Review model settings"
@@ -5294,5 +5294,8 @@
   },
   "instructions_improve": {
     "message": "Improve instructions"
+  },
+  "composer_instructions": {
+    "message": "Instructions"
   }
 }

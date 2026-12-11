@@ -287,6 +287,21 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(playground.attachments.imageDisabledBody).toContain("/search")
   })
 
+  it("keeps the system prompt in one Instructions home", () => {
+    const files = [
+      "components/Option/Playground/ComposerToolbar.tsx",
+      "components/Option/Playground/ComposerToolbarOverflow.tsx"
+    ]
+    for (const file of files) {
+      const source = readFileSync(path.resolve(srcRoot, file), "utf8")
+      expect(source, file).not.toMatch(/SystemPromptTemplatesModal/)
+      expect(source, file).not.toMatch(/"System prompts"/)
+    }
+    const playground = readLocale("playground.json")
+    expect(playground.composer.instructions).toBe("Instructions")
+    expect(playground.cockpit.prompt).toBe("Instructions")
+  })
+
   it("keeps Character / Scene in Modes and announces it", () => {
     const props = modeLauncherProps(false)
     render(<PlaygroundModeLauncher {...props} />)

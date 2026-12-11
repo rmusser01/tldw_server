@@ -70,6 +70,8 @@ type SettingsSelectionState = {
 vi.mock("@/db/dexie/schema", async () => ({ db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory }))
 import { seedLocalFork } from "@/hooks/chat/__tests__/local-history-fixture"
 import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
+import { dispatchOpenInstructions } from "@/utils/instructions-events"
+import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
 const notificationWarning = vi.hoisted(() => vi.fn())
@@ -233,6 +235,19 @@ const selectedCharacterState = vi.hoisted(() => ({
   value: null as any,
   setSelectedCharacter: vi.fn(async (_next: unknown) => undefined)
 }))
+const instructionsFixture = vi.hoisted(() => ({
+  getPromptById: null as null | ((id: string) => Promise<unknown>)
+}))
+vi.mock("@/db/dexie/helpers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/db/dexie/helpers")>()
+  return {
+    ...actual,
+    getPromptById: (id: string, ...rest: unknown[]) =>
+      instructionsFixture.getPromptById
+        ? instructionsFixture.getPromptById(id)
+        : (actual.getPromptById as (...args: unknown[]) => unknown)(id, ...rest)
+  }
+})
 const chatModelSettingsState = vi.hoisted(() => ({
   systemPrompt: "",
   setSystemPrompt: vi.fn<ModelSettingsStore["setSystemPrompt"]>(),
@@ -742,6 +757,7 @@ vi.mock("antd", async (original) => {
         </section>
       ) : null,
     Skeleton: actual.Skeleton,
+    Tabs: actual.Tabs,
     Popover: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     Radio: {
       Group: ({ children }: { children: React.ReactNode }) => (
@@ -1238,9 +1254,11 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     rolePlayActions,
     contextItems,
     setSelectedSystemPrompt,
-    onOpenModelSettings
+    onOpenModelSettings,
+    onOpenInstructions
   }: {
     onOpenModelSettings?: () => void
+    onOpenInstructions?: () => void
     serverChatId?: string | null
     onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void
     modelSelectButton?: React.ReactNode
@@ -1254,6 +1272,7 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
       <button type="button" onClick={onOpenModelSettings}>Open default model settings</button>
+      <button type="button" onClick={onOpenInstructions}>Open instructions</button>
       {modelSelectButton}
       {researchLaunchButton}
       {toolsButton}
@@ -1616,6 +1635,7 @@ vi.mock("@/components/Common/Settings/ActorPopout", () => ({
 }))
 
 vi.mock("@/services/tldw-server", () => ({
+  systemPromptForNonRagOption: vi.fn(async () => ""),
   defaultEmbeddingModelForRag: vi.fn(async () => "embedding"),
   fetchChatModels: vi.fn(async () => []),
   fetchImageModels: vi.fn(async () => [])
@@ -1882,6 +1902,7 @@ vi.mock("@/hooks/playground", () => ({
 }))
 
 beforeEach(async () => {
+  instructionsFixture.getPromptById = null
   modelCatalogQueryOptions.loading = false
   modelCatalogQueryOptions.imageCommand = false
   modelSettingsBoundary.enabled = false
@@ -7480,6 +7501,92 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(screen.getByRole("button", { name: "Clear selected system prompt" }))
 
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
+  })
+
+  it("opens Instructions from Tools and saves a template", async () => {
+    const user = userEvent.setup()
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    const template = PROMPT_TEMPLATES[0]
+    await user.click(within(within(sheet).getByText(template.title).closest("li")!).getByRole("button", { name: "Use" }))
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith(template.content))
+    expect(chatModelSettingsState.updateSettings).toHaveBeenCalledWith({ systemPromptTemplateId: template.id })
+    expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).not.toHaveBeenCalled()
+  })
+
+  it("keeps a non-system library prompt selected on an unchanged Save", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async (id) =>
+      id === "p-lib" ? { id, title: "Brief", content: "Summarize.", is_system: false, system_prompt: "Be brief.", createdAt: 0 } : null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("Library · Brief"))
+    expect(within(sheet).getByRole("textbox", { name: "Instructions text" })).toHaveValue("Be brief.")
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith(""))
+    expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).not.toHaveBeenCalled()
+    expect(playgroundFormMessageOptionState.value.selectedSystemPrompt).toBe("p-lib")
+  })
+
+  it("disables Save until the library prompt resolves", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = () => new Promise(() => {})
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    expect(within(sheet).getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+
+  it("Save with an empty box stops the library prompt", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async (id) =>
+      ({ id, title: "Brief", content: "Be brief.", is_system: true, createdAt: 0 })
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    const box = within(sheet).getByRole("textbox", { name: "Instructions text" })
+    await waitFor(() => expect(box).toHaveValue("Be brief."))
+    await user.clear(box)
+    await user.click(within(sheet).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(playgroundFormMessageOptionState.value.setSelectedSystemPrompt).toHaveBeenCalledWith(undefined))
+    expect(chatModelSettingsState.setSystemPrompt).toHaveBeenCalledWith("")
+  })
+
+  it("opens on a dangling library id without crashing", async () => {
+    const user = userEvent.setup()
+    instructionsFixture.getPromptById = async () => null
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "missing" }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("None"))
+  })
+
+  it("opens Instructions from the window event", async () => {
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    act(() => dispatchOpenInstructions({ source: "test" }))
+    expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
   })
 
   it("warns when web search fails", () => {

@@ -70,7 +70,6 @@ vi.mock("../playground-features", () => ({
     <div data-testid="parameter-presets-dropdown" />
   ),
   SystemPromptTemplatesButton: () => <button type="button">Templates</button>,
-  SystemPromptTemplatesModal: () => null,
   SessionCostEstimation: () => <div data-testid="session-cost" />,
 }));
 
@@ -121,7 +120,7 @@ const createProps = (
   voiceChatEnabled: false,
   speechTooltip: "Dictation unavailable",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
+  onOpenInstructions: vi.fn(),
   selectedModel: null,
   currentProvider: "openai",
   resolvedProviderKey: "openai",

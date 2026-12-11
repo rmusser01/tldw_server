@@ -83,7 +83,7 @@ import {
   openMcpSettings,
   openModelSettings,
   openModelSelector,
-  openPromptSelector,
+  openInstructions,
   openSearchAndContext,
   setTemporaryChatFromCockpit,
   toggleWebSearchFromCockpit,
@@ -2855,8 +2855,8 @@ const PlaygroundContent = () => {
     setSelectedSystemPrompt("");
     setSystemPrompt("");
   }, [setSelectedQuickPrompt, setSelectedSystemPrompt, setSystemPrompt]);
-  const openPromptSelectorFromCockpit = React.useCallback(() => {
-    openPromptSelector({
+  const openInstructionsFromCockpit = React.useCallback(() => {
+    openInstructions({
       returnFocusSelector: COCKPIT_PROMPT_SELECT_TRIGGER_SELECTOR,
     });
   }, []);
@@ -3341,14 +3341,14 @@ const PlaygroundContent = () => {
         ? {
             id: `prompt-${promptSummary.state}`,
             kind: "prompt" as const,
-            label: toText(t("playground:cockpit.prompt", "Prompt")),
+            label: toText(t("playground:cockpit.prompt", "Instructions")),
             title: promptSummary.label,
             detail: promptSummary.detail,
             state: "active" as const,
-            onOpen: openPromptSelectorFromCockpit,
+            onOpen: openInstructionsFromCockpit,
             onRemove: clearPromptContextFromCockpit,
             openLabel: toText(
-              t("playground:cockpit.selectPrompt", "Select a prompt"),
+              t("playground:cockpit.selectPrompt", "Edit instructions"),
             ),
             removeLabel: toText(
               t(
@@ -3968,11 +3968,11 @@ const PlaygroundContent = () => {
           className="inline-flex min-h-[30px] items-center rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           data-cockpit-prompt-select-trigger
           aria-label={toText(
-            t("playground:cockpit.selectPrompt", "Select a prompt"),
+            t("playground:cockpit.selectPrompt", "Edit instructions"),
           )}
-          onClick={openPromptSelectorFromCockpit}
+          onClick={openInstructionsFromCockpit}
         >
-          {toText(t("playground:cockpit.selectPrompt", "Select prompt"))}
+          {toText(t("playground:cockpit.selectPrompt", "Edit instructions"))}
         </button>
       }
       assistantControl={

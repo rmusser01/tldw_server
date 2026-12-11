@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import React from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { InstructionsImprove } from "../InstructionsImprove"
 import { InstructionsSheet } from "../InstructionsSheet"
@@ -77,6 +77,12 @@ const improveToDraft = async (user: ReturnType<typeof userEvent.setup>) => {
 }
 
 describe("InstructionsImprove", () => {
+  // The recipe builder is lazy; load it once so the first test's wait does
+  // not race a cold module transform.
+  beforeAll(async () => {
+    await import("@/components/Common/PromptAssist/recipes/PromptRecipeBuilder")
+  }, 60_000)
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.spyOn(recipeAuthority, "resolveRecipePersistenceOwnerView").mockResolvedValue({

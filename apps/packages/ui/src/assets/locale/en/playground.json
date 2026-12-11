@@ -815,7 +815,8 @@
     "responseAndTools": "Response & tools",
     "toolsPreferenceUnavailable": "Display preference unavailable. Tools still work for this visit.",
     "slashNote": "Attach a note",
-    "slashNoteDesc": "Search your notes and attach one to this message"
+    "slashNoteDesc": "Search your notes and attach one to this message",
+    "instructions": "Instructions"
   },
   "tour": {
     "modelTitle": "Choose a Model",
@@ -1298,7 +1299,7 @@
     "searchSourcesDetail": "Manage web, files, knowledge, media, and research context.",
     "promptContext": "Prompt context",
     "promptManagement": "Prompt management",
-    "prompt": "Prompt",
+    "prompt": "Instructions",
     "prompts": "Prompts",
     "customPrompt": "Custom prompt",
     "inlineSystemPromptActive": "Inline system prompt active",
@@ -1307,9 +1308,9 @@
     "noPromptSelected": "No prompt selected",
     "promptDetailsUnavailable": "Prompt details unavailable",
     "quickPrompt": "Quick prompt",
-    "selectPrompt": "Select prompt",
+    "selectPrompt": "Edit instructions",
     "systemPrompt": "System prompt",
-    "clearPrompt": "Clear prompt",
+    "clearPrompt": "Clear instructions",
     "conversationSession": "Conversation session",
     "session": "Session",
     "historyLinked": "History linked",

@@ -90,27 +90,6 @@ vi.mock("../playground-features", () => ({
     </div>
   ),
   SystemPromptTemplatesButton: () => <button type="button">System prompts</button>,
-  SystemPromptTemplatesModal: ({
-    open,
-    onSelect
-  }: {
-    open?: boolean
-    onSelect: (template: { id: string; content: string }) => void
-  }) =>
-    open ? (
-      <section role="dialog" aria-label="System prompts">
-        <button
-          type="button"
-          onClick={() =>
-            onSelect({
-              id: "character-actor",
-              content: "Stay in character."
-            })
-          }>
-          Character Actor
-        </button>
-      </section>
-    ) : null,
   SessionCostEstimation: () => <div data-testid="session-cost" />
 }))
 
@@ -165,7 +144,7 @@ const createToolbarProps = (
   voiceChatEnabled: false,
   speechTooltip: "Dictation unavailable",
   onDictationToggle: vi.fn(),
-  onTemplateSelect: vi.fn(),
+  onOpenInstructions: vi.fn(),
   selectedModel: null,
   resolvedProviderKey: "openai",
   messages: [],
@@ -180,29 +159,21 @@ const createToolbarProps = (
 })
 
 describe("ComposerToolbar mobile role-play tools", () => {
-  it("exposes system prompts and generation style inside Tools", () => {
-    const onTemplateSelect = vi.fn()
+  it("exposes Instructions and generation style inside Tools", () => {
+    const onOpenInstructions = vi.fn()
     render(
       <ComposerToolbar
         {...createToolbarProps({
-          onTemplateSelect
+          onOpenInstructions
         })}
       />
     )
 
-
-    expect(screen.getByRole("button", { name: "System prompts" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Instructions" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Generation style" })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "System prompts" }))
-    fireEvent.click(screen.getByRole("button", { name: "Character Actor" }))
-
-    expect(onTemplateSelect).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "character-actor",
-        content: "Stay in character."
-      })
-    )
+    fireEvent.click(screen.getByRole("button", { name: "Instructions" }))
+    expect(onOpenInstructions).toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole("button", { name: "Generation style" }))
 

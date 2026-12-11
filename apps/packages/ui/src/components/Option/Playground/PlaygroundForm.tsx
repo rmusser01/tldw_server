@@ -291,6 +291,7 @@ import {
 import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
+import { PlaygroundInstructions, openInstructionsFromComposer } from "./PlaygroundInstructions";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
 import { blockQueuedRequest } from "@/utils/chat-request-queue";
 // WeightedImagePromptContextEntry moved to usePlaygroundImageGen
@@ -861,6 +862,8 @@ export const PlaygroundForm = ({
   const homeScope = useHomeMilestoneScope();
   const homeScopeRef = React.useRef(homeScope);
   homeScopeRef.current = homeScope;
+  const promptAssistContextKey = serverChatId ? `server:${serverChatId}`
+    : historyId ? `local:${historyId}` : "local:playground-draft";
   const promptAssistBackendKey = React.useMemo(
     () =>
       canonicalConnectionLoading || !canonicalConnectionConfig
@@ -6084,11 +6087,7 @@ export const PlaygroundForm = ({
             provider_hint: currentChatModelSettings.apiProvider,
           }
         : null}
-      promptAssistContextKey={serverChatId
-        ? `server:${serverChatId}`
-        : historyId
-          ? `local:${historyId}`
-          : "local:playground-draft"}
+      promptAssistContextKey={promptAssistContextKey}
       promptAssistBackendKey={promptAssistBackendKey}
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
@@ -7341,7 +7340,7 @@ export const PlaygroundForm = ({
                                 voiceChatEnabled={voiceChatEnabled}
                                 speechTooltip={speechTooltipText}
                                 onDictationToggle={handleDictationToggle}
-                                onTemplateSelect={handleTemplateSelect}
+                                onOpenInstructions={openInstructionsFromComposer}
                                 selectedModel={selectedModel}
                                 currentProvider={
                                   currentChatModelSettings.apiProvider
@@ -7353,13 +7352,7 @@ export const PlaygroundForm = ({
                                 }
                                 uploadedFilesCount={uploadedFiles.length}
                                 serverChatId={serverChatId}
-                                promptAssistContextKey={
-                                  serverChatId
-                                    ? `server:${serverChatId}`
-                                    : historyId
-                                      ? `local:${historyId}`
-                                      : "local:playground-draft"
-                                }
+                                promptAssistContextKey={promptAssistContextKey}
                                 promptAssistBackendKey={promptAssistBackendKey}
                                 promptAssistAuthorizationRevision={
                                   promptAssistAuthorizationRevision
@@ -7805,6 +7798,14 @@ export const PlaygroundForm = ({
             />
           </React.Suspense>
         )}
+        <PlaygroundInstructions
+          selectedSystemPrompt={selectedSystemPrompt}
+          setSelectedSystemPrompt={setSelectedSystemPromptForComposer}
+          promptLibrary={promptLibrary}
+          formattingGuideOn={Boolean(appendFormattingGuidePrompt)}
+          improve={{ selectedModel, currentProvider: currentChatModelSettings.apiProvider,
+            promptAssistContextKey, promptAssistBackendKey, promptAssistAuthorizationRevision }}
+        />
         {openActorSettings && (
           <React.Suspense fallback={null}>
             <LazyActorPopout
