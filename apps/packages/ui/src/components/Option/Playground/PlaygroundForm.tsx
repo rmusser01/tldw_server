@@ -1378,7 +1378,7 @@ export const PlaygroundForm = ({
         message: t("playground:composer.webSearchFailedTitle", "Web search failed"),
         description: t(
           "playground:composer.webSearchFailedBody",
-          "This answer doesn't use web results. Check Settings › Web search, then regenerate the answer.",
+          "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer.",
         ),
       });
     window.addEventListener(WEB_SEARCH_FAILED_EVENT, handler);

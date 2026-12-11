@@ -7491,7 +7491,11 @@ describe("PlaygroundForm role-play starter", () => {
     })
 
     expect(notificationWarning).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Web search failed" })
+      expect.objectContaining({
+        message: "Web search failed",
+        // Point at the page that really holds the web search settings.
+        description: expect.stringContaining("Settings › Preferences"),
+      })
     )
   })
 
