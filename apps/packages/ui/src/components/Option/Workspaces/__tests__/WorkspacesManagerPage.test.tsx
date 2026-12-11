@@ -352,11 +352,13 @@ describe("WorkspacesManagerPage", () => {
       screen.getAllByRole("button", { name: "New Research Workspace" })[0]
     )
     await user.type(screen.getByLabelText("Workspace name"), "Migration Notes")
+    await user.type(screen.getByLabelText("Description (optional)"), "Field notes from Montréal.")
     await user.click(screen.getByRole("button", { name: "Create Workspace" }))
 
     await waitFor(() => {
       expect(apiMocks.upsertWorkspace).toHaveBeenCalledWith("test-workspace-id", {
         name: "Migration Notes",
+        description: "Field notes from Montréal.",
         study_materials_policy: "workspace",
         workspace_profile: "research"
       })
@@ -364,6 +366,7 @@ describe("WorkspacesManagerPage", () => {
 
     await user.click(screen.getByRole("button", { name: "New Project Workspace" }))
     await user.type(screen.getByLabelText("Workspace name"), "Build Site")
+    expect(screen.getByLabelText("Description (optional)")).toHaveValue("")
     await user.click(screen.getByRole("button", { name: "Create Workspace" }))
 
     await waitFor(() => {
@@ -475,6 +478,60 @@ describe("WorkspacesManagerPage", () => {
     expect(await screen.findByText("Local Research Workspaces")).toBeVisible()
     expect(screen.getByText("First Local Workspace")).toBeVisible()
     expect(screen.getByText("No server-backed Workspaces yet")).toBeVisible()
+  })
+
+  it("reads, edits and clears a synced description without overwriting the workspace name or other metadata", async () => {
+    let current = workspace({
+      name: "  Climate Review  ",
+      description: "Lakeside observations",
+      banner_title: "Lab team"
+    })
+    apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [current], total: 1 })
+    apiMocks.getWorkspaceContext.mockImplementation(async () => contextFor(current))
+    apiMocks.patchWorkspace.mockImplementation(async (_id, patch) => {
+      current = { ...current, ...patch, version: current.version + 1 }
+      return current
+    })
+    const user = userEvent.setup()
+    renderManager()
+
+    const row = await screen.findByRole("row", { name: /Climate Review/ })
+    expect(within(row).getByText("Lakeside observations")).toBeVisible()
+    await user.click(within(row).getByRole("button", { name: "Edit Climate Review" }))
+    const description = screen.getByLabelText("Description (optional)")
+    expect(description).toHaveValue("Lakeside observations")
+    await user.clear(description)
+    await user.type(description, "Montreal{Enter}Field team")
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    expect(await within(row).findByText("Montreal Field team")).toBeVisible()
+    expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith("ws-research", {
+      description: "Montreal\nField team", version: 4
+    })
+
+    await user.click(within(row).getByRole("button", { name: "Edit Climate Review" }))
+    await user.clear(screen.getByLabelText("Description (optional)"))
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(within(row).queryByText("Montreal Field team")).not.toBeInTheDocument()
+    expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith("ws-research", {
+      description: "", version: 5
+    })
+  })
+
+  it("preserves the last known description when the rename response omits it", async () => {
+    const original = workspace({ description: "Keep this account history" })
+    apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [original], total: 1 })
+    apiMocks.getWorkspaceContext.mockResolvedValue(contextFor(original))
+    apiMocks.patchWorkspace.mockResolvedValueOnce(workspace({ name: "Survey", version: 5 }))
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "Edit Climate Review" }))
+    await user.clear(screen.getByLabelText("Workspace name"))
+    await user.type(screen.getByLabelText("Workspace name"), "Survey")
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    const renamed = await screen.findByRole("row", { name: /Survey/ })
+    expect(within(renamed).getByText("Keep this account history")).toBeVisible()
+    expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(original.id, { name: "Survey", version: 4 })
   })
 
   it("edits metadata, archives, unarchives, and opens without hard-delete controls", async () => {

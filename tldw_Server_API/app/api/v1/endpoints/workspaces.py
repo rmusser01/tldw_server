@@ -298,6 +298,7 @@ def _ws_to_response(
         {
             "id": ws["id"],
             "name": ws.get("name"),
+            "description": ws.get("description"),
             "archived": bool(ws.get("archived", False)),
             "study_materials_policy": str(ws.get("study_materials_policy") or "general"),
             "workspace_profile": str(ws.get("workspace_profile") or "research"),
@@ -1175,6 +1176,8 @@ async def upsert_workspace(
         ws = db.workspace_store.upsert_workspace(
             workspace_id,
             body.name,
+            description=body.description,
+            archived=body.archived if "archived" in body.model_fields_set else None,
             study_materials_policy=body.study_materials_policy,
             workspace_profile=workspace_profile,
         )

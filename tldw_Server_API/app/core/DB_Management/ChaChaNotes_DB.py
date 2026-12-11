@@ -1304,8 +1304,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 93  # Converge released pins and sync histories
-    _POSTGRES_SCHEMA_VERSION = 99
+    _CURRENT_SCHEMA_VERSION = 94  # Owned named workspace exchange
+    _POSTGRES_SCHEMA_VERSION = 100
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3223,7 +3223,11 @@ class CharactersRAGDB:
             if current_db_version > target_version:
                 raise SchemaError(f"ChaCha database version {current_db_version} is newer than supported ({target_version}).")
             if current_db_version == target_version:
-                sqlite_history(conn, current_db_version)
+                sqlite_history(conn, min(current_db_version, 93))
+                if current_db_version >= 94:
+                    from .chacha.owned_workspace_schema import verify_sqlite
+
+                    verify_sqlite(conn)
             else:
                 # Take the writer lock and re-read the version. The SQLite
                 # v88 table-copy procedure requires FK actions off before BEGIN.
@@ -3231,8 +3235,17 @@ class CharactersRAGDB:
                 try:
                     with TransactionContextManager(self):
                         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
-                        upgrade_sqlite(self.ctx, conn, current_db_version)
-                        current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                        if current_db_version <= 93:
+                            upgrade_sqlite(self.ctx, conn, current_db_version)
+                            current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                        if current_db_version > target_version:
+                            raise SchemaError("SQLite schema advanced beyond the supported version.")
+                        initial_version = current_db_version
+                        while current_db_version < target_version:
+                            current_db_version = self._run_sqlite_linear_migration_step(
+                                conn, from_version=current_db_version, target_version=target_version,
+                                initial_version=initial_version,
+                            )
                 finally:
                     conn.execute("PRAGMA foreign_keys = ON")
         if target_version > 67 and current_db_version == target_version:

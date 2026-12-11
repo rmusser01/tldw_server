@@ -2572,6 +2572,17 @@ def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
     upgrade_sqlite(ctx, conn, 92)
 
 
+def _migrate_from_v93_to_v94_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install the named workspace mapping and its native revision trigger."""
+    from ..owned_workspace_schema import statements
+
+    for sql in statements(False):
+        conn.execute(sql)
+    conn.execute(
+        "UPDATE db_schema_version SET version=94 WHERE schema_name=? AND version=93", (ctx.schema_name,)
+    )
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2666,4 +2677,5 @@ SQLITE_STEPS: dict[int, str] = {
     90: "_migrate_from_v90_to_v91_sqlite",
     91: "_migrate_from_v91_to_v92_sqlite",
     92: "_migrate_from_v92_to_v93_sqlite",
+    93: "_migrate_from_v93_to_v94_sqlite",
 }

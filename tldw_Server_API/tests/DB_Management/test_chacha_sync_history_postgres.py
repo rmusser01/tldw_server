@@ -27,7 +27,7 @@ def test_supported_postgres_histories_converge_and_reopen(pg_restricted_backend,
     for _ in range(2):
         db = CharactersRAGDB(":memory:", "300001", backend=backend)
         try:
-            assert db.runtime_schema_version == 99
+            assert db.runtime_schema_version == db._POSTGRES_SCHEMA_VERSION
             assert db.get_note_by_id("old-note")["content"] == "Iridium bookmark"
             if version >= 96:
                 revision = db.workspace_store.get_tool_binding_revision("binding-ws", owner_id="300001")
@@ -81,7 +81,7 @@ def test_conflicting_released_v98_databases_preserve_pins_and_receipts(pg_restri
         db = CharactersRAGDB(":memory:", "300001", backend=backend)
         try:
             with db.transaction() as conn:
-                assert db.runtime_schema_version == 99
+                assert db.runtime_schema_version == db._POSTGRES_SCHEMA_VERSION
                 for query in ("SELECT pinned_at FROM notes WHERE id='old-note'",
                               "SELECT pinned_at FROM conversations WHERE id='old-chat'"):
                     value = conn.execute(query).fetchone()["pinned_at"]
@@ -139,7 +139,7 @@ def test_postgres_rollback_after_catalog_copy_allows_retry(pg_restricted_backend
     backend.execute("DROP TRIGGER fail_publish ON db_schema_version")
     db = CharactersRAGDB(":memory:", "300001", backend=backend)
     try:
-        assert db.runtime_schema_version == 99
+        assert db.runtime_schema_version == db._POSTGRES_SCHEMA_VERSION
     finally:
         db.close_connection()
 

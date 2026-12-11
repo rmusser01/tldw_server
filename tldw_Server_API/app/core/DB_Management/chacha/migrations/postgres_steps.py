@@ -2551,6 +2551,15 @@ def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
     upgrade_postgres(ctx, conn, 98)
 
 
+def _migrate_from_v99_to_v100_postgres(ctx, conn: Any) -> None:
+    """Install the tenant-scoped named workspace exchange in its owner's schema."""
+    from ..owned_workspace_schema import statements
+
+    for sql in statements(True):
+        ctx.backend.execute(sql, connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 100)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2583,4 +2592,5 @@ POSTGRES_STEPS: dict[int, str] = {
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
     98: "_migrate_from_v98_to_v99_postgres",
+    99: "_migrate_from_v99_to_v100_postgres",
 }

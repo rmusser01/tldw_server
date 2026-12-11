@@ -336,6 +336,8 @@ request. `blob_id_acks` is capped at 800 entries.
 
 ## Workspace Datasets
 
+The separate `owned_workspaces_v1` capability enrolls a Chatbook device in its authenticated owner's personal library. Its endpoint prefix is `/api/v1/sync/owned-workspaces`. Readiness, device selection, paged scan, ancestry and conditional item updates use the personal library protocol. Records contain the portable version, name, description and reversible archive state. The native owner database retains the UUID-to-workspace mapping, conditional heads and immutable mutation receipts. Owned workspaces shared with collaborators remain visible through the existing grant. Recipient handles stay in the sharing service. [Owned workspace exchange](../ADR/160-owned-workspace-sync.md)
+
 ### `POST /api/v1/sync/datasets/enroll`
 
 Creates or enrolls a dataset:

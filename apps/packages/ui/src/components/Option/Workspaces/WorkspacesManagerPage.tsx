@@ -8,6 +8,7 @@ import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
 import type {
   WorkspaceApiResponse,
+  WorkspacePatchRequest,
   WorkspaceProfile
 } from "@/services/tldw/domains/workspace-api"
 import { WorkspaceCreateDialog } from "./WorkspaceCreateDialog"
@@ -145,14 +146,17 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
     if (!directory || directory.aborted) return
     setWorkspaces(current => current.some(row => row.id === workspace.id)
-      ? current.map(row => row.id === workspace.id ? workspace : row)
+      ? current.map(row => row.id === workspace.id
+        ? { description: row.description, ...workspace }
+        : row)
       : [workspace, ...current])
     setSelectedItemId(workspace.id)
   }
 
   const createWorkspace = async (
     name: string,
-    profile: WorkspaceProfile
+    profile: WorkspaceProfile,
+    description: string
   ): Promise<void> => {
     if (!directory || directory.aborted) return
     setMutating(true)
@@ -160,6 +164,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     try {
       const workspace = await api.upsertWorkspace(createWorkspaceId(), {
         name,
+        ...(description && { description }),
         study_materials_policy: "workspace",
         workspace_profile: profile
       })
@@ -172,16 +177,16 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     }
   }
 
-  const updateWorkspaceName = async (
+  const updateWorkspaceMetadata = async (
     item: WorkspaceManagerItem,
-    name: string
+    changes: Pick<WorkspacePatchRequest, "name" | "description">
   ): Promise<void> => {
     if (!directory || directory.aborted) return
     setMutating(true)
     setMutationError(null)
     try {
       const workspace = await api.patchWorkspace(item.id, {
-        name,
+        ...changes,
         version: item.version
       })
       acceptWorkspace(workspace)
@@ -439,7 +444,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
           setEditingItem(null)
           setMutationError(null)
         }}
-        onSubmit={updateWorkspaceName}
+        onSubmit={updateWorkspaceMetadata}
       />
     </section>
   )

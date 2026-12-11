@@ -1,5 +1,7 @@
 import React from "react"
 import { Button } from "@/components/Common/Button"
+import type { WorkspacePatchRequest } from "@/services/tldw/domains/workspace-api"
+import { WorkspaceMetadataFields } from "./WorkspaceMetadataFields"
 import type { WorkspaceManagerItem } from "./workspace-manager-models"
 
 type WorkspaceMetadataDialogProps = {
@@ -7,7 +9,10 @@ type WorkspaceMetadataDialogProps = {
   submitting?: boolean
   error?: string | null
   onClose: () => void
-  onSubmit: (item: WorkspaceManagerItem, name: string) => Promise<void> | void
+  onSubmit: (
+    item: WorkspaceManagerItem,
+    changes: Pick<WorkspacePatchRequest, "name" | "description">
+  ) => Promise<void> | void
 }
 
 export const WorkspaceMetadataDialog = ({
@@ -18,14 +23,21 @@ export const WorkspaceMetadataDialog = ({
   onSubmit
 }: WorkspaceMetadataDialogProps) => {
   const [name, setName] = React.useState("")
+  const [description, setDescription] = React.useState("")
 
   React.useEffect(() => {
     setName(item?.name ?? "")
+    setDescription(item?.description ?? "")
   }, [item])
 
   if (!item) return null
 
-  const trimmedName = name.trim()
+  const submittedName = name === item.name ? name : name.trim()
+  const changes = {
+    ...(submittedName !== item.name && { name: submittedName }),
+    ...(description !== (item.description ?? "") && { description })
+  }
+  const canSave = Boolean(submittedName) && Object.keys(changes).length > 0
 
   return (
     <div
@@ -38,38 +50,20 @@ export const WorkspaceMetadataDialog = ({
         className="w-full max-w-md rounded-lg border border-border bg-bg p-4 shadow-xl"
         onSubmit={(event) => {
           event.preventDefault()
-          if (!trimmedName || submitting) return
-          void onSubmit(item, trimmedName)
+          if (!canSave || submitting) return
+          void onSubmit(item, changes)
         }}
       >
-        <div className="space-y-1">
-          <h2
-            id="workspace-metadata-title"
-            className="text-base font-semibold text-text"
-          >
-            Edit Workspace
-          </h2>
-          <p className="text-sm text-text-muted">
-            Rename the server-backed Workspace without changing sources, notes, or roots.
-          </p>
-        </div>
+        <h2 id="workspace-metadata-title" className="text-base font-semibold text-text">
+          Edit Workspace
+        </h2>
 
-        <label
-          className="mt-4 block text-sm font-medium text-text"
-          htmlFor="workspace-metadata-name"
-        >
-          Workspace name
-        </label>
-        <input
-          id="workspace-metadata-name"
-          className={[
-            "mt-1 w-full rounded-md border border-border bg-surface",
-            "px-3 py-2 text-sm text-text outline-none",
-            "focus:border-primary focus:ring-2 focus:ring-primary/20"
-          ].join(" ")}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          autoFocus
+        <WorkspaceMetadataFields
+          idPrefix="workspace-metadata"
+          name={name}
+          description={description}
+          onNameChange={setName}
+          onDescriptionChange={setDescription}
         />
 
         {error && <p className="mt-3 text-sm text-danger">{error}</p>}
@@ -81,7 +75,7 @@ export const WorkspaceMetadataDialog = ({
           <Button
             variant="primary"
             htmlType="submit"
-            disabled={!trimmedName}
+            disabled={!canSave}
             loading={submitting}
           >
             Save metadata
