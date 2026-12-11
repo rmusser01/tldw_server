@@ -5,8 +5,10 @@ import contextlib
 import math
 import os
 import signal
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 
 from loguru import logger
 
@@ -25,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
+from tldw_Server_API.app.core.Utils.jobs_errors import JobClaimRolledBack
 
 _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -50,6 +53,14 @@ except ImportError:
     _LEASE_RENEW_EXCEPTIONS = _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS
 else:
     _LEASE_RENEW_EXCEPTIONS = (*_CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS, LockNotAvailable, QueryCanceled)
+
+
+@dataclass
+class _LeaseBudget:
+    deadline: float | None
+
+    def remaining(self) -> float:
+        return 0.0 if self.deadline is None else self.deadline - monotonic()
 
 
 def _build_chacha_db_for_user(user_id: str) -> CharactersRAGDB:
@@ -103,7 +114,7 @@ def _safe_remove_export_file(export_dir: str | Path, path_value: str | None) -> 
 async def _run_foreign_import(
     svc: ChatbookService, payload: dict, job: dict, jm: JobManager,
     worker_id: str, lease_id: str, chatbooks_job_id: str | None,
-    action: str, start_renewal,
+    action: str, start_renewal, lease_budget: _LeaseBudget,
 ) -> None:
     from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import (
         _handle_import,
@@ -126,6 +137,8 @@ async def _run_foreign_import(
                     result = await _handle_openwebui_attachment_hydration(svc, payload, job)
             except Exception as exc:  # noqa: BLE001 -- Finalize one leased job; never swallow worker cancellation.
                 failure = exc
+        if lease_budget.remaining() <= 0:
+            return
         current = jm.get_job(int(job["id"])) or {}
         # Public cancellation persists the linked import before its core cancel request.
         ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
@@ -176,6 +189,7 @@ async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_i
         queue="default",
         lease_seconds=lease_seconds,
         worker_id=worker_id,
+        cooperative=True,
     )
 
 
@@ -225,16 +239,31 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             return
         job_scope = contextlib.ExitStack()  # closed after every iteration, however it ends
         job = None
+        claiming = False
         try:
             lease_seconds = int(os.getenv("JOBS_LEASE_SECONDS", "60") or "60")
             renew_interval = int(os.getenv("JOBS_LEASE_RENEW_SECONDS", "30") or "30")
             renew_jitter = int(os.getenv("JOBS_LEASE_RENEW_JITTER_SECONDS", "5") or "5")
-            job = await _acquire_chatbooks_job(jm, lease_seconds=lease_seconds, worker_id=worker_id)
+            claiming = True
+            try:
+                job = await _acquire_chatbooks_job(jm, lease_seconds=lease_seconds, worker_id=worker_id)
+            except JobClaimRolledBack:
+                if stop_event is not None and stop_event.is_set():
+                    logger.info("Core Jobs worker stopped after in-flight claim rolled back")
+                    return
+                raise
+            claiming = False
             if not job:
                 await _wait_for_backoff_or_stop(stop_event, backoff)
                 backoff = min(max_backoff, backoff * 2)
                 continue
             backoff = poll_sleep
+
+            deadline = job.get("lease_deadline_monotonic")
+            lease_budget = _LeaseBudget(float(deadline) if isinstance(deadline, (int, float)) else None)
+            if lease_budget.remaining() <= 0:
+                logger.warning("Core Jobs worker: claim has no live lease budget for job {}", job["id"])
+                continue
 
             owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
             if not owner:
@@ -267,12 +296,22 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             payload: dict = job.get("payload") or {}
             action = payload.get("action") or job.get("job_type")
             chatbooks_job_id = payload.get("chatbooks_job_id")
-            async def _start_renewal(job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id, _renew_interval=renew_interval, _renew_jitter=renew_jitter):
+
+            async def _start_renewal(
+                job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id,
+                _renew_interval=renew_interval, _renew_jitter=renew_jitter,
+                _budget=lease_budget,
+            ):
                 async def _loop():
                     # This job owns renewal until its terminalization or cleanup.
                     while True:
+                        if _budget.remaining() <= 0:
+                            logger.warning("Core Jobs worker: lease expired for job {}", job_id)
+                            return
                         try:
-                            jm.renew_job_lease(int(job_id), seconds=_lease_seconds, worker_id=worker_id, lease_id=str(_lease_id))
+                            confirmed = jm.renew_owned_job_lease(
+                                job_id, seconds=_lease_seconds, worker_id=worker_id, lease_id=str(_lease_id),
+                            )
                         except _LEASE_RENEW_EXCEPTIONS as e:
                             logger.debug(f"Core Jobs Worker: lease renew failed for job {job_id}: {e}")
                             try:
@@ -282,17 +321,27 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 )
                             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                                 logger.debug("metrics increment failed for lease_renew_failed")
-                        # Apply jitter to renewal interval to avoid thundering herd
-                        # Lease jitter only spreads renewal wake-ups; it is not security-sensitive.
-                        slp = _renew_interval + random.uniform(-float(_renew_jitter), float(_renew_jitter))  # nosec B311
-                        await asyncio.sleep(max(1.0, slp))
+                            # A failed renewal does not buy another heartbeat interval.
+                            delay = 0.5
+                        else:
+                            _budget.deadline = confirmed
+                            if confirmed is None:
+                                logger.warning("Core Jobs worker: lease no longer owned for job {}", job_id)
+                                return
+                            # Spread successful renewal wake-ups across workers.
+                            delay = max(1.0, _renew_interval + random.uniform(-_renew_jitter, _renew_jitter))  # nosec B311
+                        remaining = _budget.remaining()
+                        # Avoid ever-smaller retries as the lease runs out.
+                        if remaining <= 0.05:
+                            return
+                        await asyncio.sleep(min(delay, remaining / 2))
                 return asyncio.create_task(_loop())
 
 
             source_format = str(payload.get("source_format") or "chatbook").strip().lower()
             if action == "openwebui_attachment_hydration" or (action == "import" and source_format != "chatbook"):
                 await _run_foreign_import(
-                    svc, payload, job, jm, worker_id, lease_id, chatbooks_job_id, action, _start_renewal,
+                    svc, payload, job, jm, worker_id, lease_id, chatbooks_job_id, action, _start_renewal, lease_budget,
                 )
                 continue
 
@@ -392,6 +441,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         format_version=format_version,
                         selection_mode=selection_mode,
                     )
+                    if lease_budget.remaining() <= 0:
+                        continue
                     if ok:
                         # Mid-flight cancel check (honor cancellation request or terminal state)
                         cur = jm.get_job(int(job["id"])) or {}
@@ -477,6 +528,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             elif action == "import":
                 result = None
                 file_ref = payload.get("file_token") or payload.get("file_path")
+                archive_consumed = False
                 _renew_task = None
                 try:
                     ij = svc._get_import_job(chatbooks_job_id)
@@ -491,7 +543,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             ij.status = ImportStatus.CANCELLED
                             ij.completed_at = datetime.now(timezone.utc)
                             svc._save_import_job(ij)
-                        jm.finalize_cancelled(
+                        archive_consumed = jm.finalize_cancelled(
                             int(job["id"]),
                             reason="cancel requested before start",
                             expected_uuid=str(job["uuid"]),
@@ -539,7 +591,11 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             import_media,
                             import_embeddings,
                         )
+                        if lease_budget.remaining() <= 0:
+                            continue
                         ok, msg, result = await svc.finalize_account_restore(ok, msg, result)
+                    if lease_budget.remaining() <= 0:
+                        continue
                     ij = svc._get_import_job(chatbooks_job_id)
                     if ok:
                         # Mid-flight cancel check (honor cancellation request or terminal state)
@@ -549,7 +605,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 ij.status = ImportStatus.CANCELLED
                                 ij.completed_at = datetime.now(timezone.utc)
                                 svc._save_import_job(ij)
-                            jm.finalize_cancelled(
+                            archive_consumed = jm.finalize_cancelled(
                                 int(job["id"]),
                                 reason="cancel requested during processing",
                                 expected_uuid=str(job["uuid"]),
@@ -599,7 +655,9 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 ij.total_items = 0
                                 ij.processed_items = 0
                             svc._save_import_job(ij)
-                        jm.complete_job(int(job["id"]), worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
+                        archive_consumed = jm.complete_job(
+                            int(job["id"]), worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id),
+                        )
                     else:
                         if ij and ij.status != ImportStatus.CANCELLED:
                             record_failed_import_result(ij, result)
@@ -607,7 +665,10 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             ij.completed_at = datetime.now(timezone.utc)
                             ij.error_message = msg
                             svc._save_import_job(ij)
-                        jm.fail_job(int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
+                        archive_consumed = jm.fail_job(
+                            int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id,
+                            lease_id=str(lease_id), completion_token=str(lease_id),
+                        )
                 finally:
                     if _renew_task is not None:
                         try:
@@ -621,7 +682,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                 )
                             except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
                                 logger.debug("metrics increment failed for renew_task_cancel_failed")
-                    if file_ref:
+                    if file_ref and archive_consumed:
                         try:
                             cleanup_path = svc._resolve_import_archive_path(file_ref)
                             if cleanup_path.exists() and cleanup_path.is_file():
@@ -634,6 +695,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             logger.info("Core Jobs worker cancellation received; exiting worker loop")
             raise
         except _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS:
+            if claiming and stop_event is not None and stop_event.is_set():
+                raise
             logger.exception("Core Jobs worker loop error")
             try:
                 get_metrics_registry().increment(

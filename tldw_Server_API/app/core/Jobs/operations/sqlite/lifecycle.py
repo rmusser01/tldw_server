@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
@@ -273,6 +274,7 @@ def _renew_lease_statement(
     *,
     now: datetime,
     enrollment_column: bool = False,
+    require_unexpired: bool = False,
 ) -> tuple[str, tuple[Any, ...]]:
     """Build the SQLite statement for one lease renewal attempt."""
 
@@ -281,16 +283,24 @@ def _renew_lease_statement(
     has_message = command.progress_message is not None
     sql = _RENEW_SQL_VARIANTS[(command.enforce, has_percent, has_message)]
     params: list[Any] = [now_sql, now_sql, command.seconds]
-    if enrollment_column:
+    if enrollment_column or require_unexpired:
         # Keep the legacy clock/representation for null markers. Enrolled
         # authority uses numeric database time, including fractional deadlines.
-        sql = (
-            "UPDATE jobs SET leased_until = CASE WHEN workflow_capability_version IS NULL THEN "
-            "MAX(COALESCE(leased_until, DATETIME(?)), DATETIME(?, '+' || ? || ' seconds')) "
-            "WHEN JULIANDAY(leased_until)>=JULIANDAY('now','+' || ? || ' seconds') THEN leased_until "
-            "ELSE STRFTIME('%Y-%m-%d %H:%M:%f','now','+' || ? || ' seconds') END"
-        )
-        params.extend((command.seconds, command.seconds))
+        if require_unexpired:
+            legacy_deadline = "MAX(leased_until, DATETIME('now', '+' || ? || ' seconds'))"
+            params = [command.seconds]
+        else:
+            legacy_deadline = "MAX(COALESCE(leased_until, DATETIME(?)), DATETIME(?, '+' || ? || ' seconds'))"
+        sql = "UPDATE jobs SET leased_until = "
+        if enrollment_column:
+            sql += (
+                "CASE WHEN workflow_capability_version IS NULL THEN " + legacy_deadline +
+                " WHEN JULIANDAY(leased_until)>=JULIANDAY('now','+' || ? || ' seconds') THEN leased_until "
+                "ELSE STRFTIME('%Y-%m-%d %H:%M:%f','now','+' || ? || ' seconds') END"
+            )
+            params.extend((command.seconds, command.seconds))
+        else:
+            sql += legacy_deadline
         if has_percent:
             sql += ", progress_percent = ?"
         if has_message:
@@ -313,6 +323,8 @@ def _renew_lease_statement(
             "AND JULIANDAY(leased_until)>JULIANDAY('now')))"
         )
         params.extend((command.worker_id, command.lease_id))
+    if require_unexpired:
+        sql += " AND JULIANDAY(leased_until) > JULIANDAY('now')"
     return sql, tuple(params)
 
 
@@ -339,20 +351,31 @@ def _batch_renew_transaction(conn: sqlite3.Connection) -> Iterator[None]:
         conn.execute("RELEASE SAVEPOINT jobs_batch_renew_leases")
 
 
+def _observed_lease_deadline(conn: sqlite3.Connection, leased_until: str) -> float:
+    """Translate database remaining time into a conservative local deadline."""
+    started = monotonic()
+    row = conn.execute("SELECT (JULIANDAY(?) - JULIANDAY('now')) * 86400.0", (leased_until,)).fetchone()
+    return started + float(row[0])
+
+
 def renew_lease(
     conn: sqlite3.Connection,
     *,
     command: RenewLeaseCommand,
     now: datetime,
+    require_unexpired: bool = False,
 ) -> LifecycleResult:
     """Renew one processing SQLite job lease without shortening it."""
 
     transaction = nullcontext(conn) if conn.in_transaction else conn
     with transaction:
+        if require_unexpired:
+            begin_immediate_if_needed(conn)
         sql, params = _renew_lease_statement(
             command,
             now=now,
             enrollment_column=workflow_enrollment_projection(conn, backend="sqlite") == "workflow_capability_version",
+            require_unexpired=require_unexpired,
         )
         changed = conn.execute(sql, params)
         if changed.rowcount != 1:
@@ -372,7 +395,10 @@ def renew_lease(
         ).fetchone()
         if row is None:
             return LifecycleResult.no_transition(NoTransitionReason.MISSING)
-        return LifecycleResult.applied(row=dict(row))
+        renewed = dict(row)
+        if require_unexpired:
+            renewed["lease_deadline_monotonic"] = _observed_lease_deadline(conn, renewed["leased_until"])
+        return LifecycleResult.applied(row=renewed)
 
 
 def renew_leases_batch(
@@ -482,6 +508,7 @@ def acquire_job(
     counters_enabled: bool,
     now: datetime,
     decode_payload: Callable[..., Any] | None = None,
+    cooperative: bool = False,
 ) -> LifecycleResult:
     """Atomically acquire the next eligible SQLite job."""
 
@@ -489,6 +516,8 @@ def acquire_job(
     with conn:
         # Selection and transition must exclude concurrent dependency writers.
         conn.execute("BEGIN IMMEDIATE")
+        if cooperative:
+            now_sql = conn.execute("SELECT DATETIME('now')").fetchone()[0]
         if command.max_inflight_quota and command.owner_user_id:
             from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import workflow_enrollment_projection
 
@@ -593,6 +622,8 @@ def acquire_job(
         )
         if counters_enabled:
             _bump_acquired_counters(conn, acquired=acquired)
+        if cooperative:
+            acquired["lease_deadline_monotonic"] = _observed_lease_deadline(conn, acquired["leased_until"])
         return LifecycleResult.applied(row=acquired)
 
 
