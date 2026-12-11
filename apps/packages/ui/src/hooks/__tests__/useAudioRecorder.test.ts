@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { renderHook, act } from "@testing-library/react"
+import { getGlobalAudioCaptureSessionCoordinator } from "@/audio"
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -181,6 +182,202 @@ describe("useAudioRecorder", () => {
     expect(mockTrackStop).toHaveBeenCalled()
   })
 
+  it("stops just before the recording deadline, between progress ticks", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({
+        owner: "audio_studio",
+        maxDurationMs: 350,
+        maxBytes: 10
+      })
+    })
+    expect(getGlobalAudioCaptureSessionCoordinator().getActiveOwner()).toBe("audio_studio")
+    expect(recorderInstances[0].start).toHaveBeenCalledWith(200)
+
+    act(() => vi.advanceTimersByTime(329))
+    expect(result.current.status).toBe("recording")
+    act(() => vi.advanceTimersByTime(1))
+
+    expect(result.current.status).toBe("idle")
+    expect(result.current.durationMs).toBe(330)
+    expect(result.current.blob?.size).toBe(10)
+    expect(result.current.error).toBeNull()
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+    expect(getGlobalAudioCaptureSessionCoordinator().getActiveOwner()).toBeNull()
+  })
+
+  it("discards a take that would exceed the cumulative byte limit, including the final chunk", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({ owner: "audio_studio", maxBytes: 10 })
+    })
+    const recorder = recorderInstances[0]
+    act(() => recorder.ondataavailable?.({ data: new Blob(["small"]) }))
+    expect(result.current.status).toBe("recording")
+
+    act(() => result.current.stopRecording())
+
+    expect(result.current.status).toBe("idle")
+    expect(result.current.blob).toBeNull()
+    expect(result.current.error).toMatch(/size limit/)
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+    expect(getGlobalAudioCaptureSessionCoordinator().getActiveOwner()).toBeNull()
+  })
+
+  it("discards a take and stops capturing as soon as a chunk exceeds the byte limit", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({ owner: "audio_studio", maxBytes: 6 })
+    })
+    const recorder = recorderInstances[0]
+    act(() => recorder.ondataavailable?.({ data: new Blob(["1234567"]) }))
+
+    expect(result.current.status).toBe("idle")
+    expect(result.current.blob).toBeNull()
+    expect(result.current.error).toMatch(/size limit/)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+  })
+
+  it("discards a take if a delayed stop passes the duration limit", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({ owner: "audio_studio", maxDurationMs: 350 })
+    })
+
+    const delayedTime = performance.now() + 1000
+    const clock = vi.spyOn(performance, "now").mockReturnValue(delayedTime)
+    try {
+      act(() => result.current.stopRecording())
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(result.current.blob).toBeNull()
+    expect(result.current.error).toMatch(/duration limit/)
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+  })
+
+  it("releases the microphone immediately and accepts the final chunk after encoder latency", async () => {
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({ owner: "audio_studio", maxDurationMs: 350 })
+    })
+    const recorder = recorderInstances[0]
+    recorder.stop.mockImplementationOnce(() => {
+      recorder.state = "inactive"
+      setTimeout(() => {
+        recorder.ondataavailable?.({ data: new Blob(["final chunk"]) })
+        recorder.onstop?.()
+      }, 1000)
+    })
+    act(() => vi.advanceTimersByTime(200))
+    act(() => result.current.stopRecording())
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+    act(() => vi.advanceTimersByTime(800))
+    expect(result.current.durationMs).toBe(200)
+    expect(result.current.blob).toBeNull()
+
+    act(() => vi.advanceTimersByTime(200))
+
+    expect(result.current.status).toBe("idle")
+    expect(result.current.durationMs).toBe(200)
+    expect(result.current.blob?.size).toBe(11)
+    expect(result.current.error).toBeNull()
+  })
+
+  it("ignores a canceled permission request after a newer recording starts", async () => {
+    const controller = new AbortController()
+    const stopOldStream = vi.fn()
+    let grant!: (stream: { getTracks: () => { stop: () => void }[] }) => void
+    mockGetUserMedia.mockImplementationOnce(() => new Promise((resolve) => {
+      grant = resolve
+    }))
+    const { result } = renderHook(() => useAudioRecorder())
+    let pending!: Promise<void>
+    act(() => {
+      pending = result.current.startRecording({
+        owner: "audio_studio",
+        signal: controller.signal
+      })
+    })
+    expect(result.current.starting).toBe(true)
+    act(() => controller.abort())
+    expect(result.current.starting).toBe(false)
+    await act(async () => {
+      await result.current.startRecording({ owner: "audio_studio" })
+    })
+
+    await act(async () => {
+      grant({ getTracks: () => [{ stop: stopOldStream }] })
+      await pending
+    })
+
+    expect(stopOldStream).toHaveBeenCalledOnce()
+    expect(mockTrackStop).not.toHaveBeenCalled()
+    expect(recorderInstances).toHaveLength(1)
+    expect(result.current.status).toBe("recording")
+    expect(getGlobalAudioCaptureSessionCoordinator().getActiveOwner()).toBe("audio_studio")
+  })
+
+  it("stops an aborted recording and ignores its queued events", async () => {
+    const controller = new AbortController()
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({
+        owner: "audio_studio",
+        signal: controller.signal
+      })
+    })
+    const { ondataavailable, onstop } = recorderInstances[0]
+
+    act(() => {
+      controller.abort()
+      ondataavailable?.({ data: new Blob(["late audio"]) })
+      onstop?.()
+    })
+
+    expect(result.current.status).toBe("idle")
+    expect(result.current.blob).toBeNull()
+    expect(result.current.error).toBeNull()
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+    expect(getGlobalAudioCaptureSessionCoordinator().getActiveOwner()).toBeNull()
+  })
+
+  it("clears a completed take if its scope is aborted", async () => {
+    const controller = new AbortController()
+    const { result } = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await result.current.startRecording({
+        owner: "audio_studio",
+        signal: controller.signal
+      })
+    })
+    act(() => vi.advanceTimersByTime(200))
+    act(() => result.current.stopRecording())
+    expect(result.current.blob).toBeInstanceOf(Blob)
+
+    act(() => controller.abort())
+
+    expect(result.current.blob).toBeNull()
+    expect(result.current.durationMs).toBe(0)
+    expect(mockTrackStop).toHaveBeenCalledOnce()
+  })
+
+  it("does not claim the same capture owner in two recorder instances", async () => {
+    const first = renderHook(() => useAudioRecorder())
+    const second = renderHook(() => useAudioRecorder())
+    await act(async () => {
+      await first.result.current.startRecording({ owner: "audio_studio" })
+      await expect(second.result.current.startRecording({ owner: "audio_studio" }))
+        .rejects.toThrow("Audio capture is already active for audio_studio")
+    })
+
+    expect(mockGetUserMedia).toHaveBeenCalledOnce()
+    expect(first.result.current.status).toBe("recording")
+    expect(second.result.current.status).toBe("idle")
+  })
+
   it("clears blob and duration with clearRecording", async () => {
     const { result } = renderHook(() => useAudioRecorder())
 
@@ -311,6 +508,7 @@ describe("useAudioRecorder", () => {
 
     expect(mockTrackStop).toHaveBeenCalled()
     expect(result.current.status).toBe("idle")
+    expect(result.current.error).toMatch(/recording failed/i)
   })
 
   it("releases the capture owner on recorder error so a new recording can start", async () => {

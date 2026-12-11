@@ -7,77 +7,62 @@
 		var q = this;
 
 		var _id = 1;
+
+		q.canUndo = function () { return undo_state_list.length > 0; };
+		q.canRedo = function () { return redo_state_list.length > 0; };
 		var _fireEvent = app.fireEvent;
 		var _listenFor = app.listenFor;
 
 		var undo_state_list = [];
 		var redo_state_list = [];
 
-		var _max_bytes = 128 * 1024 * 1024;
+		q.trimAudioHistory = function (live, max_extra, originalFor) {
+			if (max_extra === undefined) max_extra = 128 * 1024 * 1024;
+			var seen = new Set (live);
+			var bytes = 0;
+			var did_trim = false;
 
-		function bufferBytes ( b, seen ) {
-			if (!b || !b.length || !b.numberOfChannels || seen.indexOf ( b ) !== -1) return 0;
-			seen.push ( b );
-			return b.length * b.numberOfChannels * 4;
-		}
-
-		function stateBytes ( state, seen ) {
-			var total = bufferBytes ( state && state.data, seen );
-			var clips = state && state.mt && state.mt.clips;
-			if (clips)
-				for (var i = 0; i < clips.length; ++i)
-					total += bufferBytes ( clips[i] && clips[i].buffer, seen );
-			return total;
-		}
-
-		function seedLiveMultitrackBuffers ( seen, pending_editor_buffer ) {
-			// buffers still referenced by live multitrack clips are
-			// retained regardless, so snapshots sharing them cost nothing.
-			// The pending editor buffer is the exception: editing a clip will
-			// replace that live reference immediately after this state push.
-			var mt = app.multitrack && app.multitrack.getState ?
-				app.multitrack.getState () : null;
-			var clips = mt && mt.clips;
-			if (clips)
-				for (var i = 0; i < clips.length; ++i) {
-					var b = clips[i] && clips[i].buffer;
-					if (b && b !== pending_editor_buffer && seen.indexOf ( b ) === -1) seen.push ( b );
+			function include (state) {
+				if (!state.mt) return true;
+				var additional = new Set ();
+				var size = 0;
+				for (var clip of state.mt.clips) {
+					var original = originalFor && originalFor (clip.buffer);
+					for (var buffer of [clip.buffer, original]) {
+						if (!buffer || seen.has (buffer) || additional.has (buffer)) continue;
+						additional.add (buffer);
+						size += buffer.length * buffer.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+					}
 				}
-		}
+				if (bytes + size > max_extra) return false;
+				bytes += size;
+				for (var buffer of additional) seen.add (buffer);
+				return true;
+			}
+
+			// Keep the contiguous history nearest to the current edit.
+			for (var i = undo_state_list.length - 1; i >= 0; --i) {
+				if (!include (undo_state_list[i])) {
+					undo_state_list.splice (0, i + 1);
+					did_trim = true;
+					break;
+				}
+			}
+			for (var j = 0; j < redo_state_list.length; ++j) {
+				if (!include (redo_state_list[j])) {
+					redo_state_list.splice (j);
+					did_trim = true;
+					break;
+				}
+			}
+			if (did_trim) _fireEvent ('DidStateChange', undo_state_list, redo_state_list);
+			return seen;
+		};
 
 		function liveEditorBuffer () {
 			var eng = app.engine;
 			return eng && eng.wavesurfer && eng.wavesurfer.backend ?
 				eng.wavesurfer.backend.buffer : null;
-		}
-
-		function trimForMemory () {
-			var len = undo_state_list.length;
-			if (!len) return ;
-
-			// An untyped (audio edit) push is about to replace the live
-			// editor buffer, so count the newest snapshot as pending
-			// retention. Typed pushes ('mult'/'mrk') leave the editor
-			// buffer live - it costs nothing wherever history shares it
-			// (including entries recycled through undo/redo). Live
-			// multitrack clip buffers cost nothing either way.
-			var seen = [];
-			var newest = undo_state_list[len - 1];
-			var live = liveEditorBuffer ();
-			var pending = newest && !newest.type && newest.data === live ?
-				live : null;
-			if (live && !pending) seen.push ( live );
-			seedLiveMultitrackBuffers ( seen, pending );
-
-			var total = 0;
-			for (var i = len - 1; i >= 0; --i) {
-				var add = stateBytes ( undo_state_list[i], seen );
-				if (add > 0 && total + add > _max_bytes) {
-					undo_state_list.splice ( 0, i + 1 );
-					return ;
-				}
-				total += add;
-			}
 		}
 
 		function currentStateFor ( state ) {
@@ -119,7 +104,6 @@
 			}
 
 			undo_state_list.push ( state );
-			trimForMemory ();
 
 			_fireEvent ( 'StatePush', undo_state_list.length );
 			_fireEvent ( 'DidStateChange', undo_state_list, redo_state_list);
@@ -152,6 +136,7 @@
 
 				updateStateData ( last_state, current );
 				redo_state_list.unshift (last_state);
+				_fireEvent ('DidEditMultitrack');
 
 				_fireEvent ( 'DidStateChange', undo_state_list, redo_state_list);
 			}
@@ -183,6 +168,7 @@
 
 				updateStateData ( last_state, current );
 				undo_state_list.push (last_state);
+				_fireEvent ('DidEditMultitrack');
 
 				_fireEvent ( 'DidStateChange', undo_state_list, redo_state_list);
 			}

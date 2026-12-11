@@ -12,19 +12,21 @@ import {
   useAudioStudioStore,
   type AudioStudioWorkflow,
 } from "@/store/audio-studio";
-import { BriefingWorkflow } from "./BriefingWorkflow";
+import type { AudioStudioSection } from "@/services/audio-studio";
+import { ArchivedAudioStudioProjects, ArchiveProjectButton } from "./ArchivedAudioStudioProjects";
 import { GenerationPanel } from "./GenerationPanel";
 import { MigrationBanner } from "./MigrationBanner";
 import { MusicWorkflow } from "./MusicWorkflow";
-import { NarrationWorkflow } from "./NarrationWorkflow";
-import { PodcastWorkflow } from "./PodcastWorkflow";
 import { ProjectHeader } from "./ProjectHeader";
 import { ProjectSidebar } from "./ProjectSidebar";
 import { RenderExportPanel } from "./RenderExportPanel";
 import { TimelineEditor } from "./TimelineEditor";
 import { WorkflowSwitcher } from "./WorkflowSwitcher";
+import { SectionAudioEditor } from "./SectionAudioEditor";
+import { SpeechSections } from "./SpeechSections";
+import { findCurrentSectionArtifact, isSectionTake } from "./generationPayload";
 
-import { AudioStudioSession } from "./AudioStudioSession";
+import { AudioStudioSession, useAudioStudioSession } from "./AudioStudioSession";
 import { RouteLeavePrompt } from "@/entries/shared/route-leave-prompt";
 
 const { Text } = Typography;
@@ -40,32 +42,38 @@ const getWorkflowFromSearch = (search: string): AudioStudioWorkflow | null => {
     : null;
 };
 
-const WorkflowEditor: React.FC<{ workflow: AudioStudioWorkflow }> = ({
-  workflow,
-}) => {
-  if (workflow === "podcast") return <PodcastWorkflow />;
-  if (workflow === "briefing") return <BriefingWorkflow />;
-  if (workflow === "music") return <MusicWorkflow />;
-  return <NarrationWorkflow />;
-};
+type AudioStudioPageProps = { sectionEditorUrl?: string };
 
-const AudioStudioContent: React.FC = () => {
+const AudioStudioContent: React.FC<AudioStudioPageProps> = ({ sectionEditorUrl }) => {
+  const session = useAudioStudioSession();
   const location = useLocation();
   const navigate = useNavigate();
-  const requestedProject = new URLSearchParams(location.search).get("project");
+  const params = new URLSearchParams(location.search);
+  const requestedProject = params.get("project");
+  const archiveVisible = params.has("archived");
   const activeWorkflow = useAudioStudioStore((state) => state.activeWorkflow);
   const activeProject = useAudioStudioStore((state) => state.activeProject);
+  const [editing, setEditing] = React.useState<{ projectId: string; section: AudioStudioSection }>();
+  const returnSection = React.useRef<string | null>(null);
   const projectsQuery = useAudioStudioProjects({
     workflow: activeWorkflow,
     includeArchived: false,
   });
-  const detailQuery = useAudioStudioProjectDetail(requestedProject ?? activeProject?.project_id ?? null);
+  const detailQuery = useAudioStudioProjectDetail(archiveVisible ? null : requestedProject ?? activeProject?.project_id ?? null);
   const hasDrafts = useAudioStudioStore((state) => Object.keys(state.dirtyProjectIds).length > 0);
   const dirty = useAudioStudioStore((state) => activeProject ? Boolean(state.dirtyProjectIds[activeProject.project_id]) : false);
   const conflict = useAudioStudioStore((state) => activeProject ? state.revisionConflicts[activeProject.project_id] : undefined);
   const artifactsQuery = useAudioStudioArtifacts(
-    activeProject?.project_id ?? null,
+    archiveVisible ? null : activeProject?.project_id ?? null,
   );
+  const projectId = activeProject?.project_id;
+  const artifacts = artifactsQuery.data ?? [];
+  const mixes = artifacts.filter((artifact) => artifact.artifact_type === "section_audio_mix");
+  const legacyTimeline = Boolean(activeProject?.tracks.length || activeProject?.clips.length);
+  const savedProject = detailQuery.data;
+  const canOpenEditor = Boolean(sectionEditorUrl && session && !session.readOnlyReason &&
+    savedProject?.section_editing_enabled && savedProject.project_id === projectId);
+  const waitingForTakes = canOpenEditor && (!artifactsQuery.isFetched || artifactsQuery.isError);
 
   useEffect(() => {
     const workflow = getWorkflowFromSearch(location.search);
@@ -82,11 +90,70 @@ const AudioStudioContent: React.FC = () => {
     }
   }, [requestedProject, detailQuery.data]);
 
+  useEffect(() => {
+    // A permitted navigation (including browser Back) retires the editor.
+    setEditing(undefined);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (editing || !returnSection.current) return;
+    const button = Array.from(document.querySelectorAll<HTMLElement>("[data-section-action]"))
+      .find((element) => element.dataset.sectionAction === returnSection.current);
+    button?.focus();
+    returnSection.current = null;
+  }, [editing]);
+
+  function openEditor(section: AudioStudioSection, button: HTMLElement) {
+    const saved = savedProject?.sections?.find((item) => item.section_id === section.section_id);
+    if (!projectId || !canOpenEditor || !saved || hasDrafts || waitingForTakes) return;
+    returnSection.current = button.dataset.sectionAction ?? null;
+    setEditing({ projectId, section: saved });
+  }
+
+  function showArchive(id?: string) {
+    navigate(`?workflow=${activeWorkflow}&archived=${id ? encodeURIComponent(id) : ""}`);
+  }
+
+  if (archiveVisible) return (
+    <PageShell maxWidthClassName="max-w-7xl" className="py-4">
+      <ArchivedAudioStudioProjects selectedId={params.get("archived")} onSelect={showArchive}
+        onBack={() => navigate(`?workflow=${activeWorkflow}`)} />
+    </PageShell>
+  );
+
+  if (editing && editing.projectId === projectId && activeProject && sectionEditorUrl && session) {
+    const { section } = editing;
+    const takes = artifacts.filter((artifact) => isSectionTake(artifact, section.section_id))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return (
+      <PageShell maxWidthClassName="max-w-7xl" className="py-4">
+        <SectionAudioEditor
+          key={JSON.stringify([session.ownerKey, projectId, section.section_id])}
+          frameUrl={sectionEditorUrl}
+          projectId={editing.projectId}
+          projectTitle={activeProject.title}
+          sectionId={section.section_id}
+          sectionTitle={section.title}
+          ownerKey={session.ownerKey}
+          options={session.options}
+          matchingTake={findCurrentSectionArtifact(activeProject, section, takes)}
+          takes={takes}
+          mixes={mixes.filter((mix) => mix.source_resource_id === section.section_id)}
+          onArtifactsChanged={() => { void artifactsQuery.refetch(); void detailQuery.refetch(); }}
+          onClose={() => setEditing(undefined)}
+        />
+      </PageShell>
+    );
+  }
+
   return (
     <PageShell maxWidthClassName="max-w-7xl" className="py-4">
       <div className="space-y-4">
         <RouteLeavePrompt when={hasDrafts} message="Leave Audio Studio with unsaved changes?" />
         <ProjectHeader />
+        {sectionEditorUrl && session && !session.readOnlyReason && !hasDrafts && savedProject?.project_id === projectId &&
+          (savedProject?.section_editing_enabled || savedProject?.has_section_audio) &&
+          <ArchiveProjectButton key={savedProject.project_id} project={savedProject} onArchived={showArchive} />}
         {dirty ? <p role="status">Unsaved changes. Save before generating or leaving.</p> : null}
         {conflict ? <p role="alert">The server revision changed; your draft is retained. <Button onClick={() => {
           if (!window.confirm("Discard your local draft and load the server revision?")) return;
@@ -109,23 +176,40 @@ const AudioStudioContent: React.FC = () => {
         ) : null}
         <MigrationBanner />
         <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)_320px]">
-          <ProjectSidebar />
+          <ProjectSidebar onShowArchive={sectionEditorUrl ? () => showArchive() : undefined} />
           <div
             id="audio-studio-workflow-panel"
             role="tabpanel"
             aria-labelledby={`audio-studio-workflow-tab-${activeWorkflow}`}
           >
-            {detailQuery.isError ? <p role="alert">Project details could not load. <Button onClick={() => void detailQuery.refetch()}>Reload project</Button></p> : detailQuery.isLoading ? <p role="status">Loading saved sections…</p> : <WorkflowEditor key={activeProject?.project_id ?? activeWorkflow} workflow={activeWorkflow} />}
+            {canOpenEditor && legacyTimeline && !savedProject?.has_section_audio &&
+              <p className="pb-2 text-sm text-text-muted">
+                This project has a saved timeline. <a className="text-primary underline" href="#audio-studio-legacy-timeline">Open legacy timeline</a>
+              </p>}
+            {canOpenEditor && artifactsQuery.isError && <p role="alert" className="pb-2 text-sm text-danger">
+              Audio takes could not load. <Button onClick={() => void artifactsQuery.refetch()}>Retry loading takes</Button>
+            </p>}
+            {detailQuery.isError ? <p role="alert">Project details could not load. <Button onClick={() => void detailQuery.refetch()}>Reload project</Button></p>
+              : detailQuery.isLoading ? <p role="status">Loading saved sections…</p>
+              : activeWorkflow === "music" ? <MusicWorkflow key={projectId ?? activeWorkflow} />
+              : <SpeechSections key={projectId ?? activeWorkflow}
+                  onEditAudio={canOpenEditor ? openEditor : undefined}
+                  savedSectionIds={new Set(savedProject?.sections?.map((section) => section.section_id))}
+                  editDisabled={hasDrafts || waitingForTakes}
+                  mixes={mixes}
+                />}
           </div>
           <div className="space-y-4">
             <GenerationPanel />
             <RenderExportPanel />
           </div>
         </div>
-        {activeProject?.workflow === 'music' || Boolean(activeProject?.clips?.length) ? <TimelineEditor artifacts={artifactsQuery.data ?? []} /> : null}
+        {(activeProject?.workflow === 'music' || legacyTimeline) &&
+          <div id="audio-studio-legacy-timeline"><TimelineEditor artifacts={artifacts} /></div>}
       </div>
     </PageShell>
   );
 };
 
-export const AudioStudioPage: React.FC = () => <AudioStudioSession><AudioStudioContent /></AudioStudioSession>;
+export const AudioStudioPage: React.FC<AudioStudioPageProps> = (props) =>
+  <AudioStudioSession><AudioStudioContent {...props} /></AudioStudioSession>;

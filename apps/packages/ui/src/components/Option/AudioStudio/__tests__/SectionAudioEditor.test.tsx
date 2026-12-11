@@ -1,0 +1,312 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { SectionEditorRead } from '@/services/audio-studio';
+import { encodePcm16Wav } from '@/utils/encode-pcm-wav';
+import { SectionAudioEditor } from '../SectionAudioEditor';
+import type { SectionArrangement, SectionEditorCommand } from '../sectionEditorBridge';
+
+const mocks = vi.hoisted(() => ({
+  connect: vi.fn(),
+  request: vi.fn(),
+  close: vi.fn(),
+  onDirty: vi.fn(),
+  read: vi.fn(),
+  fetch: vi.fn(),
+  reserve: vi.fn(),
+  upload: vi.fn(),
+  save: vi.fn(),
+  publish: vi.fn(),
+}));
+
+vi.mock('../sectionEditorBridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../sectionEditorBridge')>()),
+  connectSectionEditor: mocks.connect,
+}));
+vi.mock('@/services/audio-studio', () => ({
+  readSectionEditor: mocks.read,
+  fetchSectionSourceWav: mocks.fetch,
+  reserveSectionStage: mocks.reserve,
+  uploadSectionStage: mocks.upload,
+  saveSectionEdit: mocks.save,
+  publishSectionMix: mocks.publish,
+}));
+vi.mock('@/hooks/useAudioRecorder', () => ({
+  useAudioRecorder: () => ({
+    status: 'idle', starting: false, blob: null, error: null, clearRecording: vi.fn(),
+  }),
+}));
+
+const head: SectionEditorRead = {
+  audio_state_version: 0, edit_id: null, manifest: null, sources: {},
+  ready_artifact_id: null, receipt: null,
+};
+const take = {
+  artifact_id: 'take-1', artifact_type: 'generated_audio',
+  mime_type: 'audio/wav', created_at: '2026-12-10', metadata: {},
+};
+const replacement = { ...take, artifact_id: 'take-2' };
+const wav = () => encodePcm16Wav([Float32Array.of(0, 0.5)], 48_000);
+const mix = {
+  artifact_id: 'mix-1', artifact_type: 'section_audio_mix',
+  source_revision_id: 'edit-1', created_at: '2026-12-10', metadata: {},
+};
+const stage = { stage_id: 'stage-1', status: 'uploaded' };
+let arrangement: SectionArrangement;
+let dirty: (changed: boolean) => void;
+let duringLock: (() => void) | undefined;
+
+const mount = (overrides: Partial<React.ComponentProps<typeof SectionAudioEditor>> = {}) => {
+  const controller = new AbortController();
+  const onClose = vi.fn();
+  const result = render(<SectionAudioEditor
+    frameUrl="/audiomass/v1/index.html"
+    projectId="project-1"
+    projectTitle="Radio hour"
+    sectionId="chapter-1"
+    sectionTitle="Introduction"
+    takes={[take, replacement]}
+    matchingTake={take}
+    mixes={[]}
+    ownerKey="owner-1"
+    options={{ signal: controller.signal }}
+    onClose={onClose}
+    {...overrides}
+  />);
+  return { ...result, controller, onClose };
+};
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const changeFrame = () => act(() => {
+  arrangement = { ...arrangement, master_gain: 0.5 };
+  dirty(true);
+});
+const expectLoaded = () => waitFor(() => expect(mocks.onDirty).toHaveBeenCalledOnce());
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sessionStorage.clear();
+  duringLock = undefined;
+  mocks.read.mockResolvedValue(head);
+  mocks.fetch.mockImplementation(async () => wav());
+  mocks.reserve.mockResolvedValue(stage);
+  mocks.save.mockImplementation(async (_projectId, _sectionId, body) => ({
+    edit_id: 'edit-1', audio_state_version: 1, manifest: {
+      ...body.manifest,
+      clips: body.manifest.clips.map((clip: { source: { stage_id?: string } }) => clip.source.stage_id
+        ? { ...clip, source: { artifact_id: 'saved-' + clip.source.stage_id } } : clip),
+    },
+  }));
+  mocks.publish.mockResolvedValue(mix);
+  mocks.connect.mockResolvedValue({ onDirty: mocks.onDirty, request: mocks.request, close: mocks.close });
+  mocks.onDirty.mockImplementation((listener) => { dirty = listener; return () => {}; });
+  mocks.request.mockImplementation(async (command: SectionEditorCommand) => {
+    switch (command.type) {
+      case 'setEditLocked': if (command.locked) duringLock?.(); return null;
+      case 'loadSource': return { frames: 2 };
+      case 'restore': arrangement = command.arrangement; return null;
+      case 'addSource':
+        dirty(true);
+        return null;
+      case 'readArrangement': return {
+        arrangement, derivedSources: [], retainedSourceIds: arrangement.clips.map((clip) => clip.sourceId),
+        selectedTrackId: arrangement.tracks[0]?.track_id ?? null,
+      };
+      case 'mixdown': return { frames: 2, channels: [new Float32Array(2), new Float32Array(2)] };
+      default: return null;
+    }
+  });
+});
+
+describe('section audio editor persistence', () => {
+  test('seeds the matching take and saves arrangement edits without uploading bytes', async () => {
+    mount();
+    await expectLoaded();
+    expect(arrangement.clips[0].source_out_frame).toBe(2);
+    expect(mocks.fetch).toHaveBeenCalledWith('project-1', 'take-1', expect.anything());
+    click('Save edits');
+    await screen.findByText('Edits saved');
+    expect(mocks.save.mock.calls[0][2].manifest.clips[0].source).toEqual({ artifact_id: 'take-1' });
+    expect(mocks.upload).not.toHaveBeenCalled();
+    click('Render mix');
+    await screen.findByText('Mix rendered');
+    expect(mocks.publish).toHaveBeenCalledWith(
+      'project-1', 'chapter-1', expect.objectContaining({ edit_id: 'edit-1' }), expect.anything(),
+    );
+  });
+
+  test('opens an empty arrangement without a matching take', async () => {
+    mount({ matchingTake: undefined });
+    await expectLoaded();
+    expect(arrangement.clips).toEqual([]);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  test('reopens the saved sources before considering a newly generated take', async () => {
+    mocks.read.mockResolvedValue({
+      ...head, audio_state_version: 1, edit_id: 'edit-1',
+      manifest: {
+        schema_version: 1, sample_rate_hz: 48_000, master_gain: 0.5,
+        tracks: [{ track_id: 'track-1', label: 'Edited', gain: 1, pan: 0, muted: false, solo: false }],
+        clips: [{
+          clip_id: 'saved', track_id: 'track-1', source: { artifact_id: 'saved-audio' },
+          source_in_frame: 0, source_out_frame: 2, start_frame: 1,
+          gain: 1, muted: false, fade_in_frames: 0, fade_out_frames: 0,
+        }],
+        markers: [], crossfades: [],
+      },
+    });
+    mount();
+    await screen.findByText('Saved arrangement loaded');
+    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith('project-1', 'saved-audio', expect.anything());
+    expect(arrangement).toMatchObject({
+      master_gain: 0.5, clips: [{ clip_id: 'saved', sourceId: 'saved-audio', start_frame: 1 }],
+    });
+  });
+
+  test('reports an out-of-range replacement and keeps the existing draft', async () => {
+    mount();
+    await expectLoaded();
+    mocks.request.mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => ({
+        arrangement, derivedSources: [], retainedSourceIds: ['take-1'], selectedTrackId: 'track-1',
+      }))
+      .mockRejectedValueOnce(new Error('Replacement is shorter than the selected trim.'));
+    click('Replace take');
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert')).toHaveTextContent('shorter than the selected trim');
+    expect(arrangement.clips[0].source_out_frame).toBe(2);
+  });
+
+  test('freezes the section before taking the save snapshot', async () => {
+    mount();
+    await expectLoaded();
+    duringLock = () => {
+      arrangement = { ...arrangement, master_gain: 0.25 };
+      dirty(true);
+    };
+    click('Save edits');
+    await screen.findByText('Edits saved');
+    expect(mocks.save.mock.calls[0][2].manifest.master_gain).toBe(0.25);
+  });
+
+  test('replays exactly the same save payload when an outcome is unknown', async () => {
+    mocks.save.mockRejectedValueOnce(new Error('connection closed'));
+    mount();
+    await expectLoaded();
+    click('Save edits');
+    await screen.findByText(/save has not been confirmed/i);
+    expect(JSON.stringify(Object.values(sessionStorage))).not.toContain('master_gain');
+    mocks.read.mockResolvedValue({ ...head, edit_id: 'edit-1', audio_state_version: 1 });
+    click('Retry save');
+    await screen.findByText('Edits saved');
+    expect(mocks.save.mock.calls[1][2]).toEqual(mocks.save.mock.calls[0][2]);
+  });
+
+  test('does not render a recovered save that another tab has superseded', async () => {
+    mocks.save.mockImplementationOnce(async (_project, _section, body) => {
+      mocks.read.mockResolvedValueOnce({
+        ...head, edit_id: 'other-edit', audio_state_version: 2,
+        receipt: {
+          request_key: body.request_key, operation: 'save_edit',
+          result: { manifest: body.manifest, edit_id: 'edit-1', audio_state_version: 1 },
+        },
+      });
+      throw new Error('connection closed');
+    });
+    mount();
+    await expectLoaded();
+    click('Save edits');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/version 2/i);
+    expect(screen.getByRole('button', { name: 'Render mix' })).toBeDisabled();
+  });
+
+  test('checks the current head even when a replay itself succeeds', async () => {
+    mocks.save.mockRejectedValueOnce(new Error('connection closed'));
+    mount();
+    await expectLoaded();
+    mocks.read.mockRejectedValueOnce(new Error('receipt read dropped'));
+    click('Save edits');
+    await screen.findByText(/save has not been confirmed/i);
+    mocks.read.mockResolvedValueOnce(head).mockResolvedValueOnce({
+      ...head, edit_id: 'other-edit', audio_state_version: 2,
+    });
+    click('Retry save');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server version 2 is now current');
+    expect(screen.getByRole('button', { name: 'Render mix' })).toBeDisabled();
+  });
+
+  test('saves over an observed conflict only after an explicit choice', async () => {
+    mocks.save.mockRejectedValueOnce({ status: 409, details: { detail: 'section_audio_stale_version' } });
+    mount();
+    await expectLoaded();
+    mocks.read.mockResolvedValueOnce({ ...head, edit_id: 'other-edit', audio_state_version: 2 });
+    changeFrame();
+    click('Save edits');
+    await screen.findByRole('button', { name: 'Save over version 2' });
+    expect(mocks.save).toHaveBeenCalledOnce();
+    click('Save over version 2');
+    await screen.findByText('Edits saved');
+    const [original, rebased] = mocks.save.mock.calls.map((args) => args[2]);
+    expect(rebased).toMatchObject({ expected_audio_state_version: 2, manifest: original.manifest });
+    expect(rebased.request_key).not.toBe(original.request_key);
+  });
+
+  test('recovers an uploaded stage without sending the WAV twice', async () => {
+    mount({ matchingTake: undefined });
+    await expectLoaded();
+    const file = new File([wav()], 'first.wav', { type: 'audio/wav' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => wav() });
+    mocks.request.mockImplementationOnce(async () => null)
+      .mockImplementationOnce(async () => ({ frames: 2 }))
+      .mockImplementationOnce(async (command: Extract<SectionEditorCommand, { type: 'addSource' }>) => {
+        arrangement.clips.push({
+          clip_id: 'clip-1', track_id: 'track-1', sourceId: command.sourceId,
+          source_in_frame: 0, source_out_frame: 2, start_frame: 0,
+          gain: 1, muted: false, fade_in_frames: 0, fade_out_frames: 0,
+        });
+        return null;
+      });
+    fireEvent.change(screen.getByLabelText('Import WAV file'), { target: { files: [file] } });
+    await screen.findByText('Unsaved edits');
+    mocks.reserve.mockResolvedValueOnce({ ...stage, status: 'reserved' });
+    mocks.upload.mockRejectedValueOnce(new Error('upload acknowledgement dropped'));
+    click('Save edits');
+    expect(await screen.findByRole('alert')).toHaveTextContent('upload acknowledgement dropped');
+    click('Save edits');
+    await screen.findByText('Edits saved');
+    expect(mocks.reserve.mock.calls[1][2]).toEqual(mocks.reserve.mock.calls[0][2]);
+    expect(mocks.upload).toHaveBeenCalledOnce();
+  });
+
+  test('offers all dirty close choices and waits for the save acknowledgement', async () => {
+    const { onClose } = mount();
+    await expectLoaded();
+    changeFrame();
+    click('Close editor');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Keep editing' })).toBeEnabled();
+    let confirm!: (result: unknown) => void;
+    mocks.save.mockImplementationOnce(() => new Promise((resolve) => { confirm = resolve; }));
+    click('Save and close');
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+    expect(screen.getByRole('button', { name: 'Keep editing' })).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+    const body = mocks.save.mock.calls[0][2];
+    await act(() => confirm({ edit_id: 'edit-1', audio_state_version: 1, manifest: body.manifest }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  test('closes the frame and invalidates pending reads when the owner changes', async () => {
+    let finish!: (bytes: ArrayBuffer) => void;
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { controller } = mount();
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+    await act(() => {
+      controller.abort();
+      finish(wav());
+    });
+    expect(mocks.close).toHaveBeenCalledOnce();
+    expect(mocks.request).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'loadSource' }));
+  });
+});

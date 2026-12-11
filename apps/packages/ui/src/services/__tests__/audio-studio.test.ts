@@ -26,13 +26,16 @@ import {
   createAudioStudioProject,
   createAudioStudioRender,
   fetchAudioStudioArtifactBlob,
+  fetchSectionSourceWav,
   getAudioStudioArtifactMediaPath,
   listAudioStudioArtifacts,
   listAudioStudioProjects,
   listAudioStudioWorkflows,
   mintAudioStudioArtifactMediaTicket,
   previewAudiobookMigration,
+  readSectionEditor,
   updateAudioStudioProject,
+  uploadSectionStage,
   upsertAudioStudioClip,
   upsertAudioStudioSection,
   upsertAudioStudioTrack
@@ -101,6 +104,79 @@ describe("audio-studio service", () => {
         status: "draft"
       }
     ])
+  })
+
+  it("pages through active and archived projects to find archived projects", async () => {
+    const active = { project_id: "active-1", status: "active" }
+    const older = { project_id: "archived-2", status: "archived" }
+    mocks.bgRequest
+      .mockResolvedValueOnce({ projects: Array.from({ length: 100 }, () => active) })
+      .mockResolvedValueOnce({ projects: [older] })
+
+    await expect(listAudioStudioProjects({ workflow: "podcast", archivedOnly: true })).resolves.toEqual([older])
+    expect(mocks.bgRequest.mock.calls.map(([init]) => new URL(init.path, "https://example.test").searchParams.get("offset")))
+      .toEqual(["0", "100"])
+    for (const [init] of mocks.bgRequest.mock.calls) {
+      expect(new URL(init.path, "https://example.test").searchParams.get("include_archived")).toBe("true")
+    }
+  })
+
+  it("uses the 120-second transfer deadline only for section WAV bytes", async () => {
+    const wav = new ArrayBuffer(44)
+    const options = { signal: new AbortController().signal }
+    await uploadSectionStage("p", "s", "a".repeat(32), wav, options)
+    await fetchSectionSourceWav("p", "a", options)
+    await readSectionEditor("p", "s", options)
+    expect(mocks.bgRequest.mock.calls.map(([init]) => init.timeoutMs)).toEqual([120000, 120000, 15000])
+    expect(mocks.bgRequest.mock.calls[1][0]).toMatchObject({
+      responseType: "arrayBuffer",
+      maxResponseBytes: 64 * 1024 * 1024
+    })
+  })
+
+  it("aborts WAV transport at the common deadline even during a response body read", async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.bgRequest.mockImplementationOnce(async ({ abortSignal }) => {
+        await new Promise((resolve) => setTimeout(resolve, 100000))
+        return new Promise((_, reject) => {
+          abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true })
+        })
+      })
+      const result = expect(fetchSectionSourceWav("p", "a")).rejects.toMatchObject({ code: "REQUEST_TIMEOUT" })
+      await vi.advanceTimersByTimeAsync(119999)
+      expect(mocks.bgRequest.mock.calls[0][0].abortSignal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("checks write scope before dispatching WAV uploads", async () => {
+    const assertCanWrite = () => { throw new Error("Write scope changed") }
+    await expect(uploadSectionStage("p", "s", "a".repeat(32), new ArrayBuffer(44), { assertCanWrite }))
+      .rejects.toThrow("Write scope changed")
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
+  })
+
+  it("checks scope and abort state after receiving private WAV bytes", async () => {
+    let current = true
+    const controller = new AbortController()
+    const assertCurrent = () => {
+      if (!current) throw new Error("Read scope changed")
+    }
+    mocks.bgRequest.mockImplementationOnce(async () => {
+      current = false
+      return new ArrayBuffer(44)
+    })
+    await expect(fetchSectionSourceWav("p", "a", { assertCurrent })).rejects.toThrow("Read scope changed")
+
+    mocks.bgRequest.mockImplementationOnce(async () => {
+      controller.abort()
+      return new ArrayBuffer(44)
+    })
+    await expect(fetchSectionSourceWav("p", "a", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" })
   })
 
   it("lists project artifacts through the encoded project endpoint", async () => {

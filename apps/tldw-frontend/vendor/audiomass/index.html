@@ -8,9 +8,33 @@
 </head>
 <body>
   <main id="editor">
-    <div class="tldw-audio-controls" aria-label="Audio transport">
-      <button type="button" id="play" disabled>Play</button>
-      <button type="button" id="stop" disabled>Stop</button>
+    <div id="section-controls">
+      <div class="tldw-audio-controls" role="group" aria-label="Audio transport">
+        <button type="button" id="play" disabled>Play</button>
+        <button type="button" id="stop" disabled>Stop</button>
+        <label>Playhead (s) <input type="number" id="playhead-time" step="any" min="0" max="300" value="0" disabled></label>
+        <label>Master gain <input type="number" id="master-gain" step="any" min="0" value="1" disabled></label>
+        <button type="button" id="undo" disabled>Undo</button>
+        <button type="button" id="redo" disabled>Redo</button>
+      </div>
+      <div class="tldw-audio-controls" role="group" aria-label="Clip actions">
+        <button type="button" id="split-clip" data-needs-clip disabled>Split at playhead</button>
+        <button type="button" id="mute-clip" data-needs-clip disabled>Mute clip</button>
+        <label>Clip gain <input type="number" id="clip-gain" step="any" min="0" value="1" data-needs-clip disabled></label>
+        <button type="button" id="crossfade" data-needs-clip disabled>Crossfade</button>
+        <button type="button" id="normalize" data-needs-clip disabled>Normalize peak</button>
+        <button type="button" id="compress" data-needs-clip disabled>Compress</button>
+        <button type="button" id="delete-clip" data-needs-clip disabled>Delete clip</button>
+      </div>
+      <form id="clip-settings" class="tldw-audio-controls" aria-label="Clip position and trim" hidden>
+        <label>Channel <select id="clip-channel" data-needs-clip disabled></select></label>
+        <label>Position (s) <input type="number" id="clip-start" step="any" min="0" max="300" data-needs-clip required disabled></label>
+        <label>Source in (s) <input type="number" id="source-in" step="any" min="0" data-needs-clip required disabled></label>
+        <label>Source out (s) <input type="number" id="source-out" step="any" min="0" data-needs-clip required disabled></label>
+        <label>Fade in (s) <input type="number" id="fade-in" step="any" min="0" max="300" data-needs-clip required disabled></label>
+        <label>Fade out (s) <input type="number" id="fade-out" step="any" min="0" max="300" data-needs-clip required disabled></label>
+        <button type="submit" data-needs-clip disabled>Apply clip settings</button>
+      </form>
       <output id="playback" role="status">No audio loaded</output>
     </div>
   </main>

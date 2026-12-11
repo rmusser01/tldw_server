@@ -136,6 +136,8 @@ export const RenderExportPanel: React.FC = () => {
         .filter(
           (artifact) =>
             (artifact.mime_type?.startsWith('audio/') || artifact.artifact_type === 'package') &&
+            artifact.artifact_type !== 'section_audio_source' &&
+            artifact.artifact_type !== 'section_audio_mix' &&
             !(project?.workflow !== 'music' && !dirty && artifact.artifact_id === mix?.artifact_id),
         )
         .map((artifact) =>

@@ -58,34 +58,35 @@ export const getSpeechOptions = (project: AudioStudioProject, section: AudioStud
   };
 };
 
-export const getCurrentSectionArtifacts = (
+export const isSectionTake = (artifact: AudioStudioArtifact, sectionId: string) =>
+  artifact.artifact_type === 'generated_audio' && artifact.source_resource_kind === 'section' &&
+  artifact.source_resource_id === sectionId && artifact.mime_type === 'audio/wav';
+
+export const findCurrentSectionArtifact = (
   project: AudioStudioProject,
+  section: AudioStudioSection,
   artifacts: AudioStudioArtifact[],
-) =>
+) => {
+  let options: ReturnType<typeof getSpeechOptions>;
+  try {
+    options = getSpeechOptions(project, section);
+  } catch {
+    return undefined;
+  }
+  const hash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
+  return [...artifacts]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .find((artifact) => isSectionTake(artifact, section.section_id) &&
+      artifact.metadata.source_text_hash === hash &&
+      artifact.metadata.model === options.model &&
+      artifact.metadata.voice === options.voice &&
+      artifact.metadata.source_provider_hint === options.provider_hint);
+};
+
+export const getCurrentSectionArtifacts = (project: AudioStudioProject, artifacts: AudioStudioArtifact[]) =>
   [...project.sections]
     .sort((a, b) => a.order - b.order)
-    .map((section) => {
-      let options: ReturnType<typeof getSpeechOptions>;
-      try {
-        options = getSpeechOptions(project, section);
-      } catch {
-        return undefined;
-      }
-      const hash = bytesToHex(sha256(utf8ToBytes(section.body_text ?? '')));
-      return [...artifacts]
-        .sort((a, b) => b.created_at.localeCompare(a.created_at))
-        .find(
-          (artifact) =>
-            artifact.artifact_type === 'generated_audio' &&
-            artifact.source_resource_kind === 'section' &&
-            artifact.source_resource_id === section.section_id &&
-            artifact.metadata.source_text_hash === hash &&
-            artifact.metadata.model === options.model &&
-            artifact.metadata.voice === options.voice &&
-            artifact.metadata.source_provider_hint === options.provider_hint &&
-            artifact.mime_type === 'audio/wav',
-        );
-    });
+    .map((section) => findCurrentSectionArtifact(project, section, artifacts));
 
 const getCurrentRenderArtifacts = (project: AudioStudioProject, artifacts: AudioStudioArtifact[]) => {
   if (project.workflow !== 'music') return getCurrentSectionArtifacts(project, artifacts);

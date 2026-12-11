@@ -6,11 +6,17 @@ import {
 } from '@/services/audio-studio';
 import { useAudioStudioSession } from './AudioStudioSession';
 
+const sectionArtifactLabels: Record<string, string> = {
+  section_audio_mix: 'Section mix',
+  section_audio_source: 'Section source',
+};
+
 export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudioArtifact }> = ({
   projectId,
   artifact,
 }) => {
   const session = useAudioStudioSession();
+  const label = sectionArtifactLabels[artifact.artifact_type];
   const resourceKey = `${projectId}:${artifact.artifact_id}`;
   const resource = React.useRef(resourceKey);
   resource.current = resourceKey;
@@ -62,7 +68,7 @@ export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudio
   return (
     <div className="space-y-2 rounded border border-border p-2 text-xs">
       <p className="break-all">
-        {artifact.artifact_type}: {artifact.artifact_id}
+        {label ? `${label} · ${new Date(artifact.created_at).toLocaleString()}` : `${artifact.artifact_type}: ${artifact.artifact_id}`}
       </p>
       {artifact.mime_type?.startsWith('audio/') ? (
         <Button size="small" disabled={busy} onClick={() => void open(false)}>
@@ -70,7 +76,7 @@ export const ArtifactOutput: React.FC<{ projectId: string; artifact: AudioStudio
         </Button>
       ) : null}
       <Button size="small" disabled={busy} onClick={() => void open(true)}>
-        Download {artifact.artifact_type}
+        Download {label?.toLowerCase() ?? artifact.artifact_type}
       </Button>
       {url && previewKey.current === resourceKey ? (
         <audio

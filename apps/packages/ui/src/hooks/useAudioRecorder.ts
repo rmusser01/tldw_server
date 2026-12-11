@@ -1,28 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
-  createAudioCaptureSessionCoordinator,
-  type AudioCaptureSessionCoordinator
+  createAudioCaptureBusyError,
+  getGlobalAudioCaptureSessionCoordinator,
+  type AudioCaptureOwner
 } from "@/audio"
 
 export type AudioRecorderStatus = "idle" | "recording"
 
 export type AudioRecorderOptions = {
   deviceId?: string | null
-}
-
-const AUDIO_CAPTURE_COORDINATOR_KEY = Symbol.for(
-  "tldw.audioCaptureSessionCoordinator"
-)
-
-const getAudioCaptureSessionCoordinator = (): AudioCaptureSessionCoordinator => {
-  const globalState = globalThis as typeof globalThis & {
-    [AUDIO_CAPTURE_COORDINATOR_KEY]?: AudioCaptureSessionCoordinator
-  }
-  if (!globalState[AUDIO_CAPTURE_COORDINATOR_KEY]) {
-    globalState[AUDIO_CAPTURE_COORDINATOR_KEY] =
-      createAudioCaptureSessionCoordinator()
-  }
-  return globalState[AUDIO_CAPTURE_COORDINATOR_KEY]
+  owner?: AudioCaptureOwner
+  maxDurationMs?: number
+  maxBytes?: number
+  signal?: AbortSignal
 }
 
 function buildAudioConstraints(
@@ -31,173 +21,273 @@ function buildAudioConstraints(
   return deviceId ? { deviceId: { exact: deviceId } } : true
 }
 
-function createCaptureBusyError(activeOwner: string): Error {
-  return new Error(`Audio capture is already active for ${activeOwner}`)
-}
-
 export interface AudioRecorderResult {
   status: AudioRecorderStatus
+  starting: boolean
   blob: Blob | null
   durationMs: number
+  error: string | null
   startRecording: (options?: AudioRecorderOptions) => Promise<void>
   stopRecording: () => void
   clearRecording: () => void
   loadBlob: (blob: Blob, durationMs: number) => boolean
 }
 
+type CaptureAttempt = {
+  stop: () => void
+  dispose: () => void
+}
+
 const TIMER_INTERVAL_MS = 200
+const TIMER_DELAY_MAX_MS = 2 ** 31 - 1
+const STOP_MARGIN_MS = 20
+const DURATION_LIMIT_ERROR = "This take exceeded the recording duration limit."
+const SIZE_LIMIT_ERROR = "This take exceeded the recording size limit."
+const RECORDING_ERROR = "Microphone recording failed. Check your microphone and try again."
 
 export function useAudioRecorder(): AudioRecorderResult {
   const [status, setStatus] = useState<AudioRecorderStatus>("idle")
+  const [starting, setStarting] = useState(false)
   const [blob, setBlob] = useState<Blob | null>(null)
   const [durationMs, setDurationMs] = useState(0)
+  const [error, setError] = useState<string | null>(null)
 
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
-  const chunksRef = useRef<Blob[]>([])
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const startTimeRef = useRef<number>(0)
-  const captureOwnerRef = useRef(false)
-  const startingRef = useRef(false)
-  const lifetimeRef = useRef<object | null>(null)
+  const mountedRef = useRef(false)
+  const attemptRef = useRef<CaptureAttempt | null>(null)
+  const detachResultSignalRef = useRef<(() => void) | null>(null)
 
-  const stopTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
-    }
+  const clearRecording = useCallback(() => {
+    detachResultSignalRef.current?.()
+    setBlob(null)
+    setDurationMs(0)
+    setError(null)
   }, [])
-
-  const releaseCaptureOwner = useCallback(() => {
-    if (!captureOwnerRef.current) return
-    captureOwnerRef.current = false
-    getAudioCaptureSessionCoordinator().release("speech_playground")
-  }, [])
-
-  const reserveCaptureOwner = useCallback(() => {
-    if (captureOwnerRef.current) return
-    const coordinator = getAudioCaptureSessionCoordinator()
-    const activeOwner = coordinator.getActiveOwner()
-    if (activeOwner !== null) {
-      throw createCaptureBusyError(activeOwner)
-    }
-    coordinator.claim("speech_playground")
-    captureOwnerRef.current = true
-  }, [])
-
-  const stopMediaTracks = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop())
-      streamRef.current = null
-    }
-    releaseCaptureOwner()
-  }, [releaseCaptureOwner])
 
   const stopRecording = useCallback(() => {
-    if (recorderRef.current && recorderRef.current.state === "recording") {
-      recorderRef.current.stop()
-    }
+    attemptRef.current?.stop()
   }, [])
 
   const startRecording = useCallback(async (options: AudioRecorderOptions = {}) => {
-    // Synchronous re-entry guard: a rapid double-start (or a start while
-    // already recording) must not run a second getUserMedia and orphan the
-    // first stream. Refs are checked/set synchronously before the first await.
-    const lifetime = lifetimeRef.current
-    if (!lifetime || startingRef.current || recorderRef.current) return
-    reserveCaptureOwner()
-    startingRef.current = true
-    chunksRef.current = []
+    const { deviceId, owner = "speech_playground", maxDurationMs, maxBytes, signal } = options
+    if (!mountedRef.current || attemptRef.current || signal?.aborted) return
+    if (
+      maxDurationMs !== undefined &&
+      (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > TIMER_DELAY_MAX_MS)
+    ) {
+      throw new RangeError("The recording duration limit is out of range.")
+    }
+    if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
+      throw new RangeError("The recording byte limit must be a positive integer.")
+    }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: buildAudioConstraints(options.deviceId)
-      })
-      // Permission can be granted after this recorder has been unmounted.
-      if (lifetimeRef.current !== lifetime) {
-        stream.getTracks().forEach((track) => track.stop())
+    const coordinator = getGlobalAudioCaptureSessionCoordinator()
+    const activeOwner = coordinator.getActiveOwner()
+    if (activeOwner !== null) {
+      throw createAudioCaptureBusyError(activeOwner)
+    }
+    coordinator.claim(owner)
+
+    const scoped = signal !== undefined || maxDurationMs !== undefined || maxBytes !== undefined
+    if (scoped || detachResultSignalRef.current) {
+      clearRecording()
+    } else {
+      setError(null)
+    }
+    setStarting(true)
+
+    let stream: MediaStream | null = null
+    let recorder: MediaRecorder | null = null
+    let progressTimer: ReturnType<typeof setInterval> | undefined
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+    let startedAt = 0
+    let stoppedAt: number | undefined
+    let bytes = 0
+    const chunks: Blob[] = []
+
+    const stopTracks = () => {
+      stream?.getTracks().forEach((track) => track.stop())
+      stream = null
+    }
+
+    const stopTimers = () => {
+      clearInterval(progressTimer)
+      clearTimeout(deadlineTimer)
+    }
+
+    const releaseCapture = () => {
+      attemptRef.current = null
+      stopTimers()
+      chunks.length = 0
+      if (recorder) {
+        recorder.ondataavailable = null
+        recorder.onerror = null
+        recorder.onstop = null
+        try {
+          if (recorder.state !== "inactive") recorder.stop()
+        } catch {
+          // The browser may have stopped the recorder while capture was ending.
+        }
+        recorder = null
+      }
+      stopTracks()
+      coordinator.release(owner)
+    }
+
+    const setIdle = () => {
+      setStarting(false)
+      setStatus("idle")
+    }
+
+    const detachSignal = () => {
+      signal?.removeEventListener("abort", onAbort)
+      if (detachResultSignalRef.current === detachSignal) {
+        detachResultSignalRef.current = null
+      }
+    }
+
+    const onAbort = () => {
+      if (attemptRef.current === attempt) {
+        attempt.dispose()
+        setIdle()
+      } else if (detachResultSignalRef.current !== detachSignal) {
         return
       }
-      streamRef.current = stream
-
-      const recorder = new MediaRecorder(stream)
-      recorderRef.current = recorder
-
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data.size > 0) {
-          chunksRef.current.push(event.data)
-        }
-      }
-
-      recorder.onerror = () => {
-        // A MediaRecorder error may fire without a matching onstop (device
-        // unplugged, hardware glitch). Mirror onstop's teardown so the mic
-        // track is stopped and the capture owner released on every path.
-        stopTimer()
-        stopMediaTracks()
-        setStatus("idle")
-        recorderRef.current = null
-      }
-
-      recorder.onstop = () => {
-        const recordedBlob = new Blob(chunksRef.current, {
-          type: recorder.mimeType || "audio/webm"
-        })
-        const finalDuration = Date.now() - startTimeRef.current
-        setBlob(recordedBlob)
-        setDurationMs(finalDuration)
-        stopTimer()
-        stopMediaTracks()
-        setStatus("idle")
-        recorderRef.current = null
-      }
-
-      startTimeRef.current = Date.now()
-      recorder.start()
-      setStatus("recording")
-
-      timerRef.current = setInterval(() => {
-        setDurationMs(Date.now() - startTimeRef.current)
-      }, TIMER_INTERVAL_MS)
-    } catch (error) {
-      stopTimer()
-      stopMediaTracks()
-      recorderRef.current = null
-      throw error
-    } finally {
-      startingRef.current = false
+      clearRecording()
     }
-  }, [reserveCaptureOwner, stopTimer, stopMediaTracks])
 
-  const clearRecording = useCallback(() => {
-    setBlob(null)
-    setDurationMs(0)
-  }, [])
+    const fail = (message: string) => {
+      attempt.dispose()
+      setIdle()
+      if (scoped) {
+        setBlob(null)
+        setDurationMs(0)
+      }
+      setError(message)
+    }
+
+    const elapsedMs = () => performance.now() - startedAt
+    const exceedsDuration = (duration: number) =>
+      maxDurationMs !== undefined && duration > maxDurationMs
+
+    const attempt: CaptureAttempt = {
+      stop() {
+        if (!recorder || recorder.state === "inactive") return
+        stoppedAt = elapsedMs()
+        if (exceedsDuration(stoppedAt)) {
+          fail(DURATION_LIMIT_ERROR)
+          return
+        }
+        stopTimers()
+        setDurationMs(Math.floor(stoppedAt))
+        try {
+          // Stop collecting before awaiting the final chunk from the encoder.
+          recorder.stop()
+          stopTracks()
+        } catch {
+          fail(RECORDING_ERROR)
+        }
+      },
+      dispose() {
+        detachSignal()
+        releaseCapture()
+      }
+    }
+    // Reserve before awaiting permission, including for a same-owner double start.
+    attemptRef.current = attempt
+    signal?.addEventListener("abort", onAbort, { once: true })
+
+    try {
+      const grantedStream = await navigator.mediaDevices.getUserMedia({
+        audio: buildAudioConstraints(deviceId)
+      })
+      if (attemptRef.current !== attempt) {
+        grantedStream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      stream = grantedStream
+
+      const mediaRecorder = new MediaRecorder(stream)
+      recorder = mediaRecorder
+      mediaRecorder.ondataavailable = ({ data }) => {
+        if (attemptRef.current !== attempt || data.size === 0) return
+        if (exceedsDuration(stoppedAt ?? elapsedMs())) {
+          fail(DURATION_LIMIT_ERROR)
+          return
+        }
+        if (maxBytes !== undefined && data.size > maxBytes - bytes) {
+          fail(SIZE_LIMIT_ERROR)
+          return
+        }
+        bytes += data.size
+        chunks.push(data)
+      }
+      mediaRecorder.onerror = () => {
+        if (attemptRef.current === attempt) fail(RECORDING_ERROR)
+      }
+      mediaRecorder.onstop = () => {
+        if (attemptRef.current !== attempt) return
+        const duration = stoppedAt ?? elapsedMs()
+        if (exceedsDuration(duration)) {
+          fail(DURATION_LIMIT_ERROR)
+          return
+        }
+        const recordedBlob = new Blob(chunks, {
+          type: mediaRecorder.mimeType || "audio/webm"
+        })
+        releaseCapture()
+        if (signal) detachResultSignalRef.current = detachSignal
+        setIdle()
+        setBlob(recordedBlob)
+        setDurationMs(Math.floor(duration))
+      }
+
+      startedAt = performance.now()
+      if (maxBytes === undefined) {
+        mediaRecorder.start()
+      } else {
+        mediaRecorder.start(TIMER_INTERVAL_MS)
+      }
+      setStarting(false)
+      setStatus("recording")
+      progressTimer = setInterval(() => {
+        setDurationMs(Math.floor(Math.min(elapsedMs(), maxDurationMs ?? Infinity)))
+      }, TIMER_INTERVAL_MS)
+      if (maxDurationMs !== undefined) {
+        // Allow a little scheduling delay before the hard duration check.
+        const margin = Math.min(STOP_MARGIN_MS, maxDurationMs / 10)
+        deadlineTimer = setTimeout(attempt.stop, maxDurationMs - margin)
+      }
+    } catch (cause) {
+      if (attemptRef.current !== attempt) return
+      fail(cause instanceof Error ? cause.message : RECORDING_ERROR)
+      throw cause
+    }
+  }, [clearRecording])
 
   const loadBlob = useCallback((externalBlob: Blob, externalDurationMs: number) => {
-    if (startingRef.current || recorderRef.current) return false
+    if (attemptRef.current) return false
+    detachResultSignalRef.current?.()
+    setError(null)
     setBlob(externalBlob)
     setDurationMs(externalDurationMs)
     return true
   }, [])
 
-  // Cleanup on unmount
   useEffect(() => {
-    lifetimeRef.current = {}
+    mountedRef.current = true
     return () => {
-      lifetimeRef.current = null
-      stopTimer()
-      if (recorderRef.current && recorderRef.current.state === "recording") {
-        recorderRef.current.stop()
-      }
-      stopMediaTracks()
+      mountedRef.current = false
+      attemptRef.current?.dispose()
+      detachResultSignalRef.current?.()
     }
-  }, [stopTimer, stopMediaTracks])
+  }, [])
 
   return {
     status,
+    starting,
     blob,
     durationMs,
+    error,
     startRecording,
     stopRecording,
     clearRecording,

@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render as testingRender, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as testingRender, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -30,6 +30,7 @@ const urlMocks = vi.hoisted(() => ({
 const projectHookMocks = vi.hoisted(() => ({
   useProjects: vi.fn(),
   useArtifacts: vi.fn(),
+  useProjectDetail: vi.fn(),
   createProject: vi.fn(),
   updateProject: vi.fn(),
   upsertSection: vi.fn(),
@@ -40,7 +41,11 @@ const projectHookMocks = vi.hoisted(() => ({
   upsertClipPending: false,
 }));
 
-vi.mock("@/components/Option/AudioStudio/AudioStudioSession", () => ({ AudioStudioSession: ({children}: React.PropsWithChildren) => <>{children}</>, useAudioStudioSession: () => null }));
+const sessionMock = vi.hoisted(() => vi.fn());
+vi.mock("@/components/Option/AudioStudio/AudioStudioSession", () => ({ AudioStudioSession: ({children}: React.PropsWithChildren) => <>{children}</>, useAudioStudioSession: () => sessionMock() }));
+vi.mock("../ArchivedAudioStudioProjects", () => ({
+  ArchiveProjectButton: () => <button>Archive project</button>,
+}));
 vi.mock("@/entries/shared/route-leave-prompt", () => ({ RouteLeavePrompt: () => null }));
 vi.mock("@/components/Option/AudioStudio/useAudioStudioJobs", () => ({ useAudioStudioJobs: () => ({ data: [], isLoading: false }), useCancelAudioStudioJob: () => ({ isPending: false }), isAudioStudioJobActive: () => false }));
 
@@ -50,7 +55,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-vi.mock("react-router-dom", () => ({
+vi.mock("react-router-dom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-router-dom")>()),
   useLocation: () => ({
     pathname: "/audio-studio",
     search: "",
@@ -99,7 +105,7 @@ vi.mock("@/hooks/useAudioStudioGeneration", () => ({
 }));
 
 vi.mock("@/hooks/useAudioStudioProjects", () => ({
-  useAudioStudioProjectDetail: () => ({ isLoading: false, isError: false }),
+  useAudioStudioProjectDetail: (...args: unknown[]) => projectHookMocks.useProjectDetail(...args),
   useAudioStudioProjects: (...args: unknown[]) =>
     projectHookMocks.useProjects(...args),
   useAudioStudioArtifacts: (...args: unknown[]) =>
@@ -205,6 +211,8 @@ const createDeferred = <T,>() => {
 describe("AudioStudioPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionMock.mockReturnValue(null);
+    projectHookMocks.useProjectDetail.mockReturnValue({ isLoading: false, isError: false });
     vi.mocked(getAudioStudioSpeechProviders).mockResolvedValue({ providers: { pocket_tts: { models: ["pocket_tts"] } }, voices: {} });
     audioStudioServiceMocks.getProviders.mockResolvedValue({ providers: [{ provider_id: "ace_step", supported_kinds: ["music"] }] });
     projectHookMocks.createProject.mockResolvedValue(undefined);
@@ -270,6 +278,38 @@ describe("AudioStudioPage", () => {
       isError: false,
     });
     useAudioStudioStore.getState().resetAudioStudio();
+  });
+
+  it("waits for the first take list before opening the section editor", () => {
+    setActiveProject({ workflow: "narration", section_editing_enabled: true });
+    sessionMock.mockReturnValue({ ownerKey: "owner", options: {} });
+    const saved = useAudioStudioStore.getState().activeProject;
+    projectHookMocks.useProjectDetail.mockReturnValue({ data: saved });
+    projectHookMocks.useArtifacts.mockReturnValue({ data: [], isFetched: false });
+    const view = render(<AudioStudioPage sectionEditorUrl="/audiomass/v1/index.html" />);
+    expect(screen.getByRole("button", { name: "Edit audio" })).toBeDisabled();
+    projectHookMocks.useArtifacts.mockReturnValue({ data: [], isFetched: true });
+    view.rerender(<AudioStudioPage sectionEditorUrl="/audiomass/v1/index.html" />);
+    expect(screen.getByRole("button", { name: "Edit audio" })).toBeEnabled();
+  });
+
+  it("shows saved mixes when the section editor capability is off", () => {
+    setActiveProject({ workflow: "narration", section_editing_enabled: false });
+    sessionMock.mockReturnValue({ ownerKey: "owner", options: {} });
+    projectHookMocks.useProjectDetail.mockReturnValue({ data: useAudioStudioStore.getState().activeProject });
+    projectHookMocks.useArtifacts.mockReturnValue({
+      data: [{
+        artifact_id: "saved-mix", artifact_type: "section_audio_mix", source_resource_id: "section-1",
+        mime_type: "audio/wav", metadata: {}, created_at: "2026-12-10",
+      }],
+      isFetched: true,
+    });
+    render(<AudioStudioPage sectionEditorUrl="/audiomass/v1/index.html" />);
+    expect(screen.queryByRole("button", { name: "Edit audio" })).not.toBeInTheDocument();
+    const summary = screen.getByText("Saved mixes (1)");
+    fireEvent.click(summary);
+    expect(summary.parentElement).toHaveAttribute("open");
+    expect(within(summary.parentElement!).getByRole("button", { name: "Download section mix" })).toBeVisible();
   });
 
   it("renders all workflow labels as first-class choices", () => {

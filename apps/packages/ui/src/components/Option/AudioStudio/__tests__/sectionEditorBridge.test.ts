@@ -28,6 +28,17 @@ function mount() {
   return { frame, controller, connection, sendHello, loaded, channel };
 }
 
+async function replyWith(value: unknown) {
+  const fixture = mount();
+  fixture.loaded();
+  fixture.sendHello();
+  const port = await fixture.connection;
+  fixture.channel.port1.onmessage = ({ data }) => fixture.channel.port1.postMessage({
+    type: 'result', requestId: data.requestId, command: data.command.type, ok: true, value,
+  });
+  return port;
+}
+
 afterEach(() => {
   for (const clear of resources.splice(0)) clear();
   vi.useRealTimers();
@@ -135,6 +146,36 @@ describe('AudioMass editor connection', () => {
       value: { frames: 2, channels: [new Float32Array(2), new Float32Array(1)] },
     });
     await expect(port.request({ type: 'mixdown' })).rejects.toThrow(/invalid AudioMass editor response/i);
+  });
+
+  test('allows a source longer than the editable timeline', async () => {
+    const port = await replyWith({ frames: 14_400_001 });
+    await expect(port.request({
+      type: 'loadSource', sourceId: 'source', wav: new ArrayBuffer(44),
+    })).resolves.toEqual({ frames: 14_400_001 });
+  });
+
+  test('accepts one mono channel for effect-derived audio', async () => {
+    const port = await replyWith({ frames: 2, channels: [new Float32Array(2)] });
+    await expect(port.request({ type: 'readDerivedSource', sourceId: 'effect' }))
+      .resolves.toMatchObject({ frames: 2 });
+  });
+
+  test('rejects arrangement data with invalid source references before persistence', async () => {
+    const port = await replyWith({
+      arrangement: {
+        schema_version: 1, sample_rate_hz: 48_000, master_gain: 1,
+        tracks: [{ track_id: 'track', label: 'Track', gain: 1, pan: 0, muted: false, solo: false }],
+        clips: [{ track_id: 'track', clip_id: 'clip', sourceId: [], start_frame: 0,
+          source_in_frame: 0, source_out_frame: 2, fade_in_frames: 0, fade_out_frames: 0,
+          gain: 1, muted: false }],
+        markers: [], crossfades: [],
+      },
+      derivedSources: [],
+      retainedSourceIds: ['source'],
+      selectedTrackId: 'track',
+    });
+    await expect(port.request({ type: 'readArrangement' })).rejects.toThrow(/response/i);
   });
 
   test('ends an unanswered connection on timeout', async () => {

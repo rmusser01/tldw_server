@@ -67,6 +67,10 @@ Arrangement-only saves reuse artifact IDs and send no audio bytes. Use a new req
 
 Writes are gated by `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED` and default off. The storage cleanup service expires unused stages after 24 hours when `STORAGE_CLEANUP_ENABLED` is true and `STORAGE_CLEANUP_INTERVAL_SEC` is positive. It releases quota after confirming file deletion. Published sources and mixes count toward quota after archive, and their owner can still list and download them. This includes generated takes referenced by a saved edit.
 
+With the pilot enabled, **Edit audio** opens a saved Narration, Podcast, or Briefing section in the WebUI. On first open, Audio Studio starts with the current matching speech take when it fits the editor. You can add other takes, import a mono or stereo 16- or 24-bit PCM WAV up to 64 MiB, or record from the microphone. A section timeline holds up to five minutes. Capture stops at the remaining space on the selected track and accepts up to 16 MiB of recording data before conversion to WAV. When the recording codec decodes peaks above full scale, the WebUI lowers the take just enough to fit PCM16.
+
+**Save edits** commits the arrangement and any new audio it uses. **Render mix** produces a downloadable stereo WAV from the saved edit. If another edit reaches the server, reload it or explicitly save your draft over the displayed version. Saved mixes stay available from the section list when the pilot is disabled. After archiving, open **Archived projects** to find the retained audio.
+
 For PostgreSQL, run the Collections schema migration as the schema owner and provide the normal serving grants on `audio_studio_section_audio`, `audio_studio_section_audio_stages`, and `audio_studio_section_source_pins` before starting the restricted serving role. The migration installs owner policies on these tables even when editor writes are disabled.
 
 ## Roadmap Alignment

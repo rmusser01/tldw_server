@@ -1,17 +1,47 @@
-.tldw-audio-controls {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
+#section-controls {
   background: var(--bg-1);
+  padding: 5px 12px;
 }
 
-.tldw-audio-controls button {
-  min-height: 30px;
-  padding: 0 10px;
+.tldw-audio-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding-block: 3px;
+}
+
+.tldw-audio-controls[hidden] {
+  display: none;
+}
+
+.tldw-audio-controls :is(button, input, select) {
+  min-height: 28px;
+  padding: 0 6px;
+  color: inherit;
   border: 1px solid var(--bd-h);
   border-radius: var(--r-md);
+  background: var(--bg-0);
+}
+
+.tldw-audio-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tldw-audio-controls input {
+  width: 6.5ch;
+}
+
+.tldw-audio-controls select {
+  max-width: 12ch;
+}
+
+#playback {
+  display: block;
+  padding: 3px 0;
+  min-height: 22px;
 }
 
 #editor :focus-visible {
@@ -19,6 +49,18 @@
   outline-offset: -2px;
 }
 
-.tldw-audio-controls button:disabled {
+.tldw-audio-controls :disabled {
   color: var(--fg-2);
+  opacity: .65;
+}
+
+.tldw-saved-marker {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  padding: 2px 4px;
+  border-left: 2px solid var(--ac-2);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  pointer-events: none;
 }

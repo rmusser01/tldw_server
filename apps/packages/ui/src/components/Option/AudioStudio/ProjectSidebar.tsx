@@ -11,7 +11,7 @@ import { useCreateAudioStudioProject } from "@/hooks/useAudioStudioProjects"
 
 const { Text } = Typography
 
-export const ProjectSidebar: React.FC = () => {
+export const ProjectSidebar: React.FC<{ onShowArchive?: () => void }> = ({ onShowArchive }) => {
   const session = useAudioStudioSession()
   const navigate = useNavigate()
   const hasDrafts = useAudioStudioStore((state) => Object.keys(state.dirtyProjectIds).length > 0)
@@ -21,7 +21,7 @@ export const ProjectSidebar: React.FC = () => {
   const activeWorkflow = useAudioStudioStore((state) => state.activeWorkflow)
   const createProjectMutation = useCreateAudioStudioProject()
   const visibleProjects = projects.filter(
-    (project) => project.workflow === activeWorkflow
+    (project) => project.workflow === activeWorkflow && project.status !== "archived"
   )
 
   const createProject = () => {
@@ -76,6 +76,14 @@ export const ProjectSidebar: React.FC = () => {
           ))}
         </div>
       )}
+      {onShowArchive && <Button
+        className="mt-3"
+        type="link"
+        disabled={hasDrafts || pending}
+        onClick={onShowArchive}
+      >
+        Archived projects
+      </Button>}
     </aside>
   )
 }

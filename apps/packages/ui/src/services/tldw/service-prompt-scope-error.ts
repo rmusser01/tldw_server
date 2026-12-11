@@ -155,7 +155,14 @@ export const isServicePromptRequestPath = (
   if (pathname === "/openapi.json") return requestMethod === "GET"
   if (pathname === "/api/v1/config/docs-info") return requestMethod === "GET"
   if (pathname === "/api/v1/audio-studio/projects") return ["GET", "POST"].includes(requestMethod)
-  if (/^\/api\/v1\/audio-studio\/projects\/[^/]+$/.test(pathname)) return ["GET", "PATCH"].includes(requestMethod)
+  if (/^\/api\/v1\/audio-studio\/projects\/[^/]+$/.test(pathname)) return ["GET", "PATCH", "DELETE"].includes(requestMethod)
+  const sectionEditor = /^\/api\/v1\/audio-studio\/projects\/[^/]+\/sections\/[^/]+\/editor(?:\/(edit|mixes|stages|stages\/[0-9a-f]{32}\/content))?$/.exec(pathname)
+  if (sectionEditor) {
+    const route = sectionEditor[1]
+    if (!route) return requestMethod === "GET"
+    if (route === "stages" || route === "mixes") return requestMethod === "POST"
+    return requestMethod === "PUT"
+  }
   if (requestMethod === "GET" && (
     ["/api/v1/audio-studio/providers", "/api/v1/audio-studio/workflows", "/api/v1/audio/providers", "/api/v1/audio/voices", "/api/v1/audio/voices/catalog"].includes(pathname) ||
     /^\/api\/v1\/audio-studio\/projects\/[^/]+\/(?:jobs|artifacts)$/.test(pathname) ||

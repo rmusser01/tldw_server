@@ -3,6 +3,11 @@
 
 	function PKMultitrack ( app ) {
 		var q = this;
+		var pcm = w.TldwAudioPcm;
+		var locked = false;
+		var saved_markers = [];
+		var max_tracks = 8;
+		var max_clips = 64;
 		var on = false;
 		var tracks = [];
 		var clips = [];
@@ -29,7 +34,7 @@
 		var beat_sig = '4/4';
 		var beat_sigs = ['4/4', '3/4', '6/8'];
 		var region = null;
-		var xfades = {};
+		var xfades = Object.create (null);
 		var master_vol = 1;
 		var raf = 0;
 		var play_sync = 0;
@@ -47,7 +52,7 @@
 		var gesture_zoom = null;
 		var zoom_dirty = false;
 		var wheel_zoom_delta = 0;
-		var clip_els = {};
+		var clip_els = Object.create (null);
 		var edge_pan_raf = 0;
 		var edge_pan_dir = 0;
 		var edge_pan_ev = null;
@@ -89,15 +94,13 @@
 		var bpm_range_down = null;
 		var btn_clear_mute = null;
 		var btn_clear_solo = null;
-		var lane_by_track = {};
+		var lane_by_track = Object.create (null);
 
 		var play = null;
-		var fx_preview = null;
-		var fx_preview_on = true;
 		var wake_id = 0;
 		var ctx_watch = null;
 		var wave_peak_step = 128;
-		var wave_peaks = w.WeakMap ? new w.WeakMap () : null;
+		var wave_peaks = new WeakMap ();
 		var track_colors = [
 			['#071010', '#88c7c1', '#2f7b75'],
 			['#0b1013', '#7fb5b6', '#336e70'],
@@ -142,7 +145,7 @@
 			var ctx = wv && wv.backend && wv.backend.ac;
 			if (!ctx) {
 				if (!w.WaveSurferAudioContext)
-					w.WaveSurferAudioContext = new (w.AudioContext || w.webkitAudioContext)();
+					w.WaveSurferAudioContext = new (w.AudioContext || w.webkitAudioContext)({sampleRate: pcm.RATE});
 				ctx = w.WaveSurferAudioContext;
 			}
 			watchAudio ( ctx );
@@ -165,7 +168,9 @@
 			if (!ctx.resume || ctx.state === 'closed') return ;
 			ctx.resume ().then (function () {
 				if (id === wake_id && ctx.state === 'running') fn ( ctx );
-			}, function () {});
+			}).catch (function () {
+				app.fireEvent ('DidPlaybackError');
+			});
 		}
 
 		function logFrequencies () {
@@ -174,23 +179,24 @@
 		}
 
 		function getWavePeaks ( buffer ) {
-			var cache = wave_peaks ? wave_peaks.get ( buffer ) : buffer._pk_mt_peaks;
-			if (cache && cache.len === buffer.length && cache.step === wave_peak_step)
-				return cache;
+			var cache = wave_peaks.get (buffer);
+			if (cache) return cache;
 
-			var data = buffer.getChannelData (0);
-			var size = Math.ceil (data.length / wave_peak_step);
+			var size = Math.ceil (buffer.length / wave_peak_step);
 			var min = new Float32Array (size);
 			var max = new Float32Array (size);
+			var chunk = new Float32Array (wave_peak_step * 256);
 
 			for (var i = 0; i < size; ++i) {
 				var from = i * wave_peak_step;
-				var to = Math.min (data.length, from + wave_peak_step);
+				var index = from % chunk.length;
+				if (!index) buffer.copyFromChannel (chunk, 0, from);
+				var to = index + Math.min (wave_peak_step, buffer.length - from);
 				var mn = 0;
 				var mx = 0;
 
-				for (var j = from; j < to; ++j) {
-					var v = data[j];
+				for (var j = index; j < to; ++j) {
+					var v = chunk[j];
 					if (v > mx) mx = v;
 					else if (v < mn) mn = v;
 				}
@@ -198,20 +204,14 @@
 				max[i] = mx;
 			}
 
-			cache = {
-				len: data.length,
-				step: wave_peak_step,
-				min: min,
-				max: max
-			};
-			if (wave_peaks) wave_peaks.set ( buffer, cache );
-			else try { buffer._pk_mt_peaks = cache; } catch (e) {}
+			cache = {min: min, max: max};
+			wave_peaks.set (buffer, cache);
 			return cache;
 		}
 
 		function makeTrack ( name ) {
 			return {
-				id: 'mt' + (track_uid++),
+				id: nextId ('mt'),
 				name: name || ('Channel ' + track_uid),
 				mute: false,
 				solo: false,
@@ -241,6 +241,7 @@
 				px_per_sec: px_per_sec,
 				row_h: row_h,
 				master_vol: master_vol,
+				markers: saved_markers,
 				xfades: cloneXfades (),
 				tracks: tracks.map (function ( t ) {
 					return {
@@ -262,6 +263,8 @@
 						out: c.out,
 						fi: c.fi || 0,
 						fo: c.fo || 0,
+						vol: c.vol === undefined ? 1 : c.vol,
+						mute: !!c.mute,
 						name: c.name,
 						buffer: c.buffer
 					};
@@ -270,24 +273,25 @@
 		}
 
 		function pushState ( prev, desc ) {
+			cleanXfades ();
 			app.fireEvent ('StateRequestPush', {
 				type: 'mult',
 				desc: desc,
 				mt: prev
 			});
+			app.fireEvent ('DidEditMultitrack');
 		}
 
 		function cloneXfades () {
-			var ret = {};
-			for (var k in xfades)
-				if (xfades[k]) ret[k] = 1;
-			return ret;
+			return Object.assign (Object.create (null), xfades);
 		}
 
 		function restoreState ( state, keep_beat ) {
 			if (!state) return ;
 
+			cancelActiveDrag ();
 			Stop ();
+			clearRegion ();
 			tracks = state.tracks.map (function ( t ) {
 				return {
 					id: t.id,
@@ -308,13 +312,15 @@
 					out: c.out,
 					fi: c.fi || 0,
 					fo: c.fo || 0,
+					vol: c.vol === undefined ? 1 : c.vol,
+					mute: !!c.mute,
 					name: c.name,
 					buffer: c.buffer
 				};
 			});
 			for (var i = 0; i < clips.length; ++i) clampClipFades ( clips[i] );
-			track_uid = state.track_uid || nextNum (tracks, 'mt');
-			clip_uid = state.clip_uid || nextNum (clips, 'mc');
+			track_uid = state.track_uid || 1;
+			clip_uid = state.clip_uid || 1;
 			selected_track = state.selected_track || (tracks[0] && tracks[0].id);
 			selected_clip = state.selected_clip || null;
 			cursor = state.cursor || 0;
@@ -328,19 +334,20 @@
 			px_per_sec = state.px_per_sec || default_px_per_sec;
 			row_h = state.row_h || default_row_h;
 			master_vol = state.master_vol === undefined ? 1 : state.master_vol;
-			xfades = state.xfades || {};
+			xfades = Object.assign (Object.create (null), state.xfades);
+			saved_markers = state.markers || [];
 			cleanXfades ();
 			render ();
 			emitState ();
 		}
 
-		function nextNum ( arr, pref ) {
-			var max = 0;
-			for (var i = 0; i < arr.length; ++i) {
-				var n = (arr[i].id || '').replace(pref, '') / 1;
-				if (n > max) max = n;
-			}
-			return max + 1;
+		function nextId ( prefix ) {
+			var track = prefix === 'mt';
+			var id;
+			do {
+				id = prefix + (track ? track_uid++ : clip_uid++);
+			} while (track ? findTrack (id) : findClip (id));
+			return id;
 		}
 
 		q.getState = cloneState;
@@ -351,6 +358,7 @@
 				var c = clips[i];
 				dur = Math.max (dur, c.start + clipLen ( c ) + 2);
 			}
+			for (var position of saved_markers) dur = Math.max (dur, pcm.frameToSeconds (position.frame) + 2);
 			return dur;
 		}
 
@@ -380,7 +388,7 @@
 		}
 
 		function clipLen ( clip ) {
-			return Math.max (0.01, clipOut (clip) - clipIn (clip));
+			return pcm.frameToSeconds (pcm.outFrame (clip) - pcm.inFrame (clip));
 		}
 
 		function findTrack ( id ) {
@@ -403,17 +411,6 @@
 			for (var i = 0; i < tracks.length; ++i)
 				if (tracks[i][flag]) return true;
 			return false;
-		}
-
-		function trackAudible ( track, solo ) {
-			if (!track || track.mute) return false;
-			return solo ? track.solo : true;
-		}
-
-		function trackGain ( track, solo ) {
-			return trackAudible ( track, solo ) ?
-				(track.vol === undefined ? 1 : track.vol) :
-				0;
 		}
 
 		function trackHeight ( track ) {
@@ -536,7 +533,8 @@
 			tracks_wrap = el.getElementsByClassName ('pk_mt_tracks_wrap')[0];
 			tracks_el = el.getElementsByClassName ('pk_mt_tracks')[0];
 			main = el.getElementsByClassName ('pk_mt_main')[0];
-			main.tabIndex = -1;
+			main.tabIndex = 0;
+			main.setAttribute ('aria-label', 'Audio timeline');
 			ruler = el.getElementsByClassName ('pk_mt_ruler')[0];
 			lanes = el.getElementsByClassName ('pk_mt_lanes')[0];
 			empty_el = el.getElementsByClassName ('pk_mt_empty')[0];
@@ -603,6 +601,8 @@
 		}
 
 		function addTrack ( index ) {
+			if (locked) return ;
+			if (tracks.length >= max_tracks) return OneUp ('A section supports up to eight channels.');
 			var prev = cloneState ();
 			var tr = makeTrack ();
 			tr.name = 'Channel ' + (tracks.length + 1);
@@ -649,8 +649,7 @@
 				}
 				closeBpmRange ();
 				cancelActiveDrag ();
-				stopFxPreview ( true );
-				Stop ();
+					Stop ();
 				emitEditorState ();
 			}
 			else {
@@ -727,10 +726,14 @@
 			cancelRender ();
 			if (!el) return ;
 
-			lane_by_track = {};
-			clip_els = {};
+			lane_by_track = Object.create (null);
+			clip_els = Object.create (null);
 			cleanXfades ();
 			var old_top = main ? main.scrollTop : 0;
+			var active = d.activeElement;
+			var active_clip = active && active.getAttribute ('data-clip');
+			var active_row = active && active.closest ('.pk_mt_track');
+			var active_label = active && active.getAttribute ('aria-label');
 			tracks_el.innerHTML = '';
 			if (beat_canvas && beat_canvas.parentNode)
 				beat_canvas.parentNode.removeChild ( beat_canvas );
@@ -761,10 +764,27 @@
 			for (var j = 0; j < ordered.length; ++j) {
 				renderClip ( ordered[j] );
 			}
+			for (var marker_info of saved_markers) {
+				var position = d.createElement ('span');
+				position.className = 'tldw-saved-marker';
+				position.style.left = (pcm.frameToSeconds (marker_info.frame) * px_per_sec) + 'px';
+				position.textContent = marker_info.label;
+				lanes.appendChild (position);
+			}
 			if (empty_el) empty_el.style.display = clips.length ? 'none' : 'block';
 			updateHeaderButtons ();
 
 			if (main) main.scrollTop = old_top;
+			if (active_clip && clip_els[active_clip]) clip_els[active_clip].focus ({preventScroll: true});
+			if (active_row && active_label) {
+				for (var control of tracks_el.getElementsByTagName ('*')) {
+					if (control.getAttribute ('aria-label') === active_label &&
+						control.closest ('.pk_mt_track').getAttribute ('data-track') === active_row.getAttribute ('data-track')) {
+						control.focus ({preventScroll: true});
+						break;
+					}
+				}
+			}
 			syncScroll ();
 			renderRegion ();
 			updatePlayhead ();
@@ -938,6 +958,7 @@
 			input.value = track.name;
 			input.setAttribute ('aria-label', 'Channel name');
 			input.spellcheck = false;
+			input.maxLength = 160;
 			input.onmousedown = stopTrackInputEvent;
 			input.onclick = stopTrackInputEvent;
 			input.onkeydown = function ( e ) {
@@ -946,12 +967,14 @@
 			};
 			input.onfocus = function () {
 				input._old = track.name;
+				selected_track = track.id;
 			};
 			input.onchange = function () {
+				if (locked) return ;
 				var val = input.value.trim ();
 				if (!val) val = track.name;
 				if (val === track.name) {
-				input.value = track.name;
+					input.value = track.name;
 					return ;
 				}
 				var prev = cloneState ();
@@ -985,7 +1008,10 @@
 			pan.appendChild ( needle );
 			addTip ( pan, 'Pan L/R' );
 			updateKnob ( pan, track.pan );
+			mute.setAttribute ('aria-pressed', track.mute);
+			solo.setAttribute ('aria-pressed', track.solo);
 			bindPan ( pan, track );
+			bindKnobKeys ( pan, track, 'pan', 'Channel pan', -1, 1, updateKnob );
 
 			var vol = d.createElement ('div');
 			vol.className = 'pk_mt_knob pk_mt_vol';
@@ -994,6 +1020,7 @@
 			addTip ( vol, 'Volume' );
 			updateVolume ( vol, track.vol === undefined ? 1 : track.vol );
 			bindVolume ( vol, track );
+			bindKnobKeys ( vol, track, 'vol', 'Channel gain', 0, 1, updateVolume );
 			bindTrackResize ( resize, track );
 
 			row.appendChild ( input );
@@ -1006,13 +1033,13 @@
 			tracks_el.appendChild ( row );
 
 			row.onclick = function ( e ) {
-				if (e.target === input) return ;
+				if (locked || e.target === input) return ;
 				blurActive ();
 				selected_track = track.id;
 				render ();
 			};
 			row.onmousedown = function ( e ) {
-				if (app.isMobile) return ;
+				if (locked || app.isMobile) return ;
 				var rect = row.getBoundingClientRect ();
 				if (rect.bottom - e.clientY < 12) {
 					startTrackResize ( e, track );
@@ -1036,7 +1063,7 @@
 		}
 
 		function setTrackFlag ( track, flag, value, desc ) {
-			if (track[flag] === value) return ;
+			if (locked || track[flag] === value) return ;
 			var prev = cloneState ();
 			track[flag] = value;
 			pushState ( prev, desc );
@@ -1045,7 +1072,7 @@
 		}
 
 		function clearTrackFlag ( flag, desc ) {
-			if (!hasTrackFlag ( flag )) return ;
+			if (locked || !hasTrackFlag ( flag )) return ;
 			var prev = cloneState ();
 			for (var i = 0; i < tracks.length; ++i)
 				tracks[i][flag] = false;
@@ -1138,14 +1165,17 @@
 		}
 
 		function removeTrack ( track ) {
-			if (tracks.length < 2) return ;
+			if (locked || tracks.length < 2) return ;
 			var prev = cloneState ();
 			for (var i = tracks.length - 1; i >= 0; --i)
 				if (tracks[i].id === track.id) tracks.splice (i, 1);
 			for (var j = clips.length - 1; j >= 0; --j)
 				if (clips[j].track === track.id) clips.splice (j, 1);
-			if (selected_track === track.id)
-				selected_track = tracks[0] && tracks[0].id;
+			if (selected_track === track.id) selected_track = tracks[0] && tracks[0].id;
+			if (!findClip (selected_clip)) {
+				selected_clip = null;
+				app.fireEvent ('DidDeselectClip');
+			}
 			cleanXfades ();
 			pushState ( prev, 'Remove Channel' );
 			queuePlayRefresh ( true );
@@ -1180,6 +1210,32 @@
 			el.setAttribute ('data-val', ((val * 100) >> 0) + '%');
 		}
 
+		function bindKnobKeys (knob, track, field, label, min, max, update) {
+			knob.tabIndex = 0;
+			knob.setAttribute ('role', 'slider');
+			knob.setAttribute ('aria-label', label);
+			knob.setAttribute ('aria-valuemin', min);
+			knob.setAttribute ('aria-valuemax', Math.max (max, track[field]));
+			knob.setAttribute ('aria-valuenow', track[field]);
+			knob.onkeydown = function (e) {
+				if (locked) return ;
+				var value = track[field];
+				if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value -= 0.05;
+				else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') value += 0.05;
+				else if (e.key === 'Home') value = min;
+				else if (e.key === 'End') value = max;
+				else return ;
+
+				e.preventDefault ();
+				var prev = cloneState ();
+				track[field] = Math.min (Math.max (max, track[field]), Math.max (min, value));
+				knob.setAttribute ('aria-valuenow', track[field]);
+				update (knob, track[field]);
+				refreshMix ();
+				pushState (prev, label);
+			};
+		}
+
 		function knobDelta ( e, x, y ) {
 			return (e.clientX - x) - (e.clientY - y);
 		}
@@ -1189,7 +1245,6 @@
 			var start_y = 0;
 			var start_vol = 1;
 			var prev = null;
-			var moved = false;
 			var stop_drag = null;
 
 			bindDown ( knob, function ( e ) {
@@ -1199,11 +1254,11 @@
 				start_x = e.clientX;
 				start_y = e.clientY;
 				start_vol = track.vol === undefined ? 1 : track.vol;
-				moved = false;
 				stop_drag = bindDrag ( e, move, up );
 				setActiveDrag ( up );
 			});
 			knob.ondblclick = function ( e ) {
+				if (locked) return ;
 				e.preventDefault ();
 				e.stopPropagation ();
 				if (track.vol === 1 || track.vol === undefined) return ;
@@ -1216,8 +1271,8 @@
 
 			function move ( e ) {
 				var val = Math.max (0, Math.min (1, start_vol + knobDelta ( e, start_x, start_y ) / 90));
-				if (Math.abs (val - (track.vol === undefined ? 1 : track.vol)) > 0.001) moved = true;
 				track.vol = val;
+				knob.setAttribute ('aria-valuenow', val);
 				updateVolume ( knob, val );
 				refreshMix ();
 			}
@@ -1225,7 +1280,7 @@
 			function up () {
 				if (stop_drag) stop_drag ();
 				clearActiveDrag ( up );
-				if (moved) pushState ( prev, 'Volume Channel' );
+				if (track.vol !== start_vol) pushState ( prev, 'Volume Channel' );
 			}
 		}
 
@@ -1234,7 +1289,6 @@
 			var start_y = 0;
 			var start_pan = 0;
 			var prev = null;
-			var moved = false;
 			var stop_drag = null;
 
 			bindDown ( knob, function ( e ) {
@@ -1244,11 +1298,11 @@
 				start_x = e.clientX;
 				start_y = e.clientY;
 				start_pan = track.pan;
-				moved = false;
 				stop_drag = bindDrag ( e, move, up );
 				setActiveDrag ( up );
 			});
 			knob.ondblclick = function ( e ) {
+				if (locked) return ;
 				e.preventDefault ();
 				e.stopPropagation ();
 				if (track.pan === 0) return ;
@@ -1261,8 +1315,8 @@
 
 			function move ( e ) {
 				var val = Math.max (-1, Math.min (1, start_pan + knobDelta ( e, start_x, start_y ) / 80));
-				if (Math.abs (val - track.pan) > 0.001) moved = true;
 				track.pan = val;
+				knob.setAttribute ('aria-valuenow', val);
 				updateKnob ( knob, val );
 				refreshMix ();
 			}
@@ -1270,7 +1324,7 @@
 			function up () {
 				if (stop_drag) stop_drag ();
 				clearActiveDrag ( up );
-				if (moved) pushState ( prev, 'Pan Channel' );
+				if (track.pan !== start_pan) pushState ( prev, 'Pan Channel' );
 			}
 		}
 
@@ -1399,7 +1453,7 @@
 		function pairKey ( a, b ) {
 			var x = typeof a === 'string' ? a : a.id;
 			var y = typeof b === 'string' ? b : b.id;
-			return x < y ? x + ':' + y : y + ':' + x;
+			return JSON.stringify (x < y ? [x, y] : [y, x]);
 		}
 
 		function activeXfade ( a, b ) {
@@ -1407,25 +1461,19 @@
 		}
 
 		function clipEnd ( clip ) {
-			return clip.start + clipLen ( clip );
+			return pcm.frameToSeconds (pcm.endFrame (clip));
 		}
 
 		function overlapOf ( a, b ) {
-			if (!a || !b || a.track !== b.track) return null;
-			var start = Math.max (a.start, b.start);
-			var end = Math.min (clipEnd ( a ), clipEnd ( b ));
-			return end - start > 0.005 ? [start, end] : null;
+			var overlap = pcm.overlapFrames (a, b);
+			return overlap && overlap.map (pcm.frameToSeconds);
 		}
 
 		function cleanXfades () {
-			var keep = {};
-			for (var i = 0; i < clips.length; ++i)
-				keep[clips[i].id] = 1;
-
-			for (var k in xfades) {
-				var ids = k.split (':');
-				if (!keep[ids[0]] || !keep[ids[1]])
-					delete xfades[k];
+			var keep = new Set (clips.map (function (clip) { return clip.id; }));
+			for (var key in xfades) {
+				var pair = xfades[key];
+				if (!keep.has (pair[0]) || !keep.has (pair[1])) delete xfades[key];
 			}
 		}
 
@@ -1439,6 +1487,7 @@
 		}
 
 		function xfadeState ( clip ) {
+			if (!clip) return 0;
 			var hit = false;
 			var all = true;
 			for (var i = 0; i < clips.length; ++i) {
@@ -1449,55 +1498,23 @@
 			return hit ? (all ? 2 : 1) : 0;
 		}
 
-		var fadeGain = app.fadeGain;
-
-		function fadeGainAt ( clip, time ) {
-			var len = clipLen ( clip );
-			var pos = time - clip.start;
-			var gain = 1;
-			var fi = Math.min (clip.fi || 0, len);
-			var fo = Math.min (clip.fo || 0, len - fi);
-
-			if (fi && pos < fi) gain *= fadeGain (pos / fi);
-			if (fo && pos > len - fo) gain *= fadeGain ((len - pos) / fo);
-			return gain;
-		}
-
-		function clipGainAt ( clip, time ) {
-			var gain = 1;
-			var hit = false;
-			for (var i = 0; i < clips.length; ++i) {
-				var other = clips[i];
-				if (other === clip || !activeXfade (clip, other)) continue;
-
-				var ov = overlapOf ( clip, other );
-				if (!ov || time < ov[0] || time > ov[1]) continue;
-
-				var p = (time - ov[0]) / Math.max (0.0001, ov[1] - ov[0]);
-				var first = clip.start < other.start ||
-					(clip.start === other.start && clip.id < other.id);
-				gain *= first ?
-					Math.cos (p * Math.PI * 0.5) :
-					Math.sin (p * Math.PI * 0.5);
-				hit = true;
-			}
-			return gain * (hit ? 1 : fadeGainAt (clip, time));
-		}
-
 		function setClipFade ( clip, left, val ) {
-			var len = clipLen ( clip );
-			var fi = clip.fi || 0;
-			var fo = clip.fo || 0;
-
-			if (left) fi = Math.max (0, Math.min (val, len - fo));
-			else fo = Math.max (0, Math.min (val, len - fi));
-			clip.fi = fi < 0.005 ? 0 : fi;
-			clip.fo = fo < 0.005 ? 0 : fo;
+			var len = pcm.outFrame (clip) - pcm.inFrame (clip);
+			var fi = pcm.secondsToEditorFrame (clip.fi || 0);
+			var fo = pcm.secondsToEditorFrame (clip.fo || 0);
+			var next = pcm.secondsToEditorFrame (val);
+			if (left) fi = Math.max (0, Math.min (next, len - fo));
+			else fo = Math.max (0, Math.min (next, len - fi));
+			clip.fi = pcm.frameToSeconds (fi);
+			clip.fo = pcm.frameToSeconds (fo);
 		}
 
 		function clampClipFades ( clip ) {
-			setClipFade ( clip, 1, clip.fi || 0 );
-			setClipFade ( clip, 0, clip.fo || 0 );
+			var len = pcm.outFrame (clip) - pcm.inFrame (clip);
+			var fi = Math.max (0, Math.min (len, pcm.secondsToEditorFrame (clip.fi || 0)));
+			var fo = Math.max (0, Math.min (len - fi, pcm.secondsToEditorFrame (clip.fo || 0)));
+			clip.fi = pcm.frameToSeconds (fi);
+			clip.fo = pcm.frameToSeconds (fo);
 		}
 
 		function toggleXfade () {
@@ -1511,7 +1528,7 @@
 				if (other === clip || !overlapOf (clip, other)) continue;
 
 				var key = pairKey ( clip, other );
-				pairs.push ( key );
+				pairs.push ({key: key, ids: [clip.id, other.id]});
 				if (!xfades[key]) all_on = false;
 			}
 
@@ -1522,8 +1539,8 @@
 
 			var prev = cloneState ();
 			for (i = 0; i < pairs.length; ++i) {
-				if (all_on) delete xfades[pairs[i]];
-				else xfades[pairs[i]] = 1;
+				if (all_on) delete xfades[pairs[i].key];
+				else xfades[pairs[i].key] = pairs[i].ids;
 			}
 			pushState ( prev, all_on ? 'Remove Crossfade' : 'Crossfade Clip' );
 			queuePlayRefresh ( true );
@@ -1562,8 +1579,21 @@
 			ce.className = 'pk_mt_clip' +
 				(clip.id === selected_clip ? ' pk_mt_clip_sel' : '') +
 				(has_xf ? ' pk_mt_clip_xf' : '') +
-				(track && track.mute ? ' pk_mt_clip_muted' : '');
+				(clip.mute || (track && track.mute) ? ' pk_mt_clip_muted' : '');
 			ce.setAttribute ('data-clip', clip.id);
+			ce.setAttribute ('role', 'button');
+			ce.setAttribute ('aria-label', (clip.name || 'Audio') + ' clip on ' + track.name);
+			ce.setAttribute ('aria-pressed', clip.id === selected_clip);
+			ce.tabIndex = 0;
+			ce.onkeydown = function (e) {
+				if (locked || (e.key !== 'Enter' && e.key !== ' ')) return ;
+				e.preventDefault ();
+				e.stopPropagation ();
+				clearRegion ();
+				setCursorTime (clip.start);
+				selectClip (clip);
+				clip_els[clip.id].focus ();
+			};
 			ce.style.left = ((clip.start * px_per_sec) >> 0) + 'px';
 			ce.style.width = cw + 'px';
 			ce.style.height = ch + 'px';
@@ -1617,7 +1647,6 @@
 
 		function clearSelectedClip ( silent ) {
 			if (!selected_clip) return false;
-			stopFxPreview ( true );
 			selected_clip = null;
 			app.fireEvent ('DidDeselectClip');
 			if (!silent) app.fireEvent ('DidDestroyRegion');
@@ -1654,7 +1683,7 @@
 				a = b;
 				b = t;
 			}
-			if (b - a < 0.005) return clearRegion ();
+			if (pcm.secondsToEditorFrame (b) <= pcm.secondsToEditorFrame (a)) return clearRegion ();
 
 			region = makeRegion ( a, b, region && region.loop );
 			if (seek && !play) setCursorTime ( region.start );
@@ -1750,6 +1779,7 @@
 		}
 
 		function doContextClip ( fn ) {
+			if (locked) return ;
 			var clip = setContextClip ( context_clip );
 			return clip && fn ( clip );
 		}
@@ -2037,11 +2067,10 @@
 			ctx.fillRect (0, 0, wdt, hgt);
 			ctx.fillStyle = tone[1];
 
-			var data = buffer.getChannelData (0);
-			var from = Math.max (0, (clipIn ( clip ) * buffer.sampleRate) >> 0);
-			var to = Math.min (data.length, (clipOut ( clip ) * buffer.sampleRate) >> 0);
+			var from = pcm.inFrame (clip);
+			var to = pcm.outFrame (clip);
 			var len = Math.max (1, to - from);
-			var step = Math.max (1, (len / wdt) >> 0);
+			var step = len / wdt;
 			var mid = hgt >> 1;
 
 			if (step >= wave_peak_step) {
@@ -2053,8 +2082,8 @@
 				for (var x = 0; x < wdt; ++x) {
 					var max = 0;
 					var min = 0;
-					var off = from + x * step;
-					var end = Math.min (to, off + step);
+					var off = from + Math.floor (x * step);
+					var end = from + Math.ceil ((x + 1) * step);
 					var p0 = Math.min (peak_last, (off / wave_peak_step) >> 0);
 					var p1 = Math.min (peak_last, ((end - 1) / wave_peak_step) >> 0);
 
@@ -2068,12 +2097,15 @@
 				return ;
 			}
 
+			var samples = new Float32Array (len);
+			buffer.copyFromChannel (samples, 0, from);
 			for (var x2 = 0; x2 < wdt; ++x2) {
 				var max2 = 0;
 				var min2 = 0;
-				var off2 = from + x2 * step;
-				for (var j2 = 0; j2 < step; j2 += 24) {
-					var v2 = data[off2 + j2] || 0;
+				var off2 = Math.floor (x2 * step);
+				var end2 = Math.ceil ((x2 + 1) * step);
+				for (var j2 = off2; j2 < end2; ++j2) {
+					var v2 = samples[j2];
 					if (v2 > max2) max2 = v2;
 					else if (v2 < min2) min2 = v2;
 				}
@@ -2253,7 +2285,8 @@
 						}
 					}
 				}
-				clip.start = Math.max (0, ns);
+				clip.start = pcm.frameToSeconds (Math.max (0, Math.min (
+					pcm.MAX_FRAMES - pcm.outFrame (clip) + pcm.inFrame (clip), pcm.secondsToEditorFrame (ns))));
 				last_ns = ns_raw;
 				publishDuration ();
 				ce.style.transform = 'translate3d(' +
@@ -2272,11 +2305,11 @@
 				app.ui.InteractionHandler.forceUnset ('multitrack');
 
 				if (did_move && (
-					Math.abs (clip.start - old_start) > 0.001 ||
-					Math.abs (clipIn (clip) - old_in) > 0.001 ||
-					Math.abs (clipOut (clip) - old_out) > 0.001 ||
-					Math.abs ((clip.fi || 0) - old_fi) > 0.001 ||
-					Math.abs ((clip.fo || 0) - old_fo) > 0.001 ||
+					Math.abs (clip.start - old_start) >= pcm.frameToSeconds (1) / 2 ||
+					Math.abs (clipIn (clip) - old_in) >= pcm.frameToSeconds (1) / 2 ||
+					Math.abs (clipOut (clip) - old_out) >= pcm.frameToSeconds (1) / 2 ||
+					Math.abs ((clip.fi || 0) - old_fi) >= pcm.frameToSeconds (1) / 2 ||
+					Math.abs ((clip.fo || 0) - old_fo) >= pcm.frameToSeconds (1) / 2 ||
 					clip.track !== old_track
 				)) {
 					pushState ( prev, drag_mode > 2 ? 'Fade Clip' : (drag_mode ? 'Trim Clip' : 'Move Clip') );
@@ -2292,7 +2325,7 @@
 			}
 
 			function trimClip ( diff, e ) {
-				var min = Math.min (0.05, clip.buffer.duration);
+				var min = pcm.frameToSeconds (1);
 				if (drag_mode === 1) {
 					var next_in = old_in + diff;
 					var next_start = old_start + diff;
@@ -2321,14 +2354,17 @@
 						next_start = old_start + (next_in - old_in);
 					}
 
-					clip.in = Math.max (0, next_in);
-					clip.start = Math.max (0, next_start);
+					clip.in = pcm.frameToSeconds (Math.max (0, pcm.secondsToEditorFrame (next_in)));
+					clip.start = pcm.frameToSeconds (Math.max (0, pcm.secondsToEditorFrame (next_start)));
 				}
 				else {
 					var next_out = Math.max (old_in + min, Math.min (clip.buffer.duration, old_out + diff));
 					var end = snapTime ( old_start + next_out - old_in, e, clip );
 					end = zcClipTime ( clip, end, e, old_start, old_in );
-					clip.out = Math.max (old_in + min, Math.min (clip.buffer.duration, old_in + end - old_start));
+					var max_out = old_in + pcm.frameToSeconds (pcm.MAX_FRAMES - pcm.startFrame (clip));
+					clip.out = pcm.frameToSeconds (pcm.secondsToEditorFrame (
+						Math.max (old_in + min, Math.min (clip.buffer.duration, max_out, old_in + end - old_start))
+					));
 				}
 				clampClipFades ( clip );
 			}
@@ -2379,11 +2415,11 @@
 
 		function bindDown ( el, fn ) {
 			el.onmousedown = function ( e ) {
-				if (touch_down_time && w.performance.now () - touch_down_time < 700) return ;
+				if (locked || (touch_down_time && w.performance.now () - touch_down_time < 700)) return ;
 				return fn ( e );
 			};
 			el.addEventListener ('touchstart', function ( e ) {
-				if (e.touches.length !== 1) return ;
+				if (locked || e.touches.length !== 1) return ;
 				touch_down_time = w.performance.now ();
 				var ev = touchDragEvent ( e );
 				if (ev) fn ( ev );
@@ -2881,9 +2917,9 @@
 
 		function makeClip ( track_id, start, buffer, name ) {
 			return {
-				id: 'mc' + (clip_uid++),
+				id: nextId ('mc'),
 				track: track_id,
-				start: Math.max (0, start || 0),
+				start: pcm.frameToSeconds (Math.max (0, pcm.secondsToEditorFrame (start || 0))),
 				in: 0,
 				out: buffer.duration,
 				fi: 0,
@@ -2893,38 +2929,17 @@
 			};
 		}
 
-		function copyClipBuffer ( clip ) {
-			var src = clip.buffer;
-			var rate = src.sampleRate;
-			var from = Math.max (0, (clipIn ( clip ) * rate) >> 0);
-			var to = Math.min (src.length, (clipOut ( clip ) * rate) >> 0);
-			var len = Math.max (1, to - from);
-			var out = audioCtx ().createBuffer (src.numberOfChannels, len, rate);
-
-			for (var i = 0; i < src.numberOfChannels; ++i)
-				out.getChannelData (i).set (
-					src.getChannelData (i).subarray (from, from + len)
-				);
-
-			return out;
-		}
-
 		function copySelectedClip () {
-			var clip = findClip ( selected_clip );
+			var clip = findClip (selected_clip);
 			if (!clip) return true;
 
-			var part = clipRegionPart ( clip );
-			var buffer = copyClipBuffer ( part );
-			if (app.engine && app.engine.SetCopyBuff) app.engine.SetCopyBuff ( buffer );
-			clip_copy = part.region ? null : {
-				buffer: clip.buffer,
-				in: clipIn ( clip ),
-				out: clipOut ( clip ),
-				fi: clip.fi || 0,
-				fo: clip.fo || 0,
-				name: clip.name
-			};
-			app.fireEvent ('DidCopy', buffer);
+			var part = clipRegionPart (clip);
+			clip_copy = Object.assign ({}, clip, {
+				in: part.in,
+				out: part.out,
+				fi: part.region ? 0 : clip.fi,
+				fo: part.region ? 0 : clip.fo
+			});
 			OneUp ('Copied clip');
 			return true;
 		}
@@ -2933,15 +2948,22 @@
 			var clip = findClip ( selected_clip );
 			if (!clip) return true;
 
+			if (clips.length >= max_clips || pcm.endFrame (clip) + pcm.outFrame (clip) - pcm.inFrame (clip) > pcm.MAX_FRAMES) {
+				OneUp ('The duplicate would exceed the section clip or timeline limit.');
+				return true;
+			}
+
 			var prev = cloneState ();
 			var dup = {
-				id: 'mc' + (clip_uid++),
+				id: nextId ('mc'),
 				track: clip.track,
 				start: clipEnd ( clip ),
 				in: clipIn ( clip ),
 				out: clipOut ( clip ),
 				fi: clip.fi || 0,
 				fo: clip.fo || 0,
+				vol: clip.vol,
+				mute: clip.mute,
 				name: clip.name,
 				buffer: clip.buffer
 			};
@@ -2958,56 +2980,6 @@
 			return true;
 		}
 
-		function replaceBufferSegment ( src, from, old_len, rendered ) {
-			var len = Math.max (1, src.length - old_len + rendered.length);
-			var out = audioCtx ().createBuffer (
-				src.numberOfChannels,
-				len,
-				src.sampleRate
-			);
-
-			for (var i = 0; i < src.numberOfChannels; ++i) {
-				var src_data = src.getChannelData (i);
-				var out_data = out.getChannelData (i);
-				var fx_data = rendered.getChannelData (
-					Math.min (i, rendered.numberOfChannels - 1)
-				);
-
-				out_data.set ( src_data.subarray (0, from) );
-				out_data.set ( fx_data, from );
-				out_data.set (
-					src_data.subarray (from + old_len),
-					from + rendered.length
-				);
-			}
-			return out;
-		}
-
-		function disconnectFx ( filter ) {
-			if (!filter) return ;
-			if (filter.length !== undefined) {
-				for (var i = 0; i < filter.length; ++i)
-					try { filter[i].disconnect (); } catch (e) {}
-				return ;
-			}
-			try { filter.stop && filter.stop (0); } catch (e1) {}
-			try { filter.disconnect && filter.disconnect (); } catch (e2) {}
-		}
-
-		function setFxPreviewMeter ( filter, on ) {
-			var host = app.engine && app.engine.FXPreviewHost;
-			if (!host) return ;
-
-			host.MTPreviewFilter = filter || null;
-			host.MTPreviewing = !!on;
-		}
-
-		function selectedFxClip () {
-			var clip = findClip ( selected_clip );
-			if (!clip) OneUp ('Select a waveform box first', 1200);
-			return clip;
-		}
-
 		function clipRegionPart ( clip ) {
 			var c = clipIn ( clip );
 			var a = c;
@@ -3016,549 +2988,86 @@
 			if (region) {
 				var x = Math.max (a, region.start - clip.start + c);
 				var y = Math.min (b, region.end - clip.start + c);
-				if (y - x >= 0.005) {
-					a = x;
-					b = y;
+				if (pcm.secondsToEditorFrame (y) > pcm.secondsToEditorFrame (x)) {
+					a = pcm.frameToSeconds (pcm.secondsToEditorFrame (x));
+					b = pcm.frameToSeconds (pcm.secondsToEditorFrame (y));
 					hit = true;
 				}
 			}
 			return {buffer:clip.buffer, in:a, out:b, region:hit};
 		}
 
-		function fxName ( id ) {
-			var map = {
-				GAIN: 'Gain',
-				FadeIn: 'FadeIn',
-				FadeOut: 'FadeOut',
-				HardLimit: 'HardLimit',
-				PARAMEQ: 'ParametricEQ',
-				COMPRESSOR: 'Compressor',
-				Compressor: 'Compressor',
-				Normalize: 'Normalize',
-				NormalizeRMS: 'NormalizeRMS',
-				NormalizeLUFS: 'NormalizeLUFS',
-				DELAY: 'Delay',
-				DISTORT: 'Distortion',
-				REVERB: 'Reverb',
-				Reverse: 'Reverse',
-				Invert: 'Invert',
-				RATE: 'Rate',
-				SPEED: 'Speed'
-			};
-			return map[id];
-		}
-
-		function fxLabel ( name ) {
-			return {
-				Gain: 'Gain',
-				FadeIn: 'Fade In',
-				FadeOut: 'Fade Out',
-				HardLimit: 'Hard Limit',
-				ParametricEQ: 'Parametric EQ',
-				Compressor: 'Compressor',
-				Normalize: 'Normalize',
-				NormalizeRMS: 'RMS Normalize',
-				NormalizeLUFS: 'LUFS Normalize',
-				Delay: 'Delay',
-				Distortion: 'Distortion',
-				Reverb: 'Reverb',
-				Reverse: 'Reverse',
-				Invert: 'Invert',
-				Rate: 'Rate',
-				Speed: 'Speed'
-			}[name] || name;
-		}
-
-		function fxEventName ( id, preview ) {
-			var pref = preview ? 'RequestActionFX_PREVIEW_' : 'RequestActionFX_';
-			return id.substr (0, pref.length) === pref ?
-				fxName ( id.substr (pref.length) ) :
-				null;
-		}
-
-		function stopFxPreview ( silent ) {
-			if (!fx_preview) return true;
-			if (fx_preview.raf) w.cancelAnimationFrame ( fx_preview.raf );
-			try { fx_preview.source.stop (0); } catch (e) {}
-			try { fx_preview.source.disconnect (); } catch (e2) {}
-			try { fx_preview.dry.disconnect (); } catch (e3) {}
-			try { fx_preview.wet.disconnect (); } catch (e4) {}
-			try { fx_preview.analyser.disconnect (); } catch (e5) {}
-			disconnectFx ( fx_preview.filter );
-			fx_preview.fx && fx_preview.fx.destroy && fx_preview.fx.destroy ();
-			setFxPreviewMeter ( null, false );
-			fx_preview = null;
-			if (!silent) app.fireEvent ('DidStopPreview');
-			return true;
-		}
-
-		function setFxPreviewOn ( on ) {
-			fx_preview_on = !!on;
-			if (fx_preview) {
-				fx_preview.dry.gain.value = fx_preview_on ? 0 : 1;
-				fx_preview.wet.gain.value = fx_preview_on ? 1 : 0;
-				if (fx_preview.fx.preview)
-					fx_preview.fx.preview ( fx_preview_on, fx_preview.source );
-			}
-			return fx_preview_on;
-		}
-
-		function tickFxPreview () {
-			if (!fx_preview) return ;
-			if (!fx_preview.freq)
-				fx_preview.freq = new Uint8Array ( fx_preview.analyser.frequencyBinCount );
-			fx_preview.analyser.getByteFrequencyData ( fx_preview.freq );
-			app.fireEvent ('DidAudioProcess', [-1, null, w.performance.now ()], fx_preview.freq);
-			fx_preview.raf = w.requestAnimationFrame ( tickFxPreview );
-		}
-
-		function toggleFxPreview ( val ) {
-			setFxPreviewOn ( val === undefined ? !fx_preview_on : !!val );
-			app.fireEvent ('DidTogglePreview', fx_preview_on);
-			return true;
-		}
-
-		function analyzeFxLoudness ( done ) {
-			var clip = selectedFxClip ();
-			var lufs = app._deps && app._deps.lufs;
-
-			if (!clip || !lufs) {
-				done && done (null);
+		function pasteClip () {
+			if (!clip_copy) return true;
+			var track = findTrack (selected_track) || tracks[0];
+			if (!track) return true;
+			var start = pcm.secondsToEditorFrame (marker);
+			var len = pcm.outFrame (clip_copy) - pcm.inFrame (clip_copy);
+			if (clips.length >= max_clips || start + len > pcm.MAX_FRAMES) {
+				OneUp ('Pasting would exceed the section clip or timeline limit.');
 				return true;
 			}
 
-			var part = clipRegionPart ( clip );
-			done && done (lufs.analyze (copyClipBuffer ( part )));
-			return true;
-		}
-
-		function previewFx ( name, val ) {
-			var clip = selectedFxClip ();
-			if (!clip) return true;
-			var hasSeek = val && val.seek !== undefined;
-			var seek = hasSeek ? val.seek / 1 : 0;
-			if (!(seek > 0)) seek = 0;
-			if (hasSeek) val = val.val;
-			if (fx_preview) {
-				stopFxPreview ( hasSeek );
-				if (!hasSeek) return true;
+			if (!app.ui.CanUseAudio (clips.concat (clip_copy))) {
+				OneUp ('Pasting would exceed the 256 MiB decoded audio limit.');
+				return true;
 			}
-
-			var ctx = audioCtx ();
-			var part = clipRegionPart ( clip );
-			var buffer = copyClipBuffer ( part );
-			var source = ctx.createBufferSource ();
-			var fx = app.engine && app.engine.GetFX && app.engine.GetFX (
-				name,
-				name === 'Rate' ? 1 / Math.max (0.001, val) : val
-			);
-			var wet = ctx.createGain ();
-			var dry = ctx.createGain ();
-			var analyser = ctx.createAnalyser ();
-			var filter = null;
-
-			source.buffer = buffer;
-			source.loop = true;
-			source._pkSeek = seek;
-			analyser.fftSize = 1024;
-			wet.connect ( analyser );
-			dry.connect ( analyser );
-			analyser.connect ( ctx.destination );
-			source.connect ( dry );
-			filter = fx.filter ( ctx, wet, source, buffer.duration, true, seek );
-			fx_preview = {
-				source: source,
-				filter: filter,
-				fx: fx,
-				ctx: ctx,
-				wet: wet,
-				dry: dry,
-				analyser: analyser
-			};
-			setFxPreviewMeter ( filter, true );
-			setFxPreviewOn ( fx_preview_on );
-			source.onended = function () {
-				if (fx_preview && fx_preview.source === source)
-					stopFxPreview ();
-			};
-			source.start (0, Math.max (0, Math.min (seek, buffer.duration - 1 / buffer.sampleRate)));
-			tickFxPreview ();
-			app.fireEvent ('DidStartPreview', seek);
-			return true;
-		}
-
-		function updateFxPreview ( val ) {
-			var host = app.engine && app.engine.FXPreviewHost;
-			if (!fx_preview || !fx_preview.fx.update) return true;
-			if (host) host.PreviewFilter = fx_preview.filter;
-			fx_preview.fx.update.call (
-				host || fx_preview.fx,
-				fx_preview.filter,
-				fx_preview.ctx,
-				val,
-				fx_preview.source,
-				fx_preview.wet
-			);
-			if (host && host.PreviewFilter !== fx_preview.filter)
-				fx_preview.filter = host.PreviewFilter;
-			setFxPreviewMeter ( fx_preview.filter, true );
-			try { fx_preview.source.connect ( fx_preview.dry ); } catch (e) {}
-			setFxPreviewOn ( fx_preview_on );
-			return true;
-		}
-
-		function applyFx ( name, val ) {
-			var clip = selectedFxClip ();
-			if (!clip || !app.engine || !app.engine.GetFX) return true;
-
-			stopFxPreview ( true );
-			Stop ();
-
 			var prev = cloneState ();
-			var src = clip.buffer;
-			var rate = src.sampleRate;
-			var part = clipRegionPart ( clip );
-			var from = Math.max (0, (clipIn ( part ) * rate) >> 0);
-			var segment = copyClipBuffer ( part );
-			var old_len = segment.length;
-			var old_out = clipOut ( clip );
-			var new_len = old_len;
-			var fx_val = val;
-			var Ctx = w.OfflineAudioContext || w.webkitOfflineAudioContext;
-			if (name === 'Rate') {
-				new_len = Math.max (1, (old_len / Math.max (0.001, val)) >> 0);
-				fx_val = new_len / old_len;
-			}
-			var fx = app.engine.GetFX ( name, fx_val );
-			if (name === 'Speed') {
-				var fx_dur = fx.duration ?
-					fx.duration ( segment.duration ) :
-					segment.duration / Math.max (0.001, val);
-				new_len = Math.max (1, (fx_dur * rate) >> 0);
-			}
-			var ctx = new Ctx (segment.numberOfChannels, new_len, rate);
-			var source = ctx.createBufferSource ();
-			var filter = null;
-
-			source.buffer = segment;
-			filter = fx.filter ( ctx, ctx.destination, source, segment.duration );
-			source.start (0);
-
-			function done ( rendered ) {
-				if (findClip ( clip.id ) !== clip) return ;
-
-				clip.buffer = replaceBufferSegment ( src, from, old_len, rendered );
-				clip.out = old_out + ((rendered.length - old_len) / rate);
-				disconnectFx ( filter );
-				fx.destroy && fx.destroy ();
-				try { source.disconnect (); } catch (e) {}
-				pushState ( prev, 'Apply ' + fxLabel ( name ) + ' (fx)' );
-				queuePlayRefresh ( true );
-				render ();
-				app.fireEvent ('DidUpdateMultitrack');
-				OneUp (name === 'NormalizeLUFS' && val && val.limited ?
-					'Applied LUFS Normalize (ceiling limited) (fx)' :
-					'Applied ' + fxLabel ( name ) + ' (fx)');
-			}
-
-			var ret = ctx.startRendering ();
-			if (ret) ret.then ( done ).catch (function ( e ) {
-				console.log ('Rendering failed: ' + e);
+			var clip = Object.assign ({}, clip_copy, {
+				id: nextId ('mc'),
+				track: track.id,
+				start: pcm.frameToSeconds (start)
 			});
-			else ctx.oncomplete = function ( e ) {
-				done ( e.renderedBuffer );
-			};
-			return true;
-		}
-
-		function pasteClip () {
-			var meta = clip_copy;
-			var buffer = meta ? meta.buffer : app.engine && app.engine.GetCopyBuff && app.engine.GetCopyBuff ();
-			if (!buffer) return true;
-
-			var track = selected_track || (tracks[0] && tracks[0].id);
-			if (!track) return true;
-
-			var prev = cloneState ();
-			var clip = makeClip ( track, marker, buffer, meta ? meta.name : 'Paste' );
-			if (meta) {
-				clip.in = meta.in;
-				clip.out = meta.out;
-				clip.fi = meta.fi || 0;
-				clip.fo = meta.fo || 0;
-			}
-			clips.push ( clip );
-			selected_track = track;
+			clips.push (clip);
+			selected_track = track.id;
 			selected_clip = clip.id;
 			clearRegion ();
-			setMarkerTime ( clip.start );
-			pushState ( prev, 'Paste Clip' );
-			queuePlayRefresh ( true );
+			setMarkerTime (clip.start);
+			pushState (prev, 'Paste Clip');
+			queuePlayRefresh (true);
 			render ();
 			app.fireEvent ('DidSelectClip', clip);
-			app.fireEvent ('DidUpdateMultitrack');
 			OneUp ('Pasted clip', 900);
 			return true;
 		}
 
-		function makeSilenceBuffer ( seconds ) {
-			var ctx = audioCtx ();
-			var wv = app.engine && app.engine.wavesurfer;
-			var src = wv && wv.backend && wv.backend.buffer;
-			var rate = src ? src.sampleRate : ctx.sampleRate;
-			var chans = src ? src.numberOfChannels : 1;
+		function scheduleClip (ctx, master, clip, track, solo, from, to, contextStart) {
+			var range = pcm.clipWindow (clip, from, to);
+			if (!range) return null;
+			var source = ctx.createBufferSource ();
+			var gain = ctx.createGain ();
+			var envelope = ctx.createGain ();
+			var pan = ctx.createStereoPanner ();
+			var when = contextStart + pcm.frameToSeconds (range.start - from);
+			source.buffer = clip.buffer;
+			gain.gain.value = pcm.mixGain (track, clip, solo);
+			pan.pan.value = track.pan;
+			source.connect (pan).connect (envelope).connect (gain).connect (master);
 
-			return ctx.createBuffer (
-				chans,
-				Math.max (1, (seconds * rate) >> 0),
-				rate
-			);
-		}
-
-		function contentDuration () {
-			var dur = 0;
-			for (var i = 0; i < clips.length; ++i)
-				dur = Math.max (dur, clips[i].start + clipLen ( clips[i] ));
-			return dur;
-		}
-
-		function mixSample ( buffer, channel, time ) {
-			var data = buffer.getChannelData ( Math.min (channel, buffer.numberOfChannels - 1) );
-			var pos = time * buffer.sampleRate;
-			var idx = pos >> 0;
-			var frac = pos - idx;
-			var a = data[idx] || 0;
-			var b = data[idx + 1] || a;
-			return a + ((b - a) * frac);
-		}
-
-		function clipTimelineStart ( clip, offset ) {
-			return clip.start + offset - clipIn ( clip );
-		}
-
-		function applyClipEnvelope ( param, clip, base, when, offset, play_len ) {
-			var start = clipTimelineStart ( clip, offset );
-			var end = start + play_len;
-			var points = [{t: start, v: base * clipGainAt (clip, start)}];
-
-			function addPoint ( t ) {
-				if (t > start && t < end)
-					points.push ({t: t, v: base * clipGainAt (clip, t)});
-			}
-
-			function addSteps ( from, to ) {
-				if (to <= from) return ;
-				var steps = Math.max (4, Math.min (24, ((to - from) / 0.03) >> 0));
-				for (var j = 0; j <= steps; ++j)
-					addPoint (from + ((to - from) * j / steps));
-			}
-
-			param.cancelScheduledValues ( when );
-			if (clip.fi) addSteps (start, Math.min (end, clip.start + clip.fi));
-			if (clip.fo) addSteps (Math.max (start, clipEnd ( clip ) - clip.fo), end);
-
-			for (var i = 0; i < clips.length; ++i) {
-				var other = clips[i];
-				if (other === clip || !activeXfade (clip, other)) continue;
-
-				var ov = overlapOf (clip, other);
-				if (!ov) continue;
-
-				var from = Math.max (start, ov[0]);
-				var to = Math.min (end, ov[1]);
-				if (to <= from) continue;
-
-				addSteps (from, to);
-			}
-			points.push ({t: end, v: base * clipGainAt (clip, end)});
-
-			points.sort (function ( a, b ) {
-				return a.t - b.t;
+			var configured = clips.filter (function (other) {
+				return other !== clip && activeXfade (clip, other);
 			});
-
-			param.setValueAtTime ( points[0].v, when );
-			for (i = 1; i < points.length; ++i) {
-				if (points[i].t <= points[i - 1].t + 0.0001) continue;
-				param.linearRampToValueAtTime (
-					points[i].v,
-					when + (points[i].t - start)
+			var points = pcm.envelopePoints (clip, configured, range.start, range.end);
+			envelope.gain.setValueAtTime (points[0].gain, when);
+			for (var i = 1; i < points.length; ++i)
+				envelope.gain.linearRampToValueAtTime (
+					points[i].gain, when + pcm.frameToSeconds (points[i].frame - range.start)
 				);
-			}
+			source.start (when, pcm.frameToSeconds (range.offset), pcm.frameToSeconds (range.length));
+			return {src: source, gain: gain, env: envelope, pan: pan, track: track.id, clip: clip};
 		}
 
-		function Mixdown ( selection ) {
-			if (!clips.length) return null;
-
-			var ctx = audioCtx ();
-			var rate = clips[0].buffer.sampleRate || ctx.sampleRate;
-			var from = 0;
-			var to = contentDuration ();
-			if (selection) {
-				from = Math.max (0, selection[0] || 0);
-				to = Math.max (from, selection[1] || 0);
-			}
-			if (to <= from) return null;
-
-			var out = ctx.createBuffer (2, Math.max (1, ((to - from) * rate) >> 0), rate);
-			var left = out.getChannelData (0);
-			var right = out.getChannelData (1);
-			var solo = hasSolo ();
-
-			for (var i = 0; i < clips.length; ++i) {
-				var clip = clips[i];
-				var tr = findTrack ( clip.track );
-				var gain = trackGain ( tr, solo );
-				var start = Math.max (from, clip.start);
-				var end = Math.min (to, clip.start + clipLen ( clip ));
-				if (!tr || gain <= 0 || end <= start) continue;
-
-				var off = ((start - from) * rate) >> 0;
-				var len = Math.min (left.length - off, ((end - start) * rate) >> 0);
-				var src = clipIn ( clip ) + start - clip.start;
-				var pan = tr.pan || 0;
-				var gl = gain * (pan > 0 ? 1 - pan : 1);
-				var gr = gain * (pan < 0 ? 1 + pan : 1);
-
-				for (var j = 0; j < len; ++j) {
-					var t = src + (j / rate);
-					var env = clipGainAt ( clip, start + (j / rate) ) * master_vol;
-					left[off + j] += mixSample ( clip.buffer, 0, t ) * gl * env;
-					right[off + j] += mixSample (
-						clip.buffer,
-						clip.buffer.numberOfChannels > 1 ? 1 : 0,
-						t
-					) * gr * env;
-				}
-			}
-			return out;
-		}
-
-		function MixdownAsync ( selection, done ) {
-			if (!clips.length) return done ( null );
-
+		async function renderSection () {
+			var frames = pcm.renderLengthFrames (clips);
 			var Ctx = w.OfflineAudioContext || w.webkitOfflineAudioContext;
-			if (!Ctx) return done ( null );
-
-			var ctx = audioCtx ();
-			var rate = clips[0].buffer.sampleRate || ctx.sampleRate;
-			var from = 0;
-			var to = contentDuration ();
-			if (selection) {
-				from = Math.max (0, selection[0] || 0);
-				to = Math.max (from, selection[1] || 0);
-			}
-			if (to <= from) return done ( null );
-
-			var render_ctx = new Ctx (2, Math.max (1, ((to - from) * rate) >> 0), rate);
-			var master = render_ctx.createGain ();
-			var solo = hasSolo ();
-			var called = false;
-
-			function finish ( buffer ) {
-				if (called) return ;
-				called = true;
-				done ( buffer );
-			}
-
+			var ctx = new Ctx (2, frames, pcm.RATE);
+			var master = ctx.createGain ();
 			master.gain.value = master_vol;
-			master.connect ( render_ctx.destination );
-
-			for (var i = 0; i < clips.length; ++i) {
-				var clip = clips[i];
-				var tr = findTrack ( clip.track );
-				var gain = trackGain ( tr, solo );
-				var start = Math.max (from, clip.start);
-				var end = Math.min (to, clip.start + clipLen ( clip ));
-				if (!tr || gain <= 0 || end <= start) continue;
-
-				var source = render_ctx.createBufferSource ();
-				var track_gain = render_ctx.createGain ();
-				var env = render_ctx.createGain ();
-				var pan = render_ctx.createStereoPanner ? render_ctx.createStereoPanner () : null;
-				var when = start - from;
-				var offset = clipIn ( clip ) + start - clip.start;
-				var play_len = end - start;
-
-				source.buffer = clip.buffer;
-				track_gain.gain.value = gain;
-				if (pan) {
-					pan.pan.value = tr.pan || 0;
-					source.connect ( pan );
-					pan.connect ( env );
-				}
-				else {
-					source.connect ( env );
-				}
-				env.connect ( track_gain );
-				track_gain.connect ( master );
-				applyClipEnvelope ( env.gain, clip, 1, when, offset, play_len );
-				source.start ( when, offset, play_len );
-			}
-
-			render_ctx.oncomplete = function ( e ) {
-				finish ( e.renderedBuffer );
-			};
-
-			var ret = render_ctx.startRendering ();
-			if (ret && ret.then) {
-				ret.then ( finish ).catch (function () {
-					finish ( null );
-				});
-			}
-		}
-
-		function GetTempoBuffer ( selection_only ) {
-			var clip = findClip ( selected_clip );
-			if (selection_only) {
-				if (!region) return null;
-				if (clip) {
-					var part = clipRegionPart ( clip );
-					if (part.region) return copyClipBuffer ( part );
-				}
-				return Mixdown ([ region.start, region.end ]);
-			}
-
-			if (clip) return copyClipBuffer ({
-				buffer: clip.buffer,
-				in: clipIn ( clip ),
-				out: clipOut ( clip )
-			});
-
-			OneUp ('Select a waveform box first', 1200);
-			return null;
-		}
-
-		function GetFxBuffer () {
-			var clip = findClip ( selected_clip );
-			return clip ? copyClipBuffer ( clipRegionPart ( clip ) ) : null;
-		}
-
-		function addSilence ( offset, seconds ) {
-			var track = selected_track || (tracks[0] && tracks[0].id);
-			if (!track) return true;
-			if (!seconds || seconds < 0) seconds = 1;
-			if (offset === undefined) offset = marker;
-
-			var prev = cloneState ();
-			var clip = makeClip (
-				track,
-				offset,
-				makeSilenceBuffer ( seconds ),
-				'Silence'
-			);
-
-			clips.push ( clip );
-			selected_track = track;
-			selected_clip = clip.id;
-			clearRegion ();
-			setMarkerTime ( clip.start );
-			pushState ( prev, 'Silence' );
-			queuePlayRefresh ( true );
-			render ();
-			app.fireEvent ('DidUpdateMultitrack');
-			app.fireEvent ('DidSelectClip', clip);
-			OneUp ('Inserted Silence');
-			return true;
+			master.connect (ctx.destination);
+			var solo = hasSolo ();
+			for (var clip of clips)
+				scheduleClip (ctx, master, clip, findTrack (clip.track), solo, 0, frames, 0);
+			return ctx.startRendering ();
 		}
 
 		function Play ( x ) {
@@ -3572,8 +3081,9 @@
 				stopNodes ();
 				play = null;
 			}
-			if (region && cursor >= region.end)
-				setCursorTime ( region.start );
+			if (region && cursor >= region.end) setCursorTime (region.start);
+			else if (!region && pcm.secondsToEditorFrame (cursor) >= pcm.renderLengthFrames (clips))
+				setCursorTime (0);
 
 			withAudio (function ( ctx ) {
 				schedulePlayback ( false, ctx );
@@ -3582,10 +3092,13 @@
 
 		function schedulePlayback ( silent, ctx ) {
 			ctx = ctx || audioCtx ();
-			var start_ctx = ctx.currentTime;
+			var start_ctx = pcm.frameToSeconds (Math.ceil (ctx.currentTime * pcm.RATE) + 720);
 			var solo = hasSolo ();
 			var nodes = [];
-			var dur = region ? region.end : duration ();
+			var content_end = pcm.renderLengthFrames (clips);
+			var to = region ? Math.min (content_end, pcm.secondsToEditorFrame (region.end)) : content_end;
+			var from = pcm.secondsToEditorFrame (cursor);
+			var dur = pcm.frameToSeconds (to);
 			var analyser = ctx.createAnalyser ();
 			var splitter = ctx.createChannelSplitter (2);
 			var merger = ctx.createChannelMerger (2);
@@ -3603,39 +3116,9 @@
 			meter_r.connect ( merger, 0, 1 );
 			merger.connect ( ctx.destination );
 
-			for (var i = 0; i < clips.length; ++i) {
-				var clip = clips[i];
-				var tr = findTrack ( clip.track );
-				var clip_len = clipLen ( clip );
-				var clip_end = clip.start + clip_len;
-				if (!tr || clip_end <= cursor) continue;
-				if (region && clip.start >= region.end) continue;
-
-				var source = ctx.createBufferSource ();
-				var gain = ctx.createGain ();
-				var env = ctx.createGain ();
-				var pan = ctx.createStereoPanner ? ctx.createStereoPanner () : null;
-				var when = start_ctx + Math.max (0, clip.start - cursor);
-				var offset = clipIn ( clip ) + Math.max (0, cursor - clip.start);
-				var play_len = Math.max (0.01, clipOut ( clip ) - offset);
-				if (region)
-					play_len = Math.min ( play_len, Math.max (0.01, region.end - Math.max (cursor, clip.start)) );
-
-				source.buffer = clip.buffer;
-				gain.gain.value = trackGain ( tr, solo );
-				if (pan) {
-					pan.pan.value = tr.pan;
-					source.connect ( pan );
-					pan.connect ( env );
-				}
-				else {
-					source.connect ( env );
-				}
-				env.connect ( gain );
-				gain.connect ( master );
-				applyClipEnvelope ( env.gain, clip, 1, when, offset, play_len );
-				source.start ( when, offset, play_len );
-				nodes.push ({src: source, gain: gain, env: env, pan: pan, track: tr.id, clip: clip});
+			for (var clip of clips) {
+				var node = scheduleClip (ctx, master, clip, findTrack (clip.track), solo, from, to, start_ctx);
+				if (node) nodes.push (node);
 			}
 
 			play = {
@@ -3658,7 +3141,7 @@
 		}
 
 		function playingCursor () {
-			return play ? play.cursor + (play.ctx.currentTime - play.start) : cursor;
+			return play ? play.cursor + Math.max (0, play.ctx.currentTime - play.start) : cursor;
 		}
 
 		function refreshPlayNow () {
@@ -3845,7 +3328,7 @@
 			for (var i = 0; i < play.nodes.length; ++i) {
 				var node = play.nodes[i];
 				var tr = findTrack ( node.track );
-				node.gain.gain.value = trackGain ( tr, solo );
+				node.gain.gain.value = pcm.mixGain (tr, node.clip, solo);
 				if (node.pan && tr) node.pan.pan.value = tr.pan;
 			}
 		}
@@ -4011,7 +3494,6 @@
 
 		function deleteSelectedClip () {
 			if (!selected_clip) return false;
-			stopFxPreview ( true );
 			var removed = false;
 			var prev = cloneState ();
 			for (var i = clips.length - 1; i >= 0; --i) {
@@ -4042,21 +3524,27 @@
 			var rel = at - clip.start;
 			var len = clipLen ( clip );
 
-			if (rel <= 0.005 || rel >= len - 0.005) {
+			if (pcm.secondsToEditorFrame (rel) < 1 || pcm.secondsToEditorFrame (rel) >= pcm.secondsToEditorFrame (len)) {
 				OneUp ('Move marker inside selected clip', 1200);
 				return false;
 			}
 
+			if (clips.length >= max_clips) {
+				OneUp ('A section supports up to 64 clips.');
+				return false;
+			}
 			var prev = cloneState ();
-			var split = clipIn ( clip ) + rel;
+			var split = pcm.frameToSeconds (pcm.inFrame (clip) + pcm.secondsToEditorFrame (rel));
 			var right = {
-				id: 'mc' + (clip_uid++),
+				id: nextId ('mc'),
 				track: clip.track,
-				start: at,
+				start: pcm.frameToSeconds (pcm.secondsToEditorFrame (at)),
 				in: split,
 				out: clipOut ( clip ),
 				fi: 0,
 				fo: clip.fo || 0,
+				vol: clip.vol,
+				mute: clip.mute,
 				name: clip.name,
 				buffer: clip.buffer
 			};
@@ -4076,6 +3564,99 @@
 			return true;
 		}
 
+		function setEditLocked (next) {
+			if (next) {
+				cancelActiveDrag ();
+				blurActive ();
+				if (mt_context) mt_context.close ();
+				Stop ();
+			}
+			locked = next;
+			el.inert = next;
+		}
+
+		function addSource (buffer, replace) {
+			var prev = cloneState ();
+			if (replace) {
+				var selected = findClip (selected_clip);
+				if (!selected) throw new pcm.EditorError ('Select a clip before replacing its source.');
+				if (pcm.outFrame (selected) > buffer.length)
+					throw new pcm.EditorError ('Replacement is shorter than the selected trim. Trim the clip before replacing it.');
+				var replacement_clips = clips.map (function (clip) {
+					return clip === selected ? {buffer: buffer} : clip;
+				});
+				if (!app.ui.CanUseAudio (replacement_clips))
+					throw new pcm.EditorError ('This would exceed the 256 MiB decoded audio limit.');
+				selected.buffer = buffer;
+				selected.name = 'Audio';
+			}
+			else {
+				if (clips.length >= max_clips) throw new pcm.EditorError ('A section supports up to 64 clips.');
+				if (!app.ui.CanUseAudio (clips.concat ({buffer: buffer})))
+					throw new pcm.EditorError ('This would exceed the 256 MiB decoded audio limit.');
+				var track = findTrack (selected_track) || tracks[0];
+				var start = track ? pcm.renderLengthFrames (clips.filter (function (clip) { return clip.track === track.id; })) : 0;
+				if (start + buffer.length > pcm.MAX_FRAMES)
+					throw new pcm.EditorError ('Adding this source would exceed five minutes. Use a shorter WAV or an empty channel.');
+				if (!track) {
+					track = makeTrack ('Audio');
+					tracks.push (track);
+				}
+				var added = makeClip (track.id, pcm.frameToSeconds (start), buffer, 'Audio');
+				clips.push (added);
+				selected_track = track.id;
+				selected_clip = added.id;
+				clearRegion ();
+				setCursorTime (added.start);
+			}
+			pushState (prev, replace ? 'Replace Source' : 'Add Source');
+			queuePlayRefresh (true);
+			render ();
+			app.fireEvent ('DidSelectClip', findClip (selected_clip));
+		}
+
+		function updateSelectedClip (fields, privileged) {
+			var clip = findClip (selected_clip);
+			if (!clip || (locked && !privileged)) return ;
+			var next = Object.assign ({}, clip, fields);
+			var len = pcm.outFrame (next) - pcm.inFrame (next);
+			if (!findTrack (next.track) || pcm.startFrame (next) < 0 || pcm.inFrame (next) < 0 ||
+				pcm.outFrame (next) > clip.buffer.length || len < 1 || pcm.endFrame (next) > pcm.MAX_FRAMES ||
+				pcm.secondsToEditorFrame (next.fi) < 0 || pcm.secondsToEditorFrame (next.fo) < 0 ||
+				pcm.secondsToEditorFrame (next.fi) + pcm.secondsToEditorFrame (next.fo) > len)
+				throw new pcm.EditorError ('Enter a trim, position and fades within the source and five-minute section.');
+
+			var prev = cloneState ();
+			Object.assign (clip, next);
+			selected_track = clip.track;
+			pushState (prev, 'Edit Clip');
+			queuePlayRefresh (true);
+			render ();
+			app.fireEvent ('DidSelectClip', clip);
+		}
+
+		q.setEditLocked = setEditLocked;
+		q.addSource = addSource;
+		q.pairKey = pairKey;
+		q.getSelectedClip = function () { return findClip (selected_clip); };
+		q.getClipPart = clipRegionPart;
+		q.getClipCrossfade = function () { return xfadeState (findClip (selected_clip)); };
+		q.updateSelectedClip = updateSelectedClip;
+		q.splitSelectedClip = splitSelectedClip;
+		q.getClipboardBuffer = function () { return clip_copy && clip_copy.buffer; };
+		q.clearClipboard = function () { clip_copy = null; };
+		q.replaceSelectedBuffer = function (clip, buffer) {
+			if (clip !== findClip (selected_clip)) return false;
+			updateSelectedClip ({buffer: buffer}, true);
+			return true;
+		};
+		q.setMasterGain = function (value) {
+			if (locked || master_vol === value) return ;
+			var prev = cloneState ();
+			master_vol = value;
+			refreshMix ();
+			pushState (prev, 'Master Gain');
+		};
 		q.IsOn = IsOn;
 		q.IsPlaying = function () { return !!play; };
 		q.Toggle = Toggle;
@@ -4088,18 +3669,17 @@
 		q.GetZoomFactor = GetZoomFactor;
 		q.GetSeekZoomFactor = GetSeekZoomFactor;
 		q.GetCursor = function () { return cursor; };
+		q.SeekToSeconds = setCursorTime;
 		q.GetMarker = function () { return marker; };
 		q.GetCursorPercent = GetCursorPercent;
 		q.GetDuration = duration;
 		q.GetRegion = function () { return region; };
 		q.HasClips = hasClips;
-		q.Mixdown = Mixdown;
-		q.MixdownAsync = MixdownAsync;
+		q.renderSection = renderSection;
 		q.restoreState = restoreState;
-		q.GetTempoBuffer = GetTempoBuffer;
-		q.GetFxBuffer = GetFxBuffer;
 		q.Propagate = function ( id, arg1, arg2 ) {
 			if (!IsOn ()) return false;
+			if (locked && id !== 'RequestResize') return true;
 
 			if (id === 'RequestTransportToggle') {
 				if (arg1 === 'pause') {
@@ -4158,43 +3738,6 @@
 				ZoomUI ( arg1, arg2 );
 				return true;
 			}
-			if (id === 'RequestActionFX_PREVIEW_STOP') {
-				return stopFxPreview ();
-			}
-			if (id === 'RequestActionFX_TOGGLE') {
-				return toggleFxPreview ( arg1 );
-			}
-			if (id === 'RequestActionFX_UPDATE_PREVIEW') {
-				updateFxPreview ( arg1 );
-				return false;
-			}
-			if (id === 'RequestActionFX_Loudness') {
-				return analyzeFxLoudness ( arg1 );
-			}
-			if (fxEventName (id, true)) {
-				return previewFx ( fxEventName (id, true), arg1 );
-			}
-			if (fxEventName (id, false)) {
-				return applyFx ( fxEventName (id, false), arg1 );
-			}
-			if (id === 'RequestActionFX_NoiseRNN' ||
-				id === 'RequestActionFX_RemSil' ||
-				id === 'RequestActionFX_Flip')
-			{
-				OneUp ('Open this clip in the editor for that effect', 1400);
-				return true;
-			}
-			if (id === 'RequestActionFXUI_Flip') {
-				OneUp ('Open this clip in the editor for channel info', 1400);
-				return true;
-			}
-			if ((id === 'RequestFXUI_Gain' ||
-				id.substr (0, 17) === 'RequestActionFXUI') &&
-				!selected_clip)
-			{
-				OneUp ('Select a waveform box first', 1200);
-				return true;
-			}
 			if (id === 'RequestSelect') {
 				if (!hasClips ()) return true;
 				if (arg1 && selected_clip) {
@@ -4235,9 +3778,6 @@
 			if (id === 'RequestActionPaste') {
 				return pasteClip ();
 			}
-			if (id === 'RequestActionSilence') {
-				return addSilence ( arg1, arg2 );
-			}
 			if (id === 'RequestActionCut') {
 				if (/INPUT|TEXTAREA|SELECT/.test ((d.activeElement && d.activeElement.tagName) || ''))
 					return true;
@@ -4260,6 +3800,11 @@
 		});
 		app.listenFor ('StateDidPop', function ( state, undo ) {
 			if (state.type !== 'mult') return ;
+			if (locked || !app.ui.CanUseAudio (state.mt.clips)) {
+				state._restore_failed = true;
+				OneUp ('This edit would exceed the 256 MiB decoded audio limit.');
+				return ;
+			}
 			restoreState ( state.mt, true );
 			if (undo) OneUp ('Undo ' + state.desc);
 			else OneUp ('Redo ' + state.desc);
