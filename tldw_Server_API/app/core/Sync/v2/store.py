@@ -9,7 +9,6 @@ from dataclasses import dataclass, field, replace
 from time import monotonic_ns
 from typing import Any, Literal
 
-from tldw_Server_API.app.core.DB_Management import sync_restore_attachments
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
@@ -1560,7 +1559,9 @@ class SyncV2Store:
         selected_attachment_ids: set[str],
     ) -> list[SyncEnvelope]:
         """Read the latest visible attachment references in the requested selection."""
-        return sync_restore_attachments.list_restore_attachment_heads(
+        from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import list_restore_attachment_heads
+
+        return list_restore_attachment_heads(
             self.db, dataset_id, adapter_versions, selected_object_ids,
             selected_attachment_ids, connection=self._connection,
         )
@@ -1574,7 +1575,9 @@ class SyncV2Store:
         requests: Sequence[tuple[str, str, int | None]],
     ) -> dict[tuple[str, str, int | None], str]:
         """Resolve selected attachment availability in one batch."""
-        return sync_restore_attachments.restore_attachment_statuses(
+        from tldw_Server_API.app.core.DB_Management.sync_restore_attachments import restore_attachment_statuses
+
+        return restore_attachment_statuses(
             self.db, dataset_id, dataset_owner=dataset_owner, blob_owner=blob_owner,
             requests=requests, connection=self._connection,
         )
