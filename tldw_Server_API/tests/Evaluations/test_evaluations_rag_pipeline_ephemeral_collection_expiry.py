@@ -142,6 +142,19 @@ def test_sqlite_duplicate_registration_preserves_live_metadata(tmp_path):
     assert tuple(second) == ("second", "b")
 
 
+def _start_pipeline_runs(db: EvaluationsDatabase, owner: str, spec: dict, *run_ids: str) -> None:
+    """Give direct pipeline calls the running rows created by the normal entry point."""
+    evaluation = db.create_evaluation(
+        name="Collection cleanup",
+        eval_type="model_graded",
+        eval_spec={"sub_type": "rag_pipeline", **spec},
+        created_by=owner,
+    )
+    for run_id in run_ids:
+        db.create_run(evaluation, run_id=run_id)
+        assert db.update_run_status(run_id, "running")
+
+
 @pytest.mark.asyncio
 async def test_stale_cleanup_cannot_delete_a_later_build_of_same_namespace(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_ephemeral_collection
@@ -160,6 +173,8 @@ async def test_stale_cleanup_cannot_delete_a_later_build_of_same_namespace(tmp_p
     monkeypatch.setattr(runner, "_build_ephemeral_index", build)
     namespace = "same-logical-namespace-" * 15
     spec = {"rag_pipeline": {"index_namespace": namespace, "custom_metrics": False}}
+
+    _start_pipeline_runs(runner.db, owner, spec, "first", "second")
 
     async def run(run_id):
         result, _ = await runner._execute_rag_pipeline_run(
@@ -215,6 +230,7 @@ async def test_runner_immediate_cleanup_closes_vector_adapter_even_on_delete_err
         }
     }
 
+    _start_pipeline_runs(runner.db, "7", spec, "close-check")
     await runner._execute_rag_pipeline_run(
         run_id="close-check", samples=[], eval_spec=spec, eval_config={}, run_user_id="7"
     )
