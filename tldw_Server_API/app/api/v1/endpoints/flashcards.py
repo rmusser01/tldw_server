@@ -115,6 +115,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatRateLimitError,
 )
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import InvalidClozeFront, validate_cloze_front
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks, json_chunks
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -136,8 +138,6 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_reference,
     extract_flashcard_asset_uuids,
 )
-from tldw_Server_API.app.core.Flashcards.cloze import InvalidClozeFront, validate_cloze_front
-from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks, json_chunks
 from tldw_Server_API.app.core.Flashcards.generation import (
     FlashcardGenerationPlanError,
     _build_test_mode_flashcards,
