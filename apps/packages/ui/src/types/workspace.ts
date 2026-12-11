@@ -649,6 +649,7 @@ export interface WorkspaceNote extends KnowledgeNoteHead {
   workspaceTagBase?: { workspaceId: string; authority?: string; tags: string[]; version: number };
   pendingNoteWriteKey?: string;
   pendingKnowledgeProvenance?: KnowledgeNoteProvenance;
+  pendingMessageRefs?: { workspaceId: string; ids: string[] };
   id?: string | number; // Canonical Notes UUID or legacy workspace note ID
   title: string;
   content: string;

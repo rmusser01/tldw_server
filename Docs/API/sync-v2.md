@@ -180,10 +180,18 @@ The compatibility flag `research_workspace_sources_v1` advertises a separate per
 
 The native Research editor reads `source_revision` from the workspace and sends it as `expected_revision` when changing the layout or selection. A stale revision returns HTTP 409. The editor's workspace and source routes also accept `X-TLDW-Expected-User-ID`. A mismatch with the authenticated account returns HTTP 412 before applying the edit.
 
+### Research workspace Chat
+
+The `research_workspace_chat_v1` flag advertises a separate owner selection at `/api/v1/sync/research-workspace-chat`. Enable owned workspaces first. Use the same authenticated personal dataset, device and workspace epoch for readiness, enable, scan, ancestry and conditional writes. A thread is addressed by its exchange UUID under `/items/`. The body carries its original conversation ID and the portable ID of the acknowledged parent workspace. Preserve message IDs, timestamps and reply edges. An installation may write an existing thread only against a head it has observed. Replay the same mutation and body after a lost reply.
+
+SQLite 97 and PostgreSQL 103 store per-device receipts and observed heads in the native Chat database. The owner checks the original workspace, account and conversation incarnation. The user may own shared workspaces. Incoming shares, global Chat, grants and assistant startup configuration remain outside the exchange. Each record is capped at 4 MiB and 4,096 messages. Incomplete turns and unsupported attachments, tools or sidecars hold that thread. Deleted messages carry no content. A deleted thread carries no title, state or messages. [Contract](../../tldw_Server_API/app/core/Sync_Contracts/research_chat.py) · [Native owner](../../tldw_Server_API/app/core/DB_Management/research_chat_exchange.py)
+
 ### Research workspace Quick Notes
 
 The compatibility flag `research_workspace_quick_notes_v1` advertises the separately selected exchange at `/api/v1/sync/research-workspace-quick-notes`. Enable the personal database Notes and owned workspace selections first. The conditional workspace record carries canonical Notes identities, ordinary tags and admitted source and message references. Notes sync carries titles and bodies. Unresolved references hold the workspace list together.
 
 Native PostgreSQL requires a product role that can verify the Notes purge dependency inventory. A role with an incomplete inventory reports this feature unavailable and cannot scan. The external ledger must also be available.
+
+A canonical Notes save may append up to 20 distinct native message IDs in `research_workspace_message_ids`. The link response includes `message_ids` and the workspace search result exposes `workspace_message_ids`. The native workspace Notes API represents these IDs as URL-safe base64 `research-message-id:` keywords. They belong to the selected workspace link. During exchange, an unverified, deleted or foreign message holds the link set until resolved. Sync Research workspace Chat before Quick Notes.
 
 The native Notes editor can send `research_workspace_id` and `research_workspace_tags` when saving a canonical Note. When updating an existing association, supply the observed `expected_workspace_link_version`. The workspace reader returns the original integer row ID, canonical Note ID and current version. Use `DELETE /api/v1/workspaces/{workspace_id}/notes/{note_id}/versions/{expected_version}` when the workspace capability `versioned_quick_note_unlink` is true. A changed version returns HTTP 409. Removing the link preserves the canonical Note and its other links. Confirmed Notes purge retires all projections and checks the external deletion ledger during recovery. [Ownership decision](../ADR/160-owned-workspace-sync.md)

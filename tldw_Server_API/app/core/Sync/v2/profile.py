@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.Personalization.personal_context_service import (
 )
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import FEATURE as OWNED_WORKSPACES
+from tldw_Server_API.app.core.Sync_Contracts.research_chat import FEATURE as RESEARCH_CHAT
 from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import FEATURE as RESEARCH_QUICK_NOTES
 from tldw_Server_API.app.core.Sync_Contracts.research_sources import FEATURE as RESEARCH_SOURCES
 from tldw_Server_API.app.core.Sync_Contracts.personal_collections import FEATURE as PERSONAL_COLLECTIONS
@@ -307,7 +308,7 @@ class SyncV2ProfileManager:
             raise SyncStoreError("Sync profile bootstrap mode is invalid")
         if client_family != DEFAULT_CLIENT_FAMILY:
             raise SyncStoreError("Sync v2 M1 profile bootstrap requires chatbook client_family")
-        reservation_features = {"manual_profile_reservation_v1", READING_BOOKMARKS, PERSONAL_COLLECTIONS, PROMPT_ARTIFACTS, OWNED_WORKSPACES, RESEARCH_SOURCES, RESEARCH_QUICK_NOTES}
+        reservation_features = {"manual_profile_reservation_v1", READING_BOOKMARKS, PERSONAL_COLLECTIONS, PROMPT_ARTIFACTS, OWNED_WORKSPACES, RESEARCH_SOURCES, RESEARCH_QUICK_NOTES, RESEARCH_CHAT}
         instance = client_instance or {}
         requested_reservations = reservation_features.intersection(instance)
         if requested_reservations:

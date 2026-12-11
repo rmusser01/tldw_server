@@ -1,8 +1,35 @@
 """Ordinary tags shared by active Research placements of one canonical Note."""
 
+import base64
 import json
 
+from ...Sync_Contracts.research_quick_notes import token
 from ..ChaChaNotes_DB import ConflictError
+
+_MESSAGE = "research-message-id:"
+
+
+def message_keyword(message_id: str) -> str:
+    """Match the opaque, unpadded URL-safe keywords used by Research clients."""
+    return _MESSAGE + base64.urlsafe_b64encode(token(message_id).encode()).decode("ascii").rstrip("=")
+
+
+def split_keywords(raw: str) -> tuple[list[str], list[str]]:
+    """Separate local workspace references before propagating ordinary tags to siblings."""
+    values = json.loads(raw)
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise ValueError("Invalid Research keywords")
+    tags, messages = [], []
+    for value in values:
+        if not value.startswith(_MESSAGE):
+            tags.append(value)
+            continue
+        encoded = value[len(_MESSAGE) :]
+        message = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True).decode()
+        if value != message_keyword(message) or message in messages or len(messages) >= 20:
+            raise ValueError("Invalid Research message reference")
+        messages.append(message)
+    return tags, sorted(messages)
 
 
 def _siblings(conn, owner, note_id):
@@ -15,7 +42,7 @@ def _siblings(conn, owner, note_id):
 
 
 def _tags(value):
-    if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
+    if not isinstance(value, list) or not all(isinstance(tag, str) and not tag.startswith(_MESSAGE) for tag in value):
         raise ConflictError("Unrepresentable Research tags", entity="workspace_notes")
     return sorted(value)
 

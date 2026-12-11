@@ -285,6 +285,10 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
                     from ..research_quick_note_schema import verify_sqlite as verify_quick_notes
 
                     verify_quick_notes(conn)
+                if version >= 97:
+                    from ..research_chat_schema import verify_sqlite as verify_research_chat
+
+                    verify_research_chat(conn)
             else:
                 verify_sqlite_predecessor(conn, version)
 

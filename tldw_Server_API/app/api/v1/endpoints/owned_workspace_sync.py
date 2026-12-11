@@ -10,7 +10,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.endpoints.personal_collections import _Ancestry
 from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _ContentScan, _Enable, _Write
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
-from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as store
+from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange, research_chat_exchange
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
 
 Database = Annotated[CharactersRAGDB, Depends(get_chacha_db_for_user)]
@@ -19,7 +19,14 @@ ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
 
 def install(sync_router: APIRouter, get_service, user_id) -> None:
     """Register owner-bound workspace operations under the main sync router."""
-    router = APIRouter(prefix="/owned-workspaces", dependencies=[Depends(require_expected_user_if_present)])
+    _install(sync_router, get_service, user_id, owned_workspace_exchange, "/owned-workspaces")
+    _install(sync_router, get_service, user_id, research_chat_exchange, "/research-workspace-chat")
+
+
+def _install(sync_router: APIRouter, get_service, user_id, store, prefix: str) -> None:
+    """Use the same personal account boundary for two independently enrolled owners."""
+    chat = store is research_chat_exchange
+    router = APIRouter(prefix=prefix, dependencies=[Depends(require_expected_user_if_present)])
 
     @contextmanager
     def checked(service, db, user, dataset, device):
@@ -35,7 +42,7 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
         except ValueError:
             raise HTTPException(422, "Invalid workspace exchange request.") from None
 
-    @router.get("/readiness")
+    @router.get("/readiness", name="research_chat_readiness" if chat else None)
     def owned_workspace_readiness(
         dataset_id: ScopeId,
         device_id: ScopeId,
@@ -46,14 +53,14 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
         with checked(service, db, user, dataset_id, device_id):
             return store.selection(db, dataset_id, device_id)
 
-    @router.post("/enable")
+    @router.post("/enable", name="enable_research_chat" if chat else None)
     def enable_owned_workspaces(
         request: _Enable, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
         with checked(service, db, user, request.dataset_id, request.device_id):
             return store.selection(db, request.dataset_id, request.device_id, enable_epoch=request.owner_epoch)
 
-    @router.post("/scan")
+    @router.post("/scan", name="scan_research_chat" if chat else None)
     def scan_owned_workspaces(
         request: _ContentScan, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -62,7 +69,7 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
                 db, request.dataset_id, request.device_id, request.owner_epoch, request.after, request.limit
             )
 
-    @router.post("/ancestry")
+    @router.post("/ancestry", name="check_research_chat_ancestry" if chat else None)
     def check_owned_workspace_ancestry(
         request: _Ancestry, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):
@@ -77,7 +84,7 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
                 request.ancestor,
             )
 
-    @router.put("/items/{workspace_id}")
+    @router.put("/items/{workspace_id}", name="write_research_chat" if chat else None)
     def write_owned_workspace(
         workspace_id: str, request: _Write, db: Database, user=Depends(get_request_user), service=Depends(get_service)
     ):

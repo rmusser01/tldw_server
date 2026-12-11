@@ -99,3 +99,81 @@ def test_legacy_workspace_keyword_stays_discoverable_without_claiming_membership
     assert not store.search_research_quick_notes("research", "workspace:renamed", "", 8)
     assert db.get_note_by_id(legacy_id)["title"] == "Older tagged note"
     assert db.get_keywords_for_note(legacy_id)[0]["keyword"] == "workspace:research"
+
+
+def test_native_message_references_do_not_follow_shared_tags_or_browser_edits(db):
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_attachment
+
+    store = db.workspace_store
+    note_id = db.add_note("One library note", "Body")
+    native = store.link_canonical_quick_note("research", note_id, owner_id="101")
+    store.upsert_workspace("other", "Other")
+    sibling = store.link_canonical_quick_note("other", note_id, owner_id="101")
+    reference = "research-message-id:bS0x"  # m-1
+    saved = store.update_workspace_note(
+        "research",
+        native["id"],
+        {"keywords_json": json.dumps(["shared", reference])},
+        expected_version=native["version"],
+    )
+    (linked,) = store.search_research_quick_notes("research", "", "", 8)
+    assert linked["workspace_tags"] == ["shared"]
+    assert json.loads(saved["keywords_json"]) == ["shared", reference]
+    stored = db.execute_query(
+        "SELECT messages_json FROM research_quick_note_links WHERE workspace_id=? AND note_id=?", ("research", note_id)
+    ).fetchone()
+    assert json.loads(stored["messages_json"]) == ["m-1"]
+    browser_attachment(store, "research", note_id, "browser", ["edited"], linked["workspace_link_version"])
+    db.update_note(note_id, {"content": "Body only"}, 1)
+    (current,) = store.list_workspace_notes("research")
+    assert json.loads(current["keywords_json"]) == ["edited", reference]
+    assert json.loads(store.get_workspace_note("other", sibling["id"])["keywords_json"]) == ["edited"]
+    cleared = store.update_workspace_note(
+        "research", native["id"], {"keywords_json": '["edited"]'}, expected_version=current["version"]
+    )
+    assert json.loads(cleared["keywords_json"]) == ["edited"]
+
+
+@pytest.mark.parametrize("value", ["", "bS0x!", "bS0x=", "IA", "_w"])
+def test_malformed_message_reference_cannot_land_as_a_shared_tag(db, value):
+    store = db.workspace_store
+    note_id = db.add_note("Unchanged", "Body")
+    native = store.link_canonical_quick_note("research", note_id, owner_id="101")
+    with pytest.raises(ConflictError):
+        store.update_workspace_note(
+            "research",
+            native["id"],
+            {"keywords_json": json.dumps(["research-message-id:" + value]), "title": "Invalid"},
+            expected_version=native["version"],
+        )
+    assert store.get_workspace_note("research", native["id"]) == native
+
+
+def test_browser_message_reference_input_requires_distinct_bounded_workspace_ids():
+    from pydantic import ValidationError
+
+    from tldw_Server_API.app.api.v1.schemas.notes_schemas import NoteCreate, NoteUpdate
+
+    fields = {"title": "Log", "content": "Evidence"}
+    for schema in (NoteCreate, NoteUpdate):
+        with pytest.raises(ValidationError):
+            schema(**fields, research_workspace_message_ids=["orphan"])
+        for invalid in ([""], ["trailing "], ["bad\0id"], ["id", "id"], ["x" * 1025], [str(n) for n in range(21)]):
+            with pytest.raises(ValidationError):
+                schema(**fields, research_workspace_id="research", research_workspace_message_ids=invalid)
+
+
+def test_append_limits_apply_to_the_complete_workspace_link(db):
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_attachment
+
+    store = db.workspace_store
+    note_id = db.add_note("One library note", "Body")
+    thread = db.add_conversation({"scope_type": "workspace", "workspace_id": "research", "title": "Thread"})
+    messages = [
+        db.add_message({"conversation_id": thread, "sender": "user", "content": str(index)}) for index in range(21)
+    ]
+    saved = browser_attachment(store, "research", note_id, "first", ["one"], None, message_ids=messages[:20])
+    assert saved["message_ids"] == sorted(messages[:20])
+    with pytest.raises(ConflictError):
+        browser_attachment(store, "research", note_id, "second", ["two"], 1, message_ids=messages[20:])
+    assert browser_attachment(store, "research", note_id, "third", ["one"], 1, message_ids=[messages[0]]) == saved

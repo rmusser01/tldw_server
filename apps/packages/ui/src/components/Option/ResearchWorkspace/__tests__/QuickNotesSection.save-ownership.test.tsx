@@ -3637,3 +3637,29 @@ it.each([
     }
   },
 );
+
+it("appends each server message reference once on the current workspace link", async () => {
+  const workspaceId = "workspace-a"
+  useWorkspaceStore.setState({ workspaceId, currentNote: { ...draft(), id: undefined, isDirty: false } })
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.method !== "POST") return []
+    return {
+      ...draft(), id: noteId, version: 1, ...request.body as object,
+      research_workspace_link: {
+        workspace_id: workspaceId, tags: ["evidence"], version: 1, message_ids: ["first", "second"]
+      }
+    }
+  })
+  for (const messageId of ["first", "first", "second"]) {
+    useWorkspaceStore.getState().captureToCurrentNote({
+      content: "Captured text", messageRef: { workspaceId, messageId }
+    })
+  }
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }))
+  await waitFor(() => expect(writes()).toHaveLength(1))
+  expect(writes()[0][0].body).toMatchObject({
+    research_workspace_id: workspaceId, research_workspace_message_ids: ["first", "second"]
+  })
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.pendingMessageRefs).toBeUndefined())
+})

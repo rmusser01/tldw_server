@@ -248,3 +248,52 @@ def test_native_edit_retries_its_checkpoint_without_rewriting_or_reattaching(hom
     assert head.apply_status == "applied" and head.object_revision == 2
     clean = client.put("/api/v1/notes/" + saved["id"], headers={"expected-version": "2"}, json={"content": "Later"})
     assert clean.is_success, clean.text
+
+
+def test_browser_message_references_append_only_within_workspace_and_survive_replay(home, monkeypatch):
+    client, db = workspace_client(home, monkeypatch)
+    thread = db.add_conversation({"scope_type": "workspace", "workspace_id": "desk", "title": "Thread"})
+    question, reply = [
+        db.add_message({"conversation_id": thread, "sender": sender, "content": "Evidence"})
+        for sender in ("user", "assistant")
+    ]
+    fields = {"research_workspace_id": "desk", "research_workspace_tags": ["reference"]}
+    payload = {"title": "Log", "content": "First", **fields, "research_workspace_message_ids": [question]}
+    url = "/api/v1/notes/"
+    headers = {"Idempotency-Key": str(uuid4())}
+    created = client.post(url, headers=headers, json=payload)
+    assert created.is_success, created.text
+    first = created.json()
+    assert first["research_workspace_link"]["message_ids"] == [question]
+    assert client.post(url, headers=headers, json=payload).is_success
+    changed = client.post(url, headers=headers, json={**payload, "research_workspace_message_ids": [reply]})
+    assert changed.status_code == 409
+    url += first["id"]
+    changes = {
+        **fields,
+        "content": "Second",
+        "expected_workspace_link_version": 1,
+        "research_workspace_message_ids": [question, reply],
+    }
+    headers = {"expected-version": str(first["version"]), "Idempotency-Key": str(uuid4())}
+    edited = client.put(url, headers=headers, json=changes)
+    assert edited.is_success, edited.text
+    second = edited.json()
+    assert second["research_workspace_link"]["version"] == 2
+    assert second["research_workspace_link"]["message_ids"] == sorted([question, reply])
+    assert client.put(url, headers=headers, json=changes).is_success
+    (row,) = client.get("/api/v1/notes/research-workspace/desk").raise_for_status().json()
+    assert row["workspace_message_ids"] == sorted([question, reply])
+    assert row["workspace_tags"] == ["reference"]
+    assert not row["message_id"]
+
+    db.workspace_store.upsert_workspace("other", "Other")
+    other = db.add_conversation({"scope_type": "workspace", "workspace_id": "other", "title": "Other"})
+    foreign = db.add_message({"conversation_id": other, "sender": "user", "content": "Separate"})
+    db.soft_delete_message(reply, expected_version=1)
+    for bad in (foreign, reply, "missing"):
+        invalid = {**changes, "expected_workspace_link_version": 2, "research_workspace_message_ids": [bad]}
+        headers = {"expected-version": str(second["version"]), "Idempotency-Key": str(uuid4())}
+        denied = client.put(url, headers=headers, json={**invalid, "content": "Rejected"})
+        assert denied.status_code == 409, denied.text
+        assert db.get_note_by_id(first["id"])["content"] == "Second"
