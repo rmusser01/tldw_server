@@ -209,6 +209,26 @@ def capability(service: SyncV2Service, dataset: SyncDataset | None) -> dict[str,
     }
 
 
+def quick_notes_available(service, dataset, purge_features, user_id):
+    """Even unscoped discovery advertises only this physical product's enrolled deletion home."""
+    if dataset is not None:
+        return bool(purge_features)
+    product = getattr(service.materializers.get("notes.note"), "note_db", None)
+    owner = getattr(product, "owner_user_id", None)
+    if service.notes_deletion_home is None or not owner or (user_id is not None and str(owner) != user_id):
+        return False
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
+
+    from .errors import SyncStoreError
+
+    try:
+        home = service._profile_manager()._default_personal_dataset(str(owner))
+        return bool(capability(service, home))
+    except (LedgerUnavailable, SyncStoreError):
+        # Unavailable Notes must not prevent discovery or operation of unrelated products.
+        return False
+
+
 def _barrier(scope: dict[str, str], decision: tuple[LedgerStamp, NotePurgeSelection]) -> dict[str, Any]:
     stamp, selection = decision
     if not WIRE_PURGE_ID.fullmatch(selection.purge_id):
@@ -370,7 +390,7 @@ class NotesPurgeAuthority:
             "scope": self.scope,
             "origin_device_id": device_id,
             "items": items,
-            "dependent_counts": {k: v for k, v in counts.items() if k != "_attachment_witness"},
+            "dependent_counts": {k: v for k, v in counts.items() if k not in {"_attachment_witness", "_placement_witness"}},
             "membership_revision": int(roster_digest[:13], 16),
             "retention_revision": 1,
             "backups": BACKUPS,
@@ -378,6 +398,8 @@ class NotesPurgeAuthority:
         signed = ["consent/v1", public, roster]
         if "_attachment_witness" in counts:
             signed.append(counts["_attachment_witness"])
+        if "_placement_witness" in counts:
+            signed.append(["quick-notes/v1", counts["_placement_witness"]])
         return public, _keyed(self.ledger.key, signed)
 
     def preview(self, request: dict[str, Any], proof: str | None) -> dict[str, Any]:

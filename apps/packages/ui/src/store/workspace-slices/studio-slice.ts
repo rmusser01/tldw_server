@@ -189,6 +189,7 @@ export const createStudioSlice: WorkspaceSlice<StudioActions> = (set, get) => ({
     set({
       currentNote: {
         id: note.id,
+        workspaceTagBase: note.workspaceTagBase,
         title: note.title,
         content: retainKnowledgeNoteProvenance(note.content, note),
         ...knowledgeNoteHead(note),

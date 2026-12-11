@@ -1226,6 +1226,7 @@ class WorkspaceSandboxRootProvisionResponse(BaseModel):
 
 
 class WorkspaceCapabilitiesResponse(BaseModel):
+    versioned_quick_note_unlink: bool = True
     workspace_id: str
     workspace_profile: WorkspaceProfile = "research"
     workspace_kind: WorkspaceKind = "research_workspace"
@@ -1582,6 +1583,8 @@ class WorkspaceNoteUpdateRequest(WorkspaceNoteCreateRequest):
 
 
 class WorkspaceNoteResponse(BaseModel):
+    canonical_note_id: str | None = None
+    canonical_version: int | None = None
     id: int
     workspace_id: str
     title: str

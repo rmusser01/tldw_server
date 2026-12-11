@@ -209,7 +209,12 @@ def _physical_owner(sync, sc, product, pc, owner, dataset, note, incarnation, wi
     roots = _roots(sync, sc, dataset, note)
     if not roots or roots[0]["client_envelope_id"] != incarnation:
         return False
-    root = roots[0]
+    return matches_native_root(product, dataset, note, roots[0], witness)
+
+
+def matches_native_root(product, dataset, note, root, witness):
+    """Match the canonical physical Note to its first accepted envelope."""
+    incarnation = root["client_envelope_id"]
     routing = root["routing_metadata_json"]
     routing = json.loads(routing) if isinstance(routing, str) else routing
     if root["device_id"] == "server-origin" and routing.get("bootstrap_id") == f"notes-first-link:{dataset}":
@@ -238,6 +243,8 @@ def _product_lock(product, pc):
                 "notes",
                 "note_attachments",
                 "notes_provenance_receipts",
+                "research_quick_note_links",
+                "workspace_notes",
                 "flashcards",
                 "note_task_scope_authority",
                 "note_task_reconciliation_state",
@@ -368,6 +375,8 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
         _product_lock(product, pc)
         task_count = 0
         witnesses = []
+        placement_count = 0
+        placement_witness = hashlib.sha256()
         selected_notes = {item["note_id"] for item in items}
         for item in sorted(items, key=lambda x: x["note_id"]):
             note, incarnation = item["note_id"], item["incarnation_id"]
@@ -386,11 +395,24 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
             selected = attachments.inspect_attachments(sync, connection, pc, owner, dataset, note, selected_notes)
             _assert_independent(sync, connection, product, pc, owner, dataset, note, {a.identity for a in selected})
             witnesses.extend(a.witness for a in selected)
+            placements = pc.execute(
+                """SELECT l.workspace_id,l.native_note,l.tags_json,l.sources_json,l.messages_json,w.version,w.deleted
+                   FROM research_quick_note_links l LEFT JOIN workspace_notes w ON w.id=l.native_note
+                   AND w.workspace_id=l.workspace_id WHERE l.owner_id=? AND l.note_id=? ORDER BY l.workspace_id""",
+                (owner, note),
+            )
+            for placement in placements.fetchall():
+                placement_count += 1
+                placement_witness.update(json.dumps([note, dict(placement)], sort_keys=True, separators=(",", ":")).encode())
+                placement_witness.update(b"\n")
             task_count += pc.execute(
                 "SELECT COUNT(*) AS n FROM note_tasks WHERE owner_user_id=? AND dataset_id=? AND note_id=?",
                 (owner, dataset, note),
             ).fetchone()["n"]
         counts = {"attachment_refs": len(witnesses), "task_records": task_count}
+        if placement_count:
+            counts["workspace_placements"] = placement_count
+            counts["_placement_witness"] = placement_witness.hexdigest()
         if witnesses:
             counts["_attachment_witness"] = hashlib.sha256("".join(witnesses).encode()).hexdigest()
         yield counts
@@ -438,6 +460,17 @@ def _erase(sync, sc, product, pc, b, key):
         "VALUES(?,?,?,?,?) ON CONFLICT(owner_user_id,note_id) DO NOTHING",
         binding,
     )
+    # The legacy integer placement remains an empty tombstone. Neither its private
+    # relation metadata nor any historical native title/body survives confirmed purge.
+    pc.execute(
+        """UPDATE workspace_notes SET deleted=TRUE,title='',content='',keywords_json='[]',version=version+1
+           WHERE EXISTS(SELECT 1 FROM research_quick_note_links q WHERE q.owner_id=? AND q.note_id=?
+             AND q.native_note=workspace_notes.id AND q.workspace_id=workspace_notes.workspace_id)""", (owner, note),
+    )
+    pc.execute("DELETE FROM research_quick_note_links WHERE owner_id=? AND note_id=?", (owner, note))
+    from .chacha.research_quick_note_origin import retire_restored_origin
+
+    retire_restored_origin(product, pc, owner, dataset, note, key)
     attachments.erase_attachments(sync, sc, pc, b, selected)
     if row is not None:
         generations = pc.execute(
@@ -568,6 +601,7 @@ def repair_home(home, owner, dataset, binding, page, *, connection=None):
         ).fetchone()
         if (
             not installed
+            or pc.execute("SELECT 1 FROM research_quick_note_links WHERE owner_id=? AND note_id=? LIMIT 1", (owner, note)).fetchone()
             or attachments.needs_repair(sync, connection, pc, owner, dataset, note)
             or pc.execute("SELECT 1 FROM notes WHERE id=? AND client_id=?", (note, owner)).fetchone()
             or sync.execute(

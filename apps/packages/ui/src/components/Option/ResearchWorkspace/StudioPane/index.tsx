@@ -26,6 +26,7 @@ import {
   MessageCircle,
   Microscope,
   StickyNote,
+  Plus,
   Briefcase,
   Pencil,
   Trash2,
@@ -804,7 +805,10 @@ const isArtifactClaimChecked = (artifact: GeneratedArtifact): boolean => {
   )
 }
 
-const renderQuickNotesSection = (onCollapse?: () => void) => (
+const renderQuickNotesSection = (
+  serverWorkspaceId?: string | null,
+  noteWriteWorkspaceId?: string | null
+) => (
   <Suspense
     fallback={
       <div className="flex min-h-[220px] flex-1 items-center justify-center border-t border-border px-4 py-3 text-sm text-text-muted">
@@ -812,7 +816,7 @@ const renderQuickNotesSection = (onCollapse?: () => void) => (
       </div>
     }
   >
-    <QuickNotesSection onCollapse={onCollapse} />
+    <QuickNotesSection serverWorkspaceId={serverWorkspaceId} noteWriteWorkspaceId={noteWriteWorkspaceId} />
   </Suspense>
 )
 
@@ -821,6 +825,8 @@ const renderQuickNotesSection = (onCollapse?: () => void) => (
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface StudioPaneProps {
+  serverWorkspaceId?: string | null
+  noteWriteWorkspaceId?: string | null
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Callback to focus or open the workspace Sources pane/tab */
@@ -837,6 +843,7 @@ interface StudioPaneProps {
  * StudioPane - Right pane for generating outputs
  */
 export const StudioPane: React.FC<StudioPaneProps> = ({
+  serverWorkspaceId, noteWriteWorkspaceId,
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
@@ -1854,10 +1861,9 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-            <TraceableArtifactDetail
-              artifact={artifact}
-              onReviewStateChange={handleReviewStateUpdate}
-            />
+            {hasTraceableArtifactMetadata(artifact) && (
+              <TraceableArtifactDetail artifact={artifact} onReviewStateChange={handleReviewStateUpdate} />
+            )}
             {artifact.content && (
               <div className="whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm text-text">
                 {artifact.content}
@@ -3345,7 +3351,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         hidden={studioSectionTab !== "notes"}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {studioSectionTab === "notes" ? renderQuickNotesSection() : null}
+        {studioSectionTab === "notes" ? renderQuickNotesSection(serverWorkspaceId, noteWriteWorkspaceId) : null}
       </div>
     </div>
   )

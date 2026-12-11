@@ -17,3 +17,11 @@ Local Research and Settings use the same native registry. Source rows need their
 ### Source membership and selection
 
 The separately selected `research_workspace_sources_v1` record belongs to the acknowledged portable workspace. Its ordered entries each carry an association UUID and a Media UUID. An implicit selection travels as null. An explicit selection lists association UUIDs in source order and can be empty. Neither installation can resolve a reference through its native integer ID, a title, or a file path. An unavailable target, duplicate Media association or unsupported native retrieval scope holds the whole list so an incomplete scan cannot detach sources. A conditional write and its receipt commit with the owning workspace records. Unlinking retires the association and preserves the Media item. The owner edits the original shared workspace under its existing permissions.
+
+## Research Quick Notes
+
+The personal Notes owner carries the canonical title, Markdown body, Note identity, Trash state and permanent deletion history. The workspace owner exchanges explicit links to those Notes and their portable tags and provenance. A Note can belong to several owned workspaces. Removing its entry in one server workspace removes that membership. It preserves the library Note and each other membership. Confirmed permanent deletion still follows the existing cross-device Notes ledger.
+
+Chatbook addresses a Note through its acknowledged Notes replica mapping. The home keeps its existing integer workspace-note identities and explicitly binds them to canonical Notes. It must preserve existing authored rows and their versions. A browser save can attach a canonical Note through the workspace the user selected. Historical name tags, content, and native IDs that happen to match provide no authority to merge notes or assign a collaborator's workspace. Private drafts and recovery proofs stay in their original stores.
+
+The device must enroll both personal Notes and owned workspaces on the same account before selecting Quick Notes. An unresolved member, conflicting metadata, unproven provenance, or missing deletion authority holds the affected exchange. New identities and conditional receipts survive retry and restart. A missing projection of a permanently deleted Note cannot republish its former body.

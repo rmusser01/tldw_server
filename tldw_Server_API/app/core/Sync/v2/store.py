@@ -1626,6 +1626,12 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope]) -> list[SyncEnvelope]:
+        """Retire a rejected Research placement inside the existing dataset fence."""
+        if self._connection is None:
+            raise SyncStoreError("A materialization transaction is required")
+        return self.db.retire_unprojected_research_group(group, connection=self._connection)
+
     def has_pending_personal_context_authority(
         self,
         dataset_id: str,
