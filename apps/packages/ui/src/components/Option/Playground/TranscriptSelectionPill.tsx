@@ -18,6 +18,9 @@ export interface TranscriptSelectionPillProps {
   onAnnotate?: (payload: TranscriptSelectionPayload) => void
 }
 
+const actionClassName =
+  "inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md px-2.5 text-start font-medium hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+
 export const formatQuotedMarkdown = (text: string): string =>
   text
     .trim()
@@ -71,8 +74,7 @@ export const TranscriptSelectionPill: React.FC<
   const { t } = useTranslation(["playground", "common"])
   const [selectionState, setSelectionState] = React.useState<{
     payload: TranscriptSelectionPayload
-    top: number
-    left: number
+    range: Range
   } | null>(null)
   const pillRef = React.useRef<HTMLDivElement | null>(null)
 
@@ -121,12 +123,6 @@ export const TranscriptSelectionPill: React.FC<
       return
     }
 
-    const viewportWidth =
-      typeof window !== "undefined" ? window.innerWidth : 1024
-    const centerX = rect.left + rect.width / 2
-    const clampedLeft = Math.max(140, Math.min(viewportWidth - 140, centerX))
-    const clampedTop = Math.max(12, rect.top - 48)
-
     const surroundingText = (bodyEl.textContent || "").trim().slice(0, 1200)
 
     setSelectionState({
@@ -137,10 +133,43 @@ export const TranscriptSelectionPill: React.FC<
         role: bodyEl.getAttribute("data-message-role"),
         surroundingText
       },
-      top: clampedTop,
-      left: clampedLeft
+      range
     })
   }, [containerRef, disabled])
+
+  React.useLayoutEffect(() => {
+    const pill = pillRef.current
+    if (!pill || !selectionState) return
+    const { range } = selectionState
+
+    const positionToolbar = () => {
+      const gap = 8
+      const viewport = document.documentElement
+      const viewportWidth = viewport.clientWidth || window.innerWidth
+      const viewportHeight = viewport.clientHeight || window.innerHeight
+      pill.style.maxWidth = `${viewportWidth - 2 * gap}px`
+      pill.style.maxHeight = `${viewportHeight - 2 * gap}px`
+
+      const anchor = range.getBoundingClientRect()
+      const { width, height } = pill.getBoundingClientRect()
+      const centeredLeft = anchor.left + (anchor.width - width) / 2
+      const above = anchor.top - height - gap
+      const preferredTop = above >= gap ? above : anchor.bottom + gap
+      const left = Math.max(gap, Math.min(centeredLeft, viewportWidth - width - gap))
+      const top = Math.max(gap, Math.min(preferredTop, viewportHeight - height - gap))
+      pill.style.left = `${left}px`
+      pill.style.top = `${top}px`
+    }
+
+    positionToolbar()
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(positionToolbar)
+    observer?.observe(pill)
+    window.addEventListener("resize", positionToolbar)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", positionToolbar)
+    }
+  }, [selectionState])
 
   React.useEffect(() => {
     if (disabled || typeof document === "undefined") {
@@ -180,7 +209,7 @@ export const TranscriptSelectionPill: React.FC<
     return null
   }
 
-  const { payload, top, left } = selectionState
+  const { payload } = selectionState
 
   const clearBrowserSelection = () => {
     try {
@@ -231,60 +260,49 @@ export const TranscriptSelectionPill: React.FC<
         "Selected text actions"
       )}
       data-testid="transcript-selection-pill"
-      style={{
-        position: "fixed",
-        top: `${top}px`,
-        left: `${left}px`,
-        transform: "translateX(-50%)"
-      }}
-      className="z-50 inline-flex items-center gap-1 rounded-full border border-border bg-elevated px-1.5 py-1 shadow-lg"
+      className="fixed z-50 flex w-max flex-wrap items-center gap-1 overflow-auto rounded-lg border border-border bg-elevated px-1.5 py-1 text-caption shadow-lg"
     >
       <button
         type="button"
         data-testid="selection-action-quote"
         onMouseDown={(event) => event.preventDefault()}
         onClick={handleQuote}
-        className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className={`${actionClassName} text-text`}
       >
-        <Quote className="size-3.5 text-text-muted" aria-hidden="true" />
-        <span>{t("playground:selection.quote", "Quote")}</span>
+        <Quote className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        <span className="min-w-0 break-words">{t("playground:selection.quote", "Quote")}</span>
       </button>
-      <span className="h-4 w-px bg-border" aria-hidden="true" />
       <button
         type="button"
         data-testid="selection-action-save-note"
         onMouseDown={(event) => event.preventDefault()}
         onClick={handleSaveToNote}
-        className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className={`${actionClassName} text-text`}
       >
-        <StickyNote className="size-3.5 text-text-muted" aria-hidden="true" />
-        <span>{t("playground:selection.saveToNote", "Save to Note")}</span>
+        <StickyNote className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+        <span className="min-w-0 break-words">{t("playground:selection.saveToNote", "Save to Note")}</span>
       </button>
-      <span className="h-4 w-px bg-border" aria-hidden="true" />
       <button
         type="button"
         data-testid="selection-action-side-chat"
         onMouseDown={(event) => event.preventDefault()}
         onClick={handleAskSideChat}
-        className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-primaryStrong hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        className={`${actionClassName} text-primary`}
       >
-        <MessageSquareQuote className="size-3.5" aria-hidden="true" />
-        <span>{t("playground:selection.askSideChat", "Ask side-chat")}</span>
+        <MessageSquareQuote className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 break-words">{t("playground:selection.askSideChat", "Ask side-chat")}</span>
       </button>
       {onAnnotate ? (
-        <>
-          <span className="h-4 w-px bg-border" aria-hidden="true" />
-          <button
-            type="button"
-            data-testid="selection-action-annotate"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={handleAnnotate}
-            className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            <MessageSquarePlus className="size-3.5 text-text-muted" aria-hidden="true" />
-            <span>{t("playground:selection.annotate", "Annotate")}</span>
-          </button>
-        </>
+        <button
+          type="button"
+          data-testid="selection-action-annotate"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={handleAnnotate}
+          className={`${actionClassName} text-text`}
+        >
+          <MessageSquarePlus className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="min-w-0 break-words">{t("playground:selection.annotate", "Annotate")}</span>
+        </button>
       ) : null}
     </div>
   )
