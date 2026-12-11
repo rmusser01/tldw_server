@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1807,6 +1809,13 @@ class GuardianDB:
 
     # ── Self-Monitoring Alerts ─────────────────────────────────
 
+    @contextmanager
+    def self_monitoring_trigger_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize a trigger's frequency check, escalation decision and stored alert."""
+        with self._lock, closing(self._connect()) as conn, conn:
+            begin_immediate_if_needed(conn)
+            yield conn
+
     def create_self_monitoring_alert(
         self,
         user_id: str,
@@ -1828,6 +1837,8 @@ class GuardianDB:
         display_mode: str = "inline_banner",
         escalation_info: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> SelfMonitoringAlert:
         now = _utcnow_iso()
         alert = SelfMonitoringAlert(
@@ -1853,38 +1864,34 @@ class GuardianDB:
             metadata=metadata,
             created_at=now,
         )
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """INSERT INTO self_monitoring_alerts
-                    (id, user_id, rule_id, rule_name, category, severity,
-                     matched_pattern, context_snippet, snippet_mode,
-                     conversation_id, session_id, chat_type, phase,
-                     action_taken, notification_sent,
-                     notification_channels_used, crisis_resources_shown,
-                     display_mode, escalation_info, is_read,
-                     metadata, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        alert.id, alert.user_id, alert.rule_id,
-                        alert.rule_name, alert.category, alert.severity,
-                        alert.matched_pattern, alert.context_snippet,
-                        alert.snippet_mode, alert.conversation_id,
-                        alert.session_id, alert.chat_type, alert.phase,
-                        alert.action_taken, int(alert.notification_sent),
-                        json.dumps(alert.notification_channels_used),
-                        int(alert.crisis_resources_shown),
-                        alert.display_mode,
-                        json.dumps(alert.escalation_info) if alert.escalation_info else None,
-                        int(alert.is_read),
-                        json.dumps(alert.metadata) if alert.metadata else None,
-                        alert.created_at,
-                    ),
-                )
-                return alert
-            finally:
-                conn.close()
+        with self._lock, (nullcontext(connection) if connection is not None else closing(self._connect())) as conn:
+            conn.execute(
+                """INSERT INTO self_monitoring_alerts
+                (id, user_id, rule_id, rule_name, category, severity,
+                 matched_pattern, context_snippet, snippet_mode,
+                 conversation_id, session_id, chat_type, phase,
+                 action_taken, notification_sent,
+                 notification_channels_used, crisis_resources_shown,
+                 display_mode, escalation_info, is_read,
+                 metadata, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    alert.id, alert.user_id, alert.rule_id,
+                    alert.rule_name, alert.category, alert.severity,
+                    alert.matched_pattern, alert.context_snippet,
+                    alert.snippet_mode, alert.conversation_id,
+                    alert.session_id, alert.chat_type, alert.phase,
+                    alert.action_taken, int(alert.notification_sent),
+                    json.dumps(alert.notification_channels_used),
+                    int(alert.crisis_resources_shown),
+                    alert.display_mode,
+                    json.dumps(alert.escalation_info) if alert.escalation_info else None,
+                    int(alert.is_read),
+                    json.dumps(alert.metadata) if alert.metadata else None,
+                    alert.created_at,
+                ),
+            )
+            return alert
 
     def list_self_monitoring_alerts(
         self,
@@ -2065,49 +2072,51 @@ class GuardianDB:
         rule: SelfMonitoringRule,
         user_id: str,
         session_id: str | None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        count_trigger: bool = True,
     ) -> dict[str, Any]:
-        """Atomically update escalation counters for one rule trigger."""
+        """Decide escalation from stored alerts, advancing counters only for an admitted trigger."""
         info: dict[str, Any] = {"escalated": False, "effective_action": rule.action}
         if rule.escalation_session_threshold <= 0 and rule.escalation_window_threshold <= 0:
             return info
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        transaction = nullcontext(connection) if connection is not None else self.self_monitoring_trigger_transaction()
+        with transaction as conn:
+            now = datetime.now(timezone.utc)
+            now_iso = now.isoformat()
+            increment = int(count_trigger)
+            row = conn.execute(
+                "SELECT * FROM escalation_state WHERE rule_id = ? AND user_id = ?",
+                (rule.id, str(user_id)),
+            ).fetchone()
 
-        with self._lock:
-            conn = self._connect()
-            try:
-                begin_immediate_if_needed(conn)
-                row = conn.execute(
-                    "SELECT * FROM escalation_state WHERE rule_id = ? AND user_id = ?",
-                    (rule.id, str(user_id)),
+            if row:
+                if session_id and row["session_id"] != session_id:
+                    session_count = increment
+                else:
+                    session_count = int(row["session_trigger_count"] or 0) + increment
+            else:
+                session_count = increment
+
+            if rule.escalation_window_days > 0 and rule.escalation_window_threshold > 0:
+                since = (now - timedelta(days=rule.escalation_window_days)).isoformat()
+                count_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM self_monitoring_alerts "
+                    "WHERE user_id = ? AND rule_id = ? AND created_at >= ?",
+                    (str(user_id), rule.id, since),
                 ).fetchone()
+                window_count = int(count_row["cnt"] if count_row else 0) + increment
+            elif row:
+                window_count = int(row["window_trigger_count"] or 0) + increment
+            else:
+                window_count = increment
 
-                if row:
-                    if session_id and row["session_id"] != session_id:
-                        session_count = 1
-                    else:
-                        session_count = int(row["session_trigger_count"] or 0) + 1
-                else:
-                    session_count = 1
-
-                if rule.escalation_window_days > 0 and rule.escalation_window_threshold > 0:
-                    since = (now - timedelta(days=rule.escalation_window_days)).isoformat()
-                    count_row = conn.execute(
-                        "SELECT COUNT(*) AS cnt FROM self_monitoring_alerts "
-                        "WHERE user_id = ? AND rule_id = ? AND created_at >= ?",
-                        (str(user_id), rule.id, since),
-                    ).fetchone()
-                    window_count = int(count_row["cnt"] if count_row else 0) + 1
-                elif row:
-                    window_count = int(row["window_trigger_count"] or 0) + 1
-                else:
-                    window_count = 1
-
-                if row and row["cooldown_until"]:
-                    try:
-                        cooldown_dt = datetime.fromisoformat(row["cooldown_until"])
-                        if now >= cooldown_dt:
+            if row and row["cooldown_until"]:
+                try:
+                    cooldown_dt = datetime.fromisoformat(row["cooldown_until"])
+                    if now >= cooldown_dt:
+                        if count_trigger:
                             self._upsert_escalation_state_with_connection(
                                 conn,
                                 rule_id=rule.id,
@@ -2120,34 +2129,34 @@ class GuardianDB:
                                 cooldown_until=None,
                                 updated_at=now_iso,
                             )
-                            conn.commit()
-                            return info
-                    except (ValueError, TypeError):
-                        pass
+                        return info
+                except (ValueError, TypeError):
+                    pass
 
-                escalated = False
-                escalated_action = None
+            escalated = False
+            escalated_action = None
 
-                if (
-                    rule.escalation_session_threshold > 0
-                    and session_count >= rule.escalation_session_threshold
-                    and rule.escalation_session_action
-                ):
-                    escalated = True
-                    escalated_action = rule.escalation_session_action
+            if (
+                rule.escalation_session_threshold > 0
+                and session_count >= rule.escalation_session_threshold
+                and rule.escalation_session_action
+            ):
+                escalated = True
+                escalated_action = rule.escalation_session_action
 
-                if (
-                    rule.escalation_window_threshold > 0
-                    and window_count >= rule.escalation_window_threshold
-                    and rule.escalation_window_action
-                ):
-                    escalated = True
-                    escalated_action = rule.escalation_window_action
+            if (
+                rule.escalation_window_threshold > 0
+                and window_count >= rule.escalation_window_threshold
+                and rule.escalation_window_action
+            ):
+                escalated = True
+                escalated_action = rule.escalation_window_action
 
-                cooldown_until_iso = None
-                if escalated and rule.cooldown_minutes > 0:
-                    cooldown_until_iso = (now + timedelta(minutes=rule.cooldown_minutes)).isoformat()
+            cooldown_until_iso = None
+            if escalated and rule.cooldown_minutes > 0:
+                cooldown_until_iso = (now + timedelta(minutes=rule.cooldown_minutes)).isoformat()
 
+            if count_trigger:
                 self._upsert_escalation_state_with_connection(
                     conn,
                     rule_id=rule.id,
@@ -2160,20 +2169,14 @@ class GuardianDB:
                     cooldown_until=cooldown_until_iso,
                     updated_at=now_iso,
                 )
-                conn.commit()
 
-                if escalated and escalated_action:
-                    info["escalated"] = True
-                    info["effective_action"] = escalated_action
-                    info["session_trigger_count"] = session_count
-                    info["window_trigger_count"] = window_count
-                    info["escalated_action"] = escalated_action
-                return info
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+            if escalated and escalated_action:
+                info["escalated"] = True
+                info["effective_action"] = escalated_action
+                info["session_trigger_count"] = session_count
+                info["window_trigger_count"] = window_count
+                info["escalated_action"] = escalated_action
+            return info
 
     @staticmethod
     def _upsert_escalation_state_with_connection(
@@ -2232,27 +2235,25 @@ class GuardianDB:
         conversation_id: str | None = None,
         since_iso: str | None = None,
         session_id: str | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         """Check if an alert already exists for dedup purposes."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                query = "SELECT 1 FROM self_monitoring_alerts WHERE user_id = ? AND rule_id = ?"
-                params: list[Any] = [str(user_id), rule_id]
-                if conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(conversation_id)
-                if session_id:
-                    query += " AND session_id = ?"
-                    params.append(session_id)
-                if since_iso:
-                    query += " AND created_at >= ?"
-                    params.append(since_iso)
-                query += " LIMIT 1"
-                row = conn.execute(query, params).fetchone()
-                return row is not None
-            finally:
-                conn.close()
+        with self._lock, (nullcontext(connection) if connection is not None else closing(self._connect())) as conn:
+            query = "SELECT 1 FROM self_monitoring_alerts WHERE user_id = ? AND rule_id = ?"
+            params: list[Any] = [str(user_id), rule_id]
+            if conversation_id:
+                query += " AND conversation_id = ?"
+                params.append(conversation_id)
+            if session_id:
+                query += " AND session_id = ?"
+                params.append(session_id)
+            if since_iso:
+                query += " AND created_at >= ?"
+                params.append(since_iso)
+            query += " LIMIT 1"
+            row = conn.execute(query, params).fetchone()
+            return row is not None
 
     def count_alerts_in_window(
         self,
