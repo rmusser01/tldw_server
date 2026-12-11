@@ -5,10 +5,21 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
+from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
+    MANAGED_IMPORT_PREFIX,
+    MANAGED_UPLOAD_KEY,
+    RETIRED_UPLOAD_ROOT_KEY,
+    UPLOAD_STAGING_KIND,
+    ManagedImportDirectory,
+    ManagedImportUpload,
+    managed_import_directory,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
-from .native_ownership_types import decode_native_admission
+from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -19,16 +30,16 @@ _EXTERNAL_UNQUALIFIED = "native_erasure_import_external_copy_unqualified"
 _ACTIVE_STATES = frozenset({"pending", "validating", "in_progress"})
 _TERMINAL_STATES = frozenset({"cancelled", "completed", "failed"})
 _RESIDUALS_SQL = (
-    "FROM import_jobs WHERE user_id=? AND (metadata IS NULL OR metadata<>? OR error_message IS NOT NULL "
+    "FROM import_jobs WHERE user_id=? AND (metadata IS NULL OR metadata NOT IN (?,?) OR error_message IS NOT NULL "
     "OR COALESCE(conflicts, '[]') <> '[]' OR COALESCE(warnings, '[]') <> '[]' "
     "OR status IS NULL OR status NOT IN ('cancelled','completed','failed') "
     "OR substr(chatbook_path,1,5)='temp/' OR substr(chatbook_path,1,7)='import/')"
 )
 
 
-def _import_table(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any) -> bool:
+def _import_table(db: CharactersRAGDB, client_id: str, *, conn: Any) -> bool:
     """Qualify the lazily created import relation on the owner's scoped connection."""
-    if not isinstance(subject, FrozenChatSubject) or db.client_id != subject.client_id or db.owner_user_id != subject.client_id:
+    if db.client_id != client_id or db.owner_user_id != client_id:
         raise ValueError(_UNQUALIFIED)
     if db.backend_type == BackendType.POSTGRESQL:
         row = conn.execute(
@@ -51,7 +62,163 @@ def _import_table(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any)
     return True
 
 
-def _require_local_copy_scope(row: Any, metadata: dict[str, Any]) -> None:
+def _reservation_metadata(admission: NativeAdmission, upload: ManagedImportUpload) -> str:
+    return execution_json({
+        "acceptance_kind": UPLOAD_STAGING_KIND,
+        "chat_write_admission": encode_native_admission(admission),
+        MANAGED_UPLOAD_KEY: upload.to_metadata(),
+    })
+
+
+def reserve_import_upload(
+    db: CharactersRAGDB, admission: NativeAdmission, upload: ManagedImportUpload, *, conn: Any,
+) -> None:
+    """Record the original staging location before creating its slot."""
+    if upload.bound or not _import_table(db, admission.client_id, conn=conn):
+        raise ValueError(_UNQUALIFIED)
+    conn.execute(
+        "INSERT INTO import_jobs (job_id,user_id,status,chatbook_path,created_at,metadata,history_hidden) "
+        "VALUES (?,?,'staging',?,CURRENT_TIMESTAMP,?,TRUE)",
+        (upload.staging_job_id, admission.client_id, upload.token, _reservation_metadata(admission, upload)),
+    )
+
+
+def bind_import_upload_reservation(
+    admission: NativeAdmission, unbound: ManagedImportUpload, upload: ManagedImportUpload, *, conn: Any,
+) -> None:
+    """Bind the empty slot and source inode before any upload bytes are written."""
+    if (
+        unbound.bound or not upload.bound or unbound.name != upload.name or unbound.directory != upload.directory
+        or unbound.source_format != upload.source_format or upload.file[1] != 0
+    ):
+        raise ValueError(_UNQUALIFIED)
+    if conn.execute(
+        "UPDATE import_jobs SET metadata=? WHERE job_id=? AND user_id=? AND chatbook_path=? "
+        "AND status='staging' AND history_hidden AND metadata=?",
+        (
+            _reservation_metadata(admission, upload), upload.staging_job_id, admission.client_id,
+            upload.token, _reservation_metadata(admission, unbound),
+        ),
+    ).rowcount != 1:
+        raise ValueError(_UNQUALIFIED)
+
+
+def _decode_upload_reservation(
+    raw: Any, client_id: str, source: str,
+) -> tuple[NativeAdmission, ManagedImportUpload]:
+    if not isinstance(raw, str) or len(raw) > 65536:
+        raise ValueError(_UNQUALIFIED)
+    try:
+        metadata = json.loads(raw)
+        if metadata["acceptance_kind"] != UPLOAD_STAGING_KIND:
+            raise ValueError
+        original = decode_native_admission(metadata["chat_write_admission"], expected_client_id=client_id)
+        upload = ManagedImportUpload.from_metadata(metadata[MANAGED_UPLOAD_KEY], token=source, allow_unbound=True)
+    except (KeyError, RecursionError, TypeError, ValueError):
+        raise ValueError(_UNQUALIFIED) from None
+    return original, upload
+
+
+def _upload_reservation(
+    admission: NativeAdmission, upload: ManagedImportUpload, *, conn: Any,
+) -> tuple[ManagedImportUpload, str] | None:
+    row = conn.execute(
+        "SELECT metadata FROM import_jobs WHERE job_id=? AND user_id=? AND chatbook_path=? "
+        "AND status='staging' AND history_hidden",
+        (upload.staging_job_id, admission.client_id, upload.token),
+    ).fetchone()
+    if row is None:
+        return None
+    raw = row["metadata"]
+    original, reserved = _decode_upload_reservation(raw, admission.client_id, upload.token)
+    if original != admission or not reserved.same_slot(upload):
+        raise ValueError(_UNQUALIFIED)
+    return reserved, raw
+
+
+def require_import_upload_reservation(
+    db: CharactersRAGDB, admission: NativeAdmission, upload: ManagedImportUpload, *, conn: Any,
+) -> tuple[ManagedImportUpload, str]:
+    """Require the exact private reservation under the caller's owner lock."""
+    if not _import_table(db, admission.client_id, conn=conn):
+        raise ValueError(_UNQUALIFIED)
+    original = _upload_reservation(admission, upload, conn=conn)
+    if original is None:
+        raise ValueError(_UNQUALIFIED)
+    return original
+
+
+def _delete_upload_reservation(
+    admission: NativeAdmission, upload: ManagedImportUpload, metadata: str, *, conn: Any,
+) -> None:
+    if conn.execute(
+        "DELETE FROM import_jobs WHERE job_id=? AND user_id=? AND chatbook_path=? "
+        "AND status='staging' AND history_hidden AND metadata=?",
+        (upload.staging_job_id, admission.client_id, upload.token, metadata),
+    ).rowcount != 1:
+        raise ValueError(_UNQUALIFIED)
+
+
+def consume_import_upload_reservation(
+    db: CharactersRAGDB, admission: NativeAdmission, upload: ManagedImportUpload, *, conn: Any,
+) -> None:
+    """Transfer a private reservation to the accepted job in the same transaction."""
+    original = require_import_upload_reservation(db, admission, upload, conn=conn)
+    _delete_upload_reservation(admission, upload, original[1], conn=conn)
+
+
+def discard_unaccepted_import_upload(
+    db: CharactersRAGDB, admission: NativeAdmission, upload: ManagedImportUpload,
+) -> int:
+    """Settle a private reservation that never became a visible import job."""
+    with db.transaction(preserve_existing=True) as conn:
+        owner = db.native_owners.lock(admission.client_id, create=False, conn=conn)
+        if (
+            owner["owner_namespace_id"] != admission.owner_namespace_id
+            or owner["admission_epoch"] < admission.epoch
+            or not _import_table(db, admission.client_id, conn=conn)
+        ):
+            raise ValueError(_UNQUALIFIED)
+        original = _upload_reservation(admission, upload, conn=conn)
+        if original is None:
+            return 0
+        if conn.execute(
+            "SELECT 1 FROM import_jobs WHERE user_id=? AND chatbook_path=? AND job_id<>? LIMIT 1",
+            (admission.client_id, upload.token, upload.staging_job_id),
+        ).fetchone() is not None:
+            raise ValueError(_UNQUALIFIED)
+        with managed_import_directory(admission.client_id) as directory:
+            if directory is None:
+                raise ValueError(_EXTERNAL_UNQUALIFIED)
+            removed = directory.remove(original[0], partial=True)
+        _delete_upload_reservation(admission, upload, original[1], conn=conn)
+        return removed
+
+
+def cleanup_stale_import_uploads(db: CharactersRAGDB, *, cutoff: str, limit: int) -> int:
+    """Retry a bounded batch of expired private staging receipts."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    with db.transaction(preserve_existing=True) as conn:
+        if not _import_table(db, db.client_id, conn=conn):
+            return 0
+        rows = conn.execute(
+            "SELECT job_id,chatbook_path,metadata FROM import_jobs WHERE user_id=? "
+            "AND status='staging' AND history_hidden AND created_at<? ORDER BY created_at,job_id LIMIT ?",
+            (db.client_id, cutoff, max(1, min(1000, limit))),
+        ).fetchall()
+    removed = 0
+    for row in rows:
+        try:
+            original, upload = _decode_upload_reservation(row["metadata"], db.client_id, row["chatbook_path"])
+            if row["job_id"] == upload.staging_job_id:
+                removed += discard_unaccepted_import_upload(db, original, upload)
+        except (CharactersRAGDBError, ValueError):
+            logger.debug("Stale managed import staging could not be settled")
+    return removed
+
+
+def _require_local_copy_scope(row: Any, metadata: dict[str, Any], *, managed: bool) -> None:
     """Qualify active local work without counting unproved external copies as erased."""
     status = row["status"]
     kind = metadata.get("acceptance_kind")
@@ -59,7 +226,9 @@ def _require_local_copy_scope(row: Any, metadata: dict[str, Any]) -> None:
         kind = "import"
     if kind is None and "hydration_parameters" in metadata:
         kind = "openwebui_attachment_hydration"
-    unstarted = status == "pending" and row["started_at"] is None
+    unstarted = row["started_at"] is None and (
+        status == "pending" or (managed and status in ("cancelled", "failed") and "claim_lease_id" not in metadata)
+    )
     if kind == "import":
         parameters = metadata.get("import_parameters")
         if not isinstance(parameters, dict) or parameters.get("source_format") not in (
@@ -78,27 +247,53 @@ def _require_local_copy_scope(row: Any, metadata: dict[str, Any]) -> None:
         raise ValueError(_UNQUALIFIED)
 
 
+def _terminals(subject: FrozenChatSubject, directory: ManagedImportDirectory | None) -> tuple[str, str]:
+    marker = {"chat_erasure_terminal": subject.owner_namespace_id}
+    terminal = execution_json(marker)
+    if directory is None:
+        return terminal, terminal
+    return terminal, execution_json({**marker, RETIRED_UPLOAD_ROOT_KEY: list(directory.identity)})
+
+
 def redact_import_chat_payloads(
     db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, limit: int, conn: Any,
 ) -> int:
     """Retire qualified local import copies under the caller's closed owner lock."""
-    if type(limit) is not int or not 1 <= limit <= 1000 or type(closed_epoch) is not int or closed_epoch < 1:
+    if (
+        not isinstance(subject, FrozenChatSubject)
+        or type(limit) is not int or not 1 <= limit <= 1000 or type(closed_epoch) is not int or closed_epoch < 1
+    ):
         raise ValueError(_UNQUALIFIED)
-    if not _import_table(db, subject, conn=conn):
-        return 0
-    terminal = execution_json({"chat_erasure_terminal": subject.owner_namespace_id})
+    table = _import_table(db, subject.client_id, conn=conn)
+    with managed_import_directory(subject.client_id) as directory:
+        count = _redact_import_rows(db, subject, closed_epoch, limit, directory, conn) if table else 0
+        if count == 0 and directory is not None:
+            directory.require_empty()
+        return count
+
+
+def _redact_import_rows(
+    db: CharactersRAGDB, subject: FrozenChatSubject, closed_epoch: int, limit: int,
+    directory: ManagedImportDirectory | None, conn: Any,
+) -> int:
+    terminal, managed_terminal = _terminals(subject, directory)
     rows = conn.execute(
         "SELECT job_id,status,started_at,chatbook_path,metadata " + _RESIDUALS_SQL + " ORDER BY job_id LIMIT ?",  # nosec B608
-        (subject.client_id, terminal, limit),
+        (subject.client_id, terminal, managed_terminal, limit),
     ).fetchall()
-    keys = []
+    changes = []
     for row in rows:
         source = row["chatbook_path"]
-        if isinstance(source, str) and source.startswith(("temp/", "import/")):
+        staging = row["status"] == "staging"
+        managed = isinstance(source, str) and source.startswith(MANAGED_IMPORT_PREFIX)
+        if isinstance(source, str) and source.startswith(("temp/", "import/")) and not managed:
             raise ValueError(_EXTERNAL_UNQUALIFIED)
         try:
             raw = row["metadata"]
-            if row["status"] not in _ACTIVE_STATES | _TERMINAL_STATES or type(raw) is not str or len(raw) > 65536:
+            if (
+                (not staging and row["status"] not in _ACTIVE_STATES | _TERMINAL_STATES)
+                or type(raw) is not str or len(raw) > 65536
+            ):
                 raise ValueError
             metadata = json.loads(raw)
             original = decode_native_admission(
@@ -108,25 +303,59 @@ def redact_import_chat_payloads(
                 raise ValueError
         except (ValueError, TypeError, KeyError, RecursionError):
             raise ValueError(_UNQUALIFIED) from None
-        _require_local_copy_scope(row, metadata)
-        status = "cancelled" if row["status"] in _ACTIVE_STATES else row["status"]
-        keys.append((status, terminal, subject.client_id, row["job_id"], raw, row["status"]))
-    for key in keys:
+        if not staging:
+            _require_local_copy_scope(row, metadata, managed=managed)
+        status = "cancelled" if staging or row["status"] in _ACTIVE_STATES else row["status"]
+        staged = None
+        if managed:
+            kind = UPLOAD_STAGING_KIND if staging else "import"
+            if directory is None or metadata.get("acceptance_kind") != kind or MANAGED_UPLOAD_KEY not in metadata:
+                raise ValueError(_EXTERNAL_UNQUALIFIED)
+            upload = ManagedImportUpload.from_metadata(metadata[MANAGED_UPLOAD_KEY], token=source, allow_unbound=staging)
+            if staging:
+                if row["job_id"] != upload.staging_job_id or _upload_reservation(original, upload, conn=conn) is None:
+                    raise ValueError(_UNQUALIFIED)
+            elif metadata["import_parameters"]["source_format"] != upload.source_format:
+                raise ValueError(_UNQUALIFIED)
+            staged = directory, upload
+        elif staging or MANAGED_UPLOAD_KEY in metadata:
+            raise ValueError(_UNQUALIFIED)
+        changes.append((row, staged, status, source, raw, staging))
+    if any(staged is not None for _, staged, _, _, _, _ in changes):
+        owner = db.native_owners.lock(subject.client_id, create=False, conn=conn)
+        if (
+            owner["owner_namespace_id"] != subject.owner_namespace_id
+            or owner["state"] != "erasing" or owner["admission_epoch"] != closed_epoch
+        ):
+            raise ValueError(_UNQUALIFIED)
+    for row, staged, status, source, raw, staging in changes:
+        marker, retained_source = terminal, source
+        if staged is not None:
+            directory, upload = staged
+            directory.remove(upload, partial=staging)
+            marker, retained_source = managed_terminal, ""
         changed = conn.execute(
-            "UPDATE import_jobs SET completed_at=CASE WHEN status IN ('pending','validating','in_progress') "
-            "THEN COALESCE(completed_at,CURRENT_TIMESTAMP) ELSE completed_at END, status=?, metadata=?, "
+            "UPDATE import_jobs SET completed_at=CASE WHEN status IN ('staging','pending','validating','in_progress') "
+            "THEN COALESCE(completed_at,CURRENT_TIMESTAMP) ELSE completed_at END, status=?, metadata=?, chatbook_path=?, "
             "error_message=NULL, conflicts='[]', warnings='[]' "
-            "WHERE user_id=? AND job_id=? AND metadata=? AND status=?", key,
+            "WHERE user_id=? AND job_id=? AND metadata=? AND status=? AND chatbook_path=?",
+            (status, marker, retained_source, subject.client_id, row["job_id"], raw, row["status"], source),
         ).rowcount
         if changed != 1:
             raise ValueError(_UNQUALIFIED)
-    return len(keys)
+    return len(changes)
 
 
 def verify_import_chat_payloads_erased(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any) -> None:
     """Reject residual import copies or unreadable authority before publishing completion."""
-    if _import_table(db, subject, conn=conn) and conn.execute(
-        "SELECT 1 " + _RESIDUALS_SQL + " LIMIT 1",  # nosec B608
-        (subject.client_id, execution_json({"chat_erasure_terminal": subject.owner_namespace_id})),
-    ).fetchone() is not None:
-        raise ValueError("native_erasure_import_copy_incomplete")
+    if not isinstance(subject, FrozenChatSubject):
+        raise ValueError(_UNQUALIFIED)
+    table = _import_table(db, subject.client_id, conn=conn)
+    with managed_import_directory(subject.client_id) as directory:
+        if table and conn.execute(
+            "SELECT 1 " + _RESIDUALS_SQL + " LIMIT 1",  # nosec B608
+            (subject.client_id, *_terminals(subject, directory)),
+        ).fetchone() is not None:
+            raise ValueError("native_erasure_import_copy_incomplete")
+        if directory is not None:
+            directory.require_empty()

@@ -58,6 +58,10 @@ from ..DB_Management.chat_assets_jobs_repository import ChatJobsCopyError
 from ..DB_Management.chacha.native_ownership_types import (
     ConversationWriteTarget, NativeAdmission, decode_native_admission, encode_native_admission,
 )
+from ..DB_Management.chacha.native_import_residuals import (
+    cleanup_stale_import_uploads,
+    consume_import_upload_reservation,
+)
 from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
@@ -122,6 +126,14 @@ from .import_adapters.openwebui import (
 from .import_adapters.openwebui_db import (
     extract_openwebui_db_user,
     preview_openwebui_db as build_openwebui_db_preview,
+)
+from .managed_import_uploads import (
+    MANAGED_IMPORT_PREFIX,
+    MANAGED_UPLOAD_KEY,
+    UPLOAD_STAGING_ID_PREFIX,
+    ManagedImportUpload,
+    managed_import_directory,
+    read_managed_import,
 )
 from ..DB_Management.OpenWebUI_DB import (
     load_openwebui_file_rows_for_ids,
@@ -916,6 +928,10 @@ class ChatbookService:
                 reference = current.chatbook_path
                 if not isinstance(reference, str) or not reference.startswith(("temp/", "import/")):
                     return 0
+                if reference.startswith(MANAGED_IMPORT_PREFIX) or MANAGED_UPLOAD_KEY in current.metadata:
+                    upload = ManagedImportUpload.from_metadata(current.metadata.get(MANAGED_UPLOAD_KEY), token=reference)
+                    with managed_import_directory(self.user_id) as directory:
+                        return directory.remove(upload) if directory is not None else 0
                 path = self._resolve_import_upload_path(reference)
                 if self._build_import_file_token(path) != reference or not path.is_file():
                     return 0
@@ -3166,6 +3182,7 @@ class ChatbookService:
         source_filename: str | None = None,
         *,
         admission: NativeAdmission = ...,
+        staged_upload: ManagedImportUpload | None = None,
     ) -> tuple[bool, str, str | dict[str, Any] | None]:
         """
         Import a chatbook.
@@ -3287,6 +3304,14 @@ class ChatbookService:
             )
             return False, detail, None
         file_token = self._build_import_file_token(resolved_path)
+        if (
+            file_token.startswith(MANAGED_IMPORT_PREFIX) != (staged_upload is not None)
+            or (
+                staged_upload is not None
+                and (not async_mode or staged_upload.token != file_token or staged_upload.source_format != source_format_value)
+            )
+        ):
+            raise ConflictError("native_import_source_reference_mismatch", entity="import_jobs")
         safe_source_filename = Path(str(source_filename or "").replace("\\", "/")).name
         if safe_source_filename in {"", ".", ".."}:
             safe_source_filename = ""
@@ -3318,6 +3343,7 @@ class ChatbookService:
                     "source_format": source_format_value,
                     "import_parameters": parameters,
                     "chat_write_admission": encode_native_admission(admission),
+                    **({MANAGED_UPLOAD_KEY: staged_upload.to_metadata()} if staged_upload is not None else {}),
                     **(
                         {"source_filename": safe_source_filename}
                         if safe_source_filename
@@ -3386,6 +3412,7 @@ class ChatbookService:
             admission = self.db.capture_chat_write_admission()
 
         extract_dir: Path | None = None
+        managed_upload = False
         try:
             try:
                 resolved_path = self._resolve_import_archive_path(file_path)
@@ -3411,9 +3438,13 @@ class ChatbookService:
                 return False, detail, None
 
             # Extract chatbook to secure temp location
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            extract_dir = self.temp_dir / f"import_{timestamp}_{uuid4().hex[:8]}"
-            extract_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            managed_upload = self._build_import_file_token(resolved_path).startswith(MANAGED_IMPORT_PREFIX)
+            if managed_upload:
+                extract_dir = resolved_path.parent / "unpacked"
+            else:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                extract_dir = self.temp_dir / f"import_{timestamp}_{uuid4().hex[:8]}"
+            extract_dir.mkdir(mode=0o700)
 
             # Extract archive with size limits
             with zipfile.ZipFile(file_path, 'r') as zf:
@@ -3763,7 +3794,7 @@ class ChatbookService:
             logger.error(f"Error importing chatbook: {e}")
             return False, f"Error importing chatbook: {str(e)}", None
         finally:
-            if extract_dir and extract_dir.exists():
+            if not managed_upload and extract_dir and extract_dir.exists():
                 shutil.rmtree(extract_dir, ignore_errors=True)
 
     async def finalize_account_restore(
@@ -3874,6 +3905,8 @@ class ChatbookService:
         job = self._get_import_job(job_id)
         if not job:
             return
+        if job.chatbook_path.startswith(MANAGED_IMPORT_PREFIX) or MANAGED_UPLOAD_KEY in job.metadata:
+            raise ConflictError("native_import_managed_delivery_requires_jobs", entity="import_jobs")
 
         cleanup = False
         try:
@@ -5814,7 +5847,8 @@ class ChatbookService:
             while True:
                 cursor = self.db.execute_query(
                     "SELECT * FROM export_jobs WHERE user_id = ? AND expires_at < ? AND status = ? LIMIT ?",
-                    (self.user_id, now_str, ExportStatus.COMPLETED.value, batch_size)
+                    (self.user_id, now_str, ExportStatus.COMPLETED.value, batch_size),
+                    read_only=True,
                 )
                 results = self._fetch_results(cursor)
 
@@ -5903,7 +5937,7 @@ class ChatbookService:
             cutoff = datetime.now(timezone.utc).replace(tzinfo=None)
             cutoff -= timedelta(hours=age_threshold_hours)
             cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S.%f")
-            deleted_count = 0
+            deleted_count = cleanup_stale_import_uploads(self.db, cutoff=cutoff_str, limit=batch_size)
 
             # A stale worker and orphan cleanup must agree which acceptance they observed.
             for state in (ImportStatus.FAILED, ImportStatus.CANCELLED, ImportStatus.COMPLETED,
@@ -5996,6 +6030,8 @@ class ChatbookService:
             logger.warning("Refusing to delete unresolved import file token")
             return 0
         try:
+            if self._build_import_file_token(file_path).startswith(MANAGED_IMPORT_PREFIX):
+                return 0
             # Validate path is within expected directories
             import_base = Path(self.import_dir).resolve()
             temp_base = Path(self.temp_dir).resolve()
@@ -8997,8 +9033,16 @@ class ChatbookService:
             if limits is not None:
                 self._acquire_chatbook_quota_admission_lock()
                 self._check_chatbook_job_admission("import", limits)
-            if not self._insert_import_job(job, conn=conn):
-                raise ValueError("native_import_acceptance_immutable")
+            guard = contextlib.nullcontext()
+            upload = None
+            if MANAGED_UPLOAD_KEY in job.metadata or job.chatbook_path.startswith(MANAGED_IMPORT_PREFIX):
+                upload = ManagedImportUpload.from_metadata(job.metadata.get(MANAGED_UPLOAD_KEY), token=job.chatbook_path)
+                guard = read_managed_import(self.user_id, upload)
+            with guard:
+                if upload is not None:
+                    consume_import_upload_reservation(self.db, admission, upload, conn=conn)
+                if not self._insert_import_job(job, conn=conn):
+                    raise ValueError("native_import_acceptance_immutable")
             return job
 
     def _save_export_job(self, job: ExportJob, *, commit: bool = True):
@@ -9197,7 +9241,7 @@ class ChatbookService:
 
     _IMPORT_ACCEPTANCE_FIELDS = (
         "chat_write_admission", "acceptance_kind", "source_format", "source_filename",
-        "import_parameters", "hydration_parameters",
+        "import_parameters", "hydration_parameters", MANAGED_UPLOAD_KEY,
     )
     _TERMINAL_IMPORT_STATUSES = frozenset({ImportStatus.CANCELLED, ImportStatus.COMPLETED, ImportStatus.FAILED})
 
@@ -10256,8 +10300,8 @@ class ChatbookService:
 
             # Get import stats
             import_cursor = self.db.execute_query(
-                "SELECT status, COUNT(*) as count FROM import_jobs WHERE user_id = ? GROUP BY status",
-                (self.user_id,)
+                "SELECT status, COUNT(*) as count FROM import_jobs WHERE user_id = ? AND job_id NOT LIKE ? GROUP BY status",
+                (self.user_id, f"{UPLOAD_STAGING_ID_PREFIX}%"),
             )
             import_results = self._fetch_results(import_cursor)
 

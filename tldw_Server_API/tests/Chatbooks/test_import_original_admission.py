@@ -6,6 +6,7 @@ import asyncio
 import json
 import threading
 from functools import partial
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,14 +19,14 @@ from tldw_Server_API.app.api.v1.endpoints import chatbooks
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
-from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, ImportStatus
+from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolution, ImportJob, ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.content_backend import clear_cached_backend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -190,6 +191,57 @@ async def test_closed_owner_cannot_accept_http_import_or_hydration(sqlite_receip
     ) is None
 
 
+async def test_managed_import_fenced_after_staging_cleans_unaccepted_upload(
+    sqlite_receipt_setup, jobs_manager, monkeypatch,
+):
+    db, owner = sqlite_receipt_setup["db"], sqlite_receipt_setup["user_id"]
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    service._core_jobs = jobs_manager
+    app = _app(service, owner, jobs_manager)
+    accept = service.import_chatbook
+    staged_paths = []
+
+    async def close_before_acceptance(**kwargs):
+        staged = Path(kwargs["file_path"])
+        assert staged.is_file() and kwargs["staged_upload"] is not None
+        staged_paths.append(staged)
+        _close_admission(db)
+        return await accept(**kwargs)
+
+    monkeypatch.setattr(service, "import_chatbook", close_before_acceptance)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/chatbooks/import",
+            data={"source_format": "openwebui_json", "async_mode": "true"},
+            files={"file": ("fenced.json", _openwebui_json("fenced"), "application/json")},
+        )
+    assert response.status_code == 409, response.text
+    assert len(staged_paths) == 1 and not staged_paths[0].exists()
+    assert service.count_import_jobs() == 0
+
+
+async def test_managed_import_claim_requires_the_jobs_worker(sqlite_receipt_setup, jobs_manager):
+    db, owner = sqlite_receipt_setup["db"], sqlite_receipt_setup["user_id"]
+    service = ChatbookService(db.client_id, db, user_id_int=owner)
+    service._core_jobs = jobs_manager
+    app = _app(service, owner, jobs_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/chatbooks/import",
+            data={"source_format": "openwebui_json", "async_mode": "true"},
+            files={"file": ("leased.json", _openwebui_json("leased"), "application/json")},
+        )
+    assert response.status_code == 200 and response.json()["success"], response.text
+    job_id = response.json()["job_id"]
+    job = service._get_import_job(job_id)
+    with pytest.raises(ConflictError, match="native_import_managed_delivery_requires_jobs"):
+        await service._import_chatbook_async(
+            job_id, job.chatbook_path, None, ConflictResolution.SKIP, False, False, False,
+        )
+    assert service._get_import_job(job_id).status is ImportStatus.PENDING
+    assert service._resolve_import_upload_path(job.chatbook_path).is_file()
+
+
 @pytest.mark.parametrize("consumer", ["sdk", "core"])
 async def test_workers_refuse_legacy_import_delivery_without_touching_source(
     sqlite_receipt_setup, jobs_manager, monkeypatch, consumer,
@@ -325,7 +377,10 @@ async def _exercise_import_delivery(setup, manager, consumer, monkeypatch):
         old_job, old_accepted, old_path = await submit("held-chat")
         replay_job, replay_accepted, replay_path = await submit("held-chat")
         assert (replay_job, replay_accepted, replay_path) == (old_job, old_accepted, old_path)
-        assert list(service.temp_dir.iterdir()) == [old_path]
+        accepted_upload = old_accepted.metadata.get("managed_upload")
+        if accepted_upload:
+            assert list(old_path.parent.parent.iterdir()) == [old_path.parent]
+        assert list(old_path.parent.iterdir()) == [old_path]
         decoy = service.temp_dir / "unlinked.json"
         decoy.write_text("keep")
         closed = _close_admission(db)

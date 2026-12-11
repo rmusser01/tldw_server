@@ -38,10 +38,18 @@ from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
     capture_owner_chat_write_admission,
     resolve_chat_copy_authority,
 )
+from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
+    MANAGED_UPLOAD_KEY,
+    RETIRED_UPLOAD_ROOT_KEY,
+    managed_import_supported,
+    read_managed_import,
+    stage_managed_import,
+)
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
     get_openwebui_hydration_job,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import discard_unaccepted_import_upload
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 
@@ -202,6 +210,8 @@ def _import_job_response(job: ImportJob) -> ImportJobResponse:
             "claim_lease_id",
             "hydration_parameters",
             "import_parameters",
+            MANAGED_UPLOAD_KEY,
+            RETIRED_UPLOAD_ROOT_KEY,
         }
     })
     if not isinstance(safe_metadata, dict):
@@ -821,6 +831,7 @@ async def import_chatbook(
         ImportChatbookResponse with job ID (async) or import results (sync)
     """
     temp_file: Optional[Path] = None
+    staged_upload = None
     handed_off = False
     try:
         source_format_value = source_format or import_request.source_format
@@ -917,19 +928,27 @@ async def import_chatbook(
         if not allowed:
             raise HTTPException(status_code=413, detail=message)
 
-        # Save uploaded file to secure temp location with sanitized name
-        temp_dir = _setup_secure_temp_directory(str(user.id))
-
-        temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="import")
-
-        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file under the checked temp dir.
-        with open(temp_file, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+        if import_request.async_mode and managed_import_supported():
+            temp_file, staged_upload = stage_managed_import(
+                service.db, admission, file.file, source_format=import_request.source_format.value,
+            )
+        else:
+            temp_dir = _setup_secure_temp_directory(str(user.id))
+            temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="import")
+            # lgtm[py/path-injection] temp_file is resolved under the checked temp dir.
+            with open(temp_file, "wb") as f:
+                shutil.copyfileobj(file.file, f)
 
         # Validate chatbook archives before extraction. JSON sources are parsed by the adapter.
         if import_request.source_format == ChatbookImportSourceFormat.CHATBOOK:
-            valid, error = ChatbookValidator.validate_zip_file(str(temp_file))
+            if staged_upload is None:
+                valid, error = ChatbookValidator.validate_zip_file(str(temp_file))
+            else:
+                with read_managed_import(admission.client_id, staged_upload) as archive:
+                    valid, error = ChatbookValidator.validate_zip_file(str(archive))
             if not valid:
+                if staged_upload is not None:
+                    raise HTTPException(status_code=400, detail=error)
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
@@ -962,9 +981,10 @@ async def import_chatbook(
             request_id=rid,
             source_format=import_request.source_format.value,
             selected_openwebui_user_id=import_request.selected_openwebui_user_id,
+            **({"staged_upload": staged_upload} if staged_upload is not None else {}),
         )
         handed_off = import_request.async_mode and success
-        if handed_off and isinstance(result, str):
+        if staged_upload is None and handed_off and isinstance(result, str):
             try:
                 accepted = service._get_import_job(result)
                 if accepted is not None:
@@ -1069,8 +1089,12 @@ async def import_chatbook(
         ).exception(f"Error importing chatbook for user {user.id}")
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
-        # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
-        if temp_file is not None and not handed_off and temp_file.exists():
+        if staged_upload is not None:
+            try:
+                discard_unaccepted_import_upload(service.db, admission, staged_upload)
+            except (*_CHATBOOKS_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+                logger.warning("Managed import staging cleanup could not be verified")
+        elif temp_file is not None and not handed_off and temp_file.exists():
             try:
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()

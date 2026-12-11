@@ -57,6 +57,12 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.Chatbooks.exceptions import ChatbookException
+from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
+    MANAGED_IMPORT_PREFIX,
+    MANAGED_UPLOAD_KEY,
+    ManagedImportUpload,
+    read_managed_import,
+)
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
@@ -428,6 +434,8 @@ async def _handle_import(
     service: ChatbookService,
     parameters: dict[str, Any],
     authority: ChatCopyAuthority,
+    *,
+    staged_upload: object = None,
 ) -> tuple[str, bool, str, Any]:
     """Run the accepted import with its stored options and source."""
     source_format = str(parameters.get("source_format") or "chatbook").strip().lower()
@@ -441,6 +449,17 @@ async def _handle_import(
         raise ValueError(f"Invalid or potentially malicious {file_kind} file") from exc
     if service._build_import_file_token(resolved_path) != file_ref:
         raise ValueError("native_import_source_reference_mismatch")
+    upload = None
+    if staged_upload is not None or file_ref.startswith(MANAGED_IMPORT_PREFIX):
+        upload = ManagedImportUpload.from_metadata(staged_upload, token=file_ref)
+        if upload.source_format != source_format:
+            raise ValueError("native_import_source_reference_mismatch")
+
+    @chacha_operation(independent=True)
+    def read(operation: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        guard = read_managed_import(service.user_id, upload) if upload is not None else contextlib.nullcontext()
+        with guard as staged_path:
+            return operation(str(staged_path or resolved_path), *args, **kwargs)
 
     conflict_resolution = _parse_conflict_resolution(parameters.get("conflict_resolution", "skip"))
     prefix_imported = bool(parameters.get("prefix_imported", False))
@@ -450,8 +469,7 @@ async def _handle_import(
         if not selected_user_id:
             raise ValueError("selected_openwebui_user_id is required for OpenWebUI DB imports")
         ok, message, result = await asyncio.to_thread(
-            chacha_operation(independent=True)(service.import_openwebui_db),
-            str(resolved_path),
+            read, service.import_openwebui_db,
             selected_user_id=selected_user_id,
             conflict_resolution=conflict_resolution,
             prefix_imported=prefix_imported,
@@ -460,8 +478,7 @@ async def _handle_import(
         )
     elif source_format == "openwebui_json":
         ok, message, result = await asyncio.to_thread(
-            chacha_operation(independent=True)(service.import_openwebui_json),
-            str(resolved_path),
+            read, service.import_openwebui_json,
             conflict_resolution,
             prefix_imported,
             admission=admission,
@@ -475,8 +492,7 @@ async def _handle_import(
         raw_selections = queued_import_content_selections(parameters)
         selections = None if raw_selections is None else _map_content_selections(raw_selections)
         ok, message, result = await asyncio.to_thread(
-            chacha_operation(independent=True)(service._import_chatbook_sync),
-            str(resolved_path),
+            read, service._import_chatbook_sync,
             selections,
             conflict_resolution,
             prefix_imported,
@@ -601,7 +617,9 @@ async def _handle_accepted_job(
             )
             ok, message = True, None
         else:
-            source_format, ok, message, result = await _handle_import(service, parameters, authority)
+            source_format, ok, message, result = await _handle_import(
+                service, parameters, authority, staged_upload=accepted.metadata.get(MANAGED_UPLOAD_KEY),
+            )
 
         cleanup = True
         if cancel_requested is not None and cancel_requested():
