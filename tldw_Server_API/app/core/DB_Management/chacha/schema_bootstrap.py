@@ -12,7 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, postgres_schema, schema_sql, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
@@ -1138,6 +1138,9 @@ def _postgres_schema_is_current(
 
         if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
             return False
+        message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
+    if current_version >= 93:
+        postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009

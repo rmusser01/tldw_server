@@ -124,6 +124,27 @@ def test_agentic_denial_disables_provider_embeddings_and_records_the_code(case):
     assert stage_metadata == {"embedding_coverage": "degraded", "failure_code": case}
 
 
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+def test_agentic_warm_vectors_do_not_skip_the_current_policy(case, monkeypatch):
+    monkeypatch.setattr(agentic_execution, "_INTRA_DOC_VEC_CACHE", {})
+    runtime_calls = record_runtime_calls(monkeypatch)
+    config = _config(HF_ID)
+    first, _ = _toolbox(HF_ID, config)
+    assert first.provider_embedding_used
+    assert len(agentic_execution._INTRA_DOC_VEC_CACHE) == 1
+
+    deny(case)
+    stage_metadata = {}
+    warm = AgenticToolbox(
+        first.docs, first.cfg, query=first.query, embedding_app_config=config, stage_metadata=stage_metadata
+    )
+
+    assert not warm.provider_embeddings_allowed
+    assert stage_metadata == {"embedding_coverage": "degraded", "failure_code": case}
+    assert len(runtime_calls) == 1
+
+
 @pytest.mark.usefixtures("engine_must_not_run")
 def test_agentic_request_refusal_records_the_runtime_code():
     # A configured model whose provider the runtime does not know: refused with a 400 before any provider call.

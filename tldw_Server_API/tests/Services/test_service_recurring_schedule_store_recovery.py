@@ -1,16 +1,20 @@
 """Reconcile paused native APS timers against owner-scoped durable schedule stores."""
 
 import asyncio
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.schedulers.base import STATE_PAUSED
 
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend, SQLiteConnectionPool
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.services import _scheduler_common
 from tldw_Server_API.app.services.reminders_scheduler import _RemindersScheduler
 from tldw_Server_API.app.services.workflows_scheduler import _WFRecurringScheduler
@@ -196,6 +200,76 @@ async def test_legacy_workflow_execution_owner_is_not_the_physical_store(private
             assert scheduler._aps.get_job(sid) is job  # nosec B101
         await scheduler._rescan_once()
         assert scheduler._aps.get_job(sid) is None  # nosec B101
+
+
+@pytest.fixture
+def workflow_timer(private_stores):
+    owner = 22
+    path = private_stores / str(owner) / DatabasePaths.WORKFLOWS_SUBDIR / DatabasePaths.WORKFLOWS_SCHEDULER_DB_NAME
+    timer = SimpleNamespace(id="workflow-22", args=("workflow-22", owner))
+    timers = {timer.id: timer}
+
+    scheduler = _WFRecurringScheduler.__new__(_WFRecurringScheduler)
+    config = SimpleNamespace(backend_type=BackendType.SQLITE)
+    scheduler._db = SimpleNamespace(backend=SimpleNamespace(config=config))
+    scheduler._schedule_sources = {timer.id: owner}
+    scheduler._aps = SimpleNamespace(
+        state=STATE_PAUSED, get_jobs=lambda: list(timers.values()), remove_job=timers.pop,
+    )
+    return path, timer, timers, scheduler
+
+
+async def test_workflow_rescan_keeps_timer_for_nonregular_store(workflow_timer):
+    path, timer, timers, scheduler = workflow_timer
+    path.mkdir(parents=True)
+    await scheduler._rescan_once()
+    assert timers.get(timer.id) is timer  # nosec B101
+    assert path.is_dir()  # nosec B101
+
+    path.rmdir()
+    await scheduler._rescan_once()
+    assert not timers and not path.exists()  # nosec B101
+
+
+@pytest.mark.parametrize("disappears", [True, False], ids=["disappeared", "still-present"])
+async def test_workflow_rescan_distinguishes_open_failure_from_disappearance(workflow_timer, monkeypatch, disappears):
+    path, timer, timers, scheduler = workflow_timer
+    path.parent.mkdir(parents=True)
+    path.touch()
+    get_connection = SQLiteConnectionPool.get_connection
+    attempted = []
+
+    def fail_open(pool):
+        attempted.append(pool.db_path)
+        if disappears:
+            path.unlink()
+            return get_connection(pool)
+        raise sqlite3.OperationalError("fixture open failure")
+
+    monkeypatch.setattr(SQLiteConnectionPool, "get_connection", fail_open)
+    await scheduler._rescan_once()
+
+    assert attempted == [path.as_uri() + "?mode=rw"]  # nosec B101
+    assert path.exists() is not disappears  # nosec B101
+    assert timers == ({} if disappears else {timer.id: timer})  # nosec B101
+
+
+async def test_workflow_reader_preserves_database_error_from_borrower(workflow_timer, monkeypatch):
+    path, timer, _, _ = workflow_timer
+    path.parent.mkdir(parents=True)
+    path.touch()
+
+    @contextmanager
+    def open_store(_config):
+        yield SimpleNamespace(table_exists=lambda _table: True)
+
+    monkeypatch.setattr(SQLiteBackend, "open_existing", open_store)
+    failure = DatabaseError("fixture error after open")
+    with pytest.raises(DatabaseError) as caught, WorkflowsSchedulerDB.open_existing_sqlite(timer.args[1]) as store:
+        assert store is not None  # nosec B101
+        path.unlink()
+        raise failure
+    assert caught.value is failure  # nosec B101
 
 
 async def test_reminder_rescan_and_loop_survive_database_error_on_update(private_stores, monkeypatch):

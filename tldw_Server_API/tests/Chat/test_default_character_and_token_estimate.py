@@ -1,8 +1,10 @@
 """Batch 2 Stage 3: default-character cache, single token estimate, bounded walk."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
@@ -128,6 +130,38 @@ def _estimate_counter(monkeypatch):
 
     monkeypatch.setattr(chat_service, "estimate_tokens_from_json", _counting_estimate)
     return calls
+
+
+@pytest.mark.asyncio
+async def test_endpoint_estimates_the_initialized_inference_payload_once(monkeypatch):
+    from tldw_Server_API.app.core.Chat import completion_admission
+    from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
+
+    messages = [{"role": "user", "content": "ordinary prompt"}]
+    payload = {"messages": messages, "tldw_turn": {"receipt": "persistence only"}}
+    state = ChatCompletionCall()
+    state.validation_request_data = SimpleNamespace(model_dump=lambda: payload)
+    state.metrics = SimpleNamespace(metrics=SimpleNamespace(
+        validation_duration=Mock(), request_size_bytes=Mock(),
+    ))
+    state.enforce_image_size = False
+    state.max_image_bytes = 1024
+    deps = SimpleNamespace(
+        validate_request_payload=AsyncMock(return_value=(True, "")),
+        validate_request_size=Mock(),
+        MAX_MESSAGES_PER_REQUEST=40,
+        MAX_IMAGES_PER_REQUEST=8,
+        MAX_TEXT_LENGTH=1000,
+    )
+    estimate = Mock(return_value=37)
+    monkeypatch.setattr(completion_admission, "estimate_tokens_from_json", estimate)
+
+    await completion_admission._revalidate_injected_request(state, deps)
+
+    deps.validate_request_size.assert_called_once_with(json.dumps(payload))
+    assert json.loads(state.request_json) == {"messages": messages}
+    estimate.assert_called_once_with(state.request_json)
+    assert state._estimated_request_tokens == 37
 
 
 async def _enqueue_with_non_stream(

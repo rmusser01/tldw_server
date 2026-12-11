@@ -24,6 +24,7 @@ import {
 import {
   createWorkspaceStorage,
   flushWorkspacePersistence,
+  hasRetainedWorkspaceContent,
   useWorkspaceStore
 } from "@/store/workspace"
 import {
@@ -31,12 +32,17 @@ import {
   WORKSPACE_STORAGE_CHANNEL_NAME,
   WORKSPACE_STORAGE_KEY,
   WORKSPACE_STORAGE_QUOTA_EVENT,
+  WORKSPACE_STORAGE_SPLIT_KEY_PREFIX,
+  collectResearchWorkspaceLegacyLocalStorageKeys,
   isWorkspaceBroadcastSyncEnabled,
   isWorkspaceBroadcastUpdateMessage,
+  markFreshWorkspaceInitializationForRuntime,
   shouldSurfaceWorkspaceConflictNotice,
+  wasWorkspaceFreshlyInitializedInRuntime,
   type WorkspaceStorageQuotaEventDetail
 } from "@/store/workspace-events"
 import {
+  getResearchWorkspaceMigrationEligibility,
   runResearchWorkspaceMigration,
   type ResearchWorkspaceIndexedDbStoreRef,
   type ResearchWorkspaceMigrationRunResult,
@@ -126,6 +132,7 @@ import {
 } from "@/store/workspace-organization"
 import {
   buildResearchWorkspaceServerSourceSignature,
+  matchesHydratedWorkspaceBaseline,
   reconcileResearchWorkspaceServerState
 } from "./workspace-server-reconcile"
 import {
@@ -139,7 +146,7 @@ import {
 } from "@/services/web-clipper/agent-task-handoff"
 import type { WorkspaceAgentTaskPrefill } from "./WorkspaceAgentTaskHandoffModal"
 import { isEditableTarget } from "@/utils/editable-target"
-import { restoreMigratedResearchWorkspace } from "@/services/workspace-server-restore"
+import { restoreMigratedResearchWorkspace } from "./workspace-server-restore"
 
 const SourcesPane = React.lazy(() =>
   import("./SourcesPane").then((module) => ({ default: module.SourcesPane }))
@@ -157,7 +164,6 @@ const WORKSPACE_STORAGE_PAYLOAD_BUDGET_VITE_ENV =
   "VITE_WORKSPACE_STORAGE_PAYLOAD_BUDGET_MB"
 const WORKSPACE_STORAGE_PAYLOAD_BUDGET_NEXT_ENV =
   "NEXT_PUBLIC_WORKSPACE_STORAGE_PAYLOAD_BUDGET_MB"
-const WORKSPACE_STORAGE_SPLIT_KEY_PREFIX = `${WORKSPACE_STORAGE_KEY}:workspace:`
 const WORKSPACE_STORAGE_USAGE_REFRESH_DELAY_MS = 120
 const WEB_CLIP_AGENT_TASK_ROUTE_FLAG = "agent_task_handoff"
 const ACCOUNT_STORAGE_USAGE_REFRESH_DELAY_MS = 1400
@@ -167,8 +173,6 @@ const WORKSPACE_REFRESH_LOOP_TRACE_SESSION_KEY =
   "tldw:research-workspace:refresh-loop-trace:v1"
 const WORKSPACE_REFRESH_LOOP_PENDING_SIGNAL_SESSION_KEY =
   "tldw:research-workspace:refresh-loop-pending:v1"
-const WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER =
-  "__tldwResearchWorkspaceFreshInitialization"
 const WORKSPACE_REFRESH_LOOP_WINDOW_MS = 45_000
 const WORKSPACE_REFRESH_LOOP_THRESHOLD = 3
 const WORKSPACE_CONFLICT_TRACKED_FIELDS = [
@@ -227,55 +231,6 @@ const buildWebClipAgentTaskPrefill = (
     .filter((line) => line !== "")
     .join("\n")
 })
-
-const collectResearchWorkspaceLegacyLocalStorageKeys = (): string[] => {
-  if (typeof window === "undefined") return []
-  const keys: string[] = []
-  try {
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index)
-      if (!key) continue
-      if (
-        key === WORKSPACE_STORAGE_KEY ||
-        key.startsWith(WORKSPACE_STORAGE_SPLIT_KEY_PREFIX) ||
-        key.startsWith("tldw:research-workspace:") ||
-        key.startsWith("tldw:workspace:playground:")
-      ) {
-        keys.push(key)
-      }
-    }
-  } catch {
-    return []
-  }
-  return keys.sort()
-}
-
-type ResearchWorkspaceRuntimeWindow = Window & {
-  [WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER]?: Set<string>
-}
-
-const markFreshWorkspaceInitializationForRuntime = (
-  workspaceId: string
-): void => {
-  if (typeof window === "undefined" || !workspaceId) return
-  const runtimeWindow = window as ResearchWorkspaceRuntimeWindow
-  const initializedWorkspaceIds =
-    runtimeWindow[WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER] ??
-    new Set<string>()
-  initializedWorkspaceIds.add(workspaceId)
-  runtimeWindow[WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER] =
-    initializedWorkspaceIds
-}
-
-const wasWorkspaceFreshlyInitializedInRuntime = (
-  workspaceId: string
-): boolean =>
-  typeof window !== "undefined" &&
-  Boolean(
-    (window as ResearchWorkspaceRuntimeWindow)[
-      WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER
-    ]?.has(workspaceId)
-  )
 
 const jsonValueContainsOffloadPointer = (
   value: unknown,
@@ -1150,7 +1105,14 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       : getResearchWorkspaceSearchFromLocation(window.location)
 
   const [citationPreviewRequest, setCitationPreviewRequest] =
-    React.useState<{ sourceId: string; excerpt?: string } | null>(null)
+    React.useState<{
+      workspaceId: string
+      scopeKey: string | undefined
+      preview: { sourceId: string; excerpt?: string }
+    } | null>(null)
+  React.useLayoutEffect(() => watchChatAccountChanges((invalidated) => {
+    if (invalidated) setCitationPreviewRequest(null)
+  }), [])
   const [comparisonPane, setComparisonPane] = React.useState<"sources" | "studio" | null>(null)
 
   const initialRouteSearchRef = React.useRef(
@@ -1288,6 +1250,18 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
   const webCapture = useResearchWebCapture(workspaceId)
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
+  const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
+  const workspaceScopeKey = serverWorkspace?.scopeKey
+  const activeCitationPreviewRequest =
+    citationPreviewRequest &&
+    citationPreviewRequest.workspaceId === workspaceId &&
+    citationPreviewRequest.scopeKey === workspaceScopeKey
+      ? citationPreviewRequest.preview
+      : null
+  React.useLayoutEffect(() => {
+    setCitationPreviewRequest(null)
+  }, [workspaceId, workspaceScopeKey])
+  const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
     isResearchWorkspaceDeepResearchReturnForWorkspace(
       initialDeepResearchReturnContextRef.current,
@@ -1301,10 +1275,26 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     image: null
   }
   const initializeWorkspace = useWorkspaceStore((s) => s.initializeWorkspace)
-  const restoreServerWorkspace = useWorkspaceStore((s) => s.restoreServerWorkspace)
+  const installServerWorkspace = useWorkspaceStore((s) => s.installServerWorkspace)
   const [workspaceRestoreError, setWorkspaceRestoreError] = React.useState(false)
   const [workspaceRestoreAttempt, setWorkspaceRestoreAttempt] = React.useState(0)
   const createNewWorkspace = useWorkspaceStore((s) => s.createNewWorkspace)
+  const startSeparateWorkspace = React.useCallback(() => {
+    const retained = useWorkspaceStore.getState()
+    if (retained.workspaceId || (!hasRetainedWorkspaceContent(retained) && !retained.workspaceChatReferenceId)) {
+      createNewWorkspace()
+      return
+    }
+    Modal.confirm({
+      title: t("playground:workspace.discardRetainedTitle", "Discard retained workspace content?"),
+      content: t("playground:workspace.discardRetainedContent", "Starting a separate workspace will discard this local content."),
+      okText: t("playground:workspace.discardAndStart", "Discard and start new"),
+      cancelText: t("common:cancel", "Cancel"),
+      onOk: () => {
+        if (useWorkspaceStore.getState() === retained) createNewWorkspace()
+      }
+    })
+  }, [createNewWorkspace, t])
   const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const clearCurrentNote = useWorkspaceStore((s) => s.clearCurrentNote)
   const setCurrentNote = useWorkspaceStore((s) => s.setCurrentNote)
@@ -1346,7 +1336,8 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   const workspaceStatusInFlightRef = React.useRef(false)
   const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
-  const workspaceServerReconcileQueueRef = React.useRef<Map<string, Promise<void>>>(new Map())
+  const workspaceServerReconcileQueueRef = React.useRef(new Map<string, Promise<void>>())
+  const invalidatedWorkspaceBaselinesRef = React.useRef(new Set<string>())
   const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
     React.useState<string | null>(null)
   const isMountedRef = React.useRef(false)
@@ -1440,9 +1431,22 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     const reconcileSignature = [
       activeWorkspaceId,
       workspaceName,
+      studyMaterialsPolicy,
       workspaceServerSourceSignature,
       workspaceServerSelectedSourceSignature
     ].join("::")
+    const queueMap = workspaceServerReconcileQueueRef.current
+    const priorWrite = queueMap.get(activeWorkspaceId)
+    if (!priorWrite && !invalidatedWorkspaceBaselinesRef.current.has(activeWorkspaceId) &&
+      matchesHydratedWorkspaceBaseline({
+      workspaceId: activeWorkspaceId, workspaceName, studyMaterialsPolicy,
+      sourceSignature: workspaceServerSourceSignature,
+      selectedSourceSignature: workspaceServerSelectedSourceSignature, baseline: serverWorkspace
+    })) {
+      workspaceServerReconcileSignatureRef.current = reconcileSignature
+      setServerWorkspaceIdentity(activeWorkspaceId)
+      return
+    }
     if (workspaceServerReconcileSignatureRef.current === reconcileSignature) {
       setServerWorkspaceIdentity(activeWorkspaceId)
       return
@@ -1456,30 +1460,29 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       setWorkspaceStatusProjectionError(null)
     }
 
-    // A superseded reconciliation may already be writing to the server.
-    const queueMap = workspaceServerReconcileQueueRef.current
-    const previousReconcile = queueMap.get(activeWorkspaceId) ?? null
-    const currentReconcile = (previousReconcile ?? Promise.resolve())
-      .then(async () => {
-        if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) {
-          return
-        }
-        const reconcileResult = await reconcileResearchWorkspaceServerState({
-          client: tldwClient,
-          workspaceId: activeWorkspaceId,
-          workspaceName,
-          sources: workspaceServerSourcesRef.current,
-          selectedSourceIds,
-          onWorkspaceReady: () => {
-            if (
-              !cancelled &&
-              requestSeq === workspaceServerReconcileRequestSeqRef.current
-            ) {
-              setServerWorkspaceIdentity(activeWorkspaceId)
-            }
+    const sourcesToReconcile = workspaceServerSourcesRef.current
+    const pending = (async () => {
+      if (priorWrite) await priorWrite
+      if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) return
+      // The hydrated baseline stays stale even after the write leaves the queue.
+      invalidatedWorkspaceBaselinesRef.current.add(activeWorkspaceId)
+      return reconcileResearchWorkspaceServerState({
+        client: tldwClient,
+        workspaceId: activeWorkspaceId,
+        workspaceName,
+        studyMaterialsPolicy,
+        sources: sourcesToReconcile,
+        selectedSourceIds,
+        onWorkspaceReady: () => {
+          if (!cancelled && requestSeq === workspaceServerReconcileRequestSeqRef.current) {
+            setServerWorkspaceIdentity(activeWorkspaceId)
           }
-        })
+        }
+      })
+    })()
+      .then((reconcileResult) => {
         if (
+          !reconcileResult ||
           cancelled ||
           requestSeq !== workspaceServerReconcileRequestSeqRef.current
         ) {
@@ -1490,7 +1493,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           // The initial context can arrive before source rows and selection are saved.
           if (
             statusGuardrailsEnabled &&
-            (reconcileResult.sourceSelectionChanged || previousReconcile !== null)
+            (reconcileResult.sourceSelectionChanged || priorWrite !== undefined)
           ) {
             setWorkspaceSourceReconcileVersion((version) => version + 1)
           }
@@ -1513,9 +1516,9 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
           setWorkspaceStatusProjectionLoading(false)
         }
       })
-    queueMap.set(activeWorkspaceId, currentReconcile)
-    void currentReconcile.finally(() => {
-      if (queueMap.get(activeWorkspaceId) === currentReconcile) {
+    queueMap.set(activeWorkspaceId, pending)
+    void pending.finally(() => {
+      if (queueMap.get(activeWorkspaceId) === pending) {
         queueMap.delete(activeWorkspaceId)
       }
     })
@@ -1531,6 +1534,8 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     statusGuardrailsEnabled,
     workspaceId,
     workspaceName,
+    serverWorkspace,
+    studyMaterialsPolicy,
     workspaceServerSelectedSourceSignature,
     workspaceServerSourceSignature
   ])
@@ -1728,7 +1733,8 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       return [
         "Legacy workspace data found",
         "Server receipt saved",
-        "Local data retained until server content and readback are verified"
+        "Local data retained",
+        "Automatic local cleanup is disabled"
       ]
     }
 
@@ -1738,12 +1744,19 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
         ...(workspaceMigrationResult.serverMigration
           ? ["Server receipt saved"]
           : []),
-        "Local data retained"
+        "Local data retained",
+        "Automatic local cleanup is disabled"
       ]
     }
 
     if (workspaceMigrationResult.status === "failed") {
-      return ["Legacy workspace data found", workspaceMigrationResult.message];
+      return [
+        "Legacy workspace data found",
+        workspaceMigrationResult.deletedSurfaceIds.length > 0
+          ? "Migration failed after local deletion began"
+          : "Migration failed before local deletion",
+        workspaceMigrationResult.message
+      ]
     }
 
     if (workspaceMigrationResult.status === "deleted") {
@@ -1819,7 +1832,11 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     if (!isStoreHydrated || !workspaceId || !workspaceMigrationReady) return
     if (typeof window === "undefined") return
 
-    if (wasWorkspaceFreshlyInitializedInRuntime(workspaceId)) {
+    if (
+      getResearchWorkspaceMigrationEligibility(workspaceId, serverWorkspace) !==
+        "legacy" ||
+      wasWorkspaceFreshlyInitializedInRuntime(workspaceId)
+    ) {
       workspaceMigrationSignatureRef.current = null
       setWorkspaceMigrationLoading(false)
       setWorkspaceMigrationResult(null)
@@ -1863,20 +1880,27 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       mounted &&
       !retired &&
       useWorkspaceStore.getState().workspaceId === workspaceId;
-    const releaseAccount = watchChatAccountChanges((invalidated) => {
-      if (!invalidated || !mounted) return;
+    const retire = () => {
+      if (!mounted || retired) return;
       retired = true;
       if (workspaceMigrationSignatureRef.current === signature)
         workspaceMigrationSignatureRef.current = null;
       setWorkspaceMigrationLoading(false);
       setWorkspaceMigrationResult(null);
+    };
+    const releaseAccount = watchChatAccountChanges((invalidated) => {
+      if (invalidated) retire();
     });
-    setWorkspaceMigrationLoading(true)
-
-    const migrationInput: ResearchWorkspaceMigrationRunInput = {
+    const migrationInput = {
       targetWorkspaceId: workspaceId,
       targetWorkspaceName: workspaceName || "Research Workspace",
+      serverWorkspace,
       isCurrent,
+      getCurrentWorkspace: () => {
+        const current = useWorkspaceStore.getState();
+        return { workspaceId: current.workspaceId, serverWorkspace: current.serverWorkspace };
+      },
+      subscribeToWorkspaceChanges: (listener) => useWorkspaceStore.subscribe(listener),
       discoveredLocalStorageKeys,
       discoveredIndexedDbStores,
       readLocalStorageValue: async (key) => window.localStorage.getItem(key),
@@ -1885,10 +1909,14 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
         putWorkspaceMigrationChunk: tldwClient.putWorkspaceMigrationChunk,
         finalizeWorkspaceMigration: tldwClient.finalizeWorkspaceMigration,
         getWorkspaceMigration: tldwClient.getWorkspaceMigration,
-        ackWorkspaceMigrationClientDelete:
-          tldwClient.ackWorkspaceMigrationClientDelete,
       },
-    };
+    } satisfies ResearchWorkspaceMigrationRunInput;
+    const releaseWorkspace = useWorkspaceStore.subscribe(() => {
+      const current = migrationInput.getCurrentWorkspace();
+      if (current.workspaceId !== workspaceId ||
+          getResearchWorkspaceMigrationEligibility(workspaceId, current.serverWorkspace) !== "legacy") retire();
+    });
+    setWorkspaceMigrationLoading(true);
     const migrationPromise = (async () => {
       // Capture after initial source hydration and its queued durable writes settle.
       await flushWorkspacePersistence();
@@ -1939,6 +1967,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       })
       .finally(() => {
         releaseAccount();
+        releaseWorkspace();
         if (mounted && !retired) {
           setWorkspaceMigrationLoading(false);
         }
@@ -1948,11 +1977,13 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       mounted = false;
       retired = true;
       releaseAccount();
+      releaseWorkspace();
       if (workspaceMigrationSignatureRef.current === signature)
         workspaceMigrationSignatureRef.current = null;
     }
   }, [
     isStoreHydrated,
+    serverWorkspace,
     statusGuardrailsEnabled,
     workspaceId,
     workspaceMigrationRetryNonce,
@@ -2898,28 +2929,42 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   // Initialize workspace on mount if not already initialized — use ref to keep dep stable
   const initRef = React.useRef(initializeWorkspace)
   initRef.current = initializeWorkspace
-  const currentWorkspaceIdRef = React.useRef(workspaceId)
-  currentWorkspaceIdRef.current = workspaceId
   useEffect(() => {
     if (!isStoreHydrated) return
     if (workspaceId) return
 
     let cancelled = false
     const restoration = new AbortController()
+    const origin = useWorkspaceStore.getState().workspaceId
+    let lastWorkspaceId = origin
+    const stopWorkspace = useWorkspaceStore.subscribe(() => {
+      const nextWorkspaceId = useWorkspaceStore.getState().workspaceId
+      if (nextWorkspaceId !== lastWorkspaceId) restoration.abort()
+      lastWorkspaceId = nextWorkspaceId
+    })
+    const current = () => !cancelled && !restoration.signal.aborted &&
+      useWorkspaceStore.getState().storeHydrated !== false &&
+      useWorkspaceStore.getState().workspaceId === origin
     void Promise.resolve().then(async () => {
-      if (!cancelled && !currentWorkspaceIdRef.current) {
+      if (current() && !origin) {
         setWorkspaceRestoreError(false)
         try {
           const restored = await restoreMigratedResearchWorkspace({
             signal: restoration.signal,
-            isCurrent: () => !cancelled && !useWorkspaceStore.getState().workspaceId,
-            apply: (snapshot, chatSession) => {
-              if (!cancelled && !useWorkspaceStore.getState().workspaceId) restoreServerWorkspace(snapshot, chatSession)
+            apply: (workspace, scopeKey) => {
+              if (!current()) return false
+              stopWorkspace()
+              return installServerWorkspace(workspace, { scopeKey, expectedWorkspaceId: origin })
             }
           })
-          if (restored || cancelled || currentWorkspaceIdRef.current) return
+          if (restored || !current() || useWorkspaceStore.getState().workspaceId) return
         } catch {
-          if (!cancelled) setWorkspaceRestoreError(true)
+          if (current()) setWorkspaceRestoreError(true)
+          return
+        }
+        const retained = useWorkspaceStore.getState()
+        if (hasRetainedWorkspaceContent(retained) || retained.workspaceChatReferenceId) {
+          setWorkspaceRestoreError(true)
           return
         }
         const initialStorageKeys =
@@ -2930,10 +2975,12 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
             key.startsWith(WORKSPACE_STORAGE_SPLIT_KEY_PREFIX)
         )
         if (!hadWorkspaceContentBeforeInitialization) {
+          stopWorkspace()
           const initializedWorkspaceId = initRef.current()
           markFreshWorkspaceInitializationForRuntime(initializedWorkspaceId)
           return
         }
+        stopWorkspace()
         initRef.current()
       }
     })
@@ -2941,8 +2988,9 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     return () => {
       cancelled = true
       restoration.abort()
+      stopWorkspace()
     }
-  }, [isStoreHydrated, workspaceId, restoreServerWorkspace, workspaceRestoreAttempt])
+  }, [isStoreHydrated, workspaceId, installServerWorkspace, workspaceRestoreAttempt])
 
   useEffect(() => {
     if (!statusGuardrailsEnabled) return
@@ -3091,7 +3139,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
 
       if (event.altKey && !hasPrimaryModifier && event.shiftKey && key === "n") {
         event.preventDefault()
-        createNewWorkspace()
+        startSeparateWorkspace()
         return
       }
 
@@ -3152,7 +3200,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
   }, [
     clearCurrentNote,
     closeGlobalSearch,
-    createNewWorkspace,
+    startSeparateWorkspace,
     currentNote.content,
     currentNote.isDirty,
     currentNote.keywords.length,
@@ -3523,7 +3571,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
     }
   ]
 
-  if (!isStoreHydrated) {
+  if (!isStoreHydrated || (!workspaceId && !workspaceRestoreError)) {
     return <ResearchWorkspaceSkeleton isMobile={tabbed} />
   }
 
@@ -3533,7 +3581,7 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
       <Button className="mt-2" onClick={() => setWorkspaceRestoreAttempt(attempt => attempt + 1)}>
         {t("common:retry", "Retry")}
       </Button>
-      <Button className="ml-2 mt-2" onClick={() => createNewWorkspace()}>
+      <Button className="ml-2 mt-2" onClick={startSeparateWorkspace}>
         {t("playground:workspace.startNewAfterRestoreFailure", "Start new workspace")}
       </Button>
       <p className="mt-2 text-sm text-text-muted">
@@ -4001,8 +4049,10 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
             <Suspense fallback={<WorkspacePaneFallback testId="workspace-sources-pane" />}>
               <SourcesPane
                 onCaptureArticle={webCapture.open}
-                citationPreviewRequest={citationPreviewRequest}
-                onCitationPreviewOpened={() => setCitationPreviewRequest(null)}
+                citationPreviewRequest={activeCitationPreviewRequest}
+                onCitationPreviewOpened={() => setCitationPreviewRequest((current) =>
+                  current === citationPreviewRequest ? null : current
+                )}
                 onHide={tabbed ? closeComparison : () => setLeftPaneCollapsed(true)}
                 onOpenTransferSources={openTransferSourcesModal}
                 sourceListViewState={sourceListViewState}
@@ -4042,9 +4092,16 @@ const ResearchWorkspaceBody: React.FC<{ availableWidth: number }> = ({ available
             statusGuardrailsEnabled={statusGuardrailsEnabled}
             contentWidthMode={tabbed ? "full" : desktopChatContentWidthMode}
             onOpenCitationSource={(sourceId, excerpt) => {
+              const current = useWorkspaceStore.getState()
+              if (!workspaceId || current.workspaceId !== workspaceId ||
+                current.serverWorkspace?.scopeKey !== workspaceScopeKey) return
               if (tabbed) setActiveMobileTab("sources")
               else setLeftPaneCollapsed(false)
-              setCitationPreviewRequest({ sourceId, excerpt })
+              setCitationPreviewRequest({
+                workspaceId,
+                scopeKey: workspaceScopeKey,
+                preview: { sourceId, excerpt }
+              })
             }}
             researchWorkspaceCapabilities={researchWorkspaceCapabilities}
             workspaceCapabilities={workspaceCapabilities}

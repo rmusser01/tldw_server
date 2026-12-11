@@ -304,7 +304,9 @@ async def _apply_output_safety_to_current_choices(cst: "NonStreamCall") -> None:
 
 async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
     """Normalise the reply and collect its choices."""
-    if isinstance(cst.llm_response, str) and cs.should_force_normalize_string_responses():
+    if isinstance(cst.llm_response, str) and (
+        cst.selected_durable_text_only or cst.normalize_string_response or cs.should_force_normalize_string_responses()
+    ):
         cst.llm_response = cs._wrap_raw_string_response(cst.llm_response, cst.model)
 
     cst.processed_choices: list[cs.NonStreamChoice] = cs.collect_non_stream_choices(cst.llm_response)
@@ -342,6 +344,10 @@ async def collect_non_stream_reply(cst: "NonStreamCall") -> None:
             outcome="error",
         )
         raise cs.ChatProviderError(provider=cst.provider, message="Provider unavailable or returned no response", status_code=502)
+
+    if cst.selected_durable_text_only:
+        # Accounting above owns provider consumption, including rejected projections.
+        cs._validate_selected_durable_provider_result(cst.llm_response)
 
     # Cache content text for moderation/usage when content is non-string
     cst.content_text_for_usage = cs._extract_text_from_content(cst.content_to_save)

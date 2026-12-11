@@ -117,8 +117,8 @@ export const Header: React.FC<Props> = ({
   const [shareError, setShareError] = React.useState<string | null>(null)
   const [copiedShareId, setCopiedShareId] = React.useState<string | null>(null)
   const headerActionPolicy = React.useMemo(
-    () => getHeaderActionPolicy(location.pathname),
-    [location.pathname]
+    () => getHeaderActionPolicy(location.pathname, location.search),
+    [location.pathname, location.search]
   )
   const isChatRoute = headerActionPolicy.showChatSessionActions
   // CM-12: a branch leads back to the chat it came from. Opening it through

@@ -266,7 +266,7 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
 
     // Route consolidation query preservation
     expect(buildChatWorkspaceRedirectTarget("?workspace=ws-alpha&chat=c-9")).toBe(
-      "/chat?workspace=ws-alpha&chat=c-9"
+      "/chat?workspace=ws-alpha&chat=c-9&mode=workspace"
     )
     expect(buildChatWorkspaceRedirectTarget("")).toBe("/chat?mode=agent")
   })

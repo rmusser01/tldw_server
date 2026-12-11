@@ -214,7 +214,7 @@ export const clearFlashcardsGenerateHandoffs = async (): Promise<void> => {
 export const buildFlashcardsGenerateRoute = (token?: string | null): string => {
   if (!token) return "/flashcards?tab=importExport"
   if (!TOKEN_PATTERN.test(token)) throw handoffError("The source transfer could not be opened. Try again from the source.")
-  return `/flashcards?tab=importExport&generate_handoff=${token}`
+  return `/flashcards?tab=create&tool=generate&generate_handoff=${token}`
 }
 
 // Old URLs have no verified owner. Never hydrate their text or provenance.

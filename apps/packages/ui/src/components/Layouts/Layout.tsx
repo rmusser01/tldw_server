@@ -1,6 +1,7 @@
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { HistorySelectionProvider, useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { WorkspaceChatRouteSearchContext } from "@/hooks/chat/useWorkspaceChatCheckpoint"
 import { formatSelectedHistory } from "@/db/dexie/helpers"
 import React, { lazy, Suspense, useContext, useState } from "react"
 
@@ -34,12 +35,12 @@ import { useLayoutEffectsOwner } from "@/hooks/useLayoutEffectsOwner"
 import { useChatSidebar } from "@/hooks/useFeatureFlags"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { ChatSidebar } from "@/components/Common/ChatSidebar"
-import { isMainChatRoute } from "./header-action-policy"
+import { getChatWorkspaceRouteKey, isMainChatRoute } from "./header-action-policy"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { setSettingsReturnTo } from "@/utils/settings-return"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
-import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
+import { CHAT_WORKSPACE_PATH, VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { useSetting } from "@/hooks/useSetting"
 import { CHAT_BACKGROUND_IMAGE_SETTING } from "@/services/settings/ui-settings"
 import { useStoreMessageOption } from "@/store/option"
@@ -72,6 +73,7 @@ const CurrentChatModelSettings = lazy(() =>
 )
 
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
+import { useTutorialStore } from "@/store/tutorials"
 import { DemoModeProvider, useDemoMode } from "@/context/demo-mode"
 
 type OptionLayoutProps = {
@@ -120,6 +122,10 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const confirmDanger = useConfirmDanger()
   const shellSidebarEnabled = !hideHeader && !hideSidebar
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const activeTutorialId = useTutorialStore((state) => state.activeTutorialId)
+  React.useEffect(() => {
+    if (activeTutorialId) setSidebarOpen(false)
+  }, [activeTutorialId])
   const [chatSidebarOpenResetKey, setChatSidebarOpenResetKey] = useState(0)
   const signalChatSidebarOpen = React.useCallback(() => {
     setChatSidebarOpenResetKey((value) => value + 1)
@@ -152,7 +158,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   }, [sidebarRouteKey, hideHeader, retireModelSettings])
   const pendingSidebarOpenRef = React.useRef<string | null>(null)
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING)
-  const isChatScreen = location.pathname === "/chat"
+  const isChatScreen = location.pathname === "/chat" && isMainChatRoute(location.pathname, location.search)
   const shouldRenderChatSidebar =
     showChatSidebar &&
     shellSidebarEnabled &&
@@ -168,7 +174,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   // The drawer is named after what ChatSidebar shows on this route (XP-11).
   const mobileSidebarTitle = location.pathname.startsWith("/knowledge")
     ? t("common:knowledgeSidebar.title", "Knowledge history")
-    : isMainChatRoute(location.pathname)
+    : isMainChatRoute(location.pathname, location.search)
       ? t("common:chatSidebar.title", "Chats")
       : t("common:chatSidebar.menuTitle", "Menu")
   const chatScreenBackgroundStyle =
@@ -788,16 +794,21 @@ function RootLayoutShell({
       </LayoutShellContext.Provider>
     </DemoModeProvider>
   )
+  const workspaceRouteKey = getChatWorkspaceRouteKey(location.pathname, location.search) ??
+    ([CHAT_WORKSPACE_PATH, "/research-workspace"].includes(location.pathname) ? location.pathname : null)
+  const isPlaygroundRoute = ["/chat", "/model-playground"].includes(location.pathname)
   return (
     <HistorySelectionProvider
-      key={["/chat", "/model-playground"].includes(location.pathname) ? "chat" : "sidebar"}
-      storageKey="tldw-h1-playground-reference"
+      key={workspaceRouteKey ?? (isPlaygroundRoute ? "chat" : "sidebar")}
+      storageKey={workspaceRouteKey ? undefined : "tldw-h1-playground-reference"}
       onCapture={(capture) => {
         const display = formatSelectedHistory(capture)
         useStoreMessageOption.setState({ history: display.history, messages: display.messages })
       }}
     >
-      {content}
+      <WorkspaceChatRouteSearchContext.Provider value={location.search}>
+        {content}
+      </WorkspaceChatRouteSearchContext.Provider>
     </HistorySelectionProvider>
   )
 }

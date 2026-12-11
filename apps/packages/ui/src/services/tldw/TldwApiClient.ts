@@ -1068,13 +1068,17 @@ export interface ResearchRunResponse {
   chat_id?: string | null
 }
 
+export interface ChatTurnIdentity {
+  user_message_id: string
+}
+
 export interface ChatCompletionRequest {
   tldw_history_selection_v1?: import("@/types/history-selection").HistorySelectionV1
   tldw_history_branch?: boolean
   tldw_history_edit_v1?: import("@/types/history-selection").HistoryEditTargetV1
   tldw_history_server_existing_input_v1?: import("@/types/history-selection").HistorySelectionV1
   metadata?: Record<string, unknown>
-  messages: ChatMessage[]
+  messages: readonly ChatMessage[]
   model: string
   routing?: {
     strategy?: "llm_router" | "rules_router"
@@ -1101,6 +1105,10 @@ export interface ChatCompletionRequest {
   max_tool_calls?: number
   save_to_db?: boolean
   conversation_id?: string
+  tldw_turn?: ChatTurnIdentity & {
+    result_v1?: import("@/types/history-durable-turn").HistoryDurableResultV1
+    history_v1?: import("@/types/history-durable-turn").HistoryDurableEnvelopeV1
+  }
   history_message_limit?: number
   history_message_order?: string
   slash_command_injection_mode?: string
@@ -1757,7 +1765,7 @@ type TldwProvidersStatus = {
 // module-level TTL cache + in-flight dedup (mirroring the apiSend pattern)
 // collapses the resulting burst into one request per TTL window.
 const PROVIDERS_STATUS_CACHE_TTL_MS = 60_000
-let providersStatusCache: { revision: number; at: number; value: TldwProvidersStatus } | null = null
+let providersStatusCache: { at: number; revision: number; value: TldwProvidersStatus } | null = null
 let providersStatusInFlight: { revision: number; request: Promise<TldwProvidersStatus> } | null = null
 
 const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
@@ -1773,22 +1781,22 @@ const getProvidersStatusCached = async (): Promise<TldwProvidersStatus> => {
   if (providersStatusInFlight?.revision === revision) {
     return providersStatusInFlight.request
   }
-  const request = (async () => {
-    try {
-      const value = (await bgRequest<any>({
-        path: '/api/v1/config/providers',
-        method: 'GET'
-      })) as TldwProvidersStatus
-      if (revision !== getAuthConnectionRevision())
-        throw createServicePromptScopeChangedError()
-      providersStatusCache = { revision, at: Date.now(), value }
-      return value
-    } finally {
-      if (providersStatusInFlight?.request === request) {
-        providersStatusInFlight = null
-      }
+  const request = bgRequest<TldwProvidersStatus>({
+    path: '/api/v1/config/providers',
+    method: 'GET',
+    // This domain owns singleflight; generic GET sharing does not distinguish single-user credentials.
+    abortSignal: new AbortController().signal
+  }).then(value => {
+    if (revision !== getAuthConnectionRevision()) {
+      throw createServicePromptScopeChangedError()
     }
-  })()
+    providersStatusCache = { at: Date.now(), revision, value }
+    return value
+  }).finally(() => {
+    if (providersStatusInFlight?.request === request) {
+      providersStatusInFlight = null
+    }
+  })
   providersStatusInFlight = { revision, request }
   return request
 }
@@ -1815,9 +1823,10 @@ export class TldwApiClientBase {
   private domainCacheAccountRevision = -1
   private domainCacheRevision = 0
   private openApiCache: {
+    revision: number
     paths?: Promise<Set<string> | null>
     resolvedPaths: Map<string, string>
-  } = { resolvedPaths: new Map() }
+  } = { revision: -1, resolvedPaths: new Map() }
 
   constructor() {
     this.storage = createSafeStorage({
@@ -1841,8 +1850,8 @@ export class TldwApiClientBase {
           : config?.serverUrl || DEFAULT_SERVER_URL
         ).replace(/\/$/, "")
     if (this.baseUrl && this.baseUrl !== nextBaseUrl) {
-      // Readers already in flight finish against their original cache.
-      this.openApiCache = { resolvedPaths: new Map() }
+      // Retire in-flight path lookups for the previous server.
+      this.openApiCache = { revision: -1, resolvedPaths: new Map() }
     }
     this.baseUrl = nextBaseUrl
 
@@ -3139,8 +3148,16 @@ export class TldwApiClientBase {
     return path.replace(/\{[^}]+\}/g, "{}")
   }
 
+  private getCurrentOpenApiCache() {
+    const revision = getAuthConnectionRevision()
+    if (this.openApiCache.revision !== revision) {
+      this.openApiCache = { revision, resolvedPaths: new Map() }
+    }
+    return this.openApiCache
+  }
+
   async getOpenApiPathSet(): Promise<Set<string> | null> {
-    const cache = this.openApiCache
+    const cache = this.getCurrentOpenApiCache()
     cache.paths ??= this.getOpenAPISpec().then(spec => {
       if (!spec?.paths || typeof spec.paths !== "object") {
         delete cache.paths
@@ -3155,7 +3172,8 @@ export class TldwApiClientBase {
     key: string,
     candidates: string[]
   ): Promise<AllowedPath> {
-    const { resolvedPaths } = this.openApiCache
+    const cache = this.getCurrentOpenApiCache()
+    const { resolvedPaths } = cache
     const cached = resolvedPaths.get(key)
     if (cached) return cached as AllowedPath
     const fallback = candidates[0] as AllowedPath
@@ -3163,6 +3181,9 @@ export class TldwApiClientBase {
       throw new Error(`No path candidates provided for ${key}`)
     }
     const specPaths = await this.getOpenApiPathSet().catch(() => null)
+    if (cache !== this.openApiCache || cache.revision !== getAuthConnectionRevision()) {
+      throw createServicePromptScopeChangedError()
+    }
     if (!specPaths) return fallback
 
     const specShapes = new Set(
@@ -3223,7 +3244,12 @@ export class TldwApiClientBase {
     }>
     any_configured: boolean
   }> {
-    return await getProvidersStatusCached()
+    const revision = getAuthConnectionRevision()
+    const value = await getProvidersStatusCached()
+    if (revision !== getAuthConnectionRevision()) {
+      throw createServicePromptScopeChangedError()
+    }
+    return value
   }
 
 
@@ -3368,17 +3394,17 @@ export class TldwApiClientBase {
     options?: ChatCompletionRequestOptions
   ): Promise<Response> {
     // Non-stream request via background
+    const path = `/api/v1/chat/completions${options?.scope ? this.buildQuery(toChatScopeParams(options.scope)) : ""}` as const
     captureChatRequestDebugSnapshot({
-      endpoint: "/api/v1/chat/completions",
+      endpoint: path,
       method: "POST",
       mode: "non-stream",
       body: request,
       metadata: options?.debugMetadata
     })
     const scopeFields = requestScopeFields(options?.requestScope)
-    // Feeds the model chip's readiness (CC-01).
     const res = await trackChatModelRequestOutcome(chatModelOutcomeTarget(request), () => bgRequest<Response>({
-      path: '/api/v1/chat/completions',
+      path,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...scopeFields.headers },
       body: request,
@@ -3398,38 +3424,8 @@ export class TldwApiClientBase {
     return createJsonResponseLike(data, { status: 200 })
   }
 
-  async *streamChatCompletion(request: ChatCompletionRequest, options?: ChatCompletionStreamOptions): AsyncGenerator<any, void, unknown> {
-    request = { ...request, stream: true }
-    captureChatRequestDebugSnapshot({
-      endpoint: "/api/v1/chat/completions",
-      method: "POST",
-      mode: "stream",
-      body: request,
-      metadata: options?.debugMetadata
-    })
-    const scopeFields = requestScopeFields(options?.requestScope)
-    for await (const line of bgStream({
-      path: '/api/v1/chat/completions',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...scopeFields.headers
-      },
-      body: request,
-      abortSignal: options?.signal,
-      onDispatch: options?.onDispatch,
-      streamIdleTimeoutMs: options?.streamIdleTimeoutMs,
-      ...(scopeFields.servicePromptConfig
-        ? { servicePromptConfig: scopeFields.servicePromptConfig }
-        : {})
-    })) {
-      try {
-        const parsed = JSON.parse(line)
-        yield parsed
-      } catch (e) {
-        // Ignore non-JSON lines
-      }
-    }
+  async *streamChatCompletion(request: Readonly<ChatCompletionRequest>, options?: ChatCompletionStreamOptions): AsyncGenerator<any, void, unknown> {
+    yield* chatRagMethods.streamChatCompletion(request, options)
   }
 
   // RAG Methods
@@ -4312,8 +4308,7 @@ export class TldwApiClientBase {
       }
     }
 
-    // Runtime implementation is the chat-rag mixin (ownership-guarded).
-    return list.map((c) => (this as unknown as TldwApiClientCore).normalizeChatSummary(c))
+    return list.map((c) => chatRagMethods.normalizeChatSummary(c))
   }
 
   async listChatsWithMeta(
@@ -4497,8 +4492,7 @@ export class TldwApiClientBase {
       headers: { ...scopeFields.headers, "Content-Type": "application/json" },
       body: payload
     })
-    // Runtime implementation is the chat-rag mixin (ownership-guarded).
-    return (this as unknown as TldwApiClientCore).normalizeChatSummary(res)
+    return chatRagMethods.normalizeChatSummary(res)
   }
 
   async deleteChat(
@@ -4544,9 +4538,7 @@ export class TldwApiClientBase {
       path: `/api/v1/chats/${cid}/restore${query}`,
       method: "POST"
     })
-    // normalizeChatSummary's runtime implementation is the chat-rag mixin
-    // (pinned by the prototype-ownership guard); typed via the merged core.
-    return (this as unknown as import("./TldwApiClient").TldwApiClientCore).normalizeChatSummary(res)
+    return chatRagMethods.normalizeChatSummary(res)
   }
 
   async createConversationShareLink(

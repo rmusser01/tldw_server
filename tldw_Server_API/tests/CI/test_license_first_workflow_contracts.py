@@ -27,6 +27,12 @@ EXPECTED_PERMISSIONS = {
 }
 
 
+def test_ci_workflow_fits_github_file_limit() -> None:
+    workflow = REPO_ROOT / ".github/workflows/ci.yml"
+    size = workflow.stat().st_size
+    assert size <= 500_000, f"{workflow.name} is {size:,} bytes; GitHub rejects workflows over 500 KB"
+
+
 @pytest.mark.parametrize(
     ("workflow_name", "profile", "flag"),
     [

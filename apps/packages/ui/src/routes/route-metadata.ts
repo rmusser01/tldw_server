@@ -369,7 +369,7 @@ export const ROUTE_METADATA = [
     availability: webAndExtension,
     nav: "hidden",
     requiresBackend: true,
-    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-151 / Horizon 3)."
+    rationale: "Compatibility redirect to the unified /chat workbench for workspace source staging and runtime status (ADR-151 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",

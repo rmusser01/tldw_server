@@ -50,6 +50,7 @@ class StreamingPipelineRequest:
     forward_usage_chunk: bool | None = None
     capture_provider_reasoning: bool | None = None
     retain_reasoning: bool | None = None
+    selected_text_event_is_supported: Callable[[Any], bool] | None = None
     defer_provider_finish: bool | None = None
 
 
@@ -80,6 +81,7 @@ def create_chat_streaming_response(
         "forward_usage_chunk": request.forward_usage_chunk,
         "capture_provider_reasoning": request.capture_provider_reasoning,
         "retain_reasoning": request.retain_reasoning,
+        "selected_text_event_is_supported": request.selected_text_event_is_supported,
         "defer_provider_finish": request.defer_provider_finish,
     }
     factory_kwargs.update(
@@ -239,6 +241,42 @@ def _stream_usage_recorder(
     )
 
 
+async def _publish_stream_usage(
+    cst: "StreamCall", stream_usage: cs._StreamUsage | None, full_reply: str = "", *, wait: bool
+) -> None:
+    record = _stream_usage_recorder(cst, stream_usage, full_reply)
+    if record is not None and cst.native_persistence == "selected_durable_text":
+        # Use the accounting loop's existing owner; a disconnected response cannot cancel this write.
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        cst.stream_usage_done = done
+
+        async def record_and_notify():
+            try:
+                await record()
+            finally:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(done.set_result, None)
+
+        if cs.submit_accounting(record_and_notify):
+            if cst.on_usage_claimed is not None:
+                cst.on_usage_claimed()
+        else:
+            done.set_result(None)
+    elif record is not None:
+        cs.submit_accounting(record)
+    if wait and cst.stream_usage_done is not None:
+        await asyncio.shield(cst.stream_usage_done)
+
+
+def _selected_result_unverified() -> StopStreamWithError:
+    return StopStreamWithError(
+        message="Selected durable result could not be verified.",
+        error_type="history_result_error",
+        code="selected_durable_result_unverified",
+    )
+
+
 async def save_callback(
     cst: "StreamCall",
     full_reply: str,
@@ -251,17 +289,31 @@ async def save_callback(
 ):
     # The usage row and the token commit, once per stream, detached: a client drop or a failure during the
     # save below must not lose it (an early end records in _finalize_stream)
-    record = _stream_usage_recorder(cst, stream_usage, full_reply)
-    if record is not None:
-        cs.submit_accounting(record)
+    selected = cst.native_persistence == "selected_durable_text"
+    await _publish_stream_usage(cst, stream_usage, full_reply, wait=selected)
     saved_message_id: str | None = None
     tool_execution_payload: list[dict[str, Any]] | None = None
     structured_events: list[dict[str, Any]] = []
-    full_reply_to_save, post_stream_blocked, moonshot_reasoning = await cs.prepare_saved_stream_reply(
-        full_reply, functools.partial(_moderation_pipeline._apply_stream_output_policies, cst), retain_reasoning=_retain_stream_reasoning(cst),
-        provider_reasoning=provider_reasoning
-        if provider_reasoning and cs.official_moonshot_chat_base_url(cst.selected_provider, cst.cleaned_args) else None,
-    )
+    if selected:
+        if (
+            not generation or generation.get("generation_status") not in {"complete", "length"}
+            or generation.get("finish_reason") not in {None, "stop", "length"}
+            or tool_calls or function_call or not full_reply
+        ):
+            raise _selected_result_unverified()
+        full_reply_to_save, post_stream_blocked = await _moderation_pipeline._apply_stream_output_policies(
+            cst, full_reply, enforce_resolved_action=True,
+        )
+        await _await_mandatory_moderation_audits(cst)
+        if post_stream_blocked:
+            raise StopStreamWithError(message="Output violates moderation policy", error_type="output_moderation_block")
+        moonshot_reasoning = None
+    else:
+        full_reply_to_save, post_stream_blocked, moonshot_reasoning = await cs.prepare_saved_stream_reply(
+            full_reply, functools.partial(_moderation_pipeline._apply_stream_output_policies, cst), retain_reasoning=_retain_stream_reasoning(cst),
+            provider_reasoning=provider_reasoning
+            if provider_reasoning and cs.official_moonshot_chat_base_url(cst.selected_provider, cst.cleaned_args) else None,
+        )
 
     if cst.structured_request_context is not None:
         try:
@@ -335,15 +387,22 @@ async def save_callback(
             generation_metadata=cs._stream_generation_metadata(generation, model=cst.model, provider=cst.selected_provider),
             moonshot_reasoning=moonshot_reasoning,
         )
-        saved_message_id = await cs.save_assistant_message(
-            chat_db=cst.chat_db,
-            conversation_id=cst.final_conversation_id,
-            save_message_fn=cst.save_message_fn,
-            payload=message_payload,
-        )
+        try:
+            saved_message_id = await cs.save_assistant_message(
+                chat_db=cst.chat_db,
+                conversation_id=cst.final_conversation_id,
+                save_message_fn=cst.save_message_fn,
+                payload=message_payload,
+            )
+        except Exception as error:
+            if selected:
+                raise _selected_result_unverified() from error
+            raise
+    if selected and not saved_message_id:
+        raise _selected_result_unverified()
 
     if (
-        not post_stream_blocked
+        not selected and not post_stream_blocked
         and cs.should_run_legacy_tool_autoexec(cst.cleaned_args)
         and isinstance(tool_calls, list)
         and tool_calls
@@ -543,9 +602,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                 return
             # Recorded and committed, never refunded: the stream was read (TASK-13953). Detached, because a
             # cancelled stream's teardown may cut any await here.
-            record = _stream_usage_recorder(cst, stream_usage)
-            if record is not None:
-                cs.submit_accounting(record)
+            await _publish_stream_usage(cst, stream_usage, wait=not cancelled and cst.native_persistence == "selected_durable_text")
 
         generator = cs.create_chat_streaming_response(
             request=cs.StreamingPipelineRequest(
@@ -567,17 +624,21 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                 forward_usage_chunk=cst.forward_usage_chunk,
                 capture_provider_reasoning=cst.capture_moonshot_reasoning or None,
                 retain_reasoning=_retain_stream_reasoning(cst) or None,
+                selected_text_event_is_supported=(
+                    cs._selected_durable_stream_event_is_text if cst.native_persistence == "selected_durable_text" else None
+                ),
                 defer_provider_finish=True,
             ),
             stream_factory=cs.create_streaming_response_with_timeout,
         )
         try:
-            async for chunk in generator:
-                if "heartbeat" in chunk:
-                    stream_tracker.add_heartbeat()
-                else:
-                    stream_tracker.add_chunk()
-                yield chunk
+            async with contextlib.aclosing(generator) as outgoing:
+                async for chunk in outgoing:
+                    if "heartbeat" in chunk:
+                        stream_tracker.add_heartbeat()
+                    else:
+                        stream_tracker.add_chunk()
+                    yield chunk
         finally:
             if cst.mandatory_moderation_audit_tasks:
                 await asyncio.gather(*cst.mandatory_moderation_audit_tasks, return_exceptions=True)
@@ -825,6 +886,8 @@ async def _produce(cst: "StreamCall"):
             cs.provider_stream_error_payload(code)["error"]["message"],
             force=True,
         )
+    finally:
+        await cs.invoke_stream_close_bounded(cst.streaming_generator.aclose)
 
 
 async def _gen(cst: "StreamCall"):
@@ -951,6 +1014,7 @@ async def run_streaming_call(cst: "StreamCall") -> cs.StreamingResponse:
     cst.stream_metrics_recorded = False
     cst.stream_failure_recorded = False
     cst.stream_usage_recorded = False  # one usage row per stream, however it ends (TASK-13953)
+    cst.stream_usage_done = None
     cst.raw_stream_iter: AsyncIterator[str] | Iterator[str] | None = None
     cst.queue_for_exec = None
     cst.queue_future: asyncio.Future[Any] | None = None
@@ -1145,10 +1209,13 @@ async def run_streaming_call(cst: "StreamCall") -> cs.StreamingResponse:
     # selection, where the server owns settlement. Other save_to_db clients
     # retry an unanswered turn with tldw_retry_failed_turn, and that contract
     # needs the failed turn to have no saved reply.
-    cst.keep_partial_replies = bool(cst.should_persist and cst.native_persistence)
+    selected = cst.native_persistence == "selected_durable_text"
+    cst.keep_partial_replies = bool(cst.should_persist and cst.native_persistence and not selected)
 
     cst.client_moonshot_history = not cst.should_persist and cst.cleaned_args.get("_chat_moonshot_reasoning_history") is True
-    cst.capture_moonshot_reasoning = bool(cst.should_persist and cst.final_conversation_id) or cst.client_moonshot_history
+    cst.capture_moonshot_reasoning = not selected and (
+        bool(cst.should_persist and cst.final_conversation_id) or cst.client_moonshot_history
+    )
 
     tracked_streaming_generator = functools.partial(cs._streaming_pipeline.tracked_streaming_generator, cst)
 

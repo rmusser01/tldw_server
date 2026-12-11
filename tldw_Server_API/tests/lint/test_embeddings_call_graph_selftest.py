@@ -20,9 +20,9 @@ SCRIPT = REPO / "Helper_Scripts/ci/embeddings_call_graph.py"
 pytestmark = pytest.mark.slow
 
 
-def _run(script: Path, *args: str) -> subprocess.CompletedProcess:
+def _run(script: Path, *args: str, cwd: Path = REPO) -> subprocess.CompletedProcess:
     return subprocess.run(  # nosec B603 - fixed argv
-        [sys.executable, "-I", str(script), *args], cwd=REPO, capture_output=True, text=True, timeout=300, check=False
+        [sys.executable, "-I", str(script), *args], cwd=cwd, capture_output=True, text=True, timeout=300, check=False
     )
 
 
@@ -31,6 +31,32 @@ def test_selftest_reports_every_blocking_call_on_a_loop_frame():
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SELFTEST OK" in result.stdout
+
+
+def test_the_scan_does_not_skip_a_source_moved_out_of_its_root(tmp_path, monkeypatch):
+    from Helper_Scripts.ci.embeddings_call_graph import git
+
+    for name in (
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    git("init", "--quiet")
+    git("config", "--local", "diff.renames", "true")
+
+    source = Path("tldw_Server_API/app/fixture.py")
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    git("add", "--", source.as_posix())
+    base = git("write-tree").decode().strip()
+    git("mv", "--", source.as_posix(), "moved_fixture.py")
+    head = git("write-tree").decode().strip()
+
+    result = _run(SCRIPT, "--worktree", "--enforce", "--only-if-changed", base, head, cwd=tmp_path)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "sink(s) not defined where the scan looks" in result.stderr
 
 
 def test_allowlist_failure_is_enforced(tmp_path):

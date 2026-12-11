@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
 
+from anyio import CancelScope
 from fastapi import (
     APIRouter,
     Body,
@@ -804,12 +805,34 @@ def _attach_credential_runtime_cleanup(
     stream_error_state: dict[str, Any] | None = None,
     *,
     sanitize_provider_errors: bool = True,
-    initial_metadata: dict[str, Any] | None = None,
+    decorate_body: Callable[[Any], Any] | None = None,
+    on_close: Callable[[], Any] | None = None,
 ) -> Any:
     """Keep credentials alive through streaming and release them on termination."""
     body_iterator = response.body_iterator
+    closed = False
 
-    async def iterator():
+    async def close_once():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        with CancelScope(shield=True):
+            try:
+                await _close_provider_stream_iterator(body_iterator)
+            finally:
+                try:
+                    if on_close is not None:
+                        await on_close()
+                finally:
+                    await runtime.close()
+
+    async def replay():
+        if not sanitize_provider_errors:
+            async for chunk in body_iterator:
+                yield chunk
+            return
+
         error_emitted = False
 
         async def emit(chunk: Any):
@@ -830,26 +853,40 @@ def _attach_credential_runtime_cleanup(
             error_emitted = error_emitted or error_code is not None
             yield _provider_stream_error_frame_for_code(error_code) if error_code else chunk
 
+        for chunk in initial_chunks:
+            async for emitted_chunk in emit(chunk):
+                yield emitted_chunk
+        async for chunk in body_iterator:
+            async for emitted_chunk in emit(chunk):
+                yield emitted_chunk
+
+    async def owned_body():
+        replayed = replay()
+        outgoing = decorate_body(replayed) if decorate_body is not None else replayed
         try:
-            if initial_metadata is not None:
-                yield sse_data(initial_metadata)
-            if not sanitize_provider_errors:
-                async for chunk in body_iterator:
-                    yield chunk
-                return
-            for chunk in initial_chunks:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
-            async for chunk in body_iterator:
-                async for emitted_chunk in emit(chunk):
-                    yield emitted_chunk
+            async for chunk in outgoing:
+                yield chunk
         finally:
             try:
-                await _close_provider_stream_iterator(body_iterator)
+                await outgoing.aclose()
             finally:
-                await runtime.close()
+                await close_once()
 
-    response.body_iterator = iterator()
+    response.body_iterator = owned_body()
+    stream_response = response.stream_response
+
+    async def stream_with_cleanup(send):
+        try:
+            await stream_response(send)
+        finally:
+            # Send can fail while the generator is suspended at its first yield.
+            with CancelScope(shield=True):
+                try:
+                    await response.body_iterator.aclose()
+                finally:
+                    await close_once()
+
+    response.stream_response = stream_with_cleanup
     return response
 
 
@@ -2793,6 +2830,20 @@ class _ChatCompletionDeps:
 _CHAT_COMPLETION_DEPS = _ChatCompletionDeps()
 
 
+_verify_selected_durable_wire = _completion_admission.verify_selected_durable_wire
+
+
+_settle_selected_durable_result = _completion_preparation._settle_selected_durable_result
+
+
+def _is_provider_fallback_enabled() -> bool:
+    """Return whether provider fallback is enabled, honoring an env override."""
+    env_val = os.getenv("CHAT_ENABLE_PROVIDER_FALLBACK")
+    if env_val is not None:
+        return _shared_is_truthy(env_val)
+    return ENABLE_PROVIDER_FALLBACK
+
+
 async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
     """Load the owner's saved text after validating the client-supplied payload."""
     message = state.request_data.messages[-1]
@@ -2806,14 +2857,18 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(_db_deps.get_media_db_for_user)(state.request, state.current_user) as media_db:
+    media_db_dependency = _db_deps.get_media_db_for_user
+    media_db_dep = state.request.app.dependency_overrides.get(
+        media_db_dependency, media_db_dependency
+    )
+    async with asynccontextmanager(media_db_dep)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
             _media_analysis.read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
-    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    media_estimated_tokens = _chat_service.estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
     context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
@@ -2855,6 +2910,16 @@ def _chat_completion_dependencies(endpoint_id: str) -> list:
 @router.post(
     "/completions",
     response_model=ChatCompletionResponse,
+    openapi_extra={
+        "x-tldw-selected-durable-turn": {
+            "version": 1,
+            "history": "h1_single_input_v1",
+            "result": "rag_source_v1",
+            "request_digest": "history_context_wire_v1",
+            "recovery_read": "protected_live_v1",
+            "inference_guarantee": "multiple_results_possible",
+        }
+    },
     summary="Create chat completion (OpenAI-compatible)",
     description=(
         "Generates an assistant response using the configured LLM provider. "
@@ -2931,10 +2996,25 @@ async def create_chat_completion(
         if (
             request_data.conversation_id
             or request_data.character_id
+            or request_data.tldw_turn is not None
+            or request_data.tldw_continuation is not None
             or request_data.tldw_history_selection_v1
             or request_data.tldw_history_server_existing_input_v1
+            or scope_type == "workspace"
+            or workspace_id is not None
         ):
             raise HTTPException(400, "Media analysis requires a standalone completion.")
+        if (
+            str(request_data.model or "").strip().lower() == "auto"
+            or "models" in (request_data.extra_body or {})
+        ):
+            raise HTTPException(
+                400,
+                detail={
+                    "code": "media_analysis_explicit_model_required",
+                    "message": "Choose one model without fallbacks for saved-media analysis.",
+                },
+            )
         request_data.save_to_db = False
         if request_data.max_tokens is None and request_data.max_completion_tokens is None:
             request_data.max_tokens = 4096
@@ -2958,13 +3038,13 @@ async def create_chat_completion(
 
     # Capture raw model/provider input before any normalization for later decisions
     state.raw_model_input = state.request_data.model
-    raw_api_provider_input = getattr(state.request_data, "api_provider", None)
-    state.explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
+    state.raw_api_provider_input = getattr(state.request_data, "api_provider", None)
+    state.explicit_provider_requested = bool(str(state.raw_api_provider_input or "").strip())
     auto_model_requested = str(state.raw_model_input or "").strip().lower() == "auto"
     state.explicit_model_requested = bool(str(state.raw_model_input or "").strip()) and not auto_model_requested
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
-        ENABLE_PROVIDER_FALLBACK
+        _is_provider_fallback_enabled()
         and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )
@@ -3051,8 +3131,7 @@ async def create_chat_completion(
             # Slash command handling: compute, moderate, then optionally inject
             await _completion_admission.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)
 
-            # Billing and the usage-quota check below size the request with the
-            # estimate admission already made for this body.
+            # Reuse admission's estimate, which excludes persistence-only envelopes.
             _estimated_request_tokens = state._estimated_request_tokens
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
@@ -3143,7 +3222,7 @@ async def create_chat_completion(
                 # For streaming: the callback handles recording via apply_usage_delta
                 # directly, so __aexit__ only needs to run for non-streaming paths
                 # (where record_actual was called before __aexit__).
-                if state._billing_enforcer is not None and state._billing_enforcer_entered:
+                if state._billing_enforcer is not None and state._billing_enforcer_entered and not state.request_data.stream:
                     try:
                         await state._billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_exit_err:

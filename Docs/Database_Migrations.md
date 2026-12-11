@@ -2,10 +2,14 @@ Database Migrations Overview
 
 This project maintains multiple logical databases with distinct migration registries:
 
-- Content databases (Media/ChaCha/etc.)
+- Media database
   - Registry: `schema_version` (single-row integer) and `schema_migrations` (for legacy tracking via the DatabaseMigrator).
   - Location: Managed primarily within the package-native `tldw_Server_API/app/core/DB_Management/media_db` package and the `db_migration.py` helper.
   - Backends: SQLite (default) and PostgreSQL (optional). PostgreSQL migrations are applied inline via helper methods on `MediaDatabase`.
+
+- ChaChaNotes content database
+  - Registry: `db_schema_version`, with the `rag_char_chat_schema` row.
+  - Location: the backend-specific ordered steps in `DB_Management/chacha/migrations/` and the historical bootstrap ladder.
 
 - Evaluations/Audit databases
   - Registry: `schema_version` and `migrations` tables for applied steps and verification.
@@ -18,7 +22,8 @@ Why two registries?
 
 Guidance
 
-- When changing Media/ChaCha schema: update `MediaDatabase._CURRENT_SCHEMA_VERSION` and add inline migration helpers or SQLite migration SQL files (under `DB_Management/migrations/`).
+- When changing the Media schema: update `MediaDatabase._CURRENT_SCHEMA_VERSION` and add the migration to the owning backend's catalog.
+- When changing ChaChaNotes: advance the affected `CharactersRAGDB` version, append the step to its backend registry, and update the structure pins.
 - When changing Evaluations/Audit schema: update the appropriate migration module and record the step in the module’s registry tables.
 - Keep tests aligned with the registry logic: content tests should validate `schema_version` and FTS/RLS; evaluation tests should validate both `schema_version` and `migrations` integrity.
 
@@ -102,6 +107,37 @@ Do not delete WAL files to clear the error: they can contain committed data.
 Alternatively, restore the verified backup into a separate empty target, apply
 the upgrade there and compare records before switching deployments. Do not run an
 older binary on the migrated copy or merge a backup over a live data directory.
+
+## Chat and Document Workspace catalog upgrade
+
+The current ChaChaNotes versions are SQLite 92 and PostgreSQL 98. Two
+lineages previously used SQLite 86 and PostgreSQL 92 for different catalogs.
+The 86-to-87 and 92-to-93 steps handle either starting catalog and add
+Research Study publication receipts. The following steps retain dev's
+Persona video, conversation scope epoch, and unbound Workspace revision
+changes in order. The final 91-to-92 and 97-to-98 steps reconcile databases
+that already passed the original collision, including databases already
+at dev's Workspace revision schema.
+
+The upgrade retains existing Chat history and sequence values, startup and
+provenance receipts, Document Workspace links, Study publications, and Persona
+data. It does not infer insertion order for older messages.
+
+Drain all server and worker processes using the database and retain a verified
+pre-upgrade backup before starting the upgraded software. The older binaries
+cannot reopen the new schema. A rollback requires restoring the pre-upgrade
+backup into a separate target, not merely restarting an older binary or
+changing the schema version marker.
+
+On PostgreSQL, have the schema owner finish the migration before starting a
+separate runtime role. Verify that Chat writers can insert into the message
+insertion ledger and use its sequence, and that the runtime can read the ledger
+and use the existing conversation lock. If Document Workspace is enabled,
+verify its runtime needs on the link table with ordinary owner-scoped reads
+and writes. Keep forced row-level security enabled. Do not grant migration
+version writes or schema ownership to the runtime role. See the
+[PostgreSQL setup guide](Development/POSTGRES_SETUP_GUIDE.md) for the owner and
+runtime separation.
 
 ## SQLite Media search indexes
 

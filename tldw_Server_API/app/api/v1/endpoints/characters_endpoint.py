@@ -12,6 +12,7 @@ import struct
 import zlib
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
+from weakref import WeakValueDictionary
 
 #
 # Third-party Libraries
@@ -208,6 +209,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     RestoreWindowExpiredError,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
 import tldw_Server_API.app.core.Character_Chat.character_limits as _character_limits
 import tldw_Server_API.app.core.Character_Chat.character_rate_limiter as _character_rate_limiter
@@ -243,6 +245,9 @@ _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP = 200
 _EXEMPLAR_SEARCH_HYBRID_MIN_POOL = 40
 _EXEMPLAR_SEARCH_HYBRID_VECTOR_WEIGHT = 0.55
 _EXEMPLAR_SEARCH_HYBRID_LEXICAL_WEIGHT = 0.45
+_EXEMPLAR_MUTATION_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str | None, int], asyncio.Lock] = (
+    WeakValueDictionary()
+)
 _CHARACTERS_RESTORE_RETENTION_ENV_KEY = "CHARACTERS_RESTORE_RETENTION_DAYS"
 _CHARACTERS_RESTORE_RETENTION_DEFAULT_DAYS = 30
 _CHARACTER_REVERT_FIELDS = (
@@ -560,6 +565,12 @@ def _convert_db_exemplar_to_response_model(exemplar_dict_from_db: dict[str, Any]
 def _resolve_exemplar_embedding_user_id(db: CharactersRAGDB) -> str | None:
     user_id = str(getattr(db, "client_id", "") or "").strip()
     return user_id or None
+
+
+def _exemplar_mutation_lock(db: CharactersRAGDB, character_id: int) -> asyncio.Lock:
+    """Keep row mutations and vector writes ordered for one collection on this server loop."""
+    key = (asyncio.get_running_loop(), _resolve_exemplar_embedding_user_id(db), character_id)
+    return _EXEMPLAR_MUTATION_LOCKS.setdefault(key, asyncio.Lock())
 
 
 def _sync_exemplar_embeddings_best_effort(
@@ -1193,43 +1204,45 @@ async def create_character_exemplars_endpoint(
 ):
     """Create one or multiple exemplars for a character."""
     try:
-        if not db.get_character_card_by_id(character_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Character with ID {character_id} not found.",
-            )
-
-        if isinstance(exemplar_payload, list):
-            if not exemplar_payload:
+        async with _exemplar_mutation_lock(db, character_id):
+            if not db.get_character_card_by_id(character_id):
                 raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Exemplar payload list cannot be empty.",
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Character with ID {character_id} not found.",
                 )
-            created_items: list[CharacterExemplarResponse] = []
-            created_rows_for_sync: list[dict[str, Any]] = []
-            with db.transaction():
-                for exemplar in exemplar_payload:
-                    flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
-                    created = db.add_character_exemplar(character_id, flattened)
-                    created_items.append(_convert_db_exemplar_to_response_model(created))
-                    created_rows_for_sync.append(created)
-            await asyncio.to_thread(
-                _sync_exemplar_embeddings_best_effort,
-                db=db,
-                character_id=character_id,
-                exemplars=created_rows_for_sync,
-            )
-            return created_items
 
-        flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
-        created = db.add_character_exemplar(character_id, flattened)
-        await asyncio.to_thread(
-            _sync_exemplar_embeddings_best_effort,
-            db=db,
-            character_id=character_id,
-            exemplars=[created],
-        )
-        return _convert_db_exemplar_to_response_model(created)
+            if isinstance(exemplar_payload, list):
+                if not exemplar_payload:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Exemplar payload list cannot be empty.",
+                    )
+                created_items: list[CharacterExemplarResponse] = []
+                created_rows_for_sync: list[dict[str, Any]] = []
+                with db.transaction():
+                    for exemplar in exemplar_payload:
+                        flattened = _flatten_character_exemplar_payload(exemplar.model_dump(exclude_none=False))
+                        created = db.add_character_exemplar(character_id, flattened)
+                        created_items.append(_convert_db_exemplar_to_response_model(created))
+                        created_rows_for_sync.append(created)
+                await await_owned_worker(
+                    asyncio.to_thread(
+                        _sync_exemplar_embeddings_best_effort,
+                        db=db,
+                        character_id=character_id,
+                        exemplars=created_rows_for_sync,
+                    )
+                )
+                return created_items
+
+            flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
+            created = db.add_character_exemplar(character_id, flattened)
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[created]
+                )
+            )
+            return _convert_db_exemplar_to_response_model(created)
     except InputError as e:
         raise map_db_error_to_http(e) from e
     except ConflictError as e:
@@ -1297,25 +1310,25 @@ async def update_character_exemplar_endpoint(
 ):
     """Update a character exemplar."""
     try:
-        if not db.get_character_card_by_id(character_id):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Character with ID {character_id} not found.",
+        async with _exemplar_mutation_lock(db, character_id):
+            if not db.get_character_card_by_id(character_id):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Character with ID {character_id} not found.",
+                )
+            flattened = _flatten_character_exemplar_payload(update_data.model_dump(exclude_unset=True))
+            updated = db.update_character_exemplar(character_id, exemplar_id, flattened)
+            if not updated:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+                )
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _sync_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplars=[updated]
+                )
             )
-        flattened = _flatten_character_exemplar_payload(update_data.model_dump(exclude_unset=True))
-        updated = db.update_character_exemplar(character_id, exemplar_id, flattened)
-        if not updated:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
-            )
-        await asyncio.to_thread(
-            _sync_exemplar_embeddings_best_effort,
-            db=db,
-            character_id=character_id,
-            exemplars=[updated],
-        )
-        return _convert_db_exemplar_to_response_model(updated)
+            return _convert_db_exemplar_to_response_model(updated)
     except InputError as e:
         raise map_db_error_to_http(e) from e
     except CharactersRAGDBError as e:
@@ -1347,30 +1360,31 @@ async def delete_character_exemplar_endpoint(
 ):
     """Soft-delete a character exemplar."""
     try:
-        existing = db.get_character_exemplar_by_id(character_id, exemplar_id, include_deleted=True)
-        if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+        async with _exemplar_mutation_lock(db, character_id):
+            existing = db.get_character_exemplar_by_id(character_id, exemplar_id, include_deleted=True)
+            if not existing:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
+                )
+
+            deleted = db.soft_delete_character_exemplar(character_id, exemplar_id)
+            if not deleted:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to delete exemplar '{exemplar_id}'.",
+                )
+            await await_owned_worker(
+                asyncio.to_thread(
+                    _delete_exemplar_embeddings_best_effort, db=db, character_id=character_id, exemplar_ids=[exemplar_id]
+                )
             )
 
-        deleted = db.soft_delete_character_exemplar(character_id, exemplar_id)
-        if not deleted:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to delete exemplar '{exemplar_id}'.",
+            return CharacterExemplarDeletionResponse(
+                message=f"Exemplar '{exemplar_id}' soft-deleted for character {character_id}.",
+                character_id=character_id,
+                exemplar_id=exemplar_id,
             )
-        _delete_exemplar_embeddings_best_effort(
-            db=db,
-            character_id=character_id,
-            exemplar_ids=[exemplar_id],
-        )
-
-        return CharacterExemplarDeletionResponse(
-            message=f"Exemplar '{exemplar_id}' soft-deleted for character {character_id}.",
-            character_id=character_id,
-            exemplar_id=exemplar_id,
-        )
     except CharactersRAGDBError as e:
         logger.error(f"DB error deleting exemplar {exemplar_id} for character {character_id}: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Failed to delete character exemplar") from e

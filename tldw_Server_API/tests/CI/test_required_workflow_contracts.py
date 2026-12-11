@@ -17,6 +17,13 @@ def _load(path: str) -> dict:
     return data
 
 
+def test_linux312_postgres_defaults_to_official_registry_and_keeps_overrides() -> None:
+    job = _load(".github/workflows/ci.yml")["jobs"]["full-suite-linux-312-shards"]
+    assert job["services"]["postgres"]["image"] == (
+        "${{ matrix.shard.postgres_image || 'docker.io/library/postgres:18-bookworm' }}"
+    )
+
+
 def _get_step(steps: list[dict], name: str) -> dict:
     matching = [step for step in steps if step.get("name") == name]
     assert matching, f"{name} step missing"
@@ -977,6 +984,30 @@ def test_full_suite_summaries_follow_the_selected_tier() -> None:
         assert job["needs"] == [shard_job, "changes", "admission", "await_license"]
         wanted = expected_if if summary_job == "full-suite-linux-312-summary" else release_if
         assert _normalize_ws(job["if"]) == _normalize_ws(wanted), summary_job
+
+
+def test_full_suite_regression_selectors_have_one_owner_per_matrix() -> None:
+    expected = {
+        "Chunking/test_code_source_spans.py": "ai-chunking-code-json-xml",
+        "Chunking/test_sentence_fallback.py": "ai-chunking-semantic-security",
+        "Chunking/test_stream_source_units.py": "ai-chunking-semantic-security",
+        "Embeddings/test_dedup_banding.py": "ai-embeddings-core",
+        "RAG_NEW/integration/test_rag_retrieval_owner.py": "rag-new-integration-core",
+        "Character_Chat/test_alias_and_history_window.py": "chat-character-legacy-core",
+        "Workflows/test_pause_wait_backoff.py": "product-workflows-engine",
+        "Workflows/test_schedule_timezone_edits.py": "product-workflows-engine",
+    }
+    for name, job in _load(".github/workflows/ci.yml")["jobs"].items():
+        if not name.startswith("full-suite-") or not name.endswith("-shards"):
+            continue
+        for path, owner in expected.items():
+            owners = [
+                shard["name"]
+                for shard in job["strategy"]["matrix"]["shard"]
+                for selector in shard["paths"].split()
+                if selector == f"tldw_Server_API/tests/{path}"
+            ]
+            assert owners == [owner], (name, path, owners)
 
 
 def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:

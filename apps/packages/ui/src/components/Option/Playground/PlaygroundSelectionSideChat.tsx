@@ -138,11 +138,11 @@ export const PlaygroundSelectionSideChat: React.FC<
         const apiProvider = await resolveApiProviderForModel({ modelId })
         if (!isCurrent()) return
         const parsed = parseProviderQualifiedModelSelection(modelId)
-        const options: TldwChatOptions = {
+        const options = {
           model: normalizeChatModelId(parsed.modelId),
           apiProvider,
           stream: true
-        }
+        } satisfies TldwChatOptions
 
         const systemMessage: ChatMessage = {
           role: "system",

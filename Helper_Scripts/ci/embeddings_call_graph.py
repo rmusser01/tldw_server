@@ -890,7 +890,7 @@ if __name__ == "__main__":
             i = sys.argv.index("--only-if-changed")
             base, head = sys.argv[i + 1], sys.argv[i + 2]
             try:
-                changed = git("diff", "--name-only", base, head).decode().splitlines()
+                changed = git("diff", "--name-only", "--no-renames", base, head).decode().splitlines()
             except (OSError, subprocess.CalledProcessError) as exc:
                 changed = None  # fail closed: an unreadable diff runs the scan
                 print(f"embeddings call graph: git diff failed ({type(exc).__name__}); scanning", file=sys.stderr)

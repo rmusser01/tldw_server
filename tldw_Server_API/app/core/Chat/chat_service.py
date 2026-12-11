@@ -854,6 +854,7 @@ async def resolve_input_moderation_chat_type(
 ) -> str:
     """Resolve chat_type for input moderation from request fields and saved conversation state."""
     if (getattr(request_data, "tldw_history_selection_v1", None) is not None
+            or getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None
             or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None):
         conversation = await loop.run_in_executor(None, chat_db.get_conversation_by_id, request_data.conversation_id)
         return "character" if conversation and (conversation.get("character_id") or conversation.get("assistant_kind")) else "regular"
@@ -1724,6 +1725,7 @@ def build_call_params_from_request(
             "tldw_history_branch",
             "tldw_history_edit_v1",
             "tldw_history_admission_v1",
+            "tldw_turn",
             "history_message_limit",
             "history_message_order",
             "max_tool_calls",
@@ -2254,6 +2256,104 @@ def _require_usable_nonstream_provider_result(result: Any) -> None:
             else "provider_unavailable"
         )
         raise_detached_error(sanitized_provider_stream_exception(code))
+
+
+def _validate_selected_durable_provider_message(message: Any, *, delta: bool = False) -> None:
+    """Reject unsupported raw output before generic persistence loses its shape."""
+    if (
+        not isinstance(message, dict)
+        or ((not delta or "role" in message) and message.get("role") != "assistant")
+        or (message.get("content") is not None and not isinstance(message["content"], str))
+        or (not delta and not isinstance(message.get("content"), str))
+        or any(message.get(key) is not None for key in ("images", "tool_calls", "function_call"))
+    ):
+        raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+
+
+def _validate_selected_durable_provider_result(result: Any) -> None:
+    """Qualify the actual JSON provider messages, not the synthesized save payload."""
+    if isinstance(result, str):
+        return
+    choices = result.get("choices") if isinstance(result, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+    for choice in choices:
+        _validate_selected_durable_provider_message(choice.get("message") if isinstance(choice, dict) else None)
+
+
+def _selected_durable_stream_event_is_text(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    choices = payload.get("choices", [])
+    if not isinstance(choices, list):
+        return False
+    try:
+        for choice in choices:
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if isinstance(delta, str):
+                delta = {"content": delta}
+            _validate_selected_durable_provider_message(delta, delta=True)
+    except HTTPException:
+        return False
+    return True
+
+
+def _validated_selected_durable_stream(
+    stream: Any, *, stream_state: dict[str, Any] | None = None,
+) -> Iterator[str | bytes] | AsyncIterator[str | bytes]:
+    """Retain raw projection rejection before the provider bridge sanitizes errors."""
+
+    def validate_chunk(chunk: Any) -> None:
+        if not isinstance(chunk, (str, bytes)):
+            raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+        try:
+            text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+        except UnicodeDecodeError as exc:
+            raise HTTPException(409, detail={"code": "unsupported_history_result_projection"}) from exc
+        for line in text.splitlines():
+            line = line.lstrip("\ufeff\u200b\u200c\u200d\u2060").strip()
+            if not line.startswith("data:") or is_done_line(line):
+                continue
+            try:
+                payload = _json.loads(line[5:].strip())
+            except ValueError as exc:
+                raise HTTPException(409, detail={"code": "unsupported_history_result_projection"}) from exc
+            if not _selected_durable_stream_event_is_text(payload):
+                raise HTTPException(409, detail={"code": "unsupported_history_result_projection"})
+
+    if hasattr(stream, "__aiter__"):
+
+        async def validated_async() -> AsyncIterator[str | bytes]:
+            try:
+                async for chunk in stream:
+                    try:
+                        validate_chunk(chunk)
+                    except HTTPException:
+                        if stream_state is not None:
+                            stream_state["selected_durable_projection_rejected"] = True
+                        raise_detached_error(sanitized_provider_stream_exception("provider_unavailable"))
+                    yield chunk
+            finally:
+                close = getattr(stream, "aclose", None)
+                if callable(close):
+                    await invoke_stream_close_bounded(close)
+
+        return validated_async()
+
+    def validated_sync() -> Iterator[str | bytes]:
+        try:
+            for chunk in stream:
+                try:
+                    validate_chunk(chunk)
+                except HTTPException:
+                    if stream_state is not None:
+                        stream_state["selected_durable_projection_rejected"] = True
+                    raise_detached_error(sanitized_provider_stream_exception("provider_unavailable"))
+                yield chunk
+        finally:
+            _close_stream_factory_result_inline(stream)
+
+    return validated_sync()
 
 
 def _wrap_raw_string_response(content: str, model: str | None) -> dict[str, Any]:
@@ -3151,7 +3251,13 @@ async def moderate_input_messages(
                 if getattr(m, "role", None) not in MODERATED_ROLES:
                     continue
                 if isinstance(m.content, str):
-                    m.content = await _moderate_text_in_place(m.content)
+                    moderated = await _moderate_text_in_place(m.content)
+                    if (
+                        getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None
+                        and moderated != m.content
+                    ):
+                        raise HTTPException(409, detail={"code": "selected_durable_input_transformation"})
+                    m.content = moderated
                 elif isinstance(m.content, list):
                     for part in m.content:
                         try_type = getattr(part, "type", None)
@@ -3462,10 +3568,11 @@ def _format_selected_history_messages(
     *,
     user_name: str = "User",
     replace_user_placeholders: bool = True,
+    literal_text: bool = False,
     target_provider: str | None = None,
     target_model: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Format only detached owner-selected rows; never reload current sources."""
+    """Format detached owner-selected rows, leaving placeholders literal when requested."""
     output: list[dict[str, Any]] = []
     source_nodes = {row["id"]: row for row in snapshot.nodes}
     for item in content:
@@ -3490,7 +3597,7 @@ def _format_selected_history_messages(
             else:
                 text = answer
         image_details = _saved_image_details(extra, len(item["images"]))
-        if text and role != "tool" and (role != "user" or replace_user_placeholders):
+        if text and not literal_text and role != "tool" and (role != "user" or replace_user_placeholders):
             text = replace_placeholders(text, character_card.get("name", "Char"), user_name)
         placeholder = extra.get("content_placeholder_reason")
         if placeholder == "invalid_content" or (
@@ -3585,6 +3692,11 @@ def apply_prompt_templating(
 
     Returns (final_system_message, templated_llm_payload)
     """
+    if getattr(getattr(request_data, "tldw_turn", None), "history_v1", None) is not None:
+        systems = [message["content"] for message in llm_payload_messages if message["role"] == "system"]
+        saved_system = character_card.get("system_prompt") if character_card else None
+        return ("\n\n".join(([saved_system] if saved_system else []) + systems) or None,
+            [message.copy() for message in llm_payload_messages if message["role"] != "system"])
     active_template = (DEFAULT_RAW_PASSTHROUGH_TEMPLATE if (getattr(request_data, "tldw_history_selection_v1", None) is not None
             or getattr(request_data, "tldw_history_server_existing_input_v1", None) is not None)
         else load_template(getattr(request_data, "prompt_template_name", None) or DEFAULT_RAW_PASSTHROUGH_TEMPLATE.name))
@@ -3995,6 +4107,7 @@ async def execute_streaming_call(
     provider_factory_timeout: float | None = None,
     native_persistence: NativeStreamPersistence | None = None,
     forward_usage_chunk: bool = False,
+    on_usage_claimed: Callable[[], None] | None = None,
     estimated_request_tokens: int | None = None,
 ) -> StreamingResponse:
     """Execute a streaming LLM call with queue, failover, moderation, and persistence.
@@ -4004,6 +4117,9 @@ async def execute_streaming_call(
     - output moderation (chunk-wise)
     - saving final assistant message to DB
     - usage logging and audit success
+
+    Selected durable callers supply a protected settlement callback as
+    save_message_fn. Only return an ID from it after verifying the receipt.
     """
     return await _streaming_pipeline.run_streaming_call(_call_state.StreamCall.from_call_locals(locals()))
 
@@ -4040,6 +4156,8 @@ async def _execute_non_stream_call_impl(
     self_monitoring_service: Any | None = None,
     assistant_parent_message_id: str | None = None,
     continuation_metadata: dict[str, Any] | None = None,
+    selected_durable_text_only: bool = False,
+    normalize_string_response: bool = False,
     estimated_request_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.

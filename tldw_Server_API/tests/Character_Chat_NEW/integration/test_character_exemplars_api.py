@@ -1,10 +1,123 @@
 """Integration tests for character exemplar endpoints."""
 
+import asyncio
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters_endpoint_module
+from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn, CharacterExemplarUpdate
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_update", [False, True], ids=["live-update", "cancelled-update"])
+async def test_exemplar_delete_orders_after_pending_vector_publication(character_db, monkeypatch, cancel_update):
+    char_id = character_db.add_character_card({"name": "Concurrent exemplar edits", "first_message": "Hello"})
+    exemplar = character_db.add_character_exemplar(char_id, {"text": "Original exemplar"})
+    exemplar_id = exemplar["id"]
+    vectors = {exemplar_id: exemplar["text"]}
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    embedding_started = asyncio.Event()
+    release_embedding = threading.Event()
+    publication_finished = asyncio.Event()
+    delete_entered = asyncio.Event()
+    delete_threads = []
+
+    def embed(texts, _config, _model):
+        loop.call_soon_threadsafe(embedding_started.set)
+        assert release_embedding.wait(timeout=10), "Test did not release the embedding worker"
+        return [[1.0, 0.0] for _ in texts]
+
+    def store(*, ids, texts, **_kwargs):
+        vectors.update(zip(ids, texts, strict=True))
+        loop.call_soon_threadsafe(publication_finished.set)
+
+    def delete(*, ids, **_kwargs):
+        delete_threads.append(threading.get_ident())
+        for vector_id in ids:
+            vectors.pop(vector_id, None)
+
+    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    index = SimpleNamespace(store_in_chroma=store, delete_from_collection=delete)
+    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: index)
+
+    async def delete_exemplar():
+        delete_entered.set()
+        return await characters_endpoint_module.delete_character_exemplar_endpoint(
+            character_id=char_id, exemplar_id=exemplar_id, db=character_db
+        )
+
+    update = asyncio.create_task(characters_endpoint_module.update_character_exemplar_endpoint(
+        update_data=CharacterExemplarUpdate(text="Edited exemplar"),
+        character_id=char_id, exemplar_id=exemplar_id, db=character_db,
+    ))
+    tasks = [update]
+    try:
+        await asyncio.wait_for(embedding_started.wait(), timeout=5)
+        if cancel_update:
+            update.cancel()
+        tasks.append(asyncio.create_task(delete_exemplar()))
+        await asyncio.wait_for(delete_entered.wait(), timeout=5)
+        # The delete task has entered its handler and run to its first suspension.
+        pending_row = character_db.get_character_exemplar_by_id(char_id, exemplar_id)
+        update_owns_worker = not update.done()
+    finally:
+        release_embedding.set()
+        outcomes = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=5)
+
+    await asyncio.wait_for(publication_finished.wait(), timeout=5)
+    assert vectors == {}, "An in-flight edit recreated the deleted exemplar's vector"
+    assert pending_row is not None and pending_row["text"] == "Edited exemplar"
+    assert update_owns_worker
+    assert character_db.get_character_exemplar_by_id(char_id, exemplar_id) is None
+    assert len(delete_threads) == 1 and delete_threads[0] != loop_thread
+    if cancel_update:
+        assert isinstance(outcomes[0], asyncio.CancelledError)
+    else:
+        assert outcomes[0].text == "Edited exemplar"
+    assert not isinstance(outcomes[1], BaseException)
+
+
+@pytest.mark.asyncio
+async def test_exemplar_create_can_publish_while_another_collection_is_embedding(character_db, monkeypatch):
+    slow_id = character_db.add_character_card({"name": "Slow exemplar collection", "first_message": "Hello"})
+    other_id = character_db.add_character_card({"name": "Other exemplar collection", "first_message": "Hello"})
+    loop = asyncio.get_running_loop()
+    slow_started = asyncio.Event()
+    release_slow = threading.Event()
+    published = []
+
+    def embed(texts, _config, _model):
+        if texts == ["Slow exemplar"]:
+            loop.call_soon_threadsafe(slow_started.set)
+            assert release_slow.wait(timeout=15), "Test did not release the embedding worker"
+        return [[1.0, 0.0] for _ in texts]
+
+    def store(*, texts, **_kwargs):
+        published.extend(texts)
+
+    embeddings = characters_endpoint_module._persona_exemplar_embeddings
+    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: SimpleNamespace(store_in_chroma=store))
+
+    async def create_exemplar(character_id, text):
+        return await characters_endpoint_module.create_character_exemplars_endpoint(
+            character_id=character_id, exemplar_payload=CharacterExemplarIn(text=text), db=character_db
+        )
+
+    slow_create = asyncio.create_task(create_exemplar(slow_id, "Slow exemplar"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=5)
+        await asyncio.wait_for(create_exemplar(other_id, "Independent exemplar"), timeout=5)
+        assert published == ["Independent exemplar"]
+    finally:
+        release_slow.set()
+        await asyncio.wait_for(slow_create, timeout=5)
 
 
 class TestCharacterExemplarEndpoints:

@@ -69,11 +69,6 @@
     "params": 4,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.character_messages:get_chat_messages": {
-    "lines": 373,
-    "params": 15,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chat_documents:generate_document": {
     "lines": 466,
     "params": 5,
@@ -255,7 +250,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chat.history_context:build_context_and_messages": {
-    "lines": 805,
+    "lines": 724,
     "params": 8,
     "reason": "moved from tldw_Server_API.app.core.Chat.chat_service:build_context_and_messages (TASK-13950.25 PR J)"
   },

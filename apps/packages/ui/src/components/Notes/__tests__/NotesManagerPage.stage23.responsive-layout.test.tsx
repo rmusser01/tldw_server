@@ -318,6 +318,23 @@ describe("NotesManagerPage stage 23 responsive mobile layout", () => {
     expect(grid.className).toContain("lg:h-full")
   })
 
+  it("keeps a long narrow note and its outline in separate scroll areas", async () => {
+    setViewportWidth(760)
+    renderPage()
+    const editor = await screen.findByRole("textbox", { name: "Note content" })
+    fireEvent.change(editor, {
+      target: { value: Array.from({ length: 24 }, (_, index) => "## Section " + index).join("\n\n") },
+    })
+    const body = screen.getByTestId("notes-editor-body")
+    const rail = await screen.findByTestId("notes-inspector-rail")
+    expect(body).toContainElement(editor)
+    expect(body).not.toContainElement(rail)
+    expect(rail.parentElement).toBe(body.parentElement)
+    expect(body).toHaveClass("min-h-0", "overflow-auto")
+    expect(rail).toHaveClass("overflow-auto", "max-h-[min(14rem,35%)]")
+    expect(body.parentElement).toHaveClass("gap-[min(1rem,5%)]")
+  })
+
   // AX-15 (#3124): the list toggles must say whether the list is shown and
   // which region they control, not only flip a chevron.
   it("tells assistive technology whether the notes list is shown", async () => {

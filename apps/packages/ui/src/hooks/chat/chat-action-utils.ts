@@ -10,6 +10,7 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -31,6 +32,7 @@ export type ChatModeOverrides = {
   researchContext?: ChatResearchContext;
   dynamicUIRequest?: DynamicUIRequest;
   userMetadataExtra?: MessageMetadataExtra;
+  requestScope?: ServicePromptRequestScope;
   ragMediaIds?: number[] | null;
   fileRetrievalEnabled?: boolean;
   contextFiles?: UploadedFile[];

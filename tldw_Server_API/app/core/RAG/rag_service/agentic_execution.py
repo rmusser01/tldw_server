@@ -648,6 +648,15 @@ class AgenticToolbox:
                         )
                         cached = _INTRA_DOC_VEC_CACHE.get(key) if cache_allowed else None
                         if cached is not None:
+                            from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+                                _refuse_admin_denied_provider,
+                            )
+
+                            # Cached vectors still require the same current model policy as a fresh batch.
+                            provider, model, _, _ = embedding_call_target(
+                                self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id
+                            )
+                            _refuse_admin_denied_provider(provider, model)
                             cached_query, query_vector, paragraphs_vectors = cached
                             if cached_query == self.query:
                                 self._goal_vectors[self.query] = query_vector

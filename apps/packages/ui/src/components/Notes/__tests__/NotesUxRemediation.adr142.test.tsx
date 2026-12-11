@@ -151,6 +151,9 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     expect(screen.getByTestId("outline-slot")).toBeInTheDocument()
     expect(screen.queryByTestId("links-slot")).not.toBeInTheDocument()
+    const outlineTab = screen.getByTestId("notes-inspector-tab-outline")
+    expect(outlineTab).toHaveAttribute("aria-selected", "true")
+    expect(outlineTab).toHaveClass("bg-primary", "text-primary-foreground")
 
     fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
     expect(onTabChange).toHaveBeenCalledWith("links")
@@ -174,6 +177,9 @@ describe("ADR-142 Notes UX Remediation", () => {
     })
 
     renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+    const activeFilter = screen.getByTestId("notes-attachments-filter-live")
+    expect(activeFilter).toHaveAttribute("aria-pressed", "true")
+    expect(activeFilter).toHaveClass("bg-primary", "text-primary-foreground")
 
     expect(await screen.findByText("diagram.png")).toBeInTheDocument()
     expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()

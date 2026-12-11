@@ -9,7 +9,7 @@ import {
   within
 } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { PageHelpModalHost } from "../PageHelpModalHost"
 import { TutorialRunner } from "../TutorialRunner"
 import { QuickChatHelperButton } from "../QuickChatHelper/QuickChatHelperButton"
@@ -82,6 +82,49 @@ const retainedClick = (button: HTMLElement) => {
   return (button as unknown as Record<string, { onClick: () => void }>)[key]
     .onClick
 }
+
+describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (launcher) => {
+  const workspaceSearch = "?mode=workspace&workspace=workspace-1"
+  it.each([
+    [workspaceSearch, "Chat Workspace Basics", "Chat Basics"],
+    ["", "Chat Basics", "Chat Workspace Basics"],
+    ["?mode=agent&workspace=workspace-1", "Chat Basics", "Chat Workspace Basics"]
+  ])("offers the scoped chat tutorial on /chat%s", async (search, shown, hidden) => {
+    const quickChat = launcher === "Quick Chat"
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter initialEntries={[`/chat${search}`]}>
+          {quickChat ? <QuickChatHelperButton variant="inline" /> : (
+            <>
+              <button onClick={() => useTutorialStore.getState().openHelpModal()}>
+                Help opener
+              </button>
+              <PageHelpModalHost />
+            </>
+          )}
+        </MemoryRouter>
+      </ConfigProvider>
+    )
+    const opener = quickChat
+      ? screen.getByTestId("quick-chat-helper-open-button")
+      : screen.getByRole("button", { name: "Help opener" })
+    opener.focus()
+    fireEvent.click(opener)
+    const dialog = within(await screen.findByRole("dialog"))
+    await waitFor(() => expect(dialog.getByText(shown, { exact: true })).toBeVisible())
+    expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
+
+    if (search === workspaceSearch) {
+      const start = dialog.getByRole("button", { name: "Start", exact: true })
+      start.focus()
+      fireEvent.click(start)
+      const intent = useTutorialStore.getState().activeRun?.focusReturn
+      expect(useTutorialStore.getState().activeTutorialId).toBe("chat-workspace-basics")
+      expect(intent?.target).toBe(opener)
+      expect(JSON.parse(intent!.route).slice(1)).toEqual(["/chat", workspaceSearch, ""])
+    }
+  })
+})
 
 it.each(["Close", "reopen", "unmount"])(
   "retained actual Help Start refuses %s",
