@@ -259,6 +259,56 @@ def test_reference_images_endpoint_sanitizes_operational_failures(client_with_us
     assert response.json()["detail"] == "reference_image_storage_unavailable"
 
 
+@pytest.mark.parametrize("retirement", ["trash", "file-delete", "media-delete"])
+def test_uploaded_original_is_discovered_only_by_owner_until_retired(
+    client_with_user, monkeypatch, tmp_path, retirement
+):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core import Storage
+    from tldw_Server_API.app.services import storage_quota_service
+
+    db = MediaDatabase(db_path=str(tmp_path / "uploaded-images.db"), client_id="321")
+    storage = FileSystemStorage(tmp_path / "files")
+
+    async def quota(*args, **kwargs):
+        return True, {}
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=quota))
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Image_Generation.reference_images.get_storage_backend", lambda: storage
+    )
+    client_with_user.app.dependency_overrides[get_media_db_for_user] = lambda: db
+    try:
+        response = client_with_user.post(
+            "/api/v1/media/add",
+            data={"media_type": "image", "keep_original_file": "true", "perform_analysis": "false"},
+            files={"files": ("poster.png", _png_bytes(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        uploaded = response.json()["results"][0]
+        discovered = client_with_user.get("/api/v1/files/reference-images").json()["items"]
+        assert [item["file_id"] for item in discovered] == [uploaded["original_file_id"]]
+        client_with_user.app.dependency_overrides[get_request_user] = lambda: User(
+            id=999, username="other", email=None, is_active=True
+        )
+        assert client_with_user.get("/api/v1/files/reference-images").json()["items"] == []
+        client_with_user.app.dependency_overrides[get_request_user] = lambda: User(
+            id=321, username="tester", email=None, is_active=True
+        )
+        if retirement == "trash":
+            db.mark_as_trash(uploaded["db_id"])
+        elif retirement == "file-delete":
+            db.soft_delete_media_file(uploaded["original_file_id"])
+        else:
+            db.soft_delete_media(uploaded["db_id"])
+        assert client_with_user.get("/api/v1/files/reference-images").json()["items"] == []
+    finally:
+        client_with_user.app.dependency_overrides.pop(get_media_db_for_user, None)
+        db.close_connection()
+
+
 def test_reference_images_endpoint_surfaces_read_failures(client_with_user) -> None:
     png_bytes = _png_bytes()
     base_dir = Path.cwd() / "Databases" / "test_user_dbs_files_reference_images"

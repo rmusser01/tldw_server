@@ -401,6 +401,17 @@ class MCPServer:
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
             return {}
 
+    def _image_search_managed_url_prefixes(self) -> tuple[str, ...]:
+        """Read public managed-image routes from trusted deployment settings."""
+        from tldw_Server_API.app.core.Image_Search.contracts import managed_image_url_prefixes
+
+        prefixes = managed_image_url_prefixes(get_settings().PUBLIC_WEB_BASE_URL)
+        state = getattr(getattr(self, "app_host", None), "state", None)
+        staging = getattr(state, "image_search_staging", None)
+        if staging is not None:
+            prefixes += managed_image_url_prefixes(staging.base_url)
+        return prefixes
+
     def _extract_api_key_permissions(self, info: Optional[dict[str, Any]]) -> list[str]:
         """Normalize API-key scope payloads through the injected host adapter."""
         try:
@@ -971,8 +982,8 @@ class MCPServer:
                     if isinstance(modules_cfg, list):
                         modules_to_load.extend(modules_cfg)
                     logger.info(f"Loaded {len(modules_cfg)} MCP modules from {cfg_path}")
-                except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Failed to read MCP modules YAML {cfg_path}: {e}")
+                except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
+                    logger.error("Failed to read MCP modules YAML")
             elif os.path.exists(cfg_path) and yaml is None:
                 logger.warning(f"MCP modules config found at {cfg_path} but PyYAML not installed; skipping")
 
@@ -1189,6 +1200,24 @@ class MCPServer:
                     })
                 logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
 
+            from functools import partial
+
+            from .modules.implementations.image_search_module import ImageSearchModule
+
+            app_state = getattr(getattr(self, "app_host", None), "state", None)
+            image_service = getattr(app_state, "image_search_service", None)
+            modules_to_load = [m for m in modules_to_load if not isinstance(m, dict) or m.get("id") != "image_search"]
+            if image_service is not None and getattr(app_state, "image_search_settings", None) is not None:
+                modules_to_load.append(
+                    {
+                        "id": "image_search",
+                        "enabled": True,
+                        "name": "image_search",
+                        "department": "research",
+                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.image_search_module:ImageSearchModule",
+                    }
+                )
+
             self._remember_configured_modules_for_status(modules_to_load)
 
             # Register all specified modules
@@ -1210,6 +1239,12 @@ class MCPServer:
                         logger.warning(f"Blocked module autoload for '{class_ref}': outside allowed namespace")
                         continue
                     cls = getattr(importlib.import_module(module_path), class_name)
+                    if module_id == "image_search":
+                        cls = partial(
+                            ImageSearchModule,
+                            service=image_service,
+                            authorize_context=self.protocol._tool_execution_security.image_context_allowed,
+                        )
 
                     mc = ModuleConfig(
                         name=m.get("name", module_id),
@@ -1984,6 +2019,14 @@ class MCPServer:
                 metadata=context_metadata,
                 db_paths=self._resolve_user_db_paths(connection.user_id),
                 server_auth_scope=connection.server_auth_scope,
+                server_managed_url_prefixes=self._image_search_managed_url_prefixes(),
+                server_url_permission=self.protocol._tool_execution_security.make_url_permission_check(
+                    user_id=connection.user_id,
+                    session_id=connection.session_id,
+                    server_auth_scope=connection.server_auth_scope,
+                    policy_enabled=self._policy_context_enabled(),
+                    policy_targets=context_metadata,
+                ),
             )
 
             # Process MCP request (supports single, notification, and batch)
@@ -2125,6 +2168,14 @@ class MCPServer:
             metadata=metadata_map,
             db_paths=self._resolve_user_db_paths(user_id),
             server_auth_scope=server_auth_scope,
+            server_managed_url_prefixes=self._image_search_managed_url_prefixes(),
+            server_url_permission=self.protocol._tool_execution_security.make_url_permission_check(
+                user_id=user_id,
+                session_id=session_id,
+                server_auth_scope=server_auth_scope,
+                policy_enabled=self._policy_context_enabled(),
+                policy_targets=metadata_map,
+            ),
         )
 
         # Process request
@@ -2150,6 +2201,11 @@ class MCPServer:
                 },
             ) from e
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
+            from .tool_execution.hooks import is_image_search_request
+
+            if is_image_search_request(request, self.module_registry):
+                logger.error("Image HTTP request failed")
+                raise HTTPException(status_code=500, detail="Internal server error") from None
             logger.error(f"Error processing HTTP request: {self._mask_secrets(str(e))}")
             raise HTTPException(status_code=500, detail="Internal server error") from e
 
@@ -2227,6 +2283,14 @@ class MCPServer:
             metadata=metadata_map,
             db_paths=self._resolve_user_db_paths(user_id),
             server_auth_scope=server_auth_scope,
+            server_managed_url_prefixes=self._image_search_managed_url_prefixes(),
+            server_url_permission=self.protocol._tool_execution_security.make_url_permission_check(
+                user_id=user_id,
+                session_id=session_id,
+                server_auth_scope=server_auth_scope,
+                policy_enabled=self._policy_context_enabled(),
+                policy_targets=metadata_map,
+            ),
         )
 
         # Process batch request
@@ -2256,6 +2320,11 @@ class MCPServer:
                 },
             ) from e
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
+            from .tool_execution.hooks import is_image_search_request
+
+            if any(is_image_search_request(request, self.module_registry) for request in requests):
+                logger.error("Image HTTP batch request failed")
+                raise HTTPException(status_code=500, detail="Internal server error") from None
             logger.error(f"Error processing HTTP batch request: {self._mask_secrets(str(e))}")
             raise HTTPException(status_code=500, detail="Internal server error") from e
 

@@ -3894,6 +3894,8 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     not yet run dedicated migrations for these tables. A serving role without
     migration authority does not run or wait for owner migrations.
     """
+    from tldw_Server_API.app.core.DB_Management.image_search_staging import create_postgres_staging_schema
+
     db_pool = pool or await get_db_pool()
     physical_pool = getattr(db_pool, "pool", None)
     if physical_pool is None:
@@ -3917,6 +3919,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
             await ensure_media_original_usage(conn, postgres=True)
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
+            await create_postgres_staging_schema(conn)
             await ensure_postgres_session_last_activity(conn)
             await _ensure_users_email_change_columns(conn)
             await _ensure_account_lock_columns(conn)
