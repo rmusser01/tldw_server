@@ -913,7 +913,8 @@ follow-ups).
 The wave was scoped on 2026-12-10 against dev `5dc32728de`
 (`2026-11-12-ux-burndown/wave10-notes-scope.md`). The owner's ADR-142 work
 (#4401) had fixed part of every item. Decisions 28–32 were answered the
-same day, and the backend lanes went first [30].
+same day, and the backend lanes went first [30]. They landed in #4529 on
+2026-12-11.
 
 - **10A, NL-06** [28, 32]:
   - **Tombstones.** A purge publishes an id-only Sync v2 tombstone,
@@ -992,5 +993,5 @@ existing drift.
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
 | 9 | Landed (#3953, 2026-12-04) |
-| 10 | Backend: PR #4529. Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
+| 10 | Backend landed (#4529, 2026-12-11). Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11–12 | Planned (see "Waves 9–12") |
