@@ -94,6 +94,10 @@ class MemoryBackend(QueueBackend):
             task_ids.append(task_id)
         return task_ids
 
+    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
+        task.idempotency_key = occurrence_key
+        return await self.enqueue(task)
+
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """Atomically dequeue next task."""
         async with self._lock:

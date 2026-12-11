@@ -309,7 +309,13 @@ async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monke
         due = datetime.now(timezone.utc) + timedelta(milliseconds=100)
         for service in (first, second):
             service._aps.modify_job(schedule_id, next_run_time=due)
-        first._get_db(1).set_history(schedule_id, next_run_at=due.isoformat())
+        # This test moves the live timer by hand. Move its durable slot to
+        # the same nominal instant, as real cron registration does.
+        db = first._get_db(1)
+        saved = db.get_schedule(schedule_id)
+        nominal = first._aps.get_job(schedule_id).trigger.nominal_time(due)
+        assert db.advance_dispatch_cursor(saved, saved.dispatch_cursor, nominal.isoformat())
+        db.set_history(schedule_id, next_run_at=due.isoformat())
         await asyncio.sleep(0.25)
         assert [len(core.submissions) for core in cores] == [1, 0]
         await first._rescan_once()
@@ -318,6 +324,8 @@ async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monke
         await first.stop()
         assert await second._refresh_cron_owner()
         due = datetime.now(timezone.utc) + timedelta(milliseconds=80)
+        saved = db.get_schedule(schedule_id)
+        assert db.advance_dispatch_cursor(saved, saved.dispatch_cursor, due.isoformat())
         second._aps.reschedule_job(schedule_id, trigger="date", run_date=due)
         await asyncio.sleep(0.2)
         assert [len(core.submissions) for core in cores] == [1, 1]
