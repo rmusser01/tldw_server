@@ -9,14 +9,14 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Migrate the active Chatbooks availability, empty Splash card selection, and empty STT model notices to the shared Alert under https://github.com/rmusser01/tldw_server/issues/1663. Remove the verified Splash and STT baseline rows. Keep the Chatbooks row for a follow-up after the adjacent Chunking cleanup.
+Migrate the active Chatbooks availability, empty Splash card selection, and empty STT model notices to the shared Alert under https://github.com/rmusser01/tldw_server/issues/1663. Remove the verified Splash and STT rows and two stale Prompt and connection records. Keep the Chatbooks exception for follow-up after the adjacent Chunking cleanup.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Use shared Alert in Chatbooks, Splash, and STT settings without changing their conditions or copy.
 - [x] #2 Cover the alert states and preserved control behavior with focused tests.
-- [x] #3 Verify all three active exceptions are retired and remove only the two nonconflicting baseline rows.
+- [x] #3 Retire the three active findings and remove only the four verified-stale records that do not add a baseline merge conflict.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -27,7 +27,7 @@ Migrate the active Chatbooks availability, empty Splash card selection, and empt
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Migrated the three Settings alerts with their translated copy and triggering conditions intact. Regression coverage confirms Chatbooks export remains disabled when unavailable, Splash preview tracks the enabled-card selection, and the STT empty-state notice waits for the model response. All 82 focused tests passed. The five changed TSX files type-check and introduce no ESLint findings. Settings guard counts are 11 blocked / 0 active / 12 stale, down from three active; two rows were removed and Chatbooks is deferred to #1663 after #4477 to avoid a baseline conflict. Bandit not applicable: no Python code changed.
+Migrated the three Settings alerts with their translated copy and conditions intact. Regression coverage confirms Chatbooks export remains disabled when unavailable, Splash preview tracks enabled cards, and the STT notice waits for the model response. Retired the Splash and STT rows, then removed the stale Prompt and connection-error records. The baseline follow-up leaves identical live finding IDs; bun run verify:design-system-state reports Settings 11 blocked / 0 active / 12 stale before it and 11 / 0 / 10 after it. The guard exits 1 for 62 unchanged blockers. All 60 rerun guard, Chatbooks, and Settings notice tests passed. Pending baseline merge checks found no added conflicts. Chatbooks and the other connection row stay for #1663 to avoid overlap with #4477 and #4536. The follow-up changes baseline data only, so browser QA and Bandit do not apply.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
