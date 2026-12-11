@@ -5410,7 +5410,7 @@ describe("PlaygroundForm role-play starter", () => {
     await waitFor(() => expect(trigger).toBeEnabled())
     await user.click(trigger)
     await user.click(screen.getByRole("button", { name: "Search & Context" }))
-    const search = screen.getByRole("button", { name: "Close Search & Context" })
+    const search = screen.getByRole("button", { name: "Search & Context", expanded: true })
     search.focus()
     await user.keyboard("{Escape}")
     expect(trigger).toHaveAttribute("aria-expanded", "false")

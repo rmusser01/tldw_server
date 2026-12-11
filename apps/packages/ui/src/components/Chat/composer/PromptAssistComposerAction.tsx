@@ -228,6 +228,8 @@ export type PromptAssistComposerActionProps = {
   sending?: boolean
   surfaceOpen?: boolean
   narrow?: boolean
+  /** Name the trigger beside its icon (the /chat Tools panel). */
+  showLabel?: boolean
   onSelectModel?: () => void
   onReturnFocus?: () => void
 }
@@ -244,6 +246,7 @@ export function PromptAssistComposerAction({
   sending = false,
   surfaceOpen = true,
   narrow = false,
+  showLabel = false,
   onSelectModel,
   onReturnFocus
 }: PromptAssistComposerActionProps) {
@@ -593,6 +596,7 @@ export function PromptAssistComposerAction({
         onOpenChange={handlePromptActionsOpenChange}
         disabled={sending || promptAssist.state.status === "analyzing"}
         compact
+        showLabel={showLabel}
         placement="top"
       />
 

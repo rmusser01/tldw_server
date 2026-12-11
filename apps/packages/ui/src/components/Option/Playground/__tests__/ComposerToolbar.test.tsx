@@ -625,6 +625,41 @@ describe("composer context review actions", () => {
     expect(onToggleKnowledgePanel).not.toHaveBeenCalled();
   });
 
+  it("keeps at-rest budget readouts out of Tools and surfaces them only as warnings", () => {
+    const readouts = (tone: "neutral" | "warning") => [
+      { id: "truncationRisk", label: "Truncation", value: "Low risk", tone, onClick: vi.fn() },
+      { id: "contextMix", label: "Context mix", value: "0% non-message", tone },
+    ];
+    const view = render(
+      <ToolbarHarness optionsExpanded contextItems={readouts("neutral")} />,
+    );
+    expect(screen.queryByText(/Truncation/)).toBeNull();
+    expect(screen.queryByText(/Context mix/)).toBeNull();
+    view.unmount();
+    render(<ToolbarHarness contextItems={readouts("warning")} />);
+    expect(screen.getByTitle("Truncation: Low risk")).toBeVisible();
+    expect(screen.getByTitle("Context mix: 0% non-message")).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "keeps one Search & Context name and shows open state without renaming (open %s)",
+    (open) => {
+      render(<ToolbarHarness optionsExpanded contextToolsOpen={open} />);
+      const toggle = screen.getByTestId("knowledge-search-toggle");
+      expect(toggle).toHaveAccessibleName("Search & Context");
+      expect(toggle).toHaveAttribute("aria-expanded", String(open));
+      expect(toggle).not.toHaveAttribute("aria-pressed");
+      expect(toggle.className.includes("bg-primary/10")).toBe(open);
+    },
+  );
+
+  it("names Chat settings in sentence case like its neighbours", () => {
+    render(<ToolbarHarness optionsExpanded />);
+    expect(
+      screen.getByRole("button", { name: "Chat settings" }),
+    ).toBeVisible();
+  });
+
   it("keeps session insights actionable inside Tools", () => {
     const onClick = vi.fn();
     render(

@@ -387,8 +387,14 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         openUIRequestMode
       ? "active"
       : null;
+  // At-rest budget readouts are noise in Tools; as warnings they join the
+  // strip above, and the token meter's context window dialog keeps the detail.
   const neutralContextItems = contextItems.filter(
-    (item) => item.tone === "neutral" && !activeContextItems.includes(item),
+    (item) =>
+      item.tone === "neutral" &&
+      !activeContextItems.includes(item) &&
+      item.id !== "truncationRisk" &&
+      item.id !== "contextMix",
   );
   const dictationControl = hasDictation ? (
     <Tooltip title={speechTooltip}>
@@ -736,20 +742,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   type="button"
                   onClick={() => onToggleKnowledgePanel("search")}
                   aria-expanded={contextToolsOpen}
-                  aria-pressed={contextToolsOpen}
                   data-testid="knowledge-search-toggle"
-                  className={controlClass}
+                  className={`${controlClass} ${contextToolsOpen ? "bg-primary/10 text-primaryStrong" : ""}`}
                 >
                   <Search className="h-4 w-4" aria-hidden="true" />
-                  {contextToolsOpen
-                    ? t(
-                        "playground:composer.contextKnowledgeClose",
-                        "Close Search & Context",
-                      )
-                    : t(
-                        "playground:composer.contextKnowledge",
-                        "Search & Context",
-                      )}
+                  {t("playground:composer.contextKnowledge", "Search & Context")}
                 </button>
                 {hasWebSearch && (
                   <button
@@ -857,7 +854,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   title={`${modelSummaryLabel} · ${promptSummaryLabel}`}
                 >
                   <Gauge className="h-4 w-4" aria-hidden="true" />
-                  {t("playground:composer.chatSettings", "Chat Settings")}
+                  {t("playground:composer.chatSettings", "Chat settings")}
                 </button>
                 <button
                   type="button"
