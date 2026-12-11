@@ -9,14 +9,14 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Migrate the remaining six Audiobook Studio status Tag exceptions under https://github.com/rmusser01/tldw_server/issues/1659. Use shared Badge across tab indicators, chapter states, and project states. Retire the tab row and record the five adjacent baseline rows for cleanup after the pending migrations land.
+Migrate the remaining six Audiobook Studio status Tag exceptions under https://github.com/rmusser01/tldw_server/issues/1659. Use shared Badge across tab indicators, chapter states, and project states. Retire the tab and two chapter rows now; defer one chapter and two project rows to avoid adjacent baseline conflicts.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Preserve visible status labels, counts, duration, icons, and controls with the shared Badge.
 - [x] #2 Cover the rendered tab, chapter, and project badge states.
-- [x] #3 Verify all six status exceptions are inactive, with only the nonconflicting tab entry removed from the baseline.
+- [x] #3 Verify all six status exceptions are inactive and remove only the three baseline rows that do not add a conflict.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -27,7 +27,7 @@ Migrate the remaining six Audiobook Studio status Tag exceptions under https://g
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Migrated ten Audiobook Studio tab, chapter, and project status displays to the shared Badge while preserving translated labels, counts, chapter duration, icons, and controls. Kept voice and speed metadata tags unchanged. All 82 focused tests passed; the five changed TSX files type-check with no new lint findings. The guard confirms all six active badge exceptions are retired, with one baseline row removed and five stale rows deferred to issue #1659 to avoid conflicts with pending Ingestion migrations. The full guard still reports unrelated findings. Bandit not applicable: no Python code changed.
+Migrated ten Audiobook Studio tab, chapter, and project statuses to the shared Badge, preserving translated labels, counts, chapter duration, icons, and controls. Kept voice and speed tags unchanged. All 82 focused tests originally passed; the five changed TSX files type-check with no new lint findings. The baseline-only follow-up removes two confirmed-stale ChapterItem rows for error and processing without changing live finding IDs. The badge scope is 0 blocked / 0 active / 3 stale, down from five stale before the follow-up. Ingestion is 6 / 11 / 8 on the branch; the full guard still exits 1 for the same 62 existing blockers. All 67 rerun guard and Audiobook tests passed. The baseline dry run agreed in all 24 orders of the four Ingestion PRs that edit the baseline. One chapter and two project rows remain tracked by #1659. Browser QA and Bandit do not apply to the baseline-only follow-up.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

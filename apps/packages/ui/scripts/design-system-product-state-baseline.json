@@ -1,27 +1,5 @@
 [
   {
-    "id": "antd-product-state-import:src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx:Tag#antd-tag-chapteritem-color-error-line-114-azpc93",
-    "path": "src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Tag",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Tag product-state UI in src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
-    "id": "antd-product-state-import:src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx:Tag#antd-tag-chapteritem-color-processing-line-101-m2dk78",
-    "path": "src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx",
-    "rule": "antd-product-state-import",
-    "subject": "Tag",
-    "state": "allowed_legacy_exception",
-    "owner": "design-system",
-    "reason": "Existing AntD Tag product-state UI in src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx before the stable duplicate-id guard.",
-    "replacement": "tldw design-system state primitive",
-    "migrationQueue": "shared-product-state"
-  },
-  {
     "id": "antd-product-state-import:src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx:Tag#antd-tag-chapteritem-color-success-line-107-vt7rjo",
     "path": "src/components/Option/AudiobookStudio/ChapterEditor/ChapterItem.tsx",
     "rule": "antd-product-state-import",
