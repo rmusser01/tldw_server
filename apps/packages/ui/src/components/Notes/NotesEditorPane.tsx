@@ -322,6 +322,7 @@ export interface NotesEditorPaneProps {
   handleWysiwygInput: (event: React.FormEvent<HTMLDivElement>) => void
   handleWysiwygKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void
   handleWysiwygPaste: (event: React.ClipboardEvent<HTMLDivElement>) => void
+  handleMarkdownPaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void
   handleEditorChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void
   handleEditorKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
   handleEditorSelectionUpdate: (
@@ -526,6 +527,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   handleWysiwygInput,
   handleWysiwygKeyDown,
   handleWysiwygPaste,
+  handleMarkdownPaste,
   handleEditorChange,
   handleEditorKeyDown,
   handleEditorSelectionUpdate,
@@ -1706,6 +1708,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                       value={content}
                       onChange={handleEditorChange}
+                      onPaste={handleMarkdownPaste}
                       onKeyDown={handleEditorKeyDown}
                       onScroll={syncSplitScroll}
                       onSelect={handleEditorSelectionUpdate}
@@ -1862,6 +1865,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                     value={content}
                     onChange={handleEditorChange}
+                    onPaste={handleMarkdownPaste}
                     onKeyDown={handleEditorKeyDown}
                     onSelect={handleEditorSelectionUpdate}
                     onClick={handleEditorSelectionUpdate}
