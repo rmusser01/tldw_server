@@ -75,6 +75,8 @@ _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
+_DATASET_SUMMARY_COLUMNS = "id, name, description, sample_count, created_at, created_by, metadata"
+
 
 @contextmanager
 def _sqlite_connection(db_path: str):
@@ -2759,22 +2761,60 @@ class EvaluationsDatabase:
         sample_limit: Optional[int] = None,
         sample_offset: int = 0,
     ) -> Optional[dict[str, Any]]:
-        """Get dataset by ID"""
+        """Get an owner-scoped dataset with optional database-side sample paging."""
+        columns = _DATASET_SUMMARY_COLUMNS
+        params: list[Any] = []
+        if include_samples:
+            samples_column, params = self._dataset_samples_projection(sample_limit, sample_offset)
+            columns += f", {samples_column}"
+
+        query = f"SELECT {columns} FROM datasets WHERE id = ?"  # nosec B608 - Fixed projection fragments; values are bound.
+        params.append(dataset_id)
+        query, params = self._append_user_filter(query, params, "created_by", created_by)
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT * FROM datasets WHERE id = ?"
-            params: list[Any] = [dataset_id]
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             row = cursor.fetchone()
             if row:
-                return self._row_to_dataset_dict(
-                    row,
-                    include_samples=include_samples,
-                    sample_limit=sample_limit,
-                    sample_offset=sample_offset,
-                )
+                return self._row_to_dataset_dict(row, include_samples=include_samples)
         return None
+
+    def _dataset_samples_projection(self, limit: int | None, offset: int) -> tuple[str, list[Any]]:
+        """Return fixed SQL that projects the requested array slice with bound positions."""
+        start = max(0, int(offset or 0))
+        if limit is None and start == 0:
+            return "samples", []
+
+        # SQL positions use signed 64-bit integers, well beyond either engine's maximum JSON size.
+        stop = 2**63 - 1
+        if limit is not None:
+            stop = min(stop, start + max(0, int(limit)))
+        if start >= stop:
+            return "NULL AS samples", []
+
+        if self.backend_type == BackendType.POSTGRESQL:
+            projection = """(
+                SELECT COALESCE(jsonb_agg(item ORDER BY position), '[]'::jsonb)
+                FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(datasets.samples) = 'array' THEN datasets.samples END
+                ) WITH ORDINALITY AS entries(item, position)
+                WHERE position > ? AND position <= ?
+            ) AS samples"""
+        else:
+            projection = """(
+                SELECT json_group_array(json(item))
+                FROM (
+                    SELECT datasets.samples -> entry.key AS item
+                    FROM json_each(
+                        CASE WHEN json_valid(datasets.samples) THEN
+                            CASE WHEN json_type(datasets.samples) = 'array' THEN datasets.samples END
+                        END
+                    ) AS entry
+                    WHERE entry.key >= ? AND entry.key < ?
+                    ORDER BY entry.key
+                )
+            ) AS samples"""
+        return projection, [start, stop]
 
     def list_datasets(
         self,
@@ -2783,11 +2823,15 @@ class EvaluationsDatabase:
         offset: int = 0,
         created_by: Optional[str] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
-        """List datasets with pagination"""
+        """List dataset summaries without reading their sample payloads."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query, params = self._filter_dataset_catalog("SELECT * FROM datasets WHERE 1=1", after, created_by)
+            query, params = self._filter_dataset_catalog(
+                f"SELECT {_DATASET_SUMMARY_COLUMNS} FROM datasets WHERE 1=1",  # nosec B608 - Fixed projection.
+                after,
+                created_by,
+            )
             query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
             if offset:
@@ -3414,8 +3458,6 @@ class EvaluationsDatabase:
         self,
         row,
         include_samples: bool = True,
-        sample_limit: Optional[int] = None,
-        sample_offset: int = 0,
     ) -> dict[str, Any]:
         """Convert database row to dataset dictionary"""
         created_timestamp = self._ensure_unix_timestamp(row["created_at"], fallback_now=True)
@@ -3433,14 +3475,7 @@ class EvaluationsDatabase:
         }
 
         if include_samples:
-            samples = self._json_maybe(row["samples"], default=[])
-            normalized_offset = max(0, int(sample_offset or 0))
-            if sample_limit is not None:
-                normalized_limit = max(0, int(sample_limit))
-                samples = samples[normalized_offset:normalized_offset + normalized_limit]
-            elif normalized_offset:
-                samples = samples[normalized_offset:]
-            result["samples"] = samples
+            result["samples"] = self._json_maybe(row["samples"], default=[])
 
         return result
 
