@@ -267,11 +267,9 @@ def _update_root_job(
         options = {"completion_token": delivery_token, "expected_uuid": root_uuid}
     root_id = int(root["id"])
     if status == "completed":
-        if not delivery_token:
-            jm.update_job_progress(root_id, progress_percent=100.0)
+        progress_guard = {"active_only": True, "delivery_token": delivery_token} if delivery_token else {}
+        jm.update_job_progress(root_id, progress_percent=100.0, **progress_guard)
         applied = jm.complete_job(root_id, result=result, enforce=False, **options)
-        if delivery_token and applied:
-            jm.update_job_progress(root_id, progress_percent=100.0)
     elif status == "failed":
         if delivery_token:
             options["error_code"] = "embeddings_stage_failed"
