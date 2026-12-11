@@ -849,9 +849,12 @@ const closeToolsTray = async (page: Page) => {
 };
 
 const closeSearchContextIfOpen = async (page: Page) => {
-  const closeSearch = page.getByRole('button', { name: 'Close Search & Context' });
-  if (await closeSearch.isVisible().catch(() => false)) {
-    await closeSearch.click();
+  const searchToggle = page.getByTestId('knowledge-search-toggle');
+  if (
+    (await searchToggle.isVisible().catch(() => false)) &&
+    (await searchToggle.getAttribute('aria-expanded')) === 'true'
+  ) {
+    await searchToggle.click();
   }
 };
 

@@ -18,6 +18,7 @@ import {
   useComposerVariantPreference,
 } from "@/components/Chat/composer/ChatComposer";
 import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAssistComposerAction";
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference";
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker";
 import { BetaTag } from "@/components/Common/Beta";
@@ -5923,7 +5924,7 @@ export const PlaygroundForm = ({
       title={
         t(
           "playground:composer.openuiModeTooltip",
-          "Answer with an OpenUI interface for the next message.",
+          "Answer the next message with an interactive interface (OpenUI).",
         ) as string
       }
     >
@@ -5932,16 +5933,15 @@ export const PlaygroundForm = ({
         onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
         disabled={isSending}
         aria-pressed={openUIRequestMode}
-        aria-label={t("playground:composer.openuiMode", "OpenUI") as string}
         data-testid="openui-request-mode-toggle"
-        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
           openUIRequestMode
             ? "bg-primary/10 text-primaryStrong"
             : "text-text-muted"
         }`}
       >
-        <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("playground:composer.openuiMode", "OpenUI")}</span>
+        <LayoutTemplate className="h-4 w-4" aria-hidden="true" />
+        <span>{t("playground:composer.openuiMode", "Interactive response")}</span>
       </button>
     </Tooltip>
   );
@@ -6074,6 +6074,7 @@ export const PlaygroundForm = ({
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
       surfaceOpen
+      showLabel
       narrow={isMobileViewport}
       onSelectModel={() =>
         openModelSelector({
