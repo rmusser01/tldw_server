@@ -8,7 +8,7 @@ import {
   stripKnowledgeNoteProvenance
 } from '@/utils/knowledge-note-provenance'
 import React from 'react'
-import { decodeNotesLanguageCapability } from '@/services/note-language-capability'
+import { decodeNotesLanguageCapability, NOTES_LANGUAGE_CAPABILITIES_PATH } from '@/services/note-language-capability'
 import type { InputRef } from 'antd'
 import { Button, Modal } from 'antd'
 import type { MessageInstance } from 'antd/es/message/interface'
@@ -380,7 +380,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         return "unavailable";
       try {
         const reply = await bgRequest<Record<string, unknown>>({
-          path: "/api/v1/notes/capabilities",
+          path: NOTES_LANGUAGE_CAPABILITIES_PATH,
           method: "GET",
           abortSignal: signal,
           servicePromptConfig: {
@@ -2477,7 +2477,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           ? Object.hasOwn(onlinePending.request.body ?? {}, 'content_language')
           : !restoreProvenance && portableLanguage
         if (sendsLanguage) {
-          const support = await request({ path: '/api/v1/notes/capabilities', method: 'GET' })
+          const support = await request({ path: NOTES_LANGUAGE_CAPABILITIES_PATH, method: 'GET' })
           if (!decodeNotesLanguageCapability(support).available) throw new Error('Portable language is unavailable; draft kept locally.')
         }
         const monitoringContext = { isCurrent, ownerId: user.id, request: ownedRequest, capability }
@@ -2846,7 +2846,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         let pending = draft.pendingWrite
         const sendsLanguage = pending ? Object.hasOwn(pending.body, 'content_language') : portableLanguage
         if (sendsLanguage) {
-          const support = await bgRequest({ ...requestScopeOptions, headers: ownerHeader, path: '/api/v1/notes/capabilities', method: 'GET' })
+          const support = await bgRequest({ ...requestScopeOptions, headers: ownerHeader, path: NOTES_LANGUAGE_CAPABILITIES_PATH, method: 'GET' })
           if (authorityChanged() || !decodeNotesLanguageCapability(support).available) return { status: 'error', key: draft.key, message: 'Portable language is unavailable; draft kept locally.' }
         }
         if (!pending) {

@@ -1,7 +1,10 @@
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts";
 import type { TldwConfig } from "@/services/tldw/TldwApiClient";
+import type { ClientPath } from "@/services/tldw/openapi-guard";
 import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope";
 import { deriveScopedUserId } from "@/utils/media-navigation-scope";
+
+export const NOTES_LANGUAGE_CAPABILITIES_PATH = "/api/v1/notes/capabilities" satisfies ClientPath;
 
 /** Explicit authenticated support; unknown and missing fields fail closed. */
 export type NotesLanguageCapability = {

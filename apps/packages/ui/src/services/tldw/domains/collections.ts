@@ -1,6 +1,11 @@
 import { knowledgeNoteWriteFields, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { captureNotesLanguageRequestScope, decodeNotesLanguageCapability, type NotesLanguageCapability } from "@/services/note-language-capability"
+import {
+  captureNotesLanguageRequestScope,
+  decodeNotesLanguageCapability,
+  NOTES_LANGUAGE_CAPABILITIES_PATH,
+  type NotesLanguageCapability
+} from "@/services/note-language-capability"
 import { requestScopeFields } from "./service-prompts"
 import type { NoteSearchParams, ScopedRequestOptions } from "../TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
@@ -103,7 +108,7 @@ export const collectionsMethods = {
       const response = await bgRequest<unknown>({
         ...requestScopeFields(options?.requestScope),
         ...(options?.signal ? { abortSignal: options.signal } : {}),
-        path: "/api/v1/notes/capabilities",
+        path: NOTES_LANGUAGE_CAPABILITIES_PATH,
         method: "GET"
       })
       return changed ? { available: false, reason: "scope_changed" } : decodeNotesLanguageCapability(response)
