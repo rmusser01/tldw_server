@@ -68,19 +68,28 @@ def test_attachments_and_sla_postgres(monkeypatch, jobs_pg_dsn):
     app, headers = _client_pg(monkeypatch)
     jm = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
     j = jm.create_job(domain="ps", queue="default", job_type="exp", payload={}, owner_user_id="u")
+    scope = {"domain": "ps", "job_uuid": j["uuid"]}
     with TestClient(app, headers=headers) as client:
         r = client.post(
             f"/api/v1/jobs/{int(j['id'])}/attachments",
-            params={"domain": "ps"},
+            params=scope,
             json={"kind": "log", "content_text": "hello", "url": "http://example.invalid/log"},
         )
         assert r.status_code == 200, r.text
-        r2 = client.get(f"/api/v1/jobs/{int(j['id'])}/attachments", params={"domain": "ps"})
+        r2 = client.get(f"/api/v1/jobs/{int(j['id'])}/attachments", params=scope)
         assert r2.status_code == 200, r2.text
+        assert r2.json() == [r.json()]
         r3 = client.post("/api/v1/jobs/sla/policy", json={"domain": "ps", "queue": "default", "job_type": "exp", "max_queue_latency_seconds": 0, "max_duration_seconds": 0, "enabled": True})
         assert r3.status_code == 200
         r4 = client.get("/api/v1/jobs/sla/policies", params={"domain": "ps", "queue": "default", "job_type": "exp"})
         assert r4.status_code == 200
+        identity = {"domain": "ps", "queue": "default", "job_type": "exp"}
+        breaches = client.get("/api/v1/jobs/sla/breaches", params=identity)
+        assert breaches.status_code == 200, breaches.text
+        assert any(row["job_id"] == j["id"] and "queue_latency" in row["breach_kinds"] for row in breaches.json())
+        deleted = client.request("DELETE", "/api/v1/jobs/sla/policy", json=identity)
+        assert deleted.status_code == 200
+        assert client.get("/api/v1/jobs/sla/policies", params=identity).json() == []
 
 
 def test_reschedule_and_retry_now_postgres(monkeypatch, jobs_pg_dsn):

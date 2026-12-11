@@ -2,7 +2,6 @@ import { useCallback, type MutableRefObject } from 'react';
 import { api } from '@/lib/api-client';
 import { logger } from '@/lib/logger';
 import { measureTimedEndpoint } from '@/lib/monitoring-health';
-import type { MonitoringTimeRangeOption } from '@/lib/monitoring-metrics';
 import {
   fetchMonitoringSettledResults,
   monitoringLoadResultEntries,
@@ -23,14 +22,6 @@ import type {
 type UseMonitoringDataLoaderArgs = {
   alertsRef: MutableRefObject<SystemAlert[]>;
   alertHistoryRef: MutableRefObject<AlertHistoryEntry[]>;
-  customRangeStart: string;
-  customRangeEnd: string;
-  timeRange: MonitoringTimeRangeOption;
-  loadMetricsHistoryForRange: (
-    timeRange: MonitoringTimeRangeOption,
-    customRangeStart?: string,
-    customRangeEnd?: string
-  ) => Promise<boolean> | boolean | void;
   markMonitoringDataUpdated: () => void;
   setLoading: (value: boolean) => void;
   setError: (value: string) => void;
@@ -50,10 +41,6 @@ type UseMonitoringDataLoaderArgs = {
 export const useMonitoringDataLoader = ({
   alertsRef,
   alertHistoryRef,
-  customRangeStart,
-  customRangeEnd,
-  timeRange,
-  loadMetricsHistoryForRange,
   markMonitoringDataUpdated,
   setLoading,
   setError,
@@ -113,7 +100,6 @@ export const useMonitoringDataLoader = ({
       setAssignableUsers(resolvedState.assignableUsers);
       setSystemStatus(resolvedState.systemStatus);
 
-      void loadMetricsHistoryForRange(timeRange, customRangeStart, customRangeEnd);
       markMonitoringDataUpdated();
     } catch (err: unknown) {
       logger.error('Failed to load monitoring data', { component: 'useMonitoringDataLoader', error: err instanceof Error ? err.message : String(err) });
@@ -126,9 +112,6 @@ export const useMonitoringDataLoader = ({
   }, [
     alertHistoryRef,
     alertsRef,
-    customRangeEnd,
-    customRangeStart,
-    loadMetricsHistoryForRange,
     markMonitoringDataUpdated,
     metricCriticalThreshold,
     metricWarningThreshold,
@@ -143,7 +126,6 @@ export const useMonitoringDataLoader = ({
     setRecentNotifications,
     setSystemStatus,
     setWatchlists,
-    timeRange,
   ]);
 
   return {

@@ -1113,6 +1113,7 @@ class AuthnzOrgProviderSecretsRepo:
         revoked_by: int | None = None,
         revoked_at: datetime | None = None,
         authorization_context: ActorMembershipWriteContext | None = None,
+        audit_reason: str | None = None,
     ) -> bool:
         """Revoke credentials, retaining the actor-less internal storage API.
 
@@ -1160,31 +1161,35 @@ class AuthnzOrgProviderSecretsRepo:
                         int(scope_id),
                         provider_norm,
                     )
-                    if isinstance(result, str):
-                        parts = result.split()
-                        if parts and parts[-1].isdigit():
-                            return int(parts[-1]) > 0
-                    return True
-
-                cursor = await conn.execute(
+                    parts = result.split() if isinstance(result, str) else []
+                    deleted = int(parts[-1]) > 0 if parts and parts[-1].isdigit() else True
+                else:
+                    cursor = await conn.execute(
+                        """
+                        UPDATE org_provider_secrets
+                        SET revoked_at = ?, revoked_by = ?, updated_at = ?, updated_by = ?
+                        WHERE scope_type = ? AND scope_id = ? AND provider = ?
+                          AND revoked_at IS NULL
+                        """,
+                        (
+                            revoked_ts.isoformat(), revoked_by, revoked_ts.isoformat(),
+                            revoked_by, scope_norm, int(scope_id), provider_norm,
+                        ),
+                    )
+                    deleted = getattr(cursor, "rowcount", 0) > 0
+                if deleted and audit_reason is not None:
+                    audit_sql = """
+                        INSERT INTO audit_logs (user_id, action, resource_type, resource_id, status, details)
+                        VALUES (?, 'admin_byok_shared_key_revoked', 'shared_provider_key', ?, 'success', ?)
                     """
-                    UPDATE org_provider_secrets
-                    SET revoked_at = ?, revoked_by = ?, updated_at = ?, updated_by = ?
-                    WHERE scope_type = ? AND scope_id = ? AND provider = ?
-                      AND revoked_at IS NULL
-                    """,
-                    (
-                        revoked_ts.isoformat(),
-                        revoked_by,
-                        revoked_ts.isoformat(),
-                        revoked_by,
-                        scope_norm,
-                        int(scope_id),
-                        provider_norm,
-                    ),
-                )
-                rowcount = getattr(cursor, "rowcount", 0)
-                return rowcount > 0
+                    args = (revoked_by, int(scope_id), json.dumps({
+                        "scope_type": scope_norm, "provider": provider_norm, "reason": audit_reason,
+                    }))
+                    if postgres:
+                        await conn.execute(dollar(audit_sql), *args)
+                    else:
+                        await conn.execute(audit_sql, args)
+                return deleted
         except TransactionError as exc:
             if isinstance(exc.__cause__, ProviderCredentialAliasConflictError):
                 raise exc.__cause__ from None

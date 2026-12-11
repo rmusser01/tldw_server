@@ -8,7 +8,7 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
-from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+from tldw_Server_API.app.core.Security.evaluation_ledger_guard_sql import (
     PG_EVAL_GUARD_FUNCTION,
     PG_EVAL_GUARD_READY,
     PG_EVAL_GUARD_TRIGGER,

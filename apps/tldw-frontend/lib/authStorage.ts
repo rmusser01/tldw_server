@@ -7,7 +7,7 @@ import {
   applyRefreshRotation,
   MANUAL_SESSION_KEY,
   resolveManualSessionCredential,
-  refreshSessionInvalidationKey,
+  refreshSessionInvalidationReadKeys,
   REFRESH_ROTATION_KEY
 } from "@/services/tldw/single-user-credential";
 import {
@@ -149,10 +149,7 @@ const buildStoredAuthSnapshot = (): StoredAuthSnapshot => {
         // Invalid rotation records are ignored by the canonical projection.
       }
       const effective = { ...applyRefreshRotation(stored as TldwConfig, rotation) };
-      const invalidationKey = typeof effective.accessToken === "string" &&
-        typeof effective.refreshToken === "string"
-        ? refreshSessionInvalidationKey(effective) : null;
-      if (invalidationKey && readStoredLocalValue(invalidationKey) === "true") {
+      if (refreshSessionInvalidationReadKeys(effective).some(key => readStoredLocalValue(key) === "true")) {
         delete effective.accessToken;
         delete effective.refreshToken;
       }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -39,6 +39,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import (
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import (
     JobManager,
@@ -418,12 +419,22 @@ def _normalize_attachment_item(item: dict[str, Any]) -> AttachmentItem:
     return AttachmentItem(**payload)
 
 
+def _attachment_job_uuid(jm: JobManager, job_id: int, domain: str | None, job_uuid: UUID | None) -> str:
+    job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid else None)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not job.get("uuid"):
+        raise HTTPException(status_code=409, detail="Job attachment identity unavailable")
+    return str(job["uuid"])
+
+
 @router.post("/jobs/{job_id}/attachments", response_model=AttachmentItem)
 async def add_job_attachment_endpoint(
     job_id: int,
     req: AttachmentRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> AttachmentItem:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -431,13 +442,15 @@ async def add_job_attachment_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
     try:
-        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url)
-        items = jm.list_job_attachments(job_id, limit=1_000)
-        item = next((i for i in items if int(i.get('id')) == int(rid)), None)
-        if not item:
+        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url, job_uuid=authorized_uuid)
+        if not rid:
+            raise HTTPException(status_code=404, detail="Job not found")
+        items = jm.list_job_attachments(job_id, limit=1, job_uuid=authorized_uuid, attachment_id=rid)
+        if not items:
             raise HTTPException(status_code=500, detail="Failed to read back attachment")
-        return _normalize_attachment_item(item)
+        return _normalize_attachment_item(items[0])
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
 
@@ -447,6 +460,7 @@ async def list_job_attachments_endpoint(
     job_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> list[AttachmentItem]:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -454,7 +468,8 @@ async def list_job_attachments_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
-    items = jm.list_job_attachments(job_id, limit=500)
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
+    items = jm.list_job_attachments(job_id, limit=500, job_uuid=authorized_uuid)
     return [_normalize_attachment_item(i) for i in items]
 
 
@@ -521,9 +536,11 @@ async def delete_sla_policy_endpoint(
     req: SlaPolicyDeleteRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict:
-    _enforce_domain_scope_unified(principal, req.domain)
+    admin_user = _enforce_domain_scope_unified(principal, req.domain)
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin_user, req.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     deleted = jm.delete_sla_policy(
         domain=req.domain,
@@ -567,7 +584,7 @@ async def list_sla_breaches_endpoint(
     # 2. Load active jobs (queued + processing)
     active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     breaches: list[dict] = []
     for job in active_jobs:
         jd = str(job.get("domain", ""))
@@ -624,12 +641,11 @@ def _parse_dt_safe(value: Any) -> datetime | None:
     """Parse a datetime string safely, returning None on failure."""
     if value is None:
         return None
-    if isinstance(value, datetime):
-        return value
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00").replace("+00:00", ""))
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return None
+    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # --- Maintenance: Encryption key rotation ---
@@ -1168,11 +1184,38 @@ async def get_jobs_stats(
             _set_pg_rls_for_user(admin_user, domain)
         jm = JobManager(backend=backend, db_url=db_url)
         stats = jm.get_queue_stats(domain=domain, queue=queue, job_type=job_type)
-        return [QueueStatsResponse(**s) for s in stats]
+        rows = [QueueStatsResponse(**s) for s in stats]
+        if not any((domain, queue, job_type)):
+            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+
+            get_metrics_registry().set_gauge("jobs_queue_depth", sum(row.queued + row.scheduled for row in rows))
+        return rows
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Stats failed") from e
+
+
+class JobsThroughputResponse(BaseModel):
+    completed: int
+    average_processing_seconds: float | None
+
+
+@router.get("/jobs/throughput", response_model=JobsThroughputResponse)
+def get_jobs_throughput(
+    domain: str | None = None,
+    queue: str | None = None,
+    job_type: str | None = None,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> JobsThroughputResponse:
+    """Return last-day completions and mean measured processing time for the admitted scope."""
+    admin = _enforce_domain_scope_unified(principal, domain)
+    db_url = os.getenv("JOBS_DB_URL")
+    backend = "postgres" if db_url and db_url.startswith("postgres") else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin, domain)
+    repo = JobsQueueStatsRepository(JobManager(backend=backend, db_url=db_url))
+    return JobsThroughputResponse(**repo.daily_throughput(domain=domain, queue=queue, job_type=job_type))
 
 
 class ArchiveMetaResponse(BaseModel):

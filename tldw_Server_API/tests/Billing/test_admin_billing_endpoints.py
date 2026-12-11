@@ -336,6 +336,28 @@ async def test_subscriptions_paginates_with_truthful_total(billing_api) -> None:
     assert data["items"][1]["org_name"] == "Umbrella"
 
 
+async def test_subscriptions_pages_over_one_hundred_and_filters_by_plan_and_status(billing_api) -> None:
+    """Stable paging and filtered totals account for the full ledger and joined names."""
+    client, conn = billing_api
+    conn.execute("INSERT INTO subscription_plans (id, name, display_name) VALUES (20, 'enterprise', 'Enterprise')")
+    for org_id in range(1, 105):
+        if org_id > 5:
+            conn.execute("INSERT INTO organizations (id, name, slug) VALUES (?, ?, ?)",
+                         (org_id, f"Company {org_id}", f"company-{org_id}"))
+        _seed_subscription(conn, org_id=org_id, plan_id=20 if org_id < 4 else 10,
+                           status="trialing" if org_id == 1 else "active", created_at="2026-01-01")
+    conn.commit()
+    path = "/api/v1/admin/billing/subscriptions"
+    first = (await client.get(path, params={"limit": 100})).json()
+    last = (await client.get(path, params={"limit": 100, "offset": 100})).json()
+    assert first["total"] == last["total"] == 104
+    assert [row["org_id"] for row in first["items"] + last["items"]] == list(range(104, 0, -1))
+    assert first["items"][0]["org_name"] == "Company 104"
+    filtered = (await client.get(path, params={"plan_id": "20", "status": "active", "limit": 1})).json()
+    assert filtered["total"] == 2
+    assert [row["org_id"] for row in filtered["items"]] == [3]
+
+
 async def test_events_pages_billing_audit_log(billing_api) -> None:
     """GET /events pages the real billing audit log with a truthful total."""
     client, conn = billing_api

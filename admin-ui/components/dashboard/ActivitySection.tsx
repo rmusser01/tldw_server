@@ -136,7 +136,7 @@ export const ActivitySection = ({
               <TrendingUp className="h-5 w-5" />
               Activity Overview
             </CardTitle>
-            <CardDescription>{ACTIVITY_RANGE_DESCRIPTION[activityRange]}</CardDescription>
+            <CardDescription>{ACTIVITY_RANGE_DESCRIPTION[activityRange]} across the server.</CardDescription>
             {warnings.includes('request_metrics_partial') && (
               <CardDescription>Counts include only this worker’s retained request history since its last restart.</CardDescription>
             )}

@@ -86,10 +86,6 @@ from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
 )
-from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
-    MultiDatabaseRetriever,
-    RetrievalConfig,
-)
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
     ResolvedRequestBundle,
@@ -690,28 +686,6 @@ def _checkpoint_error_codes(
         if code not in codes:
             codes.append(code)
     return codes
-
-
-def _sync_retriever_overrides_to_pipeline() -> None:
-    """
-    Keep endpoint-level retriever monkeypatches effective.
-
-    Several integration tests patch ``rag_unified.MultiDatabaseRetriever``.
-    The streaming and unified endpoints now delegate retrieval to
-    ``unified_rag_pipeline`` which references its own module globals.
-    This hook synchronizes the pipeline's references with the endpoint's.
-    """
-    try:
-        import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
-
-        if getattr(up, "MultiDatabaseRetriever", None) is not MultiDatabaseRetriever:
-            up.MultiDatabaseRetriever = MultiDatabaseRetriever  # type: ignore[assignment]
-
-        # RetrievalConfig should normally already be set, but be defensive.
-        if getattr(up, "RetrievalConfig", None) is None and RetrievalConfig is not None:
-            up.RetrievalConfig = RetrievalConfig  # type: ignore[assignment]
-    except (ImportError, AttributeError, TypeError):
-        logger.debug("Failed to sync retriever overrides to unified pipeline", exc_info=True)
 
 
 def _resolve_implicit_feedback_user_id(
@@ -1628,7 +1602,6 @@ async def unified_search_endpoint(
             # Execute unified pipeline with all parameters from request
             kwargs = dict(standard_bundle.pipeline_kwargs)
             kwargs["credential_runtime"] = credential_runtime
-            _sync_retriever_overrides_to_pipeline()
             result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
@@ -2395,7 +2368,6 @@ async def unified_search_stream_endpoint(
         "build_agentic_execution_context": build_agentic_execution_context,
         "generate_streaming_response": generate_streaming_response,
         "request_defaults": request_defaults,
-        "sync_retriever_overrides": _sync_retriever_overrides_to_pipeline,
     }
 
     async def event_generator():

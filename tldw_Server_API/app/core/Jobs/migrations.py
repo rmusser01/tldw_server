@@ -643,6 +643,7 @@ CREATE TABLE IF NOT EXISTS job_queue_controls (
 CREATE TABLE IF NOT EXISTS job_attachments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id INTEGER NOT NULL,
+  job_uuid TEXT,
   kind TEXT NOT NULL, -- log|artifact|tag
   content_text TEXT,
   url TEXT,
@@ -1426,6 +1427,12 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             _ensure_sqlite_archive_locators(conn)
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
+            attachment_columns = {row[1] for row in conn.execute("PRAGMA table_info(job_attachments)")}
+            if "job_uuid" not in attachment_columns:
+                conn.execute("ALTER TABLE job_attachments ADD COLUMN job_uuid TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_job_attachments_identity ON job_attachments(job_id, job_uuid, id)"
+            )
             _ensure_sqlite_idempotency_indexes(conn)
             ensure_retry_admission_index(conn, backend="sqlite")
             columns = {

@@ -253,7 +253,7 @@ export const ActiveSessionsSettings = () => {
         ref={headingRef}
         tabIndex={-1}
         className="text-xl font-semibold text-text outline-none">
-        {t("settings:activeSessions.title", "Active sessions")}
+        {t("settings:activeSessions.title", "Signed-in devices")}
       </h2>
       <p className="mt-1 text-sm text-text-muted">
         {t(

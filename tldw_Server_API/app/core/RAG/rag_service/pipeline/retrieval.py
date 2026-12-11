@@ -710,9 +710,9 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Document retrieval under the rag.retrieval span."""
     if rcfg.runtime.evaluation_corpus_index is not None:
         # This corpus is the exclusive source even on zero hits or a failed index read.
-        state.result.documents = rcfg.runtime.evaluation_corpus_index.retrieve(
+        state.result.documents = await rcfg.runtime.evaluation_corpus_index.aretrieve(
             owner=rcfg.scope.user_id, query=state.retrieval_query, mode=rcfg.retrieval.search_mode,
-            limit=rcfg.retrieval.top_k, alpha=rcfg.retrieval.hybrid_alpha,
+            limit=state.top_k, alpha=state.hybrid_alpha,
         )
         state.base_retrieval_executed = True
         return

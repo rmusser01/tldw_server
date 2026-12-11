@@ -40,10 +40,10 @@ export type NavigationItem = {
   name: string;
   href: string;
   icon: LucideIcon;
-  permission?: string;
   role?: string[];
   keywords?: string[];
   billingOnly?: boolean;
+  hostedCapability?: 'plans_read' | 'features_read';
 };
 
 export type NavigationSection = {
@@ -59,21 +59,20 @@ export type BreadcrumbItem = {
 
 const navigationItems = {
   dashboard: { name: 'Dashboard', href: '/', icon: LayoutDashboard, keywords: ['overview', 'home', 'stats'] },
-  users: { name: 'Users', href: '/users', icon: Users, permission: 'read:users', keywords: ['accounts', 'people'] },
-  organizations: { name: 'Organizations', href: '/organizations', icon: Building2, permission: 'read:orgs', keywords: ['orgs', 'tenants'] },
-  teams: { name: 'Teams', href: '/teams', icon: UserCog, permission: 'read:teams', keywords: ['groups'] },
+  users: { name: 'Users', href: '/users', icon: Users, role: ['admin'], keywords: ['accounts', 'people'] },
+  organizations: { name: 'Organizations', href: '/organizations', icon: Building2, role: ['admin'], keywords: ['orgs', 'tenants'] },
+  teams: { name: 'Teams', href: '/teams', icon: UserCog, role: ['admin'], keywords: ['groups'] },
   rolesPermissions: { name: 'Roles & Permissions', href: '/roles', icon: Shield, role: ['admin', 'super_admin', 'owner'], keywords: ['rbac', 'authz'] },
-  registrationCodes: { name: 'Registration Codes', href: '/users/registration', icon: KeyRound, permission: 'read:users', keywords: ['registration', 'invite', 'onboarding', 'codes'] },
-  apiKeys: { name: 'API Keys', href: '/api-keys', icon: Key, permission: 'read:api_keys', keywords: ['credentials', 'tokens'] },
-  registration: { name: 'Registration', href: '/users/registration', icon: UserPlus, role: ['admin', 'super_admin', 'owner'], keywords: ['invite', 'onboard', 'codes'] },
+  apiKeys: { name: 'API Keys', href: '/api-keys', icon: Key, role: ['admin'], keywords: ['credentials', 'tokens'] },
+  registration: { name: 'Registration', href: '/users/registration', icon: UserPlus, role: ['admin'], keywords: ['invite', 'onboarding', 'codes'] },
   invitations: { name: 'Invitations', href: '/invitations', icon: Mail, role: ['admin', 'super_admin', 'owner'], keywords: ['invite', 'org invite', 'invite code'] },
   byok: { name: 'BYOK', href: '/byok', icon: KeyRound, role: ['admin', 'super_admin', 'owner'], keywords: ['provider keys', 'bring your own key'] },
   aiOverview: { name: 'AI Overview', href: '/ai-overview', icon: Brain, role: ['admin', 'super_admin', 'owner'], keywords: ['ai', 'spend', 'tokens', 'agents', 'governance'] },
-  providers: { name: 'LLM Providers', href: '/providers', icon: Cpu, permission: 'read:config', keywords: ['models', 'inference'] },
+  providers: { name: 'LLM Providers', href: '/providers', icon: Cpu, role: ['admin'], keywords: ['models', 'inference'] },
   resourceGovernor: { name: 'Resource Governor', href: '/resource-governor', icon: Gauge, role: ['admin', 'super_admin', 'owner'], keywords: ['limits', 'quotas', 'rate limits'] },
   compliance: { name: 'Compliance', href: '/compliance', icon: ShieldCheck, role: ['admin', 'super_admin', 'owner'], keywords: ['compliance', 'posture', 'mfa adoption', 'key rotation', 'score'] },
   security: { name: 'Security', href: '/security', icon: ShieldAlert, role: ['admin', 'super_admin', 'owner'], keywords: ['risk', 'mfa', 'sessions'] },
-  auditLogs: { name: 'Audit Logs', href: '/audit', icon: FileText, permission: 'read:audit', keywords: ['audit', 'events', 'history'] },
+  auditLogs: { name: 'Audit Logs', href: '/audit', icon: FileText, role: ['admin'], keywords: ['audit', 'events', 'history'] },
   monitoring: { name: 'Monitoring', href: '/monitoring', icon: Activity, role: ['admin', 'super_admin', 'owner'], keywords: ['health', 'alerts', 'metrics'] },
   dependencies: { name: 'Dependencies', href: '/dependencies', icon: PlugZap, role: ['admin', 'super_admin', 'owner'], keywords: ['providers', 'connectivity', 'health checks'] },
   jobs: { name: 'Jobs', href: '/jobs', icon: ListChecks, role: ['admin', 'super_admin', 'owner'], keywords: ['queue', 'workers', 'tasks'] },
@@ -90,10 +89,10 @@ const navigationItems = {
   voiceCommands: { name: 'Voice Commands', href: '/voice-commands', icon: Mic, role: ['admin', 'super_admin', 'owner'], keywords: ['speech', 'commands'] },
   debug: { name: 'Debug', href: '/debug', icon: Bug, role: ['super_admin', 'owner'], keywords: ['diagnostics'] },
   configuration: { name: 'Configuration', href: '/config', icon: Settings, role: ['admin', 'super_admin', 'owner'], keywords: ['settings', 'system config'] },
-  plans: { name: 'Plans', href: '/plans', icon: CreditCard, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'pricing', 'subscription', 'tiers'], billingOnly: true },
+  plans: { name: 'Plans', href: '/plans', icon: CreditCard, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'pricing', 'subscription', 'tiers'], billingOnly: true, hostedCapability: 'plans_read' },
   subscriptions: { name: 'Subscriptions', href: '/subscriptions', icon: Receipt, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'payments', 'invoices'], billingOnly: true },
   revenueAnalytics: { name: 'Revenue Analytics', href: '/billing/analytics', icon: BarChart3, role: ['admin', 'super_admin', 'owner'], keywords: ['billing', 'mrr', 'revenue', 'metrics', 'analytics'], billingOnly: true },
-  featureRegistry: { name: 'Feature Registry', href: '/feature-registry', icon: Grid3X3, role: ['admin', 'super_admin', 'owner'], keywords: ['gating', 'entitlements', 'open core'], billingOnly: true },
+  featureRegistry: { name: 'Feature Registry', href: '/feature-registry', icon: Grid3X3, role: ['admin', 'super_admin', 'owner'], keywords: ['gating', 'entitlements', 'open core'], billingOnly: true, hostedCapability: 'features_read' },
   webhooks: { name: 'Webhooks', href: '/webhooks', icon: Webhook, role: ['admin', 'super_admin', 'owner'], keywords: ['hooks', 'notifications', 'events', 'integrations'] },
 } satisfies Record<string, NavigationItem>;
 
@@ -109,7 +108,6 @@ export const navigationSections: NavigationSection[] = [
     title: 'Identity & Access',
     items: [
       navigationItems.users,
-      navigationItems.registrationCodes,
       navigationItems.organizations,
       navigationItems.teams,
       navigationItems.rolesPermissions,
@@ -137,7 +135,6 @@ export const navigationSections: NavigationSection[] = [
       navigationItems.monitoring,
       navigationItems.dependencies,
       navigationItems.incidents,
-      navigationItems.webhooks,
       navigationItems.jobs,
       navigationItems.auditLogs,
       navigationItems.logs,
@@ -299,7 +296,7 @@ export const buildBreadcrumbs = (pathname: string): BreadcrumbItem[] => {
     const current = index === segments.length - 1;
     items.push({
       label: resolveRouteLabel(href),
-      href: current ? undefined : href,
+      href: current || href === '/billing' ? undefined : href,
       current,
     });
   });

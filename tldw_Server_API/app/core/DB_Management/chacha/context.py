@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     transform_sqlite_query_for_postgres,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import outside_chacha_operation
+from tldw_Server_API.app.core.DB_Management.chacha.revision_backend import backend_for_revision_read
 
 # R27: ChaChaNotes_DB keeps using these two. Moving them here would make ChaChaNotes_DB import this module at
 # load, which cycles. The import is safe because ChaChaNotes_DB imports this module only inside ``ctx``.
@@ -180,7 +181,7 @@ class ChaChaContext:
 
     def idle_revision_backend(self, *, for_worker: bool = False) -> DatabaseBackend | None:
         """Return a ready backend only outside the current caller's transaction."""
-        backend = self._db.backend_for_revision_read(for_worker=for_worker)
+        backend = backend_for_revision_read(self._db, for_worker=for_worker)
         if backend is None or backend.initialized_pool is None:
             return None
         state = self.connection_state()
@@ -201,6 +202,7 @@ class ChaChaContext:
         self, query: str, *, postgres_guard: str, sqlite_guard: str, params: tuple[str, ...], owner_id: str,
         postgres_guard_params: tuple[str, ...] = (),
         sqlite_guard_params: tuple[str, ...] = (),
+        postgres_query: str | None = None,
         all_rows: bool = False,
     ) -> Any:
         """Read committed revision evidence without backend refresh or caller-transaction borrowing."""
@@ -226,7 +228,8 @@ class ChaChaContext:
                         backend.execute("SET TRANSACTION READ ONLY", connection=reader, log_errors=False)
                         backend.execute("SET LOCAL statement_timeout = '1s'", connection=reader, log_errors=False)
                         result = backend.execute(
-                            query + postgres_guard, (*params, *postgres_guard_params), connection=reader, log_errors=False,
+                            (query if postgres_query is None else postgres_query) + postgres_guard,
+                            (*params, *postgres_guard_params), connection=reader, log_errors=False,
                         )
                         return result.rows if all_rows else next(iter(result.rows), None)
             except (AttributeError, DatabaseError):

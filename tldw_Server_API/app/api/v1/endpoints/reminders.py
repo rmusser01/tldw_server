@@ -12,7 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
     ReminderTaskResponse,
     ReminderTaskUpdateRequest,
 )
-from tldw_Server_API.app.core.reminder_schedule import InvalidReminderSchedule
+from tldw_Server_API.app.core.Utils.reminder_schedule import InvalidReminderSchedule
 from tldw_Server_API.app.core.AuthNZ.permissions import TASKS_CONTROL, TASKS_READ
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
 from tldw_Server_API.app.core.Personalization.companion_activity import (

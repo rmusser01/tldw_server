@@ -358,6 +358,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
@@ -429,6 +430,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
@@ -581,8 +583,6 @@ jobs:
             --durations=15 \
             --junitxml="$report" \
             '--deselect=tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py::test_chat_completion_streaming' \
-            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]' \
-            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]' \
             tldw_Server_API/tests/Chat/unit/test_chat_executors_golden.py \
             tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py \
             tldw_Server_API/tests/Chat/unit/test_chat_service_fallback_credential_taxonomy.py \
@@ -863,6 +863,15 @@ jobs:
       - name: Check HTTP client patching
         if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
         run: python Helper_Scripts/checks/guard_http_client_patching.py
+
+      - name: Check sync embedding calls stay off the event loop
+        if: inputs.backend_changed == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"
 
       - name: Compile backend modules
         if: inputs.backend_changed == 'true'

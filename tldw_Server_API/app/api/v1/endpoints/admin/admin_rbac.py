@@ -13,11 +13,13 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_rbac_schemas import (
+    AssignedRoleUserPage,
     EffectivePermissionsResponse,
     OverrideEffect,
     PermissionCreateRequest,
     PermissionResponse,
     RoleCreateRequest,
+    RoleDescriptionUpdate,
     RoleEffectivePermissionsResponse,
     RolePermissionBooleanMatrixResponse,
     RolePermissionGrant,
@@ -70,6 +72,7 @@ from tldw_Server_API.app.services.admin_roles_permissions_service import (
 from tldw_Server_API.app.services.admin_roles_permissions_service import (
     revoke_tool_permission_from_role as svc_revoke_tool_perm,
 )
+from tldw_Server_API.app.services.admin_scope_service import require_platform_admin
 
 router = APIRouter()
 
@@ -188,6 +191,50 @@ async def create_role(payload: RoleCreateRequest, db=Depends(get_db_transaction)
     except _RBAC_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to create role")
         raise HTTPException(status_code=500, detail="Failed to create role") from e
+
+
+@router.get("/roles/{role_id:int}", response_model=RoleResponse)
+async def read_role(role_id: int, db=Depends(get_db_transaction)) -> RoleResponse:
+    """Return one role in the existing admin catalog."""
+    row = await rbac_admin_repo.role_detail(db, is_postgres=await _get_is_postgres_backend_fn()(), role_id=role_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Role not found")
+    return RoleResponse(**row)
+
+
+@router.patch("/roles/{role_id:int}", response_model=RoleResponse)
+async def edit_role_description(
+    role_id: int,
+    payload: RoleDescriptionUpdate,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    db=Depends(get_db_transaction),
+) -> RoleResponse:
+    """Edit custom role descriptions without changing their names or assignments."""
+    require_platform_admin(principal)
+    role = await read_role(role_id, db)
+    if role.is_system:
+        raise HTTPException(status_code=403, detail="System roles cannot be edited")
+    await rbac_admin_repo.update_custom_role_description(
+        db, is_postgres=await _get_is_postgres_backend_fn()(), role_id=role_id, description=payload.description,
+    )
+    return await read_role(role_id, db)
+
+
+@router.get("/roles/{role_id:int}/users", response_model=AssignedRoleUserPage)
+async def read_role_members(
+    role_id: int,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    db=Depends(get_db_transaction),
+) -> AssignedRoleUserPage:
+    """List the currently assigned users for this role, restricted to platform administrators."""
+    require_platform_admin(principal)
+    await read_role(role_id, db)
+    total, rows = await rbac_admin_repo.assigned_role_users(
+        db, is_postgres=await _get_is_postgres_backend_fn()(), role_id=role_id, limit=limit, offset=offset
+    )
+    return AssignedRoleUserPage(items=rows, total=total, limit=limit, offset=offset)
 
 
 @router.delete("/roles/{role_id}")
@@ -430,7 +477,9 @@ async def get_roles_matrix(
             db, is_postgres=is_pg, role_search=role_search, role_names=role_names, limit=roles_limit, offset=roles_offset
         )
         permissions = await rbac_admin_repo.list_permissions(db, is_postgres=is_pg, category=category, search=search)
-        grants = await rbac_admin_repo.role_permission_grants(db, is_postgres=is_pg, category=category, search=search)
+        grants = await rbac_admin_repo.role_permission_grants(
+            db, is_postgres=is_pg, category=category, search=search, role_ids=[int(row["id"]) for row in role_rows]
+        )
         return RolePermissionMatrixResponse(
             roles=[_role_response(row) for row in role_rows],
             permissions=[PermissionResponse(**row) for row in permissions],
@@ -618,8 +667,8 @@ async def list_user_overrides(
     user_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> UserOverridesResponse:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
         repo = _get_rbac_repo()
         rows = repo.get_user_overrides(user_id=int(user_id))
         entries = [
@@ -644,8 +693,8 @@ async def upsert_user_override(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
 
         _settings = _get_settings()
@@ -716,8 +765,8 @@ async def delete_user_override(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await rbac_admin_repo.delete_user_override(
             db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id, permission_id=permission_id
         )
@@ -738,8 +787,8 @@ async def get_effective_permissions_admin(
     repository layer (`AuthnzRbacRepo` / `UserDatabase_v2`) so that both
     SQLite and Postgres backends share the same logic.
     """
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
         loop = asyncio.get_event_loop()
         perms = await loop.run_in_executor(None, get_effective_permissions, user_id)
         return EffectivePermissionsResponse(user_id=user_id, permissions=sorted(perms))

@@ -927,7 +927,7 @@ const assertCoreComposerControls = async (
   await expect(prompts.getByTestId('character-select')).toBeVisible();
   await expect(prompts.getByTestId('chat-prompt-select')).toBeVisible();
   await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
-  await expect(response.getByTestId('tools-button')).toBeVisible();
+  await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };
 
 const fillEditableComposer = async (page: Page, value: string) => {

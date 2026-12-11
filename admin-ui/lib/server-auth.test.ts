@@ -1,7 +1,7 @@
 /* @vitest-environment node */
 
 import { describe, expect, it } from 'vitest';
-import type { NextRequest } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 
 import {
   ACCESS_TOKEN_COOKIE,
@@ -9,6 +9,7 @@ import {
   appendProxyHeaders,
   buildProxyResponse,
   getBackendAuthHeaders,
+  setJwtSessionCookies, setApiKeySessionCookies, SESSION_MARKER_COOKIE,
 } from './server-auth';
 
 const requestStub = (
@@ -25,6 +26,16 @@ const requestStub = (
 } as unknown as NextRequest);
 
 describe('server-side proxy header boundaries', () => {
+  it('issues distinct noncredential preference namespaces for every JWT and key login', () => {
+    const ids = [true, true, false, false].map(jwt => {
+      const response = new NextResponse();
+      if (jwt) setJwtSessionCookies(response, { accessToken: 'synthetic-jwt' });
+      else setApiKeySessionCookies(response, 'synthetic-key');
+      return response.cookies.get(SESSION_MARKER_COOKIE)?.value;
+    });
+    expect(new Set(ids).size).toBe(4);
+    ids.forEach(id => expect(id).toMatch(/^[\da-f-]{36}$/i));
+  });
   it('forwards only the explicit conditional and idempotency command headers', () => {
     const request = requestStub({
       authorization: 'Bearer browser-override',

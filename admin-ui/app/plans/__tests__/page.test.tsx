@@ -1,13 +1,12 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { renderWithConfirmations as render } from '@/test-utils/render-with-confirmations';
 import userEvent from '@testing-library/user-event';
 import PlansPage from '../page';
 import { api } from '@/lib/api-client';
 
-const confirmMock = vi.hoisted(() => vi.fn());
-const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
@@ -26,14 +25,6 @@ vi.mock('@/components/ResponsiveLayout', () => ({
   ),
 }));
 
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => confirmMock,
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => privilegedActionMock,
-}));
-
 vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
@@ -44,11 +35,11 @@ vi.mock('@/components/ui/toast', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getPlans: vi.fn(),
-    getSubscriptions: vi.fn(),
+    getHostedBillingCapabilities: vi.fn(),
     createPlan: vi.fn(),
     updatePlan: vi.fn(),
     deletePlan: vi.fn(),
-    getSubscriptions: vi.fn(),
+    getSubscriptionsPage: vi.fn(),
   },
 }));
 
@@ -60,11 +51,10 @@ vi.mock('@/lib/billing', () => ({
 
 type ApiMock = {
   getPlans: ReturnType<typeof vi.fn>;
-  getSubscriptions: ReturnType<typeof vi.fn>;
   createPlan: ReturnType<typeof vi.fn>;
   updatePlan: ReturnType<typeof vi.fn>;
   deletePlan: ReturnType<typeof vi.fn>;
-  getSubscriptions: ReturnType<typeof vi.fn>;
+  getSubscriptionsPage: ReturnType<typeof vi.fn>;
 };
 
 const apiMock = api as unknown as ApiMock;
@@ -116,16 +106,14 @@ const samplePlans = [
 
 beforeEach(() => {
   billingEnabled = true;
-  confirmMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
-  privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
   apiMock.getPlans.mockResolvedValue(samplePlans);
-  apiMock.getSubscriptions.mockResolvedValue([]);
+  vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, plans_create: true, plans_update: true, plans_delete: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
+  apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
   apiMock.createPlan.mockResolvedValue(samplePlans[0]);
   apiMock.updatePlan.mockResolvedValue(samplePlans[0]);
   apiMock.deletePlan.mockResolvedValue({});
-  apiMock.getSubscriptions.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -134,6 +122,29 @@ afterEach(() => {
 });
 
 describe('PlansPage', () => {
+  it('keeps controls unavailable after a missing hosted capability or failed inventory', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockRejectedValueOnce(new Error('Capability unavailable'));
+    const view = render(<PlansPage />);
+    expect(await screen.findByText(/plan management unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+    expect(apiMock.getPlans).not.toHaveBeenCalled();
+    view.unmount();
+    apiMock.getPlans.mockRejectedValue(new Error('Inventory offline'));
+    render(<PlansPage />);
+    expect(await screen.findByText(/plan inventory unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/No plans found/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+  });
+
+  it('preserves a read-only hosted plan catalog', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
+    render(<PlansPage />);
+    expect(await screen.findByText('$0.00/mo')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create Plan' })).toBeNull();
+  });
+
   it('renders plan cards with names and prices', async () => {
     render(<PlansPage />);
 
@@ -190,7 +201,7 @@ describe('PlansPage', () => {
   });
 
   it('calls deletePlan when delete is confirmed (no subscribers)', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([]);
+    apiMock.getSubscriptionsPage.mockResolvedValue({ items: [], total: 0 });
     const user = userEvent.setup();
     render(<PlansPage />);
 
@@ -199,14 +210,11 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(privilegedActionMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: 'Delete Plan',
-          message: expect.stringContaining('Free'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/plan "Free"/)).toBeInTheDocument();
+    await user.type(dialog.getByLabelText('Reason'), 'Retire fixture plan');
+    await user.type(dialog.getByLabelText('Current password'), 'fixture-password');
+    await user.click(dialog.getByRole('button', { name: 'Delete' }));
 
     await waitFor(() => {
       expect(apiMock.deletePlan).toHaveBeenCalledWith('plan_free');
@@ -214,10 +222,11 @@ describe('PlansPage', () => {
   });
 
   it('warns about active subscribers before deletion', async () => {
-    apiMock.getSubscriptions.mockResolvedValue([
-      { id: 'sub_1', plan_id: 'plan_free', org_id: 1, status: 'active' },
-      { id: 'sub_2', plan_id: 'plan_free', org_id: 2, status: 'active' },
-    ]);
+    apiMock.getSubscriptionsPage.mockImplementation(async ({ plan_id, status, limit }) => {
+      expect(plan_id).toBe('plan_free');
+      expect(limit).toBe(1);
+      return { items: [], total: status === 'active' ? 2 : 0 };
+    });
     const user = userEvent.setup();
     render(<PlansPage />);
 
@@ -226,17 +235,14 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining('2 active subscription'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/2 active subscription/)).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(apiMock.deletePlan).not.toHaveBeenCalled();
   });
 
   it('shows warning when subscriber check fails', async () => {
-    apiMock.getSubscriptions.mockRejectedValue(new Error('Network error'));
+    apiMock.getSubscriptionsPage.mockRejectedValue(new Error('Network error'));
     const user = userEvent.setup();
     render(<PlansPage />);
 
@@ -245,12 +251,8 @@ describe('PlansPage', () => {
     const deleteButtons = screen.getAllByRole('button', { name: /Delete/ });
     await user.click(deleteButtons[0]);
 
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: expect.stringContaining('Could not verify'),
-        })
-      );
-    });
+    const dialog = within(await screen.findByRole('dialog', { name: 'Delete Plan' }));
+    expect(dialog.getByText(/Could not verify/)).toBeInTheDocument();
+    expect(apiMock.deletePlan).not.toHaveBeenCalled();
   });
 });

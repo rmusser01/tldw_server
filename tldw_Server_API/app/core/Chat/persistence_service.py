@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.exceptions as _exceptions
+import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
 from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import sanitize_sender_name
@@ -319,35 +321,45 @@ async def prepare_native_history_message(
 
 async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
     """Validate a structured reply, then save the first reply or defer it."""
+    from tldw_Server_API.app.core.Chat.chat_service import (
+        _build_assistant_message_payload,
+        _emit_chat_run_first_completion_metric,
+        _nonstream_generation_metadata,
+        build_structured_http_exception,
+        should_auto_continue_tools_once,
+        should_run_legacy_tool_autoexec,
+        validate_structured_response,
+    )
+
     cst.assistant_message_id: str | None = None
     cst.tool_execution_payload: list[dict[str, Any]] | None = None
     cst.tool_auto_continue_meta: dict[str, bool] | None = None
     cst.defer_structured_persistence = bool(
         cst.structured_request_context is not None
-        and cs.should_run_legacy_tool_autoexec(cst.cleaned_args)
+        and should_run_legacy_tool_autoexec(cst.cleaned_args)
         and isinstance(cst.tool_calls_to_save, list)
         and cst.tool_calls_to_save
-        and cs.should_auto_continue_tools_once()
+        and should_auto_continue_tools_once()
     )
     if cst.structured_request_context is not None and not cst.defer_structured_persistence:
         try:
-            cst.structured_metadata = cs.validate_structured_choices(
+            cst.structured_metadata = _response_processor.validate_structured_choices(
                 choices=cst.processed_choices,
                 structured_request_context=cst.structured_request_context,
-                validate_structured_response=cs.validate_structured_response,
+                validate_structured_response=validate_structured_response,
                 fallback_content=cst.content_to_save,
             )
         except (
-            cs.StructuredGenerationCapabilityError,
-            cs.StructuredGenerationParseError,
-            cs.StructuredGenerationSchemaError,
+            _structured_generation.StructuredGenerationCapabilityError,
+            _structured_generation.StructuredGenerationParseError,
+            _structured_generation.StructuredGenerationSchemaError,
         ) as structured_exc:
-            cs._emit_chat_run_first_completion_metric(
+            _emit_chat_run_first_completion_metric(
                 cst.metrics,
                 context=cst.run_first_metric_context,
                 outcome="error",
             )
-            cs.raise_detached_error(cs.build_structured_http_exception(structured_exc))
+            _exceptions.raise_detached_error(build_structured_http_exception(structured_exc))
 
     if not (
         cst.should_persist
@@ -355,14 +367,14 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
         and (cst.content_to_save or cst.tool_calls_to_save or cst.function_call_to_save)
     ):
         return
-    message_payload = cs._build_assistant_message_payload(
+    message_payload = _build_assistant_message_payload(
         character_card_for_context=cst.character_card_for_context,
         assistant_parent_message_id=cst.assistant_parent_message_id,
         content=cst.content_to_save,
         tool_calls=cst.tool_calls_to_save,
         function_call=cst.function_call_to_save,
         moonshot_reasoning=await _response_processor.approve_non_stream_moonshot_reasoning(cst),
-        generation_metadata=cs._nonstream_generation_metadata(
+        generation_metadata=_nonstream_generation_metadata(
             llm_response=cst.llm_response,
             choice=cst.first_choice,
             model=cst.model,
@@ -372,7 +384,7 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
     if cst.defer_structured_persistence:
         cst.pending_assistant_payload = message_payload
     else:
-        cst.assistant_message_id = await cs.save_assistant_message(
+        cst.assistant_message_id = await save_assistant_message(
             chat_db=cst.chat_db,
             conversation_id=cst.final_conversation_id,
             save_message_fn=cst.save_message_fn,
@@ -382,28 +394,34 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
 
 async def flush_deferred_non_stream_persistence(cst: "NonStreamCall") -> None:
     """Validate the tail reply and flush the deferred persistence."""
+    from tldw_Server_API.app.core.Chat.chat_service import (
+        _emit_chat_run_first_completion_metric,
+        build_structured_http_exception,
+        validate_structured_response,
+    )
+
     if cst.structured_request_context is not None and cst.structured_metadata is None:
         try:
-            cst.structured_metadata = cs.validate_structured_choices(
+            cst.structured_metadata = _response_processor.validate_structured_choices(
                 choices=cst.processed_choices,
                 structured_request_context=cst.structured_request_context,
-                validate_structured_response=cs.validate_structured_response,
+                validate_structured_response=validate_structured_response,
                 fallback_content=cst.content_to_save,
             )
         except (
-            cs.StructuredGenerationCapabilityError,
-            cs.StructuredGenerationParseError,
-            cs.StructuredGenerationSchemaError,
+            _structured_generation.StructuredGenerationCapabilityError,
+            _structured_generation.StructuredGenerationParseError,
+            _structured_generation.StructuredGenerationSchemaError,
         ) as structured_exc:
-            cs._emit_chat_run_first_completion_metric(
+            _emit_chat_run_first_completion_metric(
                 cst.metrics,
                 context=cst.run_first_metric_context,
                 outcome="error",
             )
-            cs.raise_detached_error(cs.build_structured_http_exception(structured_exc))
+            _exceptions.raise_detached_error(build_structured_http_exception(structured_exc))
 
     if cst.pending_assistant_payload is not None and cst.should_persist and cst.final_conversation_id:
-        cst.assistant_message_id = await cs.save_assistant_message(
+        cst.assistant_message_id = await save_assistant_message(
             chat_db=cst.chat_db,
             conversation_id=cst.final_conversation_id,
             save_message_fn=cst.save_message_fn,
@@ -411,7 +429,7 @@ async def flush_deferred_non_stream_persistence(cst: "NonStreamCall") -> None:
         )
         cst.pending_assistant_payload = None
     if cst.pending_tool_messages and cst.should_persist and cst.final_conversation_id:
-        await cs.save_tool_messages(
+        await save_tool_messages(
             chat_db=cst.chat_db,
             conversation_id=cst.final_conversation_id,
             save_message_fn=cst.save_message_fn,
@@ -421,5 +439,4 @@ async def flush_deferred_non_stream_persistence(cst: "NonStreamCall") -> None:
 
 
 # late imports: moved code reads these at call time (TASK-13950.25 R5)
-from tldw_Server_API.app.core.Chat import chat_service as cs
 from tldw_Server_API.app.core.Chat import response_processor as _response_processor

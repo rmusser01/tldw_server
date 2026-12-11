@@ -300,10 +300,10 @@ async def test_registration_commits_user_audit_event_activity_and_fanout_atomica
             "SELECT COUNT(*) FROM user_roles WHERE user_id = ?",
             (result["user_id"],),
         ).fetchone()[0]
-        audit_count = connection.execute(
-            "SELECT COUNT(*) FROM audit_logs WHERE action = 'user_registered' AND user_id = ?",
+        audit_rows = connection.execute(
+            "SELECT details FROM audit_logs WHERE action = 'user_registered' AND user_id = ?",
             (result["user_id"],),
-        ).fetchone()[0]
+        ).fetchall()
         event = connection.execute(
             "SELECT * FROM admin_webhook_events WHERE event_type = 'user.created'",
         ).fetchone()
@@ -318,7 +318,8 @@ async def test_registration_commits_user_audit_event_activity_and_fanout_atomica
     assert user is not None
     assert bool(user["is_active"]) is (expected_status == "active")
     assert role_count == 1
-    assert audit_count == 1
+    assert len(audit_rows) == 1
+    assert json.loads(audit_rows[0]["details"])["request_id"] == "request-1"
     assert event is not None
     assert event["source_command_id"] == COMMAND_ID
     assert event["source_request_id"] == "request-1"
@@ -633,6 +634,7 @@ async def test_deactivation_commits_user_event_fanout_once_and_audits_afterward(
         "actor_id": actor_user_id,
         "target_user_id": target_user_id,
         "reason": "Support case 123",
+        "request_id": "request-delete-1",
     }
     plaintext = ring.decrypt_event_body(
         event_id=event["id"],

@@ -1033,7 +1033,7 @@ class ACPAgentUsageItem(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     error_count: int = 0
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: float | None = Field(None, description="Estimated USD for sessions in the window, null when pricing is incomplete")
     avg_tokens_per_session: float = 0.0
 
 
@@ -1075,6 +1075,12 @@ class ACPAgentConfigCreate(BaseModel):
     max_token_budget: int | None = Field(default=None, description="Maximum total tokens per session (null = unlimited)")
 
 
+class ACPAgentConfigUpdate(ACPAgentConfigCreate):
+    """Update supplied fields only, including explicit nulls for nullable settings."""
+    type: str = Field(default="", description="Unique agent type identifier")
+    name: str = Field(default="", description="Human-readable name")
+
+
 class ACPAgentConfigResponse(ACPAgentConfigCreate):
     """Agent configuration as stored."""
     id: int = Field(..., description="Config ID")
@@ -1108,6 +1114,11 @@ class ACPPermissionPolicyCreate(BaseModel):
     org_id: int | None = Field(default=None, description="Restrict to specific organization")
     team_id: int | None = Field(default=None, description="Restrict to specific team")
     priority: int = Field(default=0, description="Higher priority policies take precedence")
+
+
+class ACPPermissionPolicyUpdate(ACPPermissionPolicyCreate):
+    """Update supplied fields only, preserving the scope and rules when omitted."""
+    name: str = Field(default="", description="Policy name")
 
 
 class ACPPermissionPolicyResponse(ACPPermissionPolicyCreate):

@@ -1,6 +1,6 @@
 'use client';
 
-import { clearScopedStorage } from '@/lib/scoped-storage';
+import { clearScopedStorage, getStorageNamespace } from '@/lib/scoped-storage';
 import { logger } from '@/lib/logger';
 
 const AUTH_CHANGE_EVENT = 'tldw-admin-auth-change';
@@ -41,6 +41,11 @@ const getCookieValue = (name: string): string | null => {
 const emitAuthChange = (): void => {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+  try {
+    localStorage.setItem(AUTH_CHANGE_EVENT, crypto.randomUUID());
+  } catch {
+    // Cookie authentication also works when persistent browser storage is unavailable.
+  }
 };
 
 const sleep = (ms: number): Promise<void> =>
@@ -100,8 +105,15 @@ const finalizeAuthenticatedLogin = async (): Promise<AuthenticatedLoginResult | 
 
 export const subscribeAuthChange = (handler: () => void): (() => void) => {
   if (typeof window === 'undefined') return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === AUTH_CHANGE_EVENT) handler();
+  };
   window.addEventListener(AUTH_CHANGE_EVENT, handler);
-  return () => window.removeEventListener(AUTH_CHANGE_EVENT, handler);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(AUTH_CHANGE_EVENT, handler);
+    window.removeEventListener('storage', onStorage);
+  };
 };
 
 export interface AdminUser {
@@ -341,6 +353,7 @@ async function fetchAndStoreUser(): Promise<AdminUser | null> {
  * Logout - clear all stored credentials
  */
 export async function logout(): Promise<void> {
+  const namespace = getStorageNamespace();
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -349,7 +362,7 @@ export async function logout(): Promise<void> {
       // Ignore errors - local auth state must still be cleared.
     });
   } finally {
-    clearScopedStorage();
+    clearScopedStorage(namespace);
     clearStoredUser();
     clearJwtStorage();
     clearApiKeyStorage();

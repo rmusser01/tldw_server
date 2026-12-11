@@ -62,7 +62,6 @@ def client_with_overrides(monkeypatch, auth_headers):
 
 
 def test_ieee_references_number_sources_while_inline_markers_identify_chunks(client_with_overrides, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import rag_unified
     from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
     from tldw_Server_API.app.core.RAG.rag_service.types import Document
 
@@ -81,7 +80,6 @@ def test_ieee_references_number_sources_while_inline_markers_identify_chunks(cli
         async def retrieve(self, *args, **kwargs):
             return documents
 
-    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", Retriever)
     monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", Retriever)
     response = client_with_overrides.post("/api/v1/rag/search", json={
         "query": "evidence", "sources": ["media_db"], "search_mode": "fts", "top_k": 4,
@@ -211,7 +209,6 @@ def test_rag_search_natural_language_media_fallback(
 
 
 def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_overrides, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
     classification = QueryClassification(
@@ -234,7 +231,6 @@ def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_override
             raise AssertionError("Retriever should not be constructed for skip_search=true")
 
     monkeypatch.setattr(up, "classify_and_reformulate", _fake_classifier)
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", GuardRetriever)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", GuardRetriever)
 
     payload = {
@@ -257,7 +253,6 @@ def test_rag_search_endpoint_skip_search_bypasses_retrieval(client_with_override
 
 
 def test_rag_search_endpoint_research_loop_preserves_docs(client_with_overrides, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
 
     classification = QueryClassification(
@@ -303,7 +298,6 @@ def test_rag_search_endpoint_research_loop_preserves_docs(client_with_overrides,
 
     monkeypatch.setattr(up, "classify_and_reformulate", _fake_classifier)
     monkeypatch.setattr(up, "research_loop", _fake_research_loop)
-    monkeypatch.setattr(rag_ep, "MultiDatabaseRetriever", GuardRetriever)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", GuardRetriever)
 
     payload = {

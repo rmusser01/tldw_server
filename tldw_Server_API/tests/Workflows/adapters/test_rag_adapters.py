@@ -1508,7 +1508,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "test query", "similarity_threshold": 0.9}
@@ -1538,7 +1538,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "unique query", "similarity_threshold": 0.9}
@@ -1635,7 +1635,7 @@ class TestSemanticCacheCheckAdapter:
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Workflows.adapters.rag.query._build_semantic_cache_query_embedding",
-            lambda _query, _manager: [0.1, 0.2, 0.3],
+            AsyncMock(return_value=[0.1, 0.2, 0.3]),
         )
 
         config = {"query": "test query", "max_age_seconds": 3600}  # 1 hour TTL

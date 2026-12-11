@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -15,6 +16,7 @@ export type ManagedBackendProcess = {
 const repoRoot = resolve(process.cwd(), '..');
 const lifecycleScript = resolve(repoRoot, 'tldw_Server_API/scripts/server_lifecycle.py');
 const tempRoot = realpathSync('/tmp');
+const fixtureByokEncryptionKey = randomBytes(32).toString('base64');
 const MANAGED_JWT_WEBHOOK_ENV = {
   TLDW_ADMIN_WEBHOOKS_MODE: 'on',
   TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV: 'true',
@@ -75,6 +77,10 @@ export const buildBackendEnv = (
   TEST_MODE: 'true',
   DEFER_HEAVY_STARTUP: 'true',
   ENABLE_ADMIN_E2E_TEST_MODE: 'true',
+  BYOK_ENABLED: 'true',
+  BYOK_ENCRYPTION_KEY: fixtureByokEncryptionKey,
+  DEFAULT_MODEL_OPENAI: 'gpt-4o-mini',
+  DEFAULT_MODEL_ANTHROPIC: 'claude-3-haiku',
   // Seeded principals sign in repeatedly; keep the per-user session cap out of the way.
   MAX_SESSIONS_PER_USER: process.env.MAX_SESSIONS_PER_USER || '64',
   TLDW_ADMIN_E2E_SUPPORT_KEY:

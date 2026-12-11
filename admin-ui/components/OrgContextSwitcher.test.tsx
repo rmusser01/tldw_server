@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 
-import { OrgContextProvider } from './OrgContextSwitcher';
+import { useEffect } from 'react';
+import { OrgContextProvider, useOrgContext } from './OrgContextSwitcher';
+import { setScopedItem } from '@/lib/scoped-storage';
 
 const apiMock = vi.hoisted(() => ({
   getOrganizations: vi.fn(),
@@ -32,6 +34,7 @@ describe('OrgContextProvider', () => {
   it('does not fetch organizations before a user is authenticated', async () => {
     usePermissionsMock.mockReturnValue({
       isSuperAdmin: () => false,
+      isAdmin: () => false,
       user: null,
       loading: false,
     });
@@ -49,10 +52,33 @@ describe('OrgContextProvider', () => {
     expect(apiMock.getOrganizations).not.toHaveBeenCalled();
   });
 
+  it('restores the saved organization before the directory is available to operators', async () => {
+    document.cookie = 'admin_session=12345678-0000-4000-8000-000000000001; path=/';
+    setScopedItem('selectedOrgId', '2');
+    const readyScopes: Array<number | undefined> = [];
+    function ScopeProbe() {
+      const { selectedOrg, organizations, loading } = useOrgContext();
+      useEffect(() => {
+        if (!loading && organizations.length) readyScopes.push(selectedOrg?.id);
+      }, [loading, organizations, selectedOrg]);
+      return null;
+    }
+    try {
+      usePermissionsMock.mockReturnValue({ isSuperAdmin: () => false, isAdmin: () => true, user: { id: 8 }, loading: false });
+      apiMock.getOrganizations.mockResolvedValue([{ id: 1, name: 'First' }, { id: 2, name: 'Saved' }]);
+      render(<OrgContextProvider><ScopeProbe /></OrgContextProvider>);
+      await waitFor(() => expect(readyScopes).toContain(2));
+      expect(readyScopes).not.toContain(undefined);
+    } finally {
+      document.cookie = 'admin_session=; Max-Age=0; path=/';
+    }
+  });
+
   it('loads organizations once an authenticated user is present', async () => {
     apiMock.getOrganizations.mockResolvedValue([{ id: 1, name: 'Admin E2E', slug: 'admin-e2e' }]);
     usePermissionsMock.mockReturnValue({
       isSuperAdmin: () => true,
+      isAdmin: () => true,
       user: {
         id: 1,
         uuid: 'user-1',

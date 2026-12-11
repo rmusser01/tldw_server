@@ -263,6 +263,27 @@ def test_web_clipper_helpers_use_explicit_transaction_connection(db, monkeypatch
     assert placement["workspace_note_id"] == 21
 
 
+def test_note_clipper_lock_reads_the_document_through_the_db_at_call_time(db, monkeypatch: pytest.MonkeyPatch):
+    """NoteClipperStore looks ``_fetch_note_clipper_document_row`` up on the db instance at call time.
+
+    This guards a private seam: tests patch that db helper on the instance, and the patch must
+    still reach the lock (TASK-13950.231). A later ratchet PR that moves the helper into the
+    store, removing the private reach, may retire this pin deliberately.
+    """
+    note_id = db.add_note(title="Clip", content="Visible body", note_id=str(uuid4()))
+    db.upsert_note_clipper_document(clip_id="clip-pin", note_id=note_id, clip_type="article")
+    sentinel = {"clip_id": "clip-pin", "note_id": note_id, "source": "instance patch"}
+    monkeypatch.setattr(db, "_fetch_note_clipper_document_row", lambda **_kwargs: sentinel)
+
+    with db.transaction() as conn:
+        state = db.note_clipper_store.lock_note_clipper_state("clip-pin", conn=conn)
+
+    assert state is not None
+    note, document = state
+    assert note["id"] == note_id
+    assert document is sentinel
+
+
 def test_web_clipper_document_mapping_is_immutable_and_placement_resolves_note(db):
     note_id = db.add_note(title="Clip", content="Body", note_id=str(uuid4()))
     other_note_id = db.add_note(title="Other", content="Body", note_id=str(uuid4()))

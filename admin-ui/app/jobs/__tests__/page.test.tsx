@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import JobsPage from '../page';
 import { api } from '@/lib/api-client';
@@ -9,6 +9,7 @@ import { api } from '@/lib/api-client';
 const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
+const toastInfoMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/components/PermissionGuard', () => ({
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -29,6 +30,7 @@ vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
     error: toastErrorMock,
+    info: toastInfoMock,
   }),
 }));
 
@@ -42,6 +44,7 @@ vi.mock('@/lib/api-client', () => ({
     }
   },
   api: {
+    getJobsThroughput: vi.fn(),
     getJobsStats: vi.fn(),
     getJobs: vi.fn(),
     getJobsStale: vi.fn(),
@@ -60,6 +63,7 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  getJobsThroughput: ReturnType<typeof vi.fn>;
   getJobsStats: ReturnType<typeof vi.fn>;
   getJobs: ReturnType<typeof vi.fn>;
   getJobsStale: ReturnType<typeof vi.fn>;
@@ -110,6 +114,7 @@ beforeEach(() => {
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
 
+  apiMock.getJobsThroughput.mockResolvedValue({ completed: 0, average_processing_seconds: null });
   apiMock.getJobsStats.mockResolvedValue([
     { domain: 'exports', queue: 'default', job_type: 'root-task', queued: 1, scheduled: 0, processing: 1, quarantined: 0 },
   ]);
@@ -151,6 +156,102 @@ afterEach(() => {
 });
 
 describe('JobsPage', () => {
+  it.each([
+    ['Cancel job', 'queued', 'cancelJobs', 'Job cancelled'],
+    ['Retry job', 'failed', 'retryJobsNow', 'Job retried'],
+    ['Requeue job', 'quarantined', 'requeueQuarantinedJobs', 'Job requeued'],
+  ] as const)('reports only an actual change for %s', async (action, status, method, successTitle) => {
+    const user = userEvent.setup();
+    apiMock.getJobs.mockResolvedValue([{ ...jobsResponse[0], status }]);
+    const mutation = apiMock[method];
+    mutation.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 });
+    confirmMock.mockResolvedValueOnce(false);
+    render(<JobsPage />);
+    const trigger = () => screen.findByRole('button', { name: action });
+    await user.click(await trigger());
+    expect(mutation).not.toHaveBeenCalled();
+    await user.click(await trigger());
+    expect(mutation).toHaveBeenCalledWith(expect.objectContaining({ domain: 'exports', job_id: 101, dry_run: false }));
+    expect(toastSuccessMock).toHaveBeenCalledWith(successTitle, expect.stringContaining('101'));
+    const priorLoads = apiMock.getJobs.mock.calls.length;
+    await user.click(await trigger());
+    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith('No change', expect.stringContaining('101'));
+    expect(apiMock.getJobs.mock.calls.length).toBeGreaterThan(priorLoads);
+  });
+
+  it('shows the full-day throughput regardless of recent-list status or page size', async () => {
+    apiMock.getJobsThroughput.mockResolvedValue({ completed: 150, average_processing_seconds: null });
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await waitFor(() => expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('150'));
+    await user.selectOptions(screen.getByLabelText('Status'), 'queued');
+    await user.clear(screen.getByLabelText('Limit'));
+    await user.type(screen.getByLabelText('Limit'), '10');
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(screen.getByTestId('queue-throughput-jobs-per-hour').textContent).toBe('6.25');
+    expect(screen.getByTestId('queue-throughput-avg-processing').textContent).toBe('Unavailable');
+    expect(apiMock.getJobsThroughput).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes a failed throughput read, no duration samples and measured zero', async () => {
+    apiMock.getJobsThroughput.mockRejectedValueOnce(new Error('aggregate offline'))
+      .mockResolvedValueOnce({ completed: 0, average_processing_seconds: 0 });
+    render(<JobsPage />);
+    await screen.findByText('Queue throughput unavailable.');
+    expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('Unavailable');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry queue throughput' }));
+    await waitFor(() => expect(screen.getByTestId('queue-throughput-completed').textContent).toBe('0'));
+    expect(screen.getByTestId('queue-throughput-avg-processing').textContent).toContain('0');
+  });
+
+  it('retries a failed panel without hiding known jobs or claiming an empty result', async () => {
+    apiMock.getJobsStale.mockRejectedValueOnce(new Error('stale source offline'));
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await screen.findByText('Stale jobs unavailable.');
+    expect(screen.queryByText('No stale jobs detected.')).toBeNull();
+    expect(await screen.findByText('Jobs table with 2 rows.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry stale jobs' }));
+    expect(await screen.findByText('No stale jobs detected.')).toBeInTheDocument();
+    expect(apiMock.getJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps draft filters local and ignores an older refresh and an older applied result', async () => {
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await screen.findByText('Jobs table with 2 rows.');
+    let oldRefresh!: (rows: unknown[]) => void;
+    let oldFilter!: (error: Error) => void;
+    apiMock.getJobs.mockImplementationOnce(() => new Promise(resolve => { oldRefresh = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { oldFilter = reject; }))
+      .mockResolvedValueOnce([]);
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    const input = screen.getByLabelText('Queue', { exact: true });
+    const policyCalls = apiMock.getJobSlaPolicies.mock.calls.length;
+    const historyCalls = apiMock.getMonitoringMetrics.mock.calls.length;
+    await user.type(input, 'alpha');
+    expect(apiMock.getJobs).toHaveBeenCalledTimes(2);
+    expect(apiMock.getJobSlaPolicies).toHaveBeenCalledTimes(policyCalls);
+    expect(apiMock.getMonitoringMetrics).toHaveBeenCalledTimes(historyCalls);
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await waitFor(() => expect(apiMock.getJobs).toHaveBeenCalledTimes(3));
+    expect(apiMock.getJobs).toHaveBeenLastCalledWith(expect.objectContaining({ queue: 'alpha' }), expect.any(AbortSignal));
+    const alphaSignal = apiMock.getJobs.mock.calls.at(-1)?.[1];
+    await user.clear(input);
+    await user.type(input, 'beta');
+    await user.click(screen.getByRole('button', { name: 'Apply filters' }));
+    await screen.findByText('No jobs found.');
+    expect(alphaSignal?.aborted).toBe(true);
+    await act(async () => { oldRefresh(jobsResponse); oldFilter(new Error('obsolete failure')); });
+    expect(screen.getByText('No jobs found.')).toBeInTheDocument();
+    expect(screen.queryByText('Recent jobs unavailable.')).toBeNull();
+    apiMock.getJobs.mockRejectedValueOnce(new Error('current failure'));
+    await user.click(screen.getByRole('button', { name: 'Refresh', exact: true }));
+    expect(await screen.findByText('Recent jobs unavailable.')).toBeInTheDocument();
+    expect(screen.queryByText('No jobs found.')).toBeNull();
+  });
+
   it('renders queue depth chart and queue throughput metrics', async () => {
     render(<JobsPage />);
 
@@ -170,10 +271,24 @@ describe('JobsPage', () => {
 
     render(<JobsPage />);
 
-    expect(await screen.findByText('Queue depth history unavailable.')).toBeInTheDocument();
+    expect(await screen.findByText('No queue depth samples in the last 24 hours.')).toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-chart')).not.toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-current')).not.toBeInTheDocument();
     expect(screen.queryByTestId('queue-depth-peak')).not.toBeInTheDocument();
+  });
+
+  it.each([[404, 'Queue history is unsupported by this server.'], [503, 'Queue depth history could not be loaded.']])('distinguishes a history response with status %d', async (status, message) => {
+    apiMock.getMonitoringMetrics.mockRejectedValue(Object.assign(new Error('History unavailable'), { status }));
+    render(<JobsPage />);
+    expect(await screen.findByText(String(message))).toBeInTheDocument();
+    expect(screen.queryByTestId('queue-depth-current')).not.toBeInTheDocument();
+  });
+
+  it('keeps missing queue depth out of the chart while preserving a measured zero', async () => {
+    apiMock.getMonitoringMetrics.mockResolvedValue({ items: [{ timestamp: '2026-02-17T11:00:00Z', cpu: 35 }, { timestamp: '2026-02-17T12:00:00Z', queue_depth: 0 }] });
+    render(<JobsPage />);
+    expect((await screen.findByTestId('queue-depth-current')).textContent).toBe('0');
+    expect(screen.getByTestId('queue-depth-chart').children).toHaveLength(1);
   });
 
   it('renders dependency rows for related parent/child jobs', async () => {
@@ -192,7 +307,7 @@ describe('JobsPage', () => {
     await user.click(viewButtons[0]);
 
     await waitFor(() => {
-      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports' });
+      expect(apiMock.getJobDetail).toHaveBeenCalledWith(101, { domain: 'exports', job_uuid: 'job-101' }, expect.any(AbortSignal));
     });
 
     const relatedJobsSection = await screen.findByTestId('job-related-jobs');
@@ -307,14 +422,14 @@ describe('JobsPage', () => {
     });
   });
 
-  it('requires an explicit job type and sends name separately when creating an SLA policy', async () => {
+  it('creates a policy using only the server-supported identity and thresholds', async () => {
     const user = userEvent.setup();
     render(<JobsPage />);
 
     await screen.findByText('SLA Policies');
     await user.click(screen.getByRole('button', { name: 'New Policy' }));
 
-    await user.type(screen.getByLabelText('Policy Name'), 'Standard Export');
+    expect(screen.queryByLabelText('Policy Name')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Create Policy' }));
 
     await waitFor(() => {
@@ -326,10 +441,56 @@ describe('JobsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Create Policy' }));
 
     await waitFor(() => {
-      expect(apiMock.createJobSlaPolicy).toHaveBeenCalledWith(expect.objectContaining({
-        name: 'Standard Export',
-        job_type: 'export_job',
-      }));
+      expect(apiMock.createJobSlaPolicy).toHaveBeenCalledWith({
+        domain: 'default', queue: 'default', job_type: 'export_job', enabled: true,
+        max_queue_latency_seconds: 300, max_duration_seconds: 3600,
+      });
     });
   });
+  it('renders the real attachment metadata scoped to the selected job', async () => {
+    const user = userEvent.setup();
+    apiMock.getJobAttachments.mockResolvedValue([
+      { id: 12, kind: 'log', content_text: 'finished fixture phase', url: null, created_at: '2026-02-17T12:03:00Z' },
+      { id: 13, kind: 'artifact', content_text: null, url: 'https://fixture.invalid/file', created_at: '2026-02-17T12:03:00Z' },
+    ]);
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    expect(await screen.findByText('finished fixture phase')).toBeInTheDocument();
+    expect(screen.getByText('https://fixture.invalid/file')).toBeInTheDocument();
+    expect(apiMock.getJobAttachments).toHaveBeenCalledWith(101, { domain: 'exports', job_uuid: 'job-101' }, expect.any(AbortSignal));
+  });
+
+  it.each([true, false])('distinguishes unavailable attachments from an empty job (outage=%s)', async outage => {
+    if (outage) apiMock.getJobAttachments.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    expect(await screen.findByText(outage ? /attachments unavailable/i : /no attachments for this job/i)).toBeInTheDocument();
+  });
+
+  it('disables SLA creation when policies are unavailable and reports unavailable breaches independently', async () => {
+    apiMock.getJobSlaPolicies.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    apiMock.getJobSlaBreaches.mockRejectedValue(new Error('Unavailable'));
+    render(<JobsPage />);
+    expect(await screen.findByText('SLA policies unavailable.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'New Policy' })).toBeDisabled();
+    expect(screen.getByText(/SLA breaches unavailable/i)).toBeInTheDocument();
+  });
+
+  it('ignores late attachment results for a job that was closed', async () => {
+    let finishOld: (rows: unknown[]) => void = () => {};
+    apiMock.getJobAttachments.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    apiMock.getJobAttachments.mockResolvedValueOnce([{ id: 2, kind: 'log', content_text: 'current job attachment' }]);
+    const user = userEvent.setup();
+    render(<JobsPage />);
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[0]);
+    await screen.findByText('Loading attachments...');
+    await user.keyboard('{Escape}');
+    await user.click((await screen.findAllByRole('button', { name: /^view$/i }))[1]);
+    await screen.findByText('current job attachment');
+    finishOld([{ id: 1, kind: 'log', content_text: 'obsolete job' }]);
+    await waitFor(() => expect(screen.getByText('current job attachment')).toBeInTheDocument());
+    expect(screen.queryByText('obsolete job')).not.toBeInTheDocument();
+  });
+
 });

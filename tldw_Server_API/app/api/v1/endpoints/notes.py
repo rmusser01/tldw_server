@@ -10,8 +10,7 @@ import json
 import mimetypes
 import os
 import re
-import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,7 +37,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -110,6 +109,9 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NoteKeywordLinkResponse,
     NoteListSortBy,
     NoteListSortOrder,
+    NotePinResponse,
+    NotePinsImportRequest,
+    NotePinsImportResponse,
     NoteProvenanceRestore,
     NoteResponse,
     NoteSearchSortBy,
@@ -121,6 +123,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NotesImportResponse,
     NotesListResponse,
     NotesSearchResponse,
+    NotesTrashListResponse,
     NoteUpdate,
     TitleSuggestRequest,
     TitleSuggestResponse,
@@ -196,6 +199,12 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
 from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
+from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
+from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
+from tldw_Server_API.app.core.Notes.trash_purge import (
+    purge_sync_service_for_user as _purge_sync_service_for_user,
+)
+from tldw_Server_API.app.core.Notes.trash_purge import purge_trashed_note as _purge_trashed_note
 from tldw_Server_API.app.core.Notes.wikilink_rename import (
     SaveNoteContent,
     WikilinkRestoreTarget,
@@ -1301,38 +1310,6 @@ def _get_note_attachments_dir(user_id: int | str, note_id: str, *, create: bool 
     return note_dir
 
 
-def _cleanup_local_note_attachments(user_id: int | str, note_ids: Sequence[str]) -> None:
-    """Remove local legacy on-disk attachment directories for purged notes.
-
-    Sync v2 content-addressed blob storage is never deleted here and remains
-    governed by Sync v2 retention and GC policy (ADR-038, ADR-142).
-    """
-    if not note_ids:
-        return
-    try:
-        user_root = DatabasePaths.get_user_base_directory(user_id)
-        base_dir = legacy_attachment_base_directory(user_id, user_root=user_root)
-        user_root_resolved = user_root.resolve()
-        base_dir_resolved = base_dir.resolve()
-        base_dir_resolved.relative_to(user_root_resolved)
-    except (OSError, ValueError):
-        return
-    if not base_dir_resolved.exists():
-        return
-    for note_id in note_ids:
-        try:
-            note_dir = legacy_attachment_note_directory(
-                user_id,
-                note_id,
-                user_root=base_dir_resolved.parent,
-            ).resolve()
-            note_dir.relative_to(base_dir_resolved)
-            if note_dir != base_dir_resolved and note_dir.is_dir():
-                shutil.rmtree(note_dir)
-        except (OSError, ValueError) as exc:
-            logger.debug(f"Skipping local attachment cleanup for purged note '{note_id}': {exc}")
-
-
 def _sanitize_attachment_file_name(raw_name: str) -> str:
     try:
         return sanitize_note_attachment_file_name(raw_name)
@@ -1759,6 +1736,9 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         type(provenance_version) is not int or not 0 <= provenance_version <= 9_007_199_254_740_991
     ):
         raise InputError("Invalid expected_provenance_version")
+    # A row's `pinned_at` is ignored on purpose (NL-10): JSON exports carry it, but an
+    # imported note starts unpinned and an overwritten note keeps its own pin. Pins move
+    # between devices through POST /notes/pins/import, not through note import.
     return {
         "knowledge_provenance": provenance,
         "expected_provenance_version": provenance_version,
@@ -2772,6 +2752,15 @@ async def list_notes(
             Query(description="Order the whole list by this field before paging (title is case-insensitive)"),
         ] = "last_modified",
         sort_order: Annotated[NoteListSortOrder, Query(description="Sort direction")] = "desc",
+        pinned_first: Annotated[
+            bool,
+            Query(
+                description=(
+                    "If true, pinned notes come first, then the rest, each in the requested order. "
+                    "The whole list is ordered before paging."
+                )
+            ),
+        ] = False,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
@@ -2789,8 +2778,10 @@ async def list_notes(
                                 headers={"Retry-After": str(meta.get("retry_after", 60))})
         logger.debug(
             f"User (DB client_id: {db.client_id}) listing notes: limit={limit}, offset={offset}, "
-            f"sort_by={sort_by}, sort_order={sort_order}")
-        notes_data = db.list_notes(limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order)
+            f"sort_by={sort_by}, sort_order={sort_order}, pinned_first={pinned_first}")
+        notes_data = db.list_notes(
+            limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order, pinned_first=pinned_first
+        )
         _attach_folders_bulk(db, notes_data)
         # Attach keywords inline for each note (optional for performance)
         if include_keywords:
@@ -2813,7 +2804,7 @@ async def list_notes(
 
 @router.get(
     "/trash",
-    response_model=NotesListResponse,
+    response_model=NotesTrashListResponse,
     summary="List soft-deleted notes for the current user",
     tags=["notes"]
 )
@@ -2879,24 +2870,82 @@ async def list_deleted_notes(
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
 
-        return _notes_list_payload(
+        payload = _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
+        payload["trash_retention_days"] = notes_trash_retention_days()
+        return payload
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "deleted notes list")
+
+
+_SYNC_RETENTION_ACTIVE_DESCRIPTION = (
+    "Deprecated: whether Sync v2 is active for the owner. A purge no longer keeps anything "
+    "beyond the Sync log's earlier revisions; read sync_tombstone_published instead."
+)
 
 
 class NotePurgeResponse(BaseModel):
     purged: bool
     note_id: str
-    sync_retention_active: bool = False
+    sync_retention_active: bool = Field(
+        False,
+        description=_SYNC_RETENTION_ACTIVE_DESCRIPTION,
+        json_schema_extra={"deprecated": True},
+    )
+    sync_tombstone_published: bool = Field(
+        False,
+        description=(
+            "True when the purge published a Sync v2 tombstone, so synced devices delete their copies. "
+            "False without Sync, when the note was already tombstoned when it went to Trash, and when "
+            "Sync could not take it (a blocked dataset, a note another dataset holds, or a Sync failure)."
+        ),
+    )
     message: str
 
 
 class NotesTrashEmptyResponse(BaseModel):
     purged_count: int
-    sync_retention_active: bool = False
+    skipped_count: int = Field(
+        0,
+        description=(
+            "Notes left in Trash because they changed while Trash was being emptied "
+            "(restored, edited on a synced device, or already deleted)."
+        ),
+    )
+    failed_count: int = Field(
+        0,
+        description="Notes left in Trash because their permanent delete failed; emptying Trash again retries them.",
+    )
+    sync_retention_active: bool = Field(
+        False,
+        description=_SYNC_RETENTION_ACTIVE_DESCRIPTION,
+        json_schema_extra={"deprecated": True},
+    )
+    sync_tombstone_published: bool = Field(
+        False,
+        description="True when the purge published a Sync v2 tombstone for at least one note.",
+    )
     message: str
+
+
+def _purge_sync_service(current_user: User) -> SyncV2Service | None:
+    """Return the owner's active Sync service for a purge; a lookup failure purges without Sync."""
+    return _purge_sync_service_for_user(current_user.id)
+
+
+def _empty_trash_message(purged_count: int, *, published: bool, skipped_count: int, failed_count: int) -> str:
+    """Say what Empty Trash did, including the notes it left in Trash."""
+    if purged_count == 0 and skipped_count == 0 and failed_count == 0:
+        return "Trash is already empty."
+    parts = [f"Permanently deleted {purged_count} note(s) from Trash." if purged_count else "No notes were deleted."]
+    if published:
+        parts.append("Synced devices will delete their copies.")
+    if skipped_count:
+        parts.append(f"{skipped_count} note(s) changed while Trash was being emptied and were left in Trash.")
+    if failed_count:
+        parts.append(f"{failed_count} note(s) could not be deleted; try again.")
+    return " ".join(parts)
 
 
 @router.post(
@@ -2911,10 +2960,14 @@ async def empty_notes_trash(
     current_user: User = Depends(get_request_user),
     _: None = Depends(rbac_rate_limit("notes.delete")),
 ) -> NotesTrashEmptyResponse:
-    """Permanently remove all soft-deleted notes from this device's Trash.
+    """Permanently remove all soft-deleted notes in the owner's Trash.
 
-    When Sync v2 is active, local records are purged while cloud sync history
-    remains governed by the server's Sync v2 retention window (ADR-142).
+    With Sync v2 active, each note is purged under decision 28 of #3101: a note
+    Sync never saw is published as an id-only tombstone, a note the log already
+    tombstoned publishes nothing, and Sync never makes the purge fail. Earlier
+    revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
+    is left in Trash (`skipped_count`), and so is one whose delete failed
+    (`failed_count`); the others are still deleted.
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -2924,21 +2977,21 @@ async def empty_notes_trash(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged_ids: list[str] = []
-        purged_count = db.note_store.empty_notes_trash(purged_ids_out=purged_ids)
-        if purged_ids:
-            _cleanup_local_note_attachments(current_user.id, purged_ids)
-        if purged_count == 0:
-            msg = "Trash is already empty."
-        elif sync_retention_active:
-            msg = f"Removed {purged_count} note(s) from device; cloud backup retained per sync policy."
-        else:
-            msg = f"Permanently deleted {purged_count} note(s) from Trash."
+        sync_service = await _run_db_call(_purge_sync_service, current_user)
+        result = await _run_db_call(_empty_notes_trash, db, user_id=str(current_user.id), sync_service=sync_service)
+        published = bool(result.published_ids)
         return NotesTrashEmptyResponse(
-            purged_count=purged_count,
-            sync_retention_active=sync_retention_active,
-            message=msg,
+            purged_count=len(result.purged_ids),
+            skipped_count=len(result.skipped_ids),
+            failed_count=len(result.failed_ids),
+            sync_retention_active=sync_service is not None,
+            sync_tombstone_published=published,
+            message=_empty_trash_message(
+                len(result.purged_ids),
+                published=published,
+                skipped_count=len(result.skipped_ids),
+                failed_count=len(result.failed_ids),
+            ),
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "notes trash")
@@ -3217,6 +3270,16 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 ),
             ),
         ] = None,
+        pinned_first: Annotated[
+            bool,
+            Query(
+                description=(
+                    "Pinned notes first, then the rest, each in the result's order, across pages. Applies to "
+                    "a sort_by other than relevance and to tags alone (newest-modified first). Ignored by "
+                    "best-match order (a query without sort_by) and by title_only searches."
+                ),
+            ),
+        ] = False,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
@@ -3256,6 +3319,7 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 sort_by=search_sort_by,
                 sort_order=search_sort_order,
                 required_tokens=required_list,
+                pinned_first=pinned_first,
             )
             try:
                 total = db.count_notes_matching_keywords(
@@ -3274,7 +3338,12 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 total = offset + len(notes_data)
         else:
             notes_data = db.search_notes(
-                search_term=query_term, limit=limit, offset=offset, sort_by=search_sort_by, sort_order=search_sort_order
+                search_term=query_term,
+                limit=limit,
+                offset=offset,
+                sort_by=search_sort_by,
+                sort_order=search_sort_order,
+                pinned_first=pinned_first,
             )
             try:
                 total = db.count_notes_matching(query_term)
@@ -7767,9 +7836,12 @@ async def purge_note(
 ) -> NotePurgeResponse:
     """Permanently purge a single soft-deleted note with optimistic concurrency.
 
-    Requires the note to already be in Trash (`deleted = 1`). When Sync v2 is
-    active, local storage is purged while cloud history remains governed by the
-    Sync v2 retention policy (ADR-142).
+    Requires the note to already be in Trash (`deleted = 1`); otherwise, and for
+    a stale `expected-version`, it answers 409. With Sync v2 active, the purge
+    follows decision 28 of #3101: a note Sync never saw, or one the log still
+    holds live, is published as a tombstone; a note the log already tombstoned
+    publishes nothing; Sync never makes the purge fail. Earlier revisions stay in
+    the Sync log (ADR-142 §5).
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -7779,24 +7851,115 @@ async def purge_note(
                 detail="Rate limit exceeded for notes.delete",
                 headers={"Retry-After": str(meta.get("retry_after", 60))},
             )
-        sync_retention_active = _active_notes_sync_service(current_user) is not None
-        purged = db.note_store.purge_deleted_note(note_id=note_id, expected_version=expected_version)
-        if not purged:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
-        _cleanup_local_note_attachments(current_user.id, (note_id,))
-        msg = (
-            "Removed from device; cloud backup retained per sync policy."
-            if sync_retention_active
-            else "Note permanently deleted."
+        sync_service = await _run_db_call(_purge_sync_service, current_user)
+        result = await _run_db_call(
+            _purge_trashed_note,
+            db,
+            user_id=str(current_user.id),
+            note_id=note_id,
+            expected_version=expected_version,
+            reason="user_purged",
+            sync_service=sync_service,
         )
+        if not result.purged:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        msg = "Note permanently deleted."
+        if result.tombstone_published:
+            msg += " Synced devices will delete their copies."
         return NotePurgeResponse(
             purged=True,
             note_id=note_id,
-            sync_retention_active=sync_retention_active,
+            sync_retention_active=sync_service is not None,
+            sync_tombstone_published=result.tombstone_published,
             message=msg,
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
+
+
+async def _set_note_pin(
+    db: CharactersRAGDB, rate_limiter: RateLimiter, current_user: User, note_id: str, pinned: bool
+) -> dict[str, Any]:
+    """Pin or unpin one note for the pin endpoints (NL-10)."""
+    try:
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
+        return await _run_db_call(db.note_store.set_note_pinned, note_id, pinned)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note")
+
+
+@router.put(
+    "/{note_id}/pin",
+    response_model=NotePinResponse,
+    summary="Pin a note",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+    responses={status.HTTP_404_NOT_FOUND: {"model": DetailResponse}},
+)
+async def pin_note(
+        note_id: str,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Pin an active note. Pinning a pinned note keeps its `pinned_at`. A note in Trash is 404.
+
+    No expected-version is needed: a pin changes neither `version` nor
+    `last_modified`, so an editor holding the note keeps saving at its version.
+    Pins are not synced through Sync v2 yet (#3182).
+    """
+    return await _set_note_pin(db, rate_limiter, current_user, note_id, True)
+
+
+@router.delete(
+    "/{note_id}/pin",
+    response_model=NotePinResponse,
+    summary="Unpin a note",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+    responses={status.HTTP_404_NOT_FOUND: {"model": DetailResponse}},
+)
+async def unpin_note(
+        note_id: str,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Unpin an active note; unpinning an unpinned note is a no-op. `version` is unchanged.
+
+    A note in Trash keeps its pin but cannot be unpinned there (404): restore
+    it first, and it comes back pinned.
+    """
+    return await _set_note_pin(db, rate_limiter, current_user, note_id, False)
+
+
+@router.post(
+    "/pins/import",
+    response_model=NotePinsImportResponse,
+    summary="Import a device's local note pins",
+    dependencies=[Depends(require_expected_user)],
+    tags=["notes"],
+)
+async def import_note_pins(
+        payload: NotePinsImportRequest,
+        db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+        rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+        current_user: User = Depends(get_request_user),
+        _: None = Depends(rbac_rate_limit("notes.update")),
+) -> dict[str, Any]:
+    """Pin up to 500 notes from a device's local pins, given newest first.
+
+    The first id gets the newest `pinned_at`, so `pinned_at` keeps the device's
+    pin order. Notes that are pinned already keep their `pinned_at`; nothing is unpinned.
+    Missing and trashed notes are skipped. No note's `version` changes.
+    """
+    try:
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
+        return await _run_db_call(db.note_store.import_note_pins, payload.note_ids)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note pins")
 
 
 @router.post(
@@ -7909,6 +8072,7 @@ async def restore_note(
                 version=restored_note.get("version", 1),
                 client_id=restored_note.get("client_id", ""),
                 deleted=bool(restored_note.get("deleted", False)),
+                pinned_at=restored_note.get("pinned_at"),
                 keywords=keyword_responses,
                 folders=list(folders or []),
                 conversation_id=restored_note.get("conversation_id"),

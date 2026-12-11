@@ -161,7 +161,7 @@
   "services/shutdown_final_cleanup_tail.py": {"lines": 2, "predicates": 0, "reason": null},
   "services/shutdown_resource_cleanup.py": {"lines": 4, "predicates": 0, "reason": null},
   "services/startup_chacha_warmup.py": {"lines": 1, "predicates": 0, "reason": null},
-  "services/startup_cleanup_workers.py": {"lines": 4, "predicates": 0, "reason": null},
+  "services/startup_cleanup_workers.py": {"lines": 5, "predicates": 0, "reason": "#3101 decision 28: the Notes Trash retention worker is on by default and off in test mode, the same default the storage cleanup worker reads from context.test_mode; NOTES_TRASH_PURGE_ENABLED overrides it"},
   "services/startup_content_jobs_pollers.py": {"lines": 2, "predicates": 0, "reason": null},
   "services/startup_context_integrity.py": {"lines": 3, "predicates": 0, "reason": null},
   "services/startup_environment_reporting.py": {"lines": 2, "predicates": 0, "reason": null},

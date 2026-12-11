@@ -32,6 +32,7 @@ vi.mock('@/lib/api-client', () => ({
     getCleanupSettings: vi.fn(),
     updateCleanupSettings: vi.fn(),
     getNotesTitleSettings: vi.fn(),
+    getUsers: vi.fn(),
     updateNotesTitleSettings: vi.fn(),
     runKanbanFtsMaintenance: vi.fn(),
     createMaintenanceRotationRun: vi.fn(),
@@ -44,6 +45,7 @@ type ApiMock = {
   getCleanupSettings: ReturnType<typeof vi.fn>;
   updateCleanupSettings: ReturnType<typeof vi.fn>;
   getNotesTitleSettings: ReturnType<typeof vi.fn>;
+  getUsers: ReturnType<typeof vi.fn>;
   updateNotesTitleSettings: ReturnType<typeof vi.fn>;
   runKanbanFtsMaintenance: ReturnType<typeof vi.fn>;
   createMaintenanceRotationRun: ReturnType<typeof vi.fn>;
@@ -120,6 +122,42 @@ async function renderSection() {
 }
 
 describe('MaintenanceSection', () => {
+  async function chooseMaintenanceUser() {
+    apiMock.getUsers.mockResolvedValue([{ id: 42, username: 'fixture-operator', is_active: true }]);
+    fireEvent.change(screen.getByPlaceholderText(/Search by username or email/), { target: { value: 'fixture' } });
+    await act(() => vi.advanceTimersByTimeAsync(350));
+    fireEvent.click(screen.getByRole('button', { name: /fixture-operator/ }));
+  }
+
+  it('requires an explicit target and confirmation before optimizing only that user', async () => {
+    await renderSection();
+    const run = screen.getByRole('button', { name: 'Run Maintenance' });
+    expect(run).toBeDisabled();
+    await chooseMaintenanceUser();
+    confirmMock.mockResolvedValueOnce(false);
+    await act(async () => fireEvent.click(run));
+    expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/optimize.*42/i) }));
+    expect(apiMock.runKanbanFtsMaintenance).not.toHaveBeenCalled();
+
+    apiMock.runKanbanFtsMaintenance.mockResolvedValue({ user_id: 42, action: 'optimize', status: 'ok' });
+    await act(async () => fireEvent.click(run));
+    expect(apiMock.runKanbanFtsMaintenance).toHaveBeenCalledExactlyOnceWith(42);
+    expect(toastSuccessMock).toHaveBeenCalledWith('Maintenance complete', expect.stringContaining('42'));
+  });
+
+  it.each([
+    ['server failure', () => Promise.reject(new Error('Scope denied'))],
+    ['unexpected target', () => Promise.resolve({ user_id: 13, action: 'optimize', status: 'ok' })],
+    ['unsuccessful receipt', () => Promise.resolve({ user_id: 42, action: 'optimize', status: 'failed' })],
+  ])('reports %s without announcing maintenance success', async (_label, runMaintenance) => {
+    await renderSection();
+    await chooseMaintenanceUser();
+    apiMock.runKanbanFtsMaintenance.mockImplementation(runMaintenance);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Run Maintenance' })));
+    expect(toastErrorMock).toHaveBeenCalledWith('Maintenance failed', expect.any(String));
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
   it('submits the real scoped rotation request body', async () => {
     await renderSection();
 

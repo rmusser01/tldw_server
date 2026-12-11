@@ -4,6 +4,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { RotateCw, Trash2 } from 'lucide-react';
 import { ApiKey } from '@/types';
 import { formatDate } from '@/lib/format';
+import { resolveUnifiedApiKeyStatus } from '@/lib/api-keys-hub';
 
 type ApiKeysTableProps = {
   apiKeys: ApiKey[];
@@ -14,16 +15,6 @@ type ApiKeysTableProps = {
 const isExpired = (expiresAt?: string) => {
   if (!expiresAt) return false;
   return new Date(expiresAt) < new Date();
-};
-
-const isRevoked = (revokedAt?: string) => {
-  return !!revokedAt;
-};
-
-const getKeyStatus = (key: ApiKey) => {
-  if (isRevoked(key.revoked_at)) return { label: 'Revoked', variant: 'destructive' as const };
-  if (isExpired(key.expires_at)) return { label: 'Expired', variant: 'secondary' as const };
-  return { label: 'Active', variant: 'default' as const };
 };
 
 export const ApiKeysTable = ({ apiKeys, onRotate, onRevoke }: ApiKeysTableProps) => {
@@ -51,8 +42,8 @@ export const ApiKeysTable = ({ apiKeys, onRotate, onRevoke }: ApiKeysTableProps)
       </TableHeader>
       <TableBody>
         {apiKeys.map((key) => {
-          const status = getKeyStatus(key);
-          const isActive = status.label === 'Active';
+          const status = resolveUnifiedApiKeyStatus(key.revoked_at ? 'revoked' : key.status, key.expires_at, key.suspended_at);
+          const isActive = status === 'active';
 
           return (
             <TableRow key={key.id} className={!isActive ? 'opacity-60' : ''}>
@@ -66,7 +57,7 @@ export const ApiKeysTable = ({ apiKeys, onRotate, onRevoke }: ApiKeysTableProps)
                 <Badge variant="outline">{key.scope}</Badge>
               </TableCell>
               <TableCell>
-                <Badge variant={status.variant}>{status.label}</Badge>
+                <Badge variant={isActive ? 'default' : status === 'revoked' ? 'destructive' : 'secondary'}>{status[0].toUpperCase() + status.slice(1)}</Badge>
               </TableCell>
               <TableCell className="text-sm">{formatDate(key.created_at, { fallback: '-' })}</TableCell>
               <TableCell className="text-sm">
@@ -96,7 +87,7 @@ export const ApiKeysTable = ({ apiKeys, onRotate, onRevoke }: ApiKeysTableProps)
                     variant="ghost"
                     size="sm"
                     onClick={() => onRevoke(key.id, key.name || '')}
-                    disabled={!isActive}
+                    disabled={!isActive && status !== 'suspended'}
                     title="Revoke key"
                   >
                     <Trash2 className="h-4 w-4 text-red-500" />

@@ -96,7 +96,7 @@ def _install_provider(monkeypatch, make_stream: Callable[[], AsyncIterator[str]]
     def provider(*_args, **_kwargs):
         return make_stream()
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
 
 
 def _drop_client_after(app, marker: bytes, delivered: list[bytes], occurrences: int = 1):
@@ -752,7 +752,7 @@ def test_b02_admitted_preparation_failure_refunds_and_records_failure(governed_s
         provider_calls.append((args, kwargs))
         raise AssertionError("preparation failure must not call provider")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", unexpected_provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', unexpected_provider)
     selection = _selection(client, cid, headers, "b02-reserved-preparation")
     response = client.post(
         "/api/v1/chat/completions", headers=headers,

@@ -2,15 +2,26 @@
 # Description: Pydantic schemas for admin endpoints
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 
 # Imports
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, NonNegativeInt, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    NonNegativeInt,
+    SecretStr,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta, PagePaginationMeta
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
@@ -200,6 +211,7 @@ class UserSummary(BaseModel):
 class UserDetailResponse(BaseModel):
     """Detailed user information for admin endpoints."""
 
+    can_manage: bool = Field(default=False, description="The current principal satisfies the target user management hierarchy.")
     id: int
     uuid: UUID | None = None
     username: str
@@ -557,6 +569,34 @@ class ActivitySummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class KeyTargetUsage(BaseModel):
+    """Measured key usage during the stated UTC window."""
+
+    tokens: int
+    usd: float
+
+
+class KeyTargetLimits(BaseModel):
+    """Configured virtual-key token and cost limits."""
+
+    llm_budget_day_tokens: int | None = None
+    llm_budget_month_tokens: int | None = None
+    llm_budget_day_usd: float | None = None
+    llm_budget_month_usd: float | None = None
+
+
+class KeyTargetBudgetResponse(BaseModel):
+    """Safe metadata and measured usage for one scoped key record."""
+
+    api_key_id: int
+    user_id: int
+    name: str | None = None
+    limits: KeyTargetLimits
+    day: KeyTargetUsage
+    month: KeyTargetUsage
+    over_budget: bool
+
+
 class AdminPermissionDebugRequest(BaseModel):
     """Request payload for permission resolution debug endpoint."""
 
@@ -639,6 +679,9 @@ class SecurityAlertStatusResponse(BaseModel):
 # Audit Log Schemas
 
 
+AuditActionGroup = Literal["admin", "destructive", "login", "security"]
+
+
 class AuditLogEntry(BaseModel):
     """Single audit log entry"""
 
@@ -648,10 +691,28 @@ class AuditLogEntry(BaseModel):
     action: str
     resource: str | None = None
     details: Any | None = None
+    request_id: str | None = None
     ip_address: str | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def _read_stored_request_id(self):
+        """Expose the correlation recorded in existing JSON audit details."""
+        if self.request_id:
+            return self
+        details = self.details
+        if isinstance(details, str):
+            try:
+                details = json.loads(details)
+            except ValueError:
+                return self
+        if isinstance(details, dict):
+            request_id = details.get("request_id") or details.get("context_request_id")
+            if isinstance(request_id, str) and request_id.strip():
+                self.request_id = request_id
+        return self
 
 
 class AuditLogResponse(BaseModel):
@@ -1370,10 +1431,33 @@ class MaintenanceState(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class HostedBillingCapabilities(BaseModel):
+    """Hosted operations served in addition to standalone billing reports."""
+
+    plans_read: bool = False
+    plans_create: bool = False
+    plans_update: bool = False
+    plans_delete: bool = False
+    features_read: bool = False
+    features_update: bool = False
+    checkout: bool = False
+
+
+OperatorAuditReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=8, max_length=500)]
+
+
+class FeatureFlagDeleteRequest(BaseModel):
+    """Optional request body for a scoped flag deletion with an operator reason."""
+
+    reason: OperatorAuditReason
+    model_config = ConfigDict(extra="forbid")
+
+
 class MaintenanceUpdateRequest(BaseModel):
     """Request to update maintenance mode."""
 
     enabled: bool
+    reason: OperatorAuditReason | None = None
     message: str | None = None
     allowlist_user_ids: list[int] | None = None
     allowlist_emails: list[str] | None = None
@@ -1977,6 +2061,18 @@ class BudgetEnforcementMode(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class ProviderBudgetCaps(BaseModel):
+    """Daily and monthly USD caps for one provider within an organization."""
+
+    day_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+    month_usd: float | None = Field(None, ge=0, allow_inf_nan=False)
+
+    @field_validator("day_usd", "month_usd")
+    @classmethod
+    def validate_usd_precision(cls, value: float | None) -> float | None:
+        return _validate_usd_precision(value)
+
+
 class BudgetSettings(BaseModel):
     """Budget configuration for an organization."""
 
@@ -1984,6 +2080,7 @@ class BudgetSettings(BaseModel):
     budget_month_usd: float | None = Field(None, ge=0)
     budget_day_tokens: int | None = Field(None, ge=0)
     budget_month_tokens: int | None = Field(None, ge=0)
+    provider_budgets: dict[str, ProviderBudgetCaps | None] | None = None
     alert_thresholds: BudgetAlertThresholds | None = None
     enforcement_mode: BudgetEnforcementMode | None = None
 

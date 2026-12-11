@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
-import { Tabs, Typography, Input, Space, Tag, Button, message, Tooltip } from "antd"
+import { Tabs, Typography, Input, Space, Button, message, Tooltip } from "antd"
 import { DismissibleBetaAlert } from "@/components/Common/DismissibleBetaAlert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useTranslation } from "react-i18next"
 import {
   FileText,
@@ -280,9 +281,9 @@ export const AudiobookStudioPage: React.FC = () => {
           <ListOrdered className="h-4 w-4" />
           {t("audiobook:tabs.chapters", "Chapters")}
           {chapters.length > 0 && (
-            <Tag color="blue" className="ml-1">
+            <Badge variant="primary" className="ml-1">
               {chapters.length}
-            </Tag>
+            </Badge>
           )}
         </span>
       ),
@@ -295,9 +296,9 @@ export const AudiobookStudioPage: React.FC = () => {
           <Play className="h-4 w-4" />
           {t("audiobook:tabs.generate", "Generate")}
           {isGenerating && (
-            <Tag color="processing" className="ml-1">
+            <Badge variant="info" className="ml-1">
               {t("audiobook:generating", "Generating...")}
-            </Tag>
+            </Badge>
           )}
         </span>
       ),
@@ -310,9 +311,9 @@ export const AudiobookStudioPage: React.FC = () => {
           <Download className="h-4 w-4" />
           {t("audiobook:tabs.output", "Output")}
           {completedCount > 0 && (
-            <Tag color="green" className="ml-1">
+            <Badge variant="success" className="ml-1">
               {completedCount}/{chapters.length}
-            </Tag>
+            </Badge>
           )}
         </span>
       ),
