@@ -50,7 +50,9 @@ export const NoteMentionMenu: React.FC<NoteMentionMenuProps> = ({
       ? t("playground:noteMentions.searching", "Searching notes…")
       : status === "error"
         ? t("playground:noteMentions.error", "Couldn't search your notes.")
-        : t("playground:noteMentions.empty", "No notes found")
+        : status === "denied"
+          ? t("playground:noteMentions.denied", "Notes are unavailable for this account. Ask an administrator for access.")
+          : t("playground:noteMentions.empty", "No notes found")
   const countText =
     notes.length === 0
       ? emptyText

@@ -11,6 +11,7 @@ import {
 import { useConnectionStore } from "@/store/connection"
 import { browserExecutionHost } from "@/services/execution-host/BrowserExecutionHostClient"
 import { useAgentWorkbenchStore } from "@/store/agent-workbench"
+import { useNotesReadable } from "@/hooks/chat/notes-read-access"
 
 /**
  * A parsed composer submission. Resolving one never runs a command: the
@@ -105,6 +106,7 @@ export function useSlashCommands({
 }: UseSlashCommandsParams) {
   const { t } = useTranslation(["playground", "common"])
   const serverOnline = useConnectionStore((state) => state.state.isConnected)
+  const notesReadable = useNotesReadable()
   // Ask the server for its commands only once the user first opens the
   // slash menu, so loading /chat makes no extra request (CC-11).
   const slashMenuOpen = /^\s*\/[\w-]*$/.test(currentMessage)
@@ -497,16 +499,18 @@ export function useSlashCommands({
   const [slashActiveIndex, setSlashActiveIndex] = React.useState(0)
 
   const filteredSlashCommands = React.useMemo(() => {
-    if (!slashQuery) return slashCommands
+    // An account refused Notes isn't offered /note (W7-9b); a typed one still resolves.
+    const offered = notesReadable ? slashCommands : slashCommands.filter((command) => command.command !== "note")
+    if (!slashQuery) return offered
     const q = slashQuery.toLowerCase()
-    return slashCommands.filter((command) => {
+    return offered.filter((command) => {
       if (command.command.startsWith(q)) return true
       if (command.label.toLowerCase().includes(q)) return true
       return (command.keywords || []).some((keyword) =>
         keyword.toLowerCase().includes(q)
       )
     })
-  }, [slashCommands, slashQuery])
+  }, [notesReadable, slashCommands, slashQuery])
 
   React.useEffect(() => {
     if (!showSlashMenu) {

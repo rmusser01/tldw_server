@@ -1922,6 +1922,7 @@
     "count_other": "{{count}} notes",
     "searching": "Searching notes…",
     "error": "Couldn't search your notes.",
+    "denied": "Notes are unavailable for this account. Ask an administrator for access.",
     "empty": "No notes found",
     "untitled": "Untitled note",
     "attached": "Attached notes",

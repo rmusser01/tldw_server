@@ -10,8 +10,13 @@
  * from code, and closes when the textarea loses focus. Results answer one
  * query on one account: a newer query, or another account, hides them until
  * its own search is back, so a fast Enter can't pick a stale note.
+ *
+ * An account refused Notes (a 403) keeps the picker's reason in place of
+ * results and searches no more until the account changes (W7-9b,
+ * hooks/chat/notes-read-access.ts).
  */
 import React from "react"
+import { recordNotesReadFailure, useNotesReadable } from "@/hooks/chat/notes-read-access"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useStoreMessageOption } from "@/store/option"
@@ -27,7 +32,7 @@ import {
 const SEARCH_LIMIT = 8
 const SEARCH_DEBOUNCE_MS = 200
 
-export type NoteMentionStatus = "loading" | "ready" | "error"
+export type NoteMentionStatus = "loading" | "ready" | "error" | "denied"
 
 type SearchState = { key: string; status: NoteMentionStatus; rows: NoteRow[] }
 
@@ -59,6 +64,7 @@ export const useNoteMentions = ({
   const [search, setSearch] = React.useState<SearchState | null>(null)
   const [activeIndex, setActiveIndex] = React.useState(0)
   const pickRef = React.useRef<AbortController | null>(null)
+  const readable = useNotesReadable()
 
   React.useEffect(
     () =>
@@ -87,12 +93,12 @@ export const useNoteMentions = ({
   const open = trigger !== null && dismissedAt !== value
   const query = trigger?.query ?? ""
   const key = JSON.stringify([accountEpoch, query])
-  const current = open && search?.key === key ? search : null
+  const current = open && readable && search?.key === key ? search : null
   const results = current?.rows ?? []
-  const status: NoteMentionStatus = current?.status ?? "loading"
+  const status: NoteMentionStatus = readable ? (current?.status ?? "loading") : "denied"
 
   React.useEffect(() => {
-    if (!open) return
+    if (!open || !readable) return
     const controller = new AbortController()
     setSearch({ key, status: "loading", rows: [] })
     setActiveIndex(0)
@@ -107,15 +113,17 @@ export const useNoteMentions = ({
           if (!controller.signal.aborted)
             setSearch({ key, status: "ready", rows: readNoteRows(response) })
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setSearch({ key, status: "error", rows: [] })
+        .catch((error) => {
+          if (controller.signal.aborted) return
+          recordNotesReadFailure(error)
+          setSearch({ key, status: "error", rows: [] })
         })
     }, query ? SEARCH_DEBOUNCE_MS : 0)
     return () => {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [key, open, query])
+  }, [key, open, query, readable])
 
   const select = React.useCallback(
     async (row: NoteRow) => {
@@ -127,8 +135,10 @@ export const useNoteMentions = ({
       let note: NoteRow
       try {
         note = await fetchNote(row.id, controller.signal)
-      } catch {
-        if (!controller.signal.aborted) setSearch({ key, status: "error", rows: [] })
+      } catch (error) {
+        if (controller.signal.aborted) return
+        recordNotesReadFailure(error)
+        setSearch({ key, status: "error", rows: [] })
         return
       }
       // A newer query, draft or account makes this pick stale.
