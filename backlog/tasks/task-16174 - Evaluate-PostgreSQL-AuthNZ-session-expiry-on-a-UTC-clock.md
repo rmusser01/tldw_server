@@ -29,6 +29,7 @@ Native red runs used connection TimeZone values UTC, America/Los_Angeles, and As
 PostgreSQL expiry readers compare with the UTC database clock. The session repository converts aware expiry inputs to UTC before storing them in the existing TIMESTAMP columns. Naive historical expiry values continue to mean UTC. The admin count uses the same UTC clock for the existing access-expiry criterion.
 The production revocation and activity clocks produce local wall time. Cleanup and writers must use the same PostgreSQL TimeZone, since historical rows contain no original zone or offset. The retention fixture now ages the real stored revocation time. It had written a UTC-naive value over the local stamp and failed on unchanged dev.
 The exact final 98-case selection passed with zero failures or skips on Python 3.12 and 3.14. That includes 30 native PostgreSQL timezone checks, the real session bootstrap and legacy row backfill, the corrected cap retention fixture, Session Manager and expiry lookups, SQLite session cap and revocation controls, and the admin count. Differential Ruff and Bandit found zero new diagnostics. Changed Python files compile.
+Verified on dev and published for review in https://github.com/rmusser01/tldw_server/pull/4569. In Progress pending merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
