@@ -156,16 +156,16 @@ class EffectContext {
   createBuffer(channels, frames, rate) { return audioBuffer(channels, frames, rate); }
 
   createBufferSource() {
-    const ctx = this;
-    return {
+    const source = {
       connect() {},
-      start(when, offset, duration) {
+      start: (when, offset, duration) => {
         assert.equal(when, 0);
-        ctx.input = this.buffer;
-        ctx.offset = pcm.secondsToEditorFrame(offset);
-        ctx.length = pcm.secondsToEditorFrame(duration);
+        this.input = source.buffer;
+        this.offset = pcm.secondsToEditorFrame(offset);
+        this.length = pcm.secondsToEditorFrame(duration);
       },
     };
+    return source;
   }
 
   createDynamicsCompressor() { return { connect() {} }; }
