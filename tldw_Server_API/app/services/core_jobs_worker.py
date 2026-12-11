@@ -119,10 +119,14 @@ async def _run_foreign_import(
     from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import (
         _handle_import,
         _handle_openwebui_attachment_hydration,
+        _OpenWebUIImportFinalization,
     )
 
     _renew_task = None
     result, failure = None, None
+    finalization = _OpenWebUIImportFinalization() if action == "import" else None
+    terminal_ack = False
+    publish_import_result = True
     try:
         current = jm.get_job(int(job["id"])) or {}
         if str(current.get("status") or "").lower() != "processing":
@@ -132,7 +136,7 @@ async def _run_foreign_import(
             _renew_task = await start_renewal(int(job["id"]))
             try:
                 if action == "import":
-                    result = await _handle_import(svc, payload, chatbooks_job_id)
+                    result = await _handle_import(svc, payload, chatbooks_job_id, finalization=finalization)
                 else:
                     result = await _handle_openwebui_attachment_hydration(svc, payload, job)
             except Exception as exc:  # noqa: BLE001 -- Finalize one leased job; never swallow worker cancellation.
@@ -143,42 +147,59 @@ async def _run_foreign_import(
         # Public cancellation persists the linked import before its core cancel request.
         ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
         if current.get("cancel_requested_at") or (ij and ij.status == ImportStatus.CANCELLED):
-            if ij:
-                ij.status = ImportStatus.CANCELLED
-                ij.completed_at = datetime.now(timezone.utc)
-                svc._save_import_job(ij)
-            jm.finalize_cancelled(
+            publish_import_result = False
+            terminal_ack = jm.finalize_cancelled(
                 int(job["id"]),
                 reason="cancel requested during processing",
                 expected_uuid=str(job["uuid"]),
                 worker_id=worker_id,
                 lease_id=str(lease_id),
             )
+            if terminal_ack and ij:
+                ij.status = ImportStatus.CANCELLED
+                ij.completed_at = datetime.now(timezone.utc)
+                svc._save_import_job(ij)
         elif str(current.get("status") or "").lower() != "processing":
             return
         elif failure is not None:
-            jm.fail_job(
+            retryable = bool(getattr(failure, "retryable", True))
+            accepted = jm.fail_job(
                 int(job["id"]),
                 error=str(failure),
-                retryable=bool(getattr(failure, "retryable", True)),
+                retryable=retryable,
                 backoff_seconds=getattr(failure, "backoff_seconds", 1) or 1,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
                 completion_token=str(lease_id),
+                enforce=True,
             )
+            terminal_ack = accepted and not retryable
+            if accepted and retryable and finalization is not None:
+                # Jobs can exhaust retries or quarantine even on a retryable failure.
+                committed = jm.get_job(int(job["id"])) or {}
+                terminal_ack = (
+                    committed.get("status") in {"failed", "quarantined"}
+                    and committed.get("uuid") == job.get("uuid")
+                    and committed.get("completion_token") == str(lease_id)
+                )
         else:
-            jm.complete_job(
+            terminal_ack = jm.complete_job(
                 int(job["id"]),
                 result=result,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
                 completion_token=str(lease_id),
+                enforce=True,
             )
     finally:
-        if _renew_task is not None:
-            _renew_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await _renew_task
+        try:
+            if _renew_task is not None:
+                _renew_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await _renew_task
+        finally:
+            if terminal_ack and finalization is not None:
+                finalization.finish(publish=publish_import_result)
 
 
 async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
@@ -442,6 +463,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         selection_mode=selection_mode,
                     )
                     if lease_budget.remaining() <= 0:
+                        _safe_remove_export_file(svc.export_dir, file_path)
                         continue
                     if ok:
                         # Mid-flight cancel check (honor cancellation request or terminal state)
@@ -499,7 +521,10 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             download_expires_at = svc._get_download_expiry(now_utc, ej.expires_at)
                             ej.download_url = svc._build_download_url(ej.job_id, download_expires_at)
                             svc._save_export_job(ej)
-                        jm.complete_job(int(job["id"]), result={"path": file_path}, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
+                        jm.complete_job(
+                            int(job["id"]), result={"path": file_path}, worker_id=worker_id,
+                            lease_id=str(lease_id), completion_token=str(lease_id), enforce=True,
+                        )
                     else:
                         try:
                             ej = svc._get_export_job(chatbooks_job_id)
@@ -511,7 +536,10 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             ej.completed_at = datetime.now(timezone.utc)
                             ej.error_message = msg
                             svc._save_export_job(ej)
-                        jm.fail_job(int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
+                        jm.fail_job(
+                            int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id,
+                            lease_id=str(lease_id), completion_token=str(lease_id), enforce=True,
+                        )
                 finally:
                     if _renew_task is not None:
                         try:
@@ -657,6 +685,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             svc._save_import_job(ij)
                         archive_consumed = jm.complete_job(
                             int(job["id"]), worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id),
+                            enforce=True,
                         )
                     else:
                         if ij and ij.status != ImportStatus.CANCELLED:
@@ -667,7 +696,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             svc._save_import_job(ij)
                         archive_consumed = jm.fail_job(
                             int(job["id"]), error=str(msg), retryable=False, worker_id=worker_id,
-                            lease_id=str(lease_id), completion_token=str(lease_id),
+                            lease_id=str(lease_id), completion_token=str(lease_id), enforce=True,
                         )
                 finally:
                     if _renew_task is not None:

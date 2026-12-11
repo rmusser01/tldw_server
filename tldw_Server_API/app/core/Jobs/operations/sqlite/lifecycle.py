@@ -284,15 +284,17 @@ def _renew_lease_statement(
     sql = _RENEW_SQL_VARIANTS[(command.enforce, has_percent, has_message)]
     params: list[Any] = [now_sql, now_sql, command.seconds]
     if enrollment_column or require_unexpired:
-        # Keep the legacy clock/representation for null markers. Enrolled
-        # authority uses numeric database time, including fractional deadlines.
+        # Ordinary, unguarded renewals keep their legacy clock and representation.
         if require_unexpired:
-            legacy_deadline = "MAX(leased_until, DATETIME('now', '+' || ? || ' seconds'))"
-            params = [command.seconds]
+            legacy_deadline = (
+                "CASE WHEN JULIANDAY(leased_until)>=JULIANDAY('now','+' || ? || ' seconds') THEN leased_until "
+                "ELSE STRFTIME('%Y-%m-%d %H:%M:%f','now','+' || ? || ' seconds') END"
+            )
+            params = [command.seconds, command.seconds]
         else:
             legacy_deadline = "MAX(COALESCE(leased_until, DATETIME(?)), DATETIME(?, '+' || ? || ' seconds'))"
         sql = "UPDATE jobs SET leased_until = "
-        if enrollment_column:
+        if enrollment_column and not require_unexpired:
             sql += (
                 "CASE WHEN workflow_capability_version IS NULL THEN " + legacy_deadline +
                 " WHEN JULIANDAY(leased_until)>=JULIANDAY('now','+' || ? || ' seconds') THEN leased_until "
@@ -605,13 +607,13 @@ def acquire_job(
         if not row:
             return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
         acquired = dict(row)
-        if acquired.get("workflow_capability_version") == 1:
+        if cooperative or acquired.get("workflow_capability_version") == 1:
             conn.execute(
-                "UPDATE jobs SET leased_until=STRFTIME('%Y-%m-%d %H:%M:%f','now',?) WHERE uuid=?",
-                (f"+{command.lease_seconds} seconds", acquired["uuid"]),
+                "UPDATE jobs SET leased_until=STRFTIME('%Y-%m-%d %H:%M:%f','now',?) WHERE id=?",
+                (f"+{command.lease_seconds} seconds", acquired["id"]),
             )
             acquired["leased_until"] = conn.execute(
-                "SELECT leased_until FROM jobs WHERE uuid=?", (acquired["uuid"],)
+                "SELECT leased_until FROM jobs WHERE id=?", (acquired["id"],)
             ).fetchone()[0]
         from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
             record_workflow_acquisition_in_transaction,

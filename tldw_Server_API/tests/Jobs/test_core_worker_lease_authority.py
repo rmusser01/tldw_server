@@ -22,9 +22,9 @@ def _enqueue(manager: JobManager) -> int:
     )["id"]
 
 
-def _claim(manager: JobManager, **kwargs):
+def _claim(manager: JobManager, *, lease_seconds: int = 60, **kwargs):
     return manager.acquire_next_job(
-        domain="chatbooks", queue="default", worker_id="worker-1", lease_seconds=60, **kwargs
+        domain="chatbooks", queue="default", worker_id="worker-1", lease_seconds=lease_seconds, **kwargs
     )
 
 
@@ -65,6 +65,17 @@ def test_owned_renewal_reports_committed_deadline_and_never_revives_a_lease(
     expired = manager.get_job(job_id)["leased_until"]
     assert manager.renew_owned_job_lease(job_id, seconds=120, worker_id="worker-1", lease_id=lease_id) is None
     assert manager.get_job(job_id)["leased_until"] == expired
+
+
+def test_sqlite_cooperative_one_second_lease_can_extend_before_expiration(tmp_path: Path) -> None:
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite")
+    job_id = _enqueue(manager)
+    claim = _claim(manager, cooperative=True, lease_seconds=1)
+    assert claim is not None
+    assert "." in claim["leased_until"], "a whole-second lease can be nearly expired on arrival"
+    sleep(0.10)
+    deadline = manager.renew_owned_job_lease(job_id, seconds=1, worker_id="worker-1", lease_id=claim["lease_id"])
+    assert deadline is not None and deadline > claim["lease_deadline_monotonic"]
 
 
 @pytest.mark.pg_jobs

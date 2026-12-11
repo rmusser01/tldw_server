@@ -36,6 +36,7 @@ import pytest
         ("lock-timeout", signal.SIGTERM),
         ("statement-timeout", signal.SIGTERM),
         ("lost-lease", signal.SIGTERM),
+        ("lost-export", signal.SIGTERM),
         ("ack-rejected", signal.SIGTERM),
         ("terminalizing", signal.SIGTERM),
     ],
@@ -148,7 +149,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
                 "id": 1,
                 "owner_user_id": "1",
                 "lease_id": "lease-1",
-                "job_type": "import",
+                "job_type": "export" if phase == "lost-export" else "import",
                 "lease_deadline_monotonic": self.expiry,
             }
             if phase in {"lost-lease", "ack-rejected"}:
@@ -165,7 +166,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
                 calls.append("renew-after-expiry")
                 renewal_after_signal.set()
                 return None
-            if phase == "lost-lease" and "signal" in calls:
+            if phase in {"lost-lease", "lost-export"} and "signal" in calls:
                 calls.append("lease-lost")
                 renewal_after_signal.set()
                 return None
@@ -179,25 +180,37 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
                 renewal_after_signal.set()
             return self.expiry
 
-        def complete_job(self, job_id, *, worker_id, lease_id, completion_token):
+        def complete_job(self, job_id, *, worker_id, lease_id, completion_token, enforce=False):
             assert (job_id, worker_id, lease_id, completion_token) == (1, "cb-core-worker", "lease-1", "lease-1")
             if phase == "terminalizing":
                 send_shutdown(self.loop)
             if phase == "ack-rejected":
+                assert enforce, "cooperative acknowledgments must verify this lease"
                 calls.append("ack-rejected")
                 return False
             calls.append("complete")
             return True
 
     class FakeChatbooks:
+        export_dir = Path.cwd()
+
         def __init__(self, *_args, **_kwargs) -> None:
             self.loop = asyncio.get_running_loop()
 
         def _get_import_job(self, _job_id):
             return None
 
+        def _get_export_job(self, _job_id):
+            return None
+
+        async def _create_chatbook_sync_wrapper(self, **_kwargs):
+            ok, msg, _ = await to_thread(self._import_chatbook_sync)
+            output = self.export_dir / "unpublished.zip"
+            output.write_bytes(b"test export")
+            return ok, msg, str(output)
+
         def _import_chatbook_sync(self, *_args):
-            if phase in {"processing", "lost-lease", "ack-rejected"} or renew_error is not None:
+            if phase in {"processing", "lost-lease", "lost-export", "ack-rejected"} or renew_error is not None:
                 assert initial_renewal.wait(5), "lease never renewed before signal"
                 self.loop.call_soon_threadsafe(send_shutdown, self.loop)
             if phase != "terminalizing":
@@ -251,8 +264,9 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
         assert calls == ["claim", "signal", "rollback"], calls
     elif phase == "before-claim":
         assert calls == ["signal"], calls
-    elif phase == "lost-lease":
+    elif phase in {"lost-lease", "lost-export"}:
         assert calls == ["claim", "renew", "signal", "lease-lost", "cleanup"], calls
+        assert not (Path.cwd() / "unpublished.zip").exists()
     elif phase == "ack-rejected":
         assert calls[-2:] == ["ack-rejected", "cleanup"] and "archive-cleanup" not in calls, calls
     else:
