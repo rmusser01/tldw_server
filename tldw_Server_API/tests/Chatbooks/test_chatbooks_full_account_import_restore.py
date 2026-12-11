@@ -6,6 +6,7 @@ import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -509,6 +510,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
                     "import_embeddings": True,
                 },
                 "lease_id": "lease-2",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -518,6 +520,7 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
             nonlocal public_job_status
             public_job_status = "completed"
             stop_event.set()
+            return True
 
         def fail_job(self, *_args, **kwargs):
             nonlocal public_job_status
@@ -528,8 +531,8 @@ async def test_live_worker_restores_bundled_media_and_records_inventory_result(t
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", FakeJobManager)
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: db)

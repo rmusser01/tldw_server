@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -51,6 +52,7 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
         "job_type": job_type,
         "payload": payload,
         "lease_id": LEASE_RECEIPT,
+        "lease_deadline_monotonic": monotonic() + 60,
     }
 
     class Jobs:
@@ -79,8 +81,8 @@ async def run_startup(service, payload, monkeypatch, *, job_type="import", cance
             outcomes.append(("cancelled", job_id, kwargs))
             stop.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
     monkeypatch.setattr(core_jobs_worker, "JobManager", Jobs)
     monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
