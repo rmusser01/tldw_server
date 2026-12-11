@@ -178,6 +178,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "visual_identity_jobs_task",
         "vn_asset_generation_jobs_task",
         "vn_asset_jobs_task",
+        "watchlist_output_enrichment_recovery",
         "websub_renewal_task",
         "workspace_file_inventory_jobs_task",
         "writing_annotation_review_jobs_task",

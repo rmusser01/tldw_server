@@ -1489,18 +1489,27 @@ def test_output_reports_only_default_omits_external_delivery_plan(client_with_us
     assert "delivery_plan" not in output.json().get("metadata", {})
 
 
-def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypatch):
+@pytest.mark.parametrize("queue_engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypatch, tmp_path, queue_engine, request):
     c = client_with_user
     monkeypatch.setenv("TEST_MODE", "1")
-    scheduled: list[dict[str, object]] = []
+    import asyncio
+    from urllib.parse import quote
 
-    async def fake_schedule_output_enrichment(**kwargs):
-        scheduled.append(kwargs)
+    from tldw_Server_API.app.core.Scheduler import SchedulerConfig, TaskStatus, create_scheduler
+    from tldw_Server_API.app.services import outputs_service
+    from tldw_Server_API.app.services import watchlist_output_enrichment_recovery as recovery
 
-    endpoint_mod = import_module("tldw_Server_API.app.api.v1.endpoints.watchlists")
+    queue_url = f"sqlite:///{tmp_path / 'scheduler.db'}"
+    if queue_engine == "postgres":
+        pg = request.getfixturevalue("pg_temp_db")
+        monkeypatch.setenv("PGPASSWORD", pg["password"])
+        queue_url = f"postgresql://{quote(pg['user'])}@{pg['host']}:{pg['port']}/{pg['database']}"
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.output_enrichment_handler.schedule_output_enrichment", fake_schedule_output_enrichment)
+    async def unavailable():
+        raise RuntimeError("Scheduler offline")
 
+    monkeypatch.setattr("tldw_Server_API.app.core.Scheduler.get_global_scheduler", unavailable)
     r = c.post(
         "/api/v1/watchlists/sources",
         json={
@@ -1533,6 +1542,7 @@ def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypa
         json={
             "run_id": run_id,
             "title": "Enriched Digest",
+            "grouping": {"group_by": "source", "sort_groups_by": "item_count", "ungrouped_label": "Other"},
             "briefing_summary": {
                 "enabled": True,
                 "llm_provider": "mock",
@@ -1546,11 +1556,36 @@ def test_output_creation_schedules_pending_enrichment(client_with_user, monkeypa
     metadata = output.get("metadata") or {}
     assert metadata["enrichment_status"] == "pending"
     assert metadata["summary_status"] == "pending"
-    assert len(scheduled) == 1
-    assert scheduled[0]["output_id"] == output["id"]
-    assert scheduled[0]["user_id"] == 555
-    assert scheduled[0]["summary_config"].llm_provider == "mock"
-    assert callable(scheduled[0]["fallback_submitter"])
+    assert metadata["_enrichment_summary_config"]["llm_provider"] == "mock"
+    assert c.get(f"/api/v1/watchlists/outputs/{output['id']}").status_code == 200
+
+    summaries = []
+    async def summary(items, **kwargs):
+        summaries.append(([item["id"] for item in items], [group["name"] for group in kwargs["groups"]]))
+        return "Recovered enrichment"
+
+    monkeypatch.setattr(outputs_service, "generate_briefing_summary", summary)
+    async def recover():
+        config = SchedulerConfig(database_url=queue_url, base_path=tmp_path)
+        queue = await create_scheduler(config)
+        try:
+            await recovery.redrive_pending_output_enrichments(queue)
+            await recovery.redrive_pending_output_enrichments(queue)
+            await queue.write_buffer.flush()
+            key = f"watchlists-output-enrichment:555:{output['id']}"
+            task_id = await queue.backend.get_task_by_idempotency_key(key)
+            assert task_id
+            finished = await queue.wait_for_task(task_id, timeout=15)
+            assert finished.status == TaskStatus.COMPLETED
+            assert finished.handler == "watchlists_enrich_output"
+        finally:
+            await queue.stop()
+
+    asyncio.run(recover())
+    assert summaries == [(metadata["item_ids"], ["Enrichment Feed"])]
+    recovered = c.get(f"/api/v1/watchlists/outputs/{output['id']}").json()["metadata"]
+    assert recovered["briefing_summary_text"] == "Recovered enrichment"
+    assert recovered["enrichment_status"] == "completed"
 
 
 def test_outputs_generate_audio_payload_triggers_workflow_and_updates_run_stats(client_with_user, monkeypatch):

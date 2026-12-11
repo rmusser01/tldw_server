@@ -408,7 +408,7 @@ async def test_retry_run_delivery_redelivers_latest_output_and_updates_metadata(
             "delivery_status_counts": {"sent": 1},
         }
     ]
-    metadata_update = json.loads(collections_db.update_output_artifact_metadata.call_args.kwargs["metadata_json"])
+    metadata_update = collections_db.patch_output_artifact_metadata.call_args.kwargs["updates"]
     assert metadata_update["delivery_retry_results"][0]["channel"] == "email"
     assert "provider" not in metadata_update["delivery_retry_results"][0]
     assert "subject" not in metadata_update["delivery_retry_results"][0]
@@ -556,12 +556,12 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
     assert result.output_id == 55
     current_collections_db.list_output_artifacts.assert_not_called()
     target_collections_db.list_output_artifacts.assert_called_once()
-    target_collections_db.update_output_artifact_metadata.assert_called_once()
+    target_collections_db.patch_output_artifact_metadata.assert_called_once()
     assert service_instances[0].user_id == 947
     assert service_instances[0].user_email is None
     assert email_kwargs[0]["fallback_to_user_email"] is False
     assert chatbook_kwargs[0]["metadata"]["job_id"] == 0
-    metadata_update = json.loads(target_collections_db.update_output_artifact_metadata.call_args.kwargs["metadata_json"])
+    metadata_update = target_collections_db.patch_output_artifact_metadata.call_args.kwargs["updates"]
     assert metadata_update["chatbook_document_id"] == 222
     assert metadata_update["delivery_retry_results"][1] == {
         "channel": "chatbook",
