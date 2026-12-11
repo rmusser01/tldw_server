@@ -101,7 +101,12 @@ vi.mock("@/hooks/useChatDraftOwner", () => ({
 
 vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) => mocks.bgRequest(...args), bgStream: vi.fn(), bgUpload: vi.fn() }))
 
+// useChatActions loads the connection store, which constructs the config service with this serde.
 vi.mock("@/utils/safe-storage", () => ({
+  safeStorageSerde: {
+    serializer: JSON.stringify,
+    deserializer: (value: unknown) => (typeof value === "string" ? JSON.parse(value) : value)
+  },
   createSafeStorage: () => ({
     get: async () => undefined,
     set: vi.fn(),
