@@ -47,6 +47,7 @@ import NotesAttachmentsPanel from "@/components/Notes/NotesAttachmentsPanel"
 import {
   getPastedImageFiles,
   makeUploadPlaceholder,
+  remapCaretAfterEdit,
   replacePlaceholder,
   screenshotFileName
 } from "@/components/Notes/notes-image-paste"
@@ -2288,36 +2289,74 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         }
       }
 
+      // Writing content from script moves the caret (to the end of a textarea;
+      // to a stale text offset in the rich editor). Put it where the user's
+      // typing left it, shifted past the swapped-in text.
+      const writeContentKeepingCaret = (next: string) => {
+        if (wysiwyg) {
+          const root = ed.richEditorRef.current
+          const caret = root && document.activeElement === root ? getEditableCaretOffset(root) : null
+          const beforeText = root?.textContent ?? ''
+          flushSync(() => writeContent(next))
+          const rendered = ed.richEditorRef.current
+          if (caret != null && rendered) {
+            setEditableCaretOffset(rendered, remapCaretAfterEdit(beforeText, rendered.textContent ?? '', caret))
+          }
+          return
+        }
+        const latest = ed.contentRef.current
+        const textarea = ed.contentTextareaRef.current
+        const start = textarea?.selectionStart
+        const end = textarea?.selectionEnd
+        flushSync(() => writeContent(next))
+        const current = ed.contentTextareaRef.current
+        if (!current || start == null || end == null) return
+        const nextEnd = remapCaretAfterEdit(latest, next, end)
+        current.setSelectionRange(remapCaretAfterEdit(latest, next, start), nextEnd)
+        if (document.activeElement === current) ed.setEditorCursorIndex(nextEnd)
+      }
+
+      // In the rich editor, insert at the caret only when it holds one: after
+      // the Attach dialog it may not, and focus() would put the caret at the
+      // top. Without a caret the images go at the end, as before.
+      const richEditor = ed.richEditorRef.current
+      const target = wysiwyg
+        ? (richEditor && getEditableCaretOffset(richEditor) != null ? richEditor : null)
+        : ed.contentTextareaRef.current
       // flushSync: saveNote reads a render-time snapshot of the draft.
       flushSync(() => {
-        const target = wysiwyg ? ed.richEditorRef.current : ed.contentTextareaRef.current
         if (target && typeof document.execCommand === 'function') {
           target.focus()
           document.execCommand('insertText', false, block)
         }
       })
-      if (!ed.contentRef.current.includes(block)) {
+      // Checked one by one: in a contentEditable, Chromium turns each '\n' of
+      // the block into a new paragraph, so the block itself never matches.
+      const missing = placeholders.filter((placeholder) => !ed.contentRef.current.includes(placeholder))
+      if (missing.length > 0) {
         const latest = ed.contentRef.current
+        const missingBlock = missing.join('\n')
         const textarea = wysiwyg ? null : ed.contentTextareaRef.current
-        let next: string
         if (textarea) {
           const start = textarea.selectionStart ?? latest.length
           const end = textarea.selectionEnd ?? start
-          next = `${latest.slice(0, start)}${block}${latest.slice(end)}`
+          flushSync(() => writeContent(`${latest.slice(0, start)}${missingBlock}${latest.slice(end)}`))
+          const cursor = start + missingBlock.length
+          ed.contentTextareaRef.current?.setSelectionRange(cursor, cursor)
         } else {
-          next = latest.trim().length > 0 ? `${latest}\n${block}` : block
+          flushSync(() => writeContent(latest.trim().length > 0 ? `${latest}\n${missingBlock}` : missingBlock))
         }
-        flushSync(() => writeContent(next))
       }
 
       const removePlaceholders = () => {
         let next: string | null = ed.contentRef.current
         for (const placeholder of placeholders) next = replacePlaceholder(next ?? '', placeholder, '') ?? next
-        if (next != null && next !== ed.contentRef.current) writeContent(next)
+        if (next != null && next !== ed.contentRef.current) writeContentKeepingCaret(next)
       }
 
       if (ed.selectedIdRef.current == null) {
-        const draftOnlyPlaceholders = ed.contentRef.current.replace(block, '').trim() === ''
+        const draftOnlyPlaceholders =
+          placeholders.reduce((text, placeholder) => text.replace(placeholder, ''), ed.contentRef.current).trim() === ''
         if (!ed.title.trim() && draftOnlyPlaceholders) {
           // Otherwise the server auto-titles the note "Uploading image… #…".
           flushSync(() => ed.setTitle(uploadNames[0].replace(/\.[^.]+$/, '')))
@@ -2369,7 +2408,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         if (!markdown) failed += 1
         const sameNote = String(ed.selectedIdRef.current) === noteId
         const next = sameNote ? replacePlaceholder(ed.contentRef.current, placeholder, markdown) : null
-        if (next != null) writeContent(next)
+        if (next != null) writeContentKeepingCaret(next)
         if (markdown) {
           if (next != null) inserted += 1
           else notInserted += 1

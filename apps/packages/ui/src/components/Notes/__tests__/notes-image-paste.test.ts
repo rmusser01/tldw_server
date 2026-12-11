@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   getPastedImageFiles,
   makeUploadPlaceholder,
+  remapCaretAfterEdit,
   replacePlaceholder,
   screenshotFileName
 } from "../notes-image-paste"
@@ -67,5 +68,26 @@ describe("upload placeholders", () => {
   })
   it("null when the placeholder is gone", () => {
     expect(replacePlaceholder("a b", "[P]", "x")).toBeNull()
+  })
+})
+
+describe("remapCaretAfterEdit", () => {
+  it("keeps a caret before the edit", () => {
+    expect(remapCaretAfterEdit("ab[P]cd", "ab![x](u)cd", 1)).toBe(1)
+  })
+  it("shifts a caret after the edit by the length change", () => {
+    expect(remapCaretAfterEdit("ab[P]cd", "ab![x](u)cd", 6)).toBe(10)
+  })
+  it("moves a caret right at the placeholder end to after the replacement", () => {
+    expect(remapCaretAfterEdit("ab[P]", "ab![x](u)", 5)).toBe(9)
+  })
+  it("moves a caret inside the replaced text to after the replacement", () => {
+    expect(remapCaretAfterEdit("ab[P]cd", "ab![x](u)cd", 3)).toBe(9)
+  })
+  it("handles a removal that also takes a newline", () => {
+    expect(remapCaretAfterEdit("a\n[P]\nb", "a\nb", 6)).toBe(2)
+  })
+  it("is unchanged when nothing changed", () => {
+    expect(remapCaretAfterEdit("abc", "abc", 2)).toBe(2)
   })
 })

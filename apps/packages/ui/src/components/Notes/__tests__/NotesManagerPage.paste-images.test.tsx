@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
+import { getEditableCaretOffset } from '../notes-manager-utils'
 
 const notesConnectionConfig = {
   serverUrl: 'https://notes.example.test',
@@ -242,6 +243,73 @@ const createSavedNote = async () => {
   return textarea
 }
 
+/**
+ * jsdom has no execCommand. This one behaves like Chromium's insertText: it
+ * edits the focused textarea or contentEditable at the selection, turns each
+ * '\n' after the first line into a new paragraph in a contentEditable, and
+ * fires `input`.
+ */
+const installBrowserLikeExecCommand = () => {
+  const exec = vi.fn((command: string, _ui?: boolean, text = '') => {
+    if (command !== 'insertText') return false
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement) {
+      active.setRangeText(text, active.selectionStart, active.selectionEnd, 'end')
+      active.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    }
+    if (active instanceof HTMLElement && active.getAttribute('contenteditable') === 'true') {
+      const selection = window.getSelection()!
+      let range = selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+      if (!range || !active.contains(range.startContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(active.querySelector('p') ?? active)
+        range.collapse(true)
+      }
+      range.deleteContents()
+      const [first, ...rest] = text.split('\n')
+      const firstNode = document.createTextNode(first)
+      range.insertNode(firstNode)
+      let last: Text = firstNode
+      let block: Element | null = firstNode.parentElement?.closest('p') ?? null
+      for (const line of rest) {
+        const paragraph = document.createElement('p')
+        last = document.createTextNode(line)
+        paragraph.appendChild(last)
+        if (block) block.after(paragraph)
+        else active.appendChild(paragraph)
+        block = paragraph
+      }
+      const caret = document.createRange()
+      caret.setStart(last, last.length)
+      caret.collapse(true)
+      selection.removeAllRanges()
+      selection.addRange(caret)
+      active.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    }
+    return false
+  })
+  Object.defineProperty(document, 'execCommand', { value: exec, configurable: true, writable: true })
+  return exec
+}
+
+const placeCaretAtEnd = (editor: HTMLElement) => {
+  editor.focus()
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  range.collapse(false)
+  window.getSelection()?.removeAllRanges()
+  window.getSelection()?.addRange(range)
+}
+
+const markdownAfterLeavingWysiwyg = async () => {
+  fireEvent.click(screen.getByTestId('notes-input-mode-markdown'))
+  return getTextarea().value
+}
+
+const countOf = (text: string, needle: string) => text.split(needle).length - 1
+
 describe('NotesManagerPage pasting images', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -421,5 +489,82 @@ describe('NotesManagerPage pasting images', () => {
 
     expect(notPrevented).toBe(false)
     await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+  })
+
+  it('keeps the caret right after the image when pasting mid-note (markdown)', async () => {
+    installBrowserLikeExecCommand()
+    const upload = deferred()
+    uploadImpl = () => upload.promise
+    renderPage()
+    const textarea = await createSavedNote()
+    textarea.focus()
+    textarea.setSelectionRange(2, 2)
+
+    pasteFiles(textarea, [png()])
+    await waitFor(() => expect(getTextarea().value).toMatch(PLACEHOLDER_PATTERN))
+    upload.resolve(uploadResult)
+
+    await waitFor(() => expect(getTextarea().value).toBe(`Bo${UPLOAD_MARKDOWN}dy`))
+    expect(getTextarea().selectionStart).toBe(2 + UPLOAD_MARKDOWN.length)
+  })
+
+  it('WYSIWYG: keeps the caret after the image so a caption is not typed into its name', async () => {
+    installBrowserLikeExecCommand()
+    const upload = deferred()
+    uploadImpl = () => upload.promise
+    renderPage()
+    await createSavedNote()
+    fireEvent.click(screen.getByTestId('notes-input-mode-wysiwyg'))
+    const editor = await screen.findByTestId('notes-wysiwyg-editor')
+    editor.focus()
+    const text = editor.querySelector('p')!.firstChild!
+    const range = document.createRange()
+    range.setStart(text, 2)
+    range.collapse(true)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+
+    pasteFiles(editor, [png()])
+    await waitFor(() => expect(editor.textContent).toMatch(PLACEHOLDER_PATTERN))
+    upload.resolve(uploadResult)
+
+    await waitFor(() => expect(editor.textContent).toBe('Bo!diagram.pngdy'))
+    expect(getEditableCaretOffset(editor)).toBe('Bo!diagram.png'.length)
+  })
+
+  it('WYSIWYG: attaching several images leaves no stray placeholders', async () => {
+    installBrowserLikeExecCommand()
+    renderPage()
+    await createSavedNote()
+    fireEvent.click(screen.getByTestId('notes-input-mode-wysiwyg'))
+    const editor = await screen.findByTestId('notes-wysiwyg-editor')
+    placeCaretAtEnd(editor)
+
+    fireEvent.change(screen.getByTestId('notes-attachment-input'), {
+      target: { files: [new File(['a'], 'a.png', { type: 'image/png' }), new File(['b'], 'b.png', { type: 'image/png' })] }
+    })
+
+    await waitFor(() => expect(uploadCalls()).toHaveLength(2))
+    await waitFor(() => expect(editor.textContent).not.toMatch(/Uploading image…/))
+    const markdown = await markdownAfterLeavingWysiwyg()
+    expect(countOf(markdown, UPLOAD_MARKDOWN)).toBe(2)
+    expect(markdown).not.toMatch(/Uploading image…/)
+  })
+
+  it('WYSIWYG: Attach with no caret in the editor adds the image at the end', async () => {
+    const exec = installBrowserLikeExecCommand()
+    renderPage()
+    await createSavedNote()
+    fireEvent.click(screen.getByTestId('notes-input-mode-wysiwyg'))
+    await screen.findByTestId('notes-wysiwyg-editor')
+    window.getSelection()?.removeAllRanges()
+
+    fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files: [png()] } })
+
+    await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalled())
+    expect(exec).not.toHaveBeenCalledWith('insertText', expect.anything(), expect.anything())
+    const markdown = await markdownAfterLeavingWysiwyg()
+    expect(markdown.startsWith('Body')).toBe(true)
+    expect(markdown.trimEnd().endsWith(UPLOAD_MARKDOWN)).toBe(true)
   })
 })
