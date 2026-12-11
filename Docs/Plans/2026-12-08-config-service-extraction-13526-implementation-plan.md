@@ -48,7 +48,7 @@ enforced rule, using the resolution the import-cycle ratchet already performs.
 **Success Criteria**: rule passes on unmodified dev for both entries; fixture tests red then
 green for a direct import, a transitive import through the barrel, and a type-only import.
 **Tests**: `scripts/__tests__/check-ui-import-cycles.test.ts`.
-**Status**: Complete (172501aed1). On the unmodified tree the store already respected the
+**Status**: Complete (3634108a75). On the unmodified tree the store already respected the
 boundary, which confirmed the premise; a static client import in the store reports three
 violations with real import chains.
 
@@ -111,24 +111,45 @@ A new store test fails if anything loads the client module while the store loads
   shared-UI lint; webui production compile with bundle budget; extension compile.
 - Bandit: not applicable (TypeScript and one `.mjs` script; no Python touched).
 - Human-written change summary required before merge (ADR-004).
-**Status**: Complete. Against the baseline recorded on unmodified dev:
-- packages/ui services, store and store-consumer suites: 453 files / 9,628 tests green
-  (baseline 451 / 9,613, plus the 15 new tests).
-- Webui-owned set: 171 tests green (baseline 167). The four suites sharing the edited form
-  harness: 28 tests green.
-- A sweep of every `__tests__/chat` suite under the web config: 1,592 of 1,597. The five
-  failures were reproduced on a clean checkout of the base commit: four in
-  `chat-settings.persistent-extension.test.ts`, which fails under the web config and passes
-  under its own package config on both base and branch, and one load-induced timeout.
-- WebUI typecheck, strict typecheck, shared-UI lint (196 warnings, identical to base), WebUI
-  lint, import ratchet (4 cycles against 4 baselined, 2 boundaries, 0 failures), production
-  Chrome extension build, quickstart production WebUI build with the bundle budget passing.
-- Bundle, measured with the budget script's method on both checkouts: the shared `_app` shell
-  is 569.0 KB gzip on base and 575.0 KB here (+6.2 KB, because the ~10 KB config service is
-  now part of the shell). The API client chunk is outside the shared set in both builds and
-  shrinks from ~78.8 to ~73.6 KB gzip; the connection store no longer fetches it for config.
+**Status**: Complete. First verified on dev `08c3ad3d20` with the services, store and
+store-consumer suites (453 files / 9,628 tests). Rebased onto dev `6aa66903be` on 2026-12-11 and
+re-verified in full on that base, with an untouched checkout of the same commit as the baseline
+for every comparison:
+- The rebased client applies the same 880 removals and 66 additions against `dev`'s client as
+  the original did against the old base, in the same order; the service file is byte-identical.
+- Static gates, as `frontend-required` runs them: WebUI typecheck, strict typecheck, shared-UI
+  lint and hook enforcement (0 failures), import ratchet (4 cycles against 4 baselined, 2
+  boundaries, 0 violations, 11 fixture tests), WebUI lint (0 errors, 196 warnings, unchanged),
+  production Chrome extension build, quickstart production WebUI build with the bundle budget
+  passing.
+- The complete `packages/ui` suite (3,118 files / 36,114 tests) and the complete WebUI-owned set
+  (231 files / 2,939 tests). No test fails here that passes on the baseline. `dev` requires the
+  >500 impacted-test fallback for this change, so CI runs only the directly changed suites; these
+  local runs are the wider evidence.
+  - One suite failed to load because of this change, and only the complete run showed it:
+    `useChatActions.saved-normal.integration` stubs `@/utils/safe-storage` without
+    `safeStorageSerde`, and loading the store now constructs the config service. The stub is
+    completed; the suite then matches the baseline (154 pass, the same 2 failures).
+  - 35 `packages/ui` files (90 tests) and 9 WebUI files (9 tests) fail the same tests on the
+    baseline: pre-existing on `dev`.
+  - 4 `packages/ui` files (4 tests) pass in isolation, and `runtime-bootstrap.cross-tab` passes
+    8 of 8 on both checkouts with its timeout lifted; they exceed 15 s under this machine's load
+    (load average 45 to 105 from other sessions).
+- `packages/ui` typecheck: 32 errors, identical (file, line, message) on the baseline, all in
+  files this change does not touch. Not a required CI step.
+- End to end, which `frontend-required` skips for PRs into `dev`: extension API-key persistence
+  3 of 3 and WebUI API-key persistence 3 of 3 against this branch's builds. The single-user
+  cookie lifecycle fails at `single-user-cookie-lifecycle.spec.ts:655` on this branch and on the
+  baseline alike: pre-existing.
+- Bundle, measured with the budget script on both checkouts: the shared `_app` shell is 574.5 KB
+  gzip on `dev` and 580.2 KB here (+5.7 KB, 33 to 34 files), because the config service's own
+  chunk (about 9.4 KB) now joins the shell. The API-client chunks stay outside the shared set in
+  both builds and shrink from about 82 to 77 KB gzip; the connection store no longer loads the
+  client for config. This is a boundary win, not a shell-size win.
+- Not run locally: the UX smoke suites, the family-guardrails e2e, and the extension `bun:test`
+  unit tests (that file fails at module load on `wxt/browser` on both checkouts).
 - Eleven further test sites reached the client's private config through inline casts and were
-  repointed at the service (af130681cc).
+  repointed at the service (cd2ca9b228).
 - The ADR is numbered 160: 152 was taken by four open PRs between reservation and opening.
 
 ## Out of scope (recorded on TASK-13526 as follow-ups)
@@ -136,5 +157,13 @@ A new store test fails if anything loads the client module while the store loads
   modules; only the client's copies move.
 - `tldw-server.ts` still imports the client for `healthCheck` and provider config, so its three
   lazy importers stay lazy.
+- Two WebUI routes (`auth-magic-link.tsx`, `link-connection.ts`) still load the client lazily only
+  for `getConfig` / `updateConfig`; they can now import the service directly.
+- `tldw-api-client.ownership-guard.test.ts` is already red on `dev`: the client gained the media
+  methods `createMediaFileStreamToken`, `getDocumentNavigation` and `listAllAnnotations`, which
+  the recorded inventory does not list. The mismatch is identical on both checkouts.
+- The single-user cookie lifecycle e2e fails at `single-user-cookie-lifecycle.spec.ts:655` on
+  both checkouts here (the recheck after logout sends nothing authenticated to the preserved
+  remote server). Both runs were under heavy load; whether it passes unloaded was not established.
 - Remaining ownership overlaps in `client-ownership.ts`, `getCharacter` root cause, vitest-config
   consolidation, font/locale subsetting, the `wxt/browser` bun-test quirk.
