@@ -80,10 +80,13 @@ export const triggerBlobDownload = (blob: Blob, filename: string): void => {
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.URL.revokeObjectURL(url);
+  try {
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  }
 };
 
 export const downloadExportFile = async ({

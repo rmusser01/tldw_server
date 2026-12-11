@@ -16,8 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from queue import Full, Queue
 from threading import Event, Lock, Thread, local
-from typing import Any
+from typing import Any, Literal
 
+import regex
 from loguru import logger
 
 from tldw_Server_API.app.core.testing import is_truthy
@@ -703,6 +704,10 @@ def ensure_system_log_buffer() -> None:
             setattr(logger, _SINK_ATTR, _SINK_ID)
 
 
+class LogSearchError(ValueError):
+    """The supplied system log search cannot be evaluated within its limits."""
+
+
 def query_system_logs(
     *,
     start: datetime | None = None,
@@ -710,6 +715,8 @@ def query_system_logs(
     level: str | None = None,
     service: str | None = None,
     query: str | None = None,
+    query_mode: Literal["literal", "regex"] = "literal",
+    request_id: str | None = None,
     org_id: int | None = None,
     org_ids: list[int] | None = None,
     user_id: int | None = None,
@@ -721,7 +728,17 @@ def query_system_logs(
     end_norm = _normalize_timestamp(end)
     level_norm = level.strip().upper() if level else None
     service_norm = service.strip().lower() if service else None
-    query_norm = query.strip().lower() if query else None
+    query_norm = query.strip().lower() if query and query_mode == "literal" else None
+    request_id = request_id.strip() if request_id else None
+    pattern = None
+    if query_mode == "regex" and query:
+        if len(query) > 256:
+            raise LogSearchError("Regex patterns may contain at most 256 characters.")
+        try:
+            pattern = regex.compile(query)
+        except regex.error as exc:
+            raise LogSearchError("Invalid regex pattern.") from exc
+    regex_deadline = time.monotonic() + 3.0
 
     org_id_set = {org_id} if org_id is not None else set(org_ids or [])
     if org_ids is not None and not org_id_set:
@@ -743,12 +760,24 @@ def query_system_logs(
             module_name = (entry.get("module") or "").lower()
             if service_norm not in logger_name and service_norm not in module_name:
                 return False
-        if query_norm and query_norm not in (entry.get("message") or "").lower():
-            return False
         if org_id_set and entry.get("org_id") not in org_id_set:
             return False
         if user_id is not None and entry.get("user_id") != user_id:
             return False
+        if request_id and entry.get("request_id") != request_id:
+            return False
+        if query_norm and query_norm not in (entry.get("message") or "").lower():
+            return False
+        if pattern is not None:
+            searchable = " ".join(str(entry[k]) for k in ("message", "logger", "module", "function", "request_id") if entry.get(k))
+            remaining = regex_deadline - time.monotonic()
+            try:
+                if remaining <= 0:
+                    raise TimeoutError()
+                if not pattern.search(searchable, timeout=min(0.05, remaining)):
+                    return False
+            except TimeoutError as exc:
+                raise LogSearchError("Regex search exceeded its time limit. Narrow the pattern or filters.") from exc
         if timestamp is not None:
             entry["timestamp"] = timestamp
         return True

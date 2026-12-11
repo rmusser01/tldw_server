@@ -11,6 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     ActivitySummaryResponse,
+    AuditActionGroup,
     AuditLogResponse,
     ErrorBreakdownItem,
     ErrorBreakdownResponse,
@@ -28,7 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError, native_storage_system_stats
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.rbac import get_effective_permissions
-from tldw_Server_API.app.core.Logging.system_log_buffer import query_system_logs
+from tldw_Server_API.app.core.Logging.system_log_buffer import LogSearchError, query_system_logs
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.admin_data_ops_service import (
@@ -445,10 +446,22 @@ async def get_dashboard_activity(
     )
 
 
+# SQL LIKE expressions for the named audit presets. "!" escapes literal underscores.
+_AUDIT_ACTION_GROUPS: dict[AuditActionGroup, tuple[str, ...]] = {
+    "destructive": ("%delete%", "%revoke%", "%disable%", "%reset%"),
+    "login": ("login%", "%.login%"),
+    "security": ("security%", "%.security%"),
+    "admin": ("maintenance.%", "monitoring.%", "backup.%", "backup!_schedule.%", "config.%",
+              "incident.%", "webhook.%", "feature!_flag.%", "data!_subject!_request.%", "admin.%"),
+}
+
+
 async def get_audit_log(
     *,
     user_id: int | None,
     action: str | None,
+    action_group: AuditActionGroup | None = None,
+    admin_users_only: bool = False,
     resource: str | None,
     start: str | None,
     end: str | None,
@@ -503,6 +516,25 @@ async def get_audit_log(
                 conditions.append(f"a.action = ${param_count}" if is_pg else "a.action = ?")
                 params.append(action)
 
+        if action_group:
+            terms = []
+            for pattern in _AUDIT_ACTION_GROUPS[action_group]:
+                param_count += 1
+                placeholder = f"${param_count}" if is_pg else "?"
+                terms.append(f"LOWER(a.action) LIKE {placeholder} ESCAPE '!'")
+                params.append(pattern)
+            conditions.append("(" + " OR ".join(terms) + ")")
+
+        if admin_users_only:
+            conditions.append("""EXISTS (
+                SELECT 1 FROM users actor WHERE actor.id = a.user_id AND (
+                    actor.is_superuser OR LOWER(actor.role) IN ('admin', 'owner', 'super_admin') OR EXISTS (
+                        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+                        WHERE ur.user_id = actor.id AND LOWER(r.name) IN ('admin', 'owner', 'super_admin')
+                    )
+                )
+            )""")
+
         if resource:
             resource_filter = resource.strip()
             if resource_filter:
@@ -543,17 +575,17 @@ async def get_audit_log(
                 conditions.append("datetime(a.created_at) > datetime('now', ? || ' days')")
                 params.append(f"-{days}")
 
-        join_clause = ""
         if org_ids is not None:
-            join_clause = " JOIN org_members om ON om.user_id = a.user_id"
             if is_pg:
                 param_count += 1
-                conditions.append(f"om.org_id = ANY(${param_count})")
+                org_filter = f"om.org_id = ANY(${param_count})"
                 params.append(org_ids)
             else:
                 placeholders = ",".join("?" for _ in org_ids)
-                conditions.append(f"om.org_id IN ({placeholders})")
+                org_filter = f"om.org_id IN ({placeholders})"
                 params.extend(org_ids)
+            membership = "EXISTS (SELECT 1 FROM org_members om WHERE om.user_id = a.user_id AND {org_filter})"
+            conditions.append(membership.format(org_filter=org_filter))
 
         where_clause = " WHERE " + " AND ".join(conditions) if conditions else ""
 
@@ -572,7 +604,6 @@ async def get_audit_log(
             count_query_template = """
                 SELECT COUNT(*)
                 FROM audit_logs a
-                {join_clause}
                 {where_clause}
             """
             count_query = count_query_template.format_map(locals())  # nosec B608
@@ -582,9 +613,8 @@ async def get_audit_log(
                        a.ip_address, a.created_at
                 FROM audit_logs a
                 LEFT JOIN users u ON a.user_id = u.id
-                {join_clause}
                 {where_clause}
-                ORDER BY a.created_at DESC
+                ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ${limit_pos}
                 OFFSET ${offset_pos}
             """
@@ -597,7 +627,6 @@ async def get_audit_log(
             count_query_template = """
                 SELECT COUNT(*)
                 FROM audit_logs a
-                {join_clause}
                 {where_clause}
             """
             count_query = count_query_template.format_map(locals())  # nosec B608
@@ -609,9 +638,8 @@ async def get_audit_log(
                        a.ip_address, a.created_at
                 FROM audit_logs a
                 LEFT JOIN users u ON a.user_id = u.id
-                {join_clause}
                 {where_clause}
-                ORDER BY a.created_at DESC
+                ORDER BY a.created_at DESC, a.id DESC
                 LIMIT ?
                 OFFSET ?
             """
@@ -708,6 +736,8 @@ async def list_system_logs(
     level: str | None,
     service: str | None,
     query: str | None,
+    query_mode: Literal["literal", "regex"] = "literal",
+    request_id: str | None = None,
     org_id: int | None,
     user_id: int | None,
     limit: int,
@@ -731,19 +761,24 @@ async def list_system_logs(
             pagination=build_offset_pagination_meta(total=0, limit=limit, offset=offset, count=0),
         )
 
-    items, total = await asyncio.to_thread(
-        query_system_logs,
-        start=start_dt,
-        end=end_dt,
-        level=level,
-        service=service,
-        query=query,
-        org_id=org_id if org_ids is None else None,
-        org_ids=org_ids,
-        user_id=user_id,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        items, total = await asyncio.to_thread(
+            query_system_logs,
+            start=start_dt,
+            end=end_dt,
+            level=level,
+            service=service,
+            query=query,
+            query_mode=query_mode,
+            request_id=request_id,
+            org_id=org_id if org_ids is None else None,
+            org_ids=org_ids,
+            user_id=user_id,
+            limit=limit,
+            offset=offset,
+        )
+    except LogSearchError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # The sorted page can include legacy rows whose timestamp could not be parsed.
     entries = [
         SystemLogEntry(**item) if isinstance(item.get("timestamp"), datetime)
@@ -1079,28 +1114,12 @@ async def get_key_age_stats(db) -> dict:
 
 async def debug_resolve_permissions(user_id: int, db) -> dict:
     """Resolve effective permissions for a user by querying roles + overrides."""
-    try:
-        is_pg = _is_postgres_connection(db)
-        if is_pg:
-            roles_row = await db.fetch(
-                "SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.user_id = $1",
-                user_id,
-            )
-            perms_row = await db.fetch("""
-                SELECT DISTINCT p.name
-                FROM user_roles ur
-                JOIN role_permissions rp ON ur.role_id = rp.role_id
-                JOIN permissions p ON rp.permission_id = p.id
-                WHERE ur.user_id = $1
-            """, user_id)
-        else:
-            cursor = await db.execute(
-                "SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.user_id = ?",
-                (user_id,),
-            )
-            roles_row = await cursor.fetchall()
+    from tldw_Server_API.app.core.AuthNZ.repos.rbac_admin_repo import get_subject_role_names
 
-        roles = [r["name"] if isinstance(r, dict) else r[0] for r in (roles_row or [])]
+    try:
+        roles = await get_subject_role_names(db, is_postgres=_is_postgres_connection(db), user_id=user_id)
+        if roles is None:
+            raise HTTPException(status_code=404, detail="User not found")
         loop = asyncio.get_running_loop()
         permissions = await loop.run_in_executor(None, get_effective_permissions, int(user_id))
         normalized_permissions = sorted({str(permission) for permission in permissions if str(permission).strip()})
@@ -1111,7 +1130,9 @@ async def debug_resolve_permissions(user_id: int, db) -> dict:
             "effective_permissions": normalized_permissions,
             "permission_count": len(normalized_permissions),
         }
-    except Exception as exc:
+    except HTTPException:
+        raise
+    except Exception:
         logger.warning(f"Failed to resolve permissions for user {user_id}")
         return {
             "user_id": user_id,

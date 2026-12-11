@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -117,13 +114,12 @@ class TestListApiKeyUsage:
 class TestDailySnapshotCap:
     def test_caps_snapshots_at_90_days(self, monkeypatch):
         """Simulate 95 days of usage and verify only 90 snapshots are kept."""
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
 
         base_date = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
         for day_offset in range(95):
             fake_date = base_date + timedelta(days=day_offset)
-            fake_now = fake_date.strftime("%Y-%m-%d")
 
             # Patch datetime.now to control the date
             with mock.patch(

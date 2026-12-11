@@ -95,7 +95,7 @@ export const setJwtSessionCookies = (
   }
   response.cookies.set({
     name: SESSION_MARKER_COOKIE,
-    value: '1',
+    value: crypto.randomUUID(),
     ...buildMarkerCookieOptions(payload.expiresIn),
   });
   response.cookies.set({
@@ -117,7 +117,7 @@ export const setApiKeySessionCookies = (
   });
   response.cookies.set({
     name: SESSION_MARKER_COOKIE,
-    value: '1',
+    value: crypto.randomUUID(),
     ...buildMarkerCookieOptions(),
   });
   response.cookies.set({
@@ -132,6 +132,7 @@ export const appendProxyHeaders = (request: NextRequest, headers: Headers): void
     'accept',
     'content-type',
     'idempotency-key',
+    'x-confirm',
     'if-match',
     'if-none-match',
     'if-modified-since',

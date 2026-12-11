@@ -90,6 +90,7 @@ class MetricsRegistry:
             cumulative_series_cap = None
 
         self._lock = threading.RLock()
+        self._last_http_rate_sample: tuple[float, float] | None = None
         self.metrics: dict[str, MetricDefinition] = {}
         self._persistent_metric_definitions: dict[str, MetricDefinition] = {}
         self.instruments: dict[str, Any] = {}
@@ -1543,6 +1544,14 @@ class MetricsRegistry:
             )
         )
 
+        for name, description, unit in (
+            ("system_memory_usage_percent", "Host memory usage", "%"),
+            ("system_disk_usage_percent", "Root filesystem usage", "%"),
+            ("http_requests_per_second", "Mean HTTP request rate since the previous host sample", "requests/s"),
+            ("jobs_queue_depth", "Ready plus scheduled jobs across every queue", "jobs"),
+        ):
+            self.register_metric(MetricDefinition(name=name, type=MetricType.GAUGE, description=description, unit=unit))
+
         # Error metrics
         self.register_metric(
             MetricDefinition(
@@ -2296,6 +2305,28 @@ class MetricsRegistry:
                 totals[str(label_value)] += float(value)
         return dict(totals)
 
+    def record_http_rate(self) -> None:
+        """Sample the observed request rate when the HTTP middleware has recorded requests."""
+        with self._lock:
+            counts = self._cumulative_counters.get("http_requests_total")
+            if not counts:
+                return
+            now, total = time.monotonic(), sum(counts.values())
+            previous = self._last_http_rate_sample
+            self._last_http_rate_sample = (now, total)
+        if previous and now > previous[0] and total >= previous[1]:
+            self.set_gauge("http_requests_per_second", (total - previous[1]) / (now - previous[0]))
+
+    def get_gauge_samples(
+        self, name: str, start: float, end: float, *, labels: dict[str, str] | None = None,
+    ) -> list[tuple[float, float]]:
+        """Read retained observations of one exact series in [start, end), excluding other labels."""
+        normalized = self._normalize_metric_name(name)
+        expected = self._normalize_labels(labels)
+        with self._lock:
+            return [(item.timestamp, item.value) for item in self.values.get(normalized, ())
+                    if start <= item.timestamp < end and item.labels == expected]
+
     def get_metric_stats(self, metric_name: str, labels: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """
         Get statistics for a metric.
@@ -2512,6 +2543,7 @@ class MetricsRegistry:
         """Reset runtime state and restore persistent registered definitions."""
         persistent_definitions = []
         with self._lock:
+            self._last_http_rate_sample = None
             persistent_definitions = [
                 self._clone_metric_definition(definition)
                 for definition in self._persistent_metric_definitions.values()

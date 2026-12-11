@@ -1,8 +1,10 @@
 """Tests for ACP Sessions SQLite persistence."""
+import asyncio
 import json
 import os
 import sqlite3
 import tempfile
+from threading import Barrier
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +60,78 @@ def test_explicit_database_path_precedes_environment_override(
         assert not environment_path.exists()
     finally:
         instance.close()
+
+
+@pytest.mark.asyncio
+async def test_admin_agent_config_survives_worker_changes_and_existing_database_upgrade(tmp_path):
+    """Independent stores share editor settings without changing the runtime registry."""
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    path = str(tmp_path / "acp.db")
+    old_db = ACPSessionsDB(path)
+    old_db.register_session(session_id="existing", user_id=1, agent_type="custom")
+    old_db.close()
+    with closing(sqlite3.connect(path)) as previous:
+        previous.execute("DROP TABLE IF EXISTS admin_agent_configs")
+        previous.execute("PRAGMA user_version = 17")
+        previous.commit()
+
+    with closing(ACPSessionsDB(path)) as db_a, closing(ACPSessionsDB(path)) as db_b:
+        first, second = ACPSessionStore(db_a), ACPSessionStore(db_b)
+        fields = {
+            "type": "reviewer", "name": "Review", "org_id": 5, "team_id": 3,
+            "parameters": {"top_p": 0.8, "nested": {"unset": None}},
+            "allowed_tools": [], "denied_tools": ["write"],
+            "default_token_budget": 300, "default_auto_terminate_at_budget": False,
+        }
+        created = await first.create_agent_config(fields)
+        elsewhere = await second.get_agent_config(created.id)
+        assert elsewhere is not None and elsewhere.to_dict() == created.to_dict()
+        another = await second.create_agent_config({"type": "global", "name": "Global"})
+        assert another.id > created.id
+        await first.update_agent_config(created.id, {"parameters": {"nested": {"replacement": None}}})
+        await second.update_agent_config(created.id, {"name": "Renamed", "enabled": False})
+        assert [c.id for c in await first.list_agent_configs(org_id=8)] == [another.id]
+        assert [c.id for c in await first.list_agent_configs(enabled_only=True)] == [another.id]
+        assert db_a.get_session("existing") is not None
+
+    with closing(ACPSessionsDB(path)) as restarted_db, closing(ACPSessionsDB(path)) as worker_db:
+        restarted, worker = ACPSessionStore(restarted_db), ACPSessionStore(worker_db)
+        record = await restarted.get_agent_config(created.id)
+        assert record is not None
+        expected = {**fields, "name": "Renamed", "enabled": False, "parameters": {"nested": {"replacement": None}}}
+        assert {key: record.to_dict()[key] for key in expected} == expected
+        assert await restarted.delete_agent_config(created.id)
+        assert await worker.get_agent_config(created.id) is None
+        assert not await worker.delete_agent_config(created.id)
+        assert (await worker.create_agent_config({"type": "other", "name": "Other"})).id > another.id
+
+
+@pytest.mark.asyncio
+async def test_admin_agent_config_concurrent_updates_keep_independent_fields(tmp_path):
+    """Overlap two worker updates and ID allocations on independent SQLite connections."""
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    path = str(tmp_path / "shared_acp.db")
+    with closing(ACPSessionsDB(path)) as db:
+        store = ACPSessionStore(db)
+        original = await store.create_agent_config({"type": "custom", "name": "Original"})
+        ready = Barrier(2)
+
+        def edit(changes):
+            with closing(ACPSessionsDB(path)) as worker_db:
+                worker = ACPSessionStore(worker_db)
+                ready.wait(timeout=5)
+                asyncio.run(worker.update_agent_config(original.id, changes))
+                return asyncio.run(worker.create_agent_config({"type": "custom", "name": "Another"})).id
+
+        ids = await asyncio.gather(
+            asyncio.to_thread(edit, {"name": "Renamed"}),
+            asyncio.to_thread(edit, {"max_token_budget": 50}),
+        )
+        assert len({original.id, *ids}) == 3
+        result = await store.get_agent_config(original.id)
+        assert result.name == "Renamed" and result.max_token_budget == 50
 
 
 class TestSessionCRUD:

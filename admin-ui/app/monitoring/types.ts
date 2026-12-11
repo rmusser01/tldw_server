@@ -99,16 +99,7 @@ export interface SystemAlert {
   metadata?: Record<string, unknown>;
 }
 
-export interface MetricsHistoryPoint {
-  timestamp: string;
-  label: string;
-  cpu: number;
-  memory: number;
-  diskUsage: number;
-  throughput: number;
-  activeConnections: number;
-  queueDepth: number;
-}
+export type MetricsHistoryPoint = import('@/lib/monitoring-metrics').MonitoringMetricsPoint;
 
 export type SystemHealthStatus = 'healthy' | 'warning' | 'critical' | 'unknown';
 export type SystemStatusKey =

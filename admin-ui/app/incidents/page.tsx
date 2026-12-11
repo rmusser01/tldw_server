@@ -526,17 +526,23 @@ function IncidentsPageContent() {
       setNotifyResults(result);
       const sentCount = result.notifications.filter((n) => n.status === 'sent').length;
       const unknownCount = result.notifications.filter((n) => n.status === 'unknown').length;
+      const failedCount = result.notifications.filter((n) => n.status === 'failed').length;
+      const summary = `Stakeholder delivery: ${sentCount} sent, ${failedCount} failed`;
       setNotifyCommandMessage(
         unknownCount > 0
           ? (
-            `${unknownCount} delivery outcome(s) are unknown and were not resent. `
+            `${summary}. ${unknownCount} delivery outcome(s) are unknown and were not resent. `
             + 'Confirm with the recipients before starting a new command.'
           )
           : result.replayed
-            ? 'Recovered the durable result from the original command.'
-            : '',
+            ? `${summary}. Recovered the durable result from the original command.`
+            : summary,
       );
-      success(`Notification sent to ${sentCount}/${result.notifications.length} recipient(s)`);
+      if (failedCount || unknownCount) {
+        showError(unknownCount ? `${summary}, ${unknownCount} unknown` : summary);
+      } else {
+        success(summary);
+      }
       await reload();
     } catch (err: unknown) {
       if (
@@ -566,9 +572,11 @@ function IncidentsPageContent() {
     }
   };
 
-  const handleNotifyStakeholders = async () => {
+  const failedRecipients = notifyResults?.notifications.filter((row) => row.status === 'failed').map((row) => row.email) ?? [];
+
+  const handleNotifyStakeholders = async (retryRecipients?: string[]) => {
     if (!notifyIncidentId || notifying || pendingStakeholderCommandRef.current) return;
-    const emails = notifyRecipients
+    const emails = retryRecipients ?? notifyRecipients
       .split(',')
       .map((email) => email.trim())
       .filter(Boolean);
@@ -1450,6 +1458,10 @@ function IncidentsPageContent() {
                     >
                       <Mail className="mr-2 h-4 w-4" />
                       Send Notification
+                    </Button>
+                  ) : failedRecipients.length > 0 ? (
+                    <Button onClick={() => void handleNotifyStakeholders(failedRecipients)} disabled={notifying}>
+                      Retry failed recipients
                     </Button>
                   ) : null}
                 </div>

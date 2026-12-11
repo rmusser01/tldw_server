@@ -193,6 +193,7 @@ async def _insert_user_deactivation_audit(
     actor_id: int | None,
     target_user_id: int,
     reason: str | None,
+    source_request_id: str | None = None,
 ) -> None:
     """Insert the required account audit in the source mutation transaction."""
 
@@ -201,6 +202,7 @@ async def _insert_user_deactivation_audit(
             "actor_id": actor_id,
             "target_user_id": target_user_id,
             "reason": reason,
+            **({"request_id": source_request_id} if source_request_id else {}),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -309,6 +311,7 @@ async def list_users(
     role: str | None,
     admin_capable: bool,
     is_active: bool | None,
+    is_verified: bool | None = None,
     mfa_enabled: bool | None = None,
     search: str | None,
     org_id: int | None,
@@ -325,6 +328,7 @@ async def list_users(
             role=role,
             admin_capable=admin_capable,
             is_active=is_active,
+            is_verified=is_verified,
             mfa_enabled=mfa_enabled,
             search=search,
             org_ids=org_ids,
@@ -396,11 +400,14 @@ async def get_user_details(
     user_id: int,
 ) -> dict[str, Any]:
     try:
-        await admin_scope_service.enforce_admin_user_scope(
-            principal,
-            user_id,
-            require_hierarchy=False,
-        )
+        try:
+            await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
+            can_manage = True
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+            await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
+            can_manage = False
 
         repo = await AuthnzUsersRepo.from_pool()
         user = await repo.get_user_by_id(user_id)
@@ -409,6 +416,7 @@ async def get_user_details(
 
         user_dict: dict[str, Any] = dict(user)
         user_dict.pop("password_hash", None)
+        user_dict["can_manage"] = can_manage
 
         return await with_resolved_storage_quota(user_dict)
     except UserNotFoundError as err:
@@ -1008,6 +1016,7 @@ async def delete_user(
                 actor_id=principal.user_id,
                 target_user_id=user_id,
                 reason=reason,
+                source_request_id=source_request_id,
             )
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,

@@ -10,6 +10,28 @@ const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 
+vi.mock('next/navigation', async () => {
+  const React = await import('react');
+  const router = {
+    replace: (url: string) => {
+      window.history.replaceState(null, '', url);
+      window.dispatchEvent(new Event('popstate'));
+    },
+  };
+  const subscribe = (notify: () => void) => {
+    window.addEventListener('popstate', notify);
+    return () => window.removeEventListener('popstate', notify);
+  };
+  return {
+    useRouter: () => router,
+    usePathname: () => '/acp-sessions',
+    useSearchParams: () => {
+      const query = React.useSyncExternalStore(subscribe, () => window.location.search);
+      return React.useMemo(() => new URLSearchParams(query), [query]);
+    },
+  };
+});
+
 vi.mock('@/components/PermissionGuard', () => ({
   PermissionGuard: ({ children }: { children: ReactNode }) => <>{children}</>,
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -45,6 +67,7 @@ vi.mock('@/lib/api-client', () => ({
     getACPSessions: vi.fn(),
     closeACPSession: vi.fn(),
     getUsersPage: vi.fn(),
+    getUser: vi.fn(),
     setSessionBudget: vi.fn(),
   },
 }));
@@ -53,6 +76,7 @@ type ApiMock = {
   getACPSessions: ReturnType<typeof vi.fn>;
   closeACPSession: ReturnType<typeof vi.fn>;
   getUsersPage: ReturnType<typeof vi.fn>;
+  getUser: ReturnType<typeof vi.fn>;
   setSessionBudget: ReturnType<typeof vi.fn>;
 };
 
@@ -69,6 +93,8 @@ const deferred = <T,>() => {
 };
 
 beforeEach(() => {
+  window.history.replaceState(null, '', '/acp-sessions');
+  apiMock.getUser.mockRejectedValue(new Error('Owner unavailable'));
   apiMock.getACPSessions.mockResolvedValue({
     sessions: [],
     total: 0,
@@ -108,7 +134,54 @@ describe('ACPSessionsPage filters', () => {
     expect(apiMock.getACPSessions).toHaveBeenLastCalledWith({
       agent_type: 'assistant',
       user_id: '42',
+      limit: '20',
+      offset: '0',
     });
+  });
+
+  it('resolves distinct visible owners even when their directory entries are past 200', async () => {
+    apiMock.getACPSessions.mockResolvedValue({ sessions: [
+      makeSession({ session_id: 'a', user_id: 201 }), makeSession({ session_id: 'b', user_id: 201 }),
+      makeSession({ session_id: 'c', user_id: 202 }),
+    ], total: 3 });
+    const directory = Array.from({ length: 201 }, (_, index) => ({ id: index + 1, username: `User-${index + 1}` }));
+    apiMock.getUser.mockImplementation(async (id: string) => {
+      const owner = directory[Number(id) - 1];
+      if (!owner) throw new Error('Missing');
+      return owner;
+    });
+    render(<ACPSessionsPage />);
+    expect(await screen.findAllByText('User-201')).toHaveLength(2);
+    expect(screen.getByText(/202.*unavailable/i)).toBeInTheDocument();
+    expect(apiMock.getUser.mock.calls.flat().sort()).toEqual(['201', '202']);
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
+  });
+
+  it('pages through filtered sessions, restores the URL and identifies the export scope', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => makeSession({
+      session_id: `s-${index}`, name: `Session-${index}`,
+    }));
+    apiMock.getACPSessions.mockImplementation(async (params: Record<string, string>) => {
+      const start = Number(params.offset || 0);
+      const size = Number(params.limit || 100);
+      return { sessions: rows.slice(start, start + size), total: rows.length };
+    });
+    const user = userEvent.setup();
+    const view = render(<ACPSessionsPage />);
+    await screen.findByText('Session-0');
+    await user.click(screen.getByRole('button', { name: 'Go to page 6' }));
+    expect(await screen.findByText('Session-100')).toBeInTheDocument();
+    expect(screen.queryByText('Session-0')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /export current page/i })).toBeInTheDocument();
+    view.unmount();
+    render(<ACPSessionsPage />);
+    await screen.findByText('Session-100');
+    await user.type(screen.getByPlaceholderText('User ID...'), '9');
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await screen.findByText('Session-0');
+    expect(apiMock.getACPSessions.mock.calls.map(([p]) => [p.offset, p.user_id])).toEqual([
+      ['0', undefined], ['100', undefined], ['100', undefined], ['0', '9'],
+    ]);
   });
 
   it('ignores slower stale responses from older session loads', async () => {

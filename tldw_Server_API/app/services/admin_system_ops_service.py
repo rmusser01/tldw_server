@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import errno
 import html
 import json
@@ -58,7 +59,8 @@ _INCIDENT_ACTION_ITEM_TEXT_MAX_LENGTH = 500
 _STAKEHOLDER_NOTIFICATION_COMMAND_LIMIT = 1_000
 _STAKEHOLDER_NOTIFICATION_RETENTION_DAYS = 30
 _STAKEHOLDER_NOTIFICATION_RECIPIENT_LIMIT = 100
-_STAKEHOLDER_NOTIFICATION_STATUSES = frozenset({"pending", "sending", "sent", "failed"})
+_STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES = frozenset({"sent", "failed", "unknown"})
+_STAKEHOLDER_NOTIFICATION_STATUSES = _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES | {"pending", "sending"}
 _UNSET = object()
 
 def _default_store_path() -> Path:
@@ -1285,12 +1287,14 @@ async def _add_incident_event_prepared(
     actor: str | None,
     producer: AdminWebhookEventProducer | None,
     preparation: ProductionEventPreparation | None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     async with _incident_marker_publication_guard(producer, preparation):
         return await asyncio.to_thread(
             _add_incident_event_store,
             incident_id=incident_id,
             note=note,
+            event_id=event_id,
             actor=actor,
             producer=producer,
             preparation=preparation,
@@ -1304,6 +1308,7 @@ def _add_incident_event_store(
     actor: str | None,
     producer: AdminWebhookEventProducer | None,
     preparation: ProductionEventPreparation | None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     """Persist one timeline event and its prepared marker atomically."""
 
@@ -1314,8 +1319,10 @@ def _add_incident_event_store(
             if incident.get("id") != incident_id:
                 continue
             updated_incident = _normalize_incident_record(incident)
+            if event_id and any(event.get("id") == event_id for event in updated_incident.get("timeline", [])):
+                return updated_incident
             event = {
-                "id": f"evt_{uuid4().hex[:10]}",
+                "id": event_id or f"evt_{uuid4().hex[:10]}",
                 "message": note,
                 "created_at": now,
                 "actor": actor,
@@ -1819,7 +1826,7 @@ def _stakeholder_notification_commands(store: dict[str, Any]) -> list[dict[str, 
                     error is not None
                     and (not isinstance(error, str) or len(error) > 200)
                 )
-                or (status != "failed" and error is not None)
+                or (status not in {"failed", "unknown"} and error is not None)
             ):
                 raise ValueError("stakeholder notification recipient is invalid")
             recipient_emails.add(email_addr)
@@ -1859,6 +1866,7 @@ def _prune_expired_stakeholder_notification_commands(
         if not (
             _incident_timestamp(command["created_at"]) < cutoff
             and all(
+                # Keep uncertain handoffs protected against replay after the regular retention window.
                 recipient["status"] in {"sent", "failed"}
                 for recipient in command["recipients"]
             )
@@ -1954,7 +1962,7 @@ def _complete_stakeholder_notification_recipient(
     status: str,
     error: str | None,
 ) -> None:
-    if status not in {"sent", "failed"}:
+    if status not in _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES:
         raise ValueError("stakeholder notification terminal status is invalid")
     with _locked_store(write=True, strict=True) as store:
         command = _find_stakeholder_notification_command(
@@ -2132,6 +2140,40 @@ async def _load_or_create_stakeholder_notification_command(
         )
 
 
+async def _record_stakeholder_delivery_outcome(
+    command: dict[str, Any],
+    *,
+    actor: str | None,
+    webhook_event_producer: AdminWebhookEventProducer | None,
+    source_request_id: str | None,
+) -> None:
+    """Publish a terminal summary once, including a replay after interrupted publication."""
+    statuses = [recipient["status"] for recipient in command["recipients"]]
+    if any(status not in _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES for status in statuses):
+        return
+    incident_id = command["incident_id"]
+    event_id = f"evt_delivery_{command['command_id'].removeprefix('sha256:')}"
+    try:
+        incident = await asyncio.to_thread(get_incident, incident_id=incident_id)
+        if any(event.get("id") == event_id for event in incident.get("timeline", [])):
+            return
+        producer, preparation = await _prepare_incident_capture(
+            webhook_event_producer=webhook_event_producer, source_request_id=source_request_id,
+        )
+        note = f"Stakeholder delivery: {statuses.count('sent')} sent, {statuses.count('failed')} failed"
+        if "unknown" in statuses:
+            note += f", {statuses.count('unknown')} unknown"
+        await _add_incident_event_prepared(
+            incident_id=incident_id, event_id=event_id, actor=actor or "system",
+            note=note,
+            producer=producer, preparation=preparation,
+        )
+    except ValueError as error:
+        # A later incident deletion does not invalidate a durable command result.
+        if str(error) != "not_found":
+            raise
+
+
 async def notify_incident_stakeholders(
     *,
     incident_id: str,
@@ -2144,7 +2186,7 @@ async def notify_incident_stakeholders(
     source_request_id: str | None = None,
 ) -> dict[str, Any]:
     """Durably claim and deliver one at-most-once stakeholder email command."""
-    from tldw_Server_API.app.core.AuthNZ.email_service import get_email_service
+    from tldw_Server_API.app.core.AuthNZ.email_service import EmailDeliveryUnconfirmed, get_email_service
 
     recipients_norm, message_norm = _normalize_stakeholder_notification_request(
         recipients,
@@ -2191,45 +2233,40 @@ async def notify_incident_stakeholders(
             break
         if email_service is None:
             raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
+        status = "failed"
+        error: str | None = "Delivery failed"
         try:
             accepted = await email_service.send_email(
                 to_email=email_addr,
                 subject=str(command["subject"]),
                 html_body=f"<pre>{html.escape(str(command['text_body']))}</pre>",
                 text_body=str(command["text_body"]),
+                raise_on_uncertain_delivery=True,
                 _template="incident_notification",
             )
-        except Exception as exc:  # noqa: BLE001 - provider failure is terminal for at-most-once delivery.
-            logger.warning(
-                "Incident stakeholder notification failed for recipient: {}",
-                type(exc).__name__,
-            )
-            await asyncio.to_thread(
-                _complete_stakeholder_notification_recipient,
-                command_id=command_id,
-                request_fingerprint=request_fingerprint,
-                email_addr=email_addr,
-                status="failed",
-                error="Delivery failed",
-            )
-        else:
-            if accepted is not True:
-                logger.warning(
-                    "Incident stakeholder notification provider rejected delivery"
-                )
-            await asyncio.to_thread(
-                _complete_stakeholder_notification_recipient,
-                command_id=command_id,
-                request_fingerprint=request_fingerprint,
-                email_addr=email_addr,
-                status="sent" if accepted is True else "failed",
-                error=None if accepted is True else "Delivery failed",
-            )
+            if accepted is True:
+                status, error = "sent", None
+        except EmailDeliveryUnconfirmed:
+            status, error = "unknown", "Provider acceptance could not be confirmed"
+        except Exception as exc:  # noqa: BLE001 - isolate a failed recipient from subsequent deliveries.
+            logger.warning("Incident stakeholder notification failed ({})", type(exc).__name__)
+        await asyncio.to_thread(
+            _complete_stakeholder_notification_recipient,
+            command_id=command_id,
+            request_fingerprint=request_fingerprint,
+            email_addr=email_addr,
+            status=status,
+            error=error,
+        )
 
     final_command = await asyncio.to_thread(
         _read_stakeholder_notification_command,
         command_id=command_id,
         request_fingerprint=request_fingerprint,
+    )
+    await _record_stakeholder_delivery_outcome(
+        final_command, actor=actor, webhook_event_producer=webhook_event_producer,
+        source_request_id=source_request_id,
     )
     return _stakeholder_notification_response(final_command, replayed=replayed)
 
@@ -2654,13 +2691,38 @@ _REPORT_FREQUENCIES = {"daily", "weekly", "monthly"}
 _REPORT_FORMATS = {"html", "json"}
 _REPORT_MAX_RECIPIENTS = 20
 _REPORT_MAX_SCHEDULES = 50
+_REPORT_CLAIM_TIMEOUT = timedelta(minutes=10)
+
+
+def _next_report_time(frequency: str, previous: datetime, after: datetime, month_day: int) -> str:
+    """Return the next UTC occurrence after a poll, coalescing missed intervals."""
+    if frequency == "monthly":
+        year, month = after.year, after.month
+        day = min(month_day, calendar.monthrange(year, month)[1])
+        candidate = previous.replace(year=year, month=month, day=day)
+        if candidate <= after:
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+            candidate = previous.replace(year=year, month=month, day=min(month_day, calendar.monthrange(year, month)[1]))
+        return candidate.isoformat()
+    interval = timedelta(days=7 if frequency == "weekly" else 1)
+    return (previous + interval * ((after - previous) // interval + 1)).isoformat()
+
+
+def _report_schedule_due(schedule: dict[str, Any]) -> str | None:
+    if not schedule.get("enabled", True):
+        return None
+    if schedule.get("next_run_at"):
+        return schedule["next_run_at"]
+    # Backfill schedules written before workers tracked a next run.
+    start = _parse_iso(schedule.get("last_sent_at") or schedule.get("created_at") or _now_iso())
+    return _next_report_time(schedule["frequency"], start, start, start.day)
 
 
 def _normalize_report_schedule(value: Any) -> dict[str, Any]:
     """Normalize and validate a compliance report schedule record."""
     if not isinstance(value, dict):
         raise ValueError("invalid_report_schedule")
-    schedule = dict(value)
+    schedule = {key: item for key, item in value.items() if not key.startswith("_")}
     schedule.setdefault("id", uuid4().hex[:16])
     schedule.setdefault("frequency", "weekly")
     schedule.setdefault("recipients", [])
@@ -2668,12 +2730,14 @@ def _normalize_report_schedule(value: Any) -> dict[str, Any]:
     schedule.setdefault("enabled", True)
     schedule.setdefault("created_at", _now_iso())
     schedule.setdefault("last_sent_at", None)
+    schedule["next_run_at"] = _report_schedule_due(schedule)
+    schedule.setdefault("last_delivery", None)
     return schedule
 
 
 def list_report_schedules() -> list[dict[str, Any]]:
     """List all compliance report schedules."""
-    with _locked_store() as store:
+    with _locked_store(strict=True) as store:
         raw = list(store.get("compliance_report_schedules", []))
     schedules = []
     for item in raw:
@@ -2721,6 +2785,9 @@ def create_report_schedule(
         "last_sent_at": None,
     }
 
+    schedule["next_run_at"] = _report_schedule_due(schedule)
+    schedule["_month_day"] = _parse_iso(schedule["created_at"]).day
+    schedule["last_delivery"] = None
     with _locked_store(write=True) as store:
         schedules = store.get("compliance_report_schedules", [])
         if len(schedules) >= _REPORT_MAX_SCHEDULES:
@@ -2728,7 +2795,7 @@ def create_report_schedule(
         schedules.append(schedule)
         store["compliance_report_schedules"] = schedules
 
-    return schedule
+    return _normalize_report_schedule(schedule)
 
 
 def update_report_schedule(
@@ -2744,6 +2811,8 @@ def update_report_schedule(
         schedules = store.get("compliance_report_schedules", [])
         for sched in schedules:
             if sched.get("id") == schedule_id:
+                previous_frequency = sched["frequency"]
+                previously_enabled = sched.get("enabled", True)
                 if frequency is not None:
                     freq_norm = frequency.strip().lower()
                     if freq_norm not in _REPORT_FREQUENCIES:
@@ -2766,6 +2835,11 @@ def update_report_schedule(
                     sched["format"] = fmt_norm
                 if enabled is not None:
                     sched["enabled"] = bool(enabled)
+                if sched["frequency"] != previous_frequency or sched["enabled"] != previously_enabled:
+                    now = _parse_iso(_now_iso())
+                    sched["_month_day"] = now.day
+                    sched["next_run_at"] = (_next_report_time(sched["frequency"], now, now, now.day)
+                                            if sched["enabled"] else None)
                 return _normalize_report_schedule(sched)
     raise ValueError("not_found")
 
@@ -2791,6 +2865,120 @@ def mark_report_schedule_sent(*, schedule_id: str) -> dict[str, Any]:
                 sched["last_sent_at"] = _now_iso()
                 return _normalize_report_schedule(sched)
     raise ValueError("not_found")
+
+
+def _report_schedule(store: dict[str, Any], schedule_id: str) -> dict[str, Any]:
+    for schedule in store["compliance_report_schedules"]:
+        if schedule.get("id") == schedule_id:
+            return schedule
+    raise ValueError("not_found")
+
+
+def list_due_report_schedule_ids() -> list[str]:
+    """Find due intervals or expired workers with unfinished delivery."""
+    now = _parse_iso(_now_iso())
+    with _locked_store(strict=True) as store:
+        return [
+            schedule["id"] for schedule in store["compliance_report_schedules"]
+            if schedule.get("enabled", True) and (
+                _parse_iso(_report_schedule_due(schedule)) <= now or
+                (schedule.get("_report_claim") and
+                 _parse_iso(schedule.get("_report_progress_at")) + _REPORT_CLAIM_TIMEOUT <= now)
+            )
+        ]
+
+
+def claim_report_delivery(schedule_id: str, trigger: str) -> dict[str, Any] | None:
+    """Reserve one report under the shared store lock before contacting the transport."""
+    changed = False
+    with _locked_store(write=True, should_write=lambda: changed) as store:
+        schedule = _report_schedule(store, schedule_id)
+        now = _parse_iso(_now_iso())
+        due = _report_schedule_due(schedule)
+        if trigger == "scheduled" and not due:
+            return None
+        delivery = schedule.get("last_delivery") or {}
+        outcomes = delivery.get("recipients", {})
+        resume = False
+        if schedule.get("_report_claim"):
+            if _parse_iso(schedule.get("_report_progress_at")) + _REPORT_CLAIM_TIMEOUT > now:
+                if trigger == "scheduled":
+                    return None
+                raise ValueError("delivery_in_progress")
+            # A crash after a provider handoff cannot distinguish acceptance from loss.
+            for recipient, status in outcomes.items():
+                if status == "sending":
+                    outcomes[recipient] = "unconfirmed"
+            schedule.pop("_report_claim")
+            changed = True
+            resume = "pending" in outcomes.values()
+            if resume and trigger == "retry":
+                raise ValueError("delivery_in_progress")
+
+        if not resume:
+            if trigger == "scheduled":
+                if _parse_iso(due) > now:
+                    return None
+                first = _parse_iso(schedule.get("last_sent_at") or schedule["created_at"])
+                month_day = schedule.setdefault("_month_day", first.day)
+                schedule["next_run_at"] = _next_report_time(schedule["frequency"], _parse_iso(due), now, month_day)
+            if trigger == "retry":
+                retry = [email for email in schedule["recipients"] if outcomes.get(email) == "failed"]
+                if not retry:
+                    raise ValueError("no_failed_recipients")
+                outcomes.update(dict.fromkeys(retry, "pending"))
+            else:
+                outcomes = dict.fromkeys(schedule["recipients"], "pending")
+                schedule.pop("_report_body", None)
+                schedule["_report_format"] = schedule["format"]
+            delivery = {"attempted_at": now.isoformat(), "trigger": trigger, "recipients": outcomes}
+            schedule["last_delivery"] = delivery
+
+        changed = True
+        claim = uuid4().hex
+        schedule["_report_claim"] = claim
+        schedule["_report_progress_at"] = now.isoformat()
+        return {
+            "claim": claim,
+            "format": schedule.get("_report_format", schedule["format"]),
+            "body": schedule.get("_report_body"),
+            "recipients": [email for email, state in outcomes.items() if state == "pending"],
+        }
+
+
+def save_report_body(schedule_id: str, claim: str, body: str) -> bool:
+    """Keep the report sent on the first attempt available for recipient retries."""
+    with _locked_store(write=True) as store:
+        schedule = _report_schedule(store, schedule_id)
+        if schedule.get("_report_claim") != claim:
+            return False
+        schedule["_report_body"] = body
+        return True
+
+
+def record_report_recipient(schedule_id: str, claim: str, recipient: str, status: str) -> bool:
+    """Persist the handoff before sending, then record confirmed or uncertain outcomes."""
+    with _locked_store(write=True) as store:
+        schedule = _report_schedule(store, schedule_id)
+        if schedule.get("_report_claim") != claim:
+            return False
+        delivery = schedule["last_delivery"]
+        outcomes = delivery["recipients"]
+        starting = status == "sending"
+        if outcomes.get(recipient) != ("pending" if starting else "sending"):
+            return False
+        if starting and (recipient not in schedule["recipients"] or
+                         (delivery["trigger"] == "scheduled" and not schedule.get("enabled", True))):
+            status = "skipped"
+        outcomes[recipient] = status
+        now = _now_iso()
+        schedule["_report_progress_at"] = now
+        if status == "sent":
+            schedule["last_sent_at"] = now
+        if not any(value in {"pending", "sending"} for value in outcomes.values()):
+            schedule.pop("_report_claim", None)
+            schedule.pop("_report_progress_at", None)
+        return status != "skipped"
 
 
 # ──────────────────────────────────────────────────────────────────────────────

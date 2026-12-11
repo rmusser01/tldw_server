@@ -93,6 +93,38 @@ async def test_sqlite_budget_routes_commit_and_clear_named_rows(sqlite_pool, mon
         assert await pool.fetchval("SELECT budgets_json FROM org_budgets WHERE org_id = ?", org_id) is None
 
 
+async def test_provider_budget_routes_round_trip_and_remove_only_named_caps(sqlite_pool, monkeypatch):
+    """Read, validate and remove provider caps without changing another organization."""
+    first = await _org(sqlite_pool, "First")
+    other = await _org(sqlite_pool, "Other")
+    url = "/api/v1/admin/budgets"
+    providers = {
+        "alpha": {"month_usd": 19.25, "day_usd": 2},
+        "beta": {"month_usd": 30, "day_usd": 6},
+    }
+    async with _admin_client(sqlite_pool, monkeypatch) as (client, _audit):
+        for org_id in (first, other):
+            response = await client.put(
+                f"{url}/{org_id}", json={"budgets": {"budget_month_tokens": 41, "provider_budgets": providers}}
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["budgets"]["provider_budgets"] == providers
+        invalid = await client.put(
+            f"{url}/{first}", json={"budgets": {"provider_budgets": {"alpha": {"day_usd": -1}}}}
+        )
+        assert invalid.status_code == 422
+        for name, remaining in (("alpha", {"beta": providers["beta"]}), ("beta", None)):
+            update = await client.put(
+                f"{url}/{first}", json={"budgets": {"provider_budgets": {name: None}}}
+            )
+            assert update.status_code == 200, update.text
+            read = (await client.get(url, params={"org_id": first})).json()["items"][0]["budgets"]
+            assert read["provider_budgets"] == remaining
+            assert read["budget_month_tokens"] == 41
+        other_read = (await client.get(url, params={"org_id": other})).json()["items"][0]["budgets"]
+        assert other_read["provider_budgets"] == providers
+
+
 async def _seed_billing(pool):
     if pool.pool is None:
         await pool.execute(

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
+import { UnlockAccountButton } from '@/components/users/UnlockAccountButton';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDateTime } from '@/lib/format';
@@ -32,6 +33,7 @@ interface UserProfileCardProps {
   isValidRole: (role: string) => boolean;
   onFormDataChange: (next: UserProfileFormData) => void;
   onSave: () => void;
+  onRefresh: () => Promise<void>;
 }
 
 const formatDate = (dateStr?: string) => formatDateTime(dateStr, { fallback: 'Never' });
@@ -54,6 +56,7 @@ export function UserProfileCard({
   isValidRole,
   onFormDataChange,
   onSave,
+  onRefresh,
 }: UserProfileCardProps) {
   const storage = formatStorage(user.storage_used_mb || 0, user.storage_quota_mb || 0);
 
@@ -65,6 +68,13 @@ export function UserProfileCard({
           <CardDescription>View and edit user details</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {user.security_locked_at && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="destructive">Locked</Badge>
+              <time dateTime={user.security_locked_at}>{formatDate(user.security_locked_at)}</time>
+              <UnlockAccountButton key={user.id} user={user} onRefresh={onRefresh} disabled={!isAuthorized} />
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <Label>User ID</Label>

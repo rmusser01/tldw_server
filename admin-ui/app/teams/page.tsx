@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, Suspense } from 'react';
+import { useCallback, useEffect, useRef, useState, Suspense } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -40,9 +40,53 @@ type TeamFormData = z.infer<typeof teamSchema>;
 const ALL_ORGANIZATIONS_SENTINEL = '__all__';
 
 function TeamsPageContent() {
-  const [teams, setTeams] = useState<Team[]>([]);
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [directoryError, setDirectoryError] = useState('');
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useUrlState<string>('org');
+  const loadOrganizations = useCallback(async () => {
+    setDirectoryError('');
+    setDirectoryLoaded(false);
+    try {
+      setOrganizations(await api.getOrganizations());
+    } catch (error) {
+      setOrganizations([]);
+      setDirectoryError(error instanceof Error ? error.message : 'Request failed');
+    } finally {
+      setDirectoryLoaded(true);
+    }
+  }, []);
+  useEffect(() => { void loadOrganizations(); }, [loadOrganizations]);
+  useEffect(() => {
+    if (selectedOrgId === undefined && organizations.length) setSelectedOrgId(String(organizations[0].id));
+  }, [organizations, selectedOrgId, setSelectedOrgId]);
+  return <TeamsDirectory key={selectedOrgId ?? ''} selectedOrgId={selectedOrgId} setSelectedOrgId={setSelectedOrgId}
+    organizations={organizations} directoryError={directoryError} directoryLoaded={directoryLoaded} retryDirectory={loadOrganizations} />;
+}
+
+async function readOrganizationTeams(orgId: string): Promise<Team[]> {
+  const teams: Team[] = [];
+  const limit = 100;
+  for (let offset = 0; ; offset += limit) {
+    const rows = await api.getTeams(orgId, { limit, offset });
+    if (!Array.isArray(rows)) throw new Error('Incomplete team directory');
+    teams.push(...rows);
+    if (rows.length < limit) return teams;
+  }
+}
+
+function TeamsDirectory({ organizations, selectedOrgId, setSelectedOrgId, directoryError, directoryLoaded, retryDirectory }: {
+  organizations: Organization[]; selectedOrgId?: string; setSelectedOrgId: (id?: string) => void;
+  directoryError: string; directoryLoaded: boolean; retryDirectory: () => void;
+}) {
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [readError, setReadError] = useState('');
+  const request = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
   const {
     page: currentPage,
@@ -76,59 +120,24 @@ function TeamsPageContent() {
     },
   });
 
-  const loadOrganizations = useCallback(async () => {
-    try {
-      const data = await api.getOrganizations();
-      const orgs = Array.isArray(data) ? data : [];
-      setOrganizations(orgs);
-    } catch (error) {
-      logger.error('Failed to load organizations', { component: 'TeamsPage', error: error instanceof Error ? error.message : String(error) });
-      setOrganizations([]);
-    }
-  }, []);
-
   const loadTeams = useCallback(async (orgId: string) => {
-    try {
-      setLoading(true);
-      if (orgId === '__all__') {
-        // Load teams from all organizations
-        const results = await Promise.allSettled(
-          organizations.map((org) => api.getTeams(String(org.id)))
-        );
-        const allTeams: Team[] = [];
-        const failedOrgs: string[] = [];
-        results.forEach((result, idx) => {
-          if (result.status === 'fulfilled' && Array.isArray(result.value)) {
-            allTeams.push(...result.value);
-          } else if (result.status === 'rejected') {
-            failedOrgs.push(String(organizations[idx]?.name ?? organizations[idx]?.id ?? idx));
-          }
-        });
-        setTeams(allTeams);
-        if (failedOrgs.length > 0) {
-          warning(`Failed to load teams for: ${failedOrgs.join(', ')}`);
-        }
-      } else {
-        const data = await api.getTeams(orgId);
-        setTeams(Array.isArray(data) ? data : []);
-      }
-    } catch (error) {
-      logger.error('Failed to load teams', { component: 'TeamsPage', error: error instanceof Error ? error.message : String(error) });
-      setTeams([]);
-    } finally {
-      setLoading(false);
-    }
+    const version = ++request.current;
+    setLoading(true);
+    setReadError('');
+    const targets = orgId === ALL_ORGANIZATIONS_SENTINEL ? organizations :
+      [organizations.find(org => String(org.id) === orgId) ?? { id: Number(orgId), name: orgId }];
+    const settled = await Promise.allSettled(targets.map(org => readOrganizationTeams(String(org.id))));
+    if (request.current !== version || !mounted.current) return;
+    const rows: Team[] = [];
+    const failed: string[] = [];
+    settled.forEach((result, index) => {
+      if (result.status === 'fulfilled') rows.push(...result.value);
+      else failed.push(`${targets[index].name} (#${targets[index].id})`);
+    });
+    setTeams(rows);
+    if (failed.length) setReadError(`Teams unavailable for ${failed.join(', ')}. Loaded ${targets.length - failed.length} of ${targets.length} organizations.`);
+    setLoading(false);
   }, [organizations]);
-
-  useEffect(() => {
-    loadOrganizations();
-  }, [loadOrganizations]);
-
-  useEffect(() => {
-    if (selectedOrgId === undefined && organizations.length > 0) {
-      setSelectedOrgId(String(organizations[0].id));
-    }
-  }, [organizations, selectedOrgId, setSelectedOrgId]);
 
   useEffect(() => {
     if (!showCreateForm) {
@@ -137,21 +146,8 @@ function TeamsPageContent() {
   }, [showCreateForm, teamForm]);
 
   useEffect(() => {
-    if (scopedOrganizationId) {
-      loadTeams(scopedOrganizationId);
-    } else if (isAllOrganizations && organizations.length > 0) {
-      // "All Organizations" mode: fetch teams for each org
-      setLoading(true);
-      Promise.allSettled(organizations.map(org => api.getTeams(String(org.id))))
-        .then(results => {
-          const allTeams = results.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
-          setTeams(allTeams);
-        })
-        .finally(() => setLoading(false));
-    } else {
-      setTeams([]);
-    }
-  }, [isAllOrganizations, loadTeams, organizations, scopedOrganizationId]);
+    if (selectedOrgId && directoryLoaded) void loadTeams(selectedOrgId);
+  }, [selectedOrgId, directoryLoaded, loadTeams]);
 
   const handleSubmit = teamForm.handleSubmit(async (data) => {
     if (!scopedOrganizationId) {
@@ -258,6 +254,7 @@ function TeamsPageContent() {
         )
           ? ((membersResponse as { items: unknown[] }).items).length
           : 0;
+      if (!mounted.current) return;
       const confirmed = await confirm({
         title: 'Delete team',
         message: `Delete "${team.name}"? This team has ${memberCount} member${memberCount === 1 ? '' : 's'}.`,
@@ -265,7 +262,7 @@ function TeamsPageContent() {
         variant: 'danger',
         icon: 'delete',
       });
-      if (!confirmed) return;
+      if (!confirmed || !mounted.current) return;
 
       setDeletingTeamId(team.id);
       await api.deleteTeam(targetOrgId, String(team.id));
@@ -334,7 +331,7 @@ function TeamsPageContent() {
       confirmText: 'Delete',
       requirePassword: false,
     });
-    if (!approval) return;
+    if (!approval || !mounted.current) return;
 
     try {
       setBulkDeleting(true);
@@ -511,6 +508,9 @@ function TeamsPageContent() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
+                {directoryError && <div role="alert">Organization directory unavailable. {directoryError} <Button variant="outline" onClick={retryDirectory}>Retry directory</Button></div>}
+                {readError && <div role="alert">{readError} <Button variant="outline" onClick={() => selectedOrgId && loadTeams(selectedOrgId)}>Retry teams</Button></div>}
+                {isAllOrganizations && <p className="mb-3 text-sm text-muted-foreground">Select one organization to use bulk actions.</p>}
                 {!canBrowseTeams ? (
                   <EmptyState
                     icon={Users}
@@ -531,16 +531,16 @@ function TeamsPageContent() {
                   <div className="py-4">
                     <TableSkeleton rows={4} columns={6} />
                   </div>
-                ) : filteredTeams.length === 0 ? (
+                ) : (readError || directoryError) && !teams.length ? null : filteredTeams.length === 0 ? (
                   <EmptyState
                     icon={Users}
-                    title={searchQuery ? 'No teams match your search.' : 'No teams found in this organization'}
+                    title={searchQuery ? 'No teams match your search.' : 'No teams found'}
                     description={
                       searchQuery
                         ? 'Adjust the query or clear search to see all teams.'
-                        : 'Create a team to start organizing members.'
+                        : isAllOrganizations ? 'Select an organization to create a team.' : 'Create a team to start organizing members.'
                     }
-                    actions={[
+                    actions={isAllOrganizations && !searchQuery ? [] : [
                       searchQuery
                         ? {
                             label: 'Clear search',
@@ -592,13 +592,13 @@ function TeamsPageContent() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead className="w-10">
+                          {!isAllOrganizations && <TableHead className="w-10">
                             <Checkbox
                               checked={allVisibleTeamsSelected}
                               onCheckedChange={(checked) => handleToggleSelectAllVisibleTeams(checked, paginatedTeams)}
                               aria-label="Select all visible teams"
                             />
-                          </TableHead>
+                          </TableHead>}
                           <TableHead>ID</TableHead>
                           <TableHead>Name</TableHead>
                           <TableHead>Description</TableHead>
@@ -609,13 +609,13 @@ function TeamsPageContent() {
                       <TableBody>
                         {paginatedTeams.map((team) => (
                           <TableRow key={team.id}>
-                            <TableCell>
+                            {!isAllOrganizations && <TableCell>
                               <Checkbox
                                 checked={selectedTeamIds.has(team.id)}
                                 onCheckedChange={(checked) => handleToggleSelectTeam(team.id, checked)}
                                 aria-label={`Select team ${team.name}`}
                               />
-                            </TableCell>
+                            </TableCell>}
                             <TableCell className="font-mono text-sm">{team.id}</TableCell>
                             <TableCell className="font-medium">{team.name}</TableCell>
                             <TableCell className="text-muted-foreground">

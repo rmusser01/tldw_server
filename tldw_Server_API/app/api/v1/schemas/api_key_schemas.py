@@ -1,6 +1,6 @@
 """Pydantic schemas for API key management endpoints."""
 
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -55,6 +55,48 @@ class APIKeyMetadata(BaseModel):
     last_used_at: Optional[UtcDatetime] = None
     last_used_ip: Optional[str] = None
     suspended_at: Optional[UtcDatetime] = None
+
+
+ApiKeyInventoryStatus = Literal["active", "revoked", "expired", "suspended", "rotated", "unknown"]
+ApiKeyHygieneFilter = Literal["needs-rotation", "expiring-soon", "inactive"]
+
+
+class ApiKeyInventoryRow(BaseModel):
+    """Metadata displayed to operators. Contains no credential or verifier."""
+    id: int
+    key_prefix: str | None = None
+    status: ApiKeyInventoryStatus
+    created_at: UtcDatetime | None = None
+    expires_at: UtcDatetime | None = None
+    last_used_at: UtcDatetime | None = None
+    owner_user_id: int
+    owner_username: str
+    owner_email: str
+
+
+class ApiKeyHygieneSummary(BaseModel):
+    examined: int
+    age_known: int
+    active: int
+    needs_rotation: int
+    expiring_soon: int
+    expiring_week: int
+    inactive: int
+
+
+class ApiKeyInventoryUsage(BaseModel):
+    """Cumulative attributed counters exposed on the visible inventory page."""
+    total_tokens: int = Field(ge=0)
+    estimated_cost_usd: float = Field(ge=0, allow_inf_nan=False)
+
+
+class ApiKeyInventoryPage(BaseModel):
+    items: list[ApiKeyInventoryRow]
+    total: int
+    summary: ApiKeyHygieneSummary
+    usage: dict[str, ApiKeyInventoryUsage] | None = Field(
+        None, description="Recorded usage for page keys. Null when omitted or unavailable.",
+    )
 
 
 class APIKeyCreateResponse(APIKeyMetadata):
