@@ -716,6 +716,13 @@ export function HistorySelectionReview({
       }
     }
   }
+  // A Retry (or a reload) shows a reply to this turn's question, so its card stops
+  // asking for a reload. The earlier attempt stays for inspection (W8-5).
+  const questionAnswered = (turn: HistorySelectionController["recoveries"][number]["turn"]) => {
+    const question = turn.admission?.input_message_id ?? turn.input_id
+    return selection.capture?.status === "captured" &&
+      Boolean(selection.capture.rows?.some((row) => row.role === "assistant" && row.parent_id === question))
+  }
   const renderRecovery = (
     entry: HistorySelectionController["recoveries"][number]
   ) => (
@@ -831,7 +838,9 @@ export function HistorySelectionReview({
               : entry.turn.state === "generated_unsaved"
               ? text("recoveryUnsavedReplyTitle", "Reply not saved")
               : entry.turn.persistence === "server" && entry.turn.admission
-                ? text("recoveryUnconfirmedTitle", "Reply not confirmed")
+                ? questionAnswered(entry.turn)
+                  ? text("recoveryAnsweredTitle", "Earlier reply not confirmed")
+                  : text("recoveryUnconfirmedTitle", "Reply not confirmed")
                 : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
@@ -853,6 +862,11 @@ export function HistorySelectionReview({
               ? text(
                   "nativeSavedQuestionRecoveryMessage",
                   "Your question is saved, and no reply is shown for it. To answer it, choose Review saved question; your question is not saved again. Any text that arrived is kept here. Nothing is sent again automatically."
+                )
+              : entry.turn.persistence === "server" && entry.turn.admission && questionAnswered(entry.turn)
+              ? text(
+                  "nativeAnsweredRecoveryMessage",
+                  "Your question now has a reply. This earlier attempt may also have saved one on the server. Any text it received is kept here. Nothing is sent again automatically."
                 )
               : text(
                   entry.turn.persistence === 'server' ? 'nativeRecoveryMessage' : 'recoveryMessage',
