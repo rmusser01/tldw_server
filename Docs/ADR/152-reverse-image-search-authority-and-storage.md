@@ -4,7 +4,7 @@
 **Date:** 2026-12-11
 **Backfilled from:** Previously approved reverse-image search design on `codex/reverse-image-search` at `587d428bd7`
 **Decision owner:** Project maintainer and design review
-**Related task:** TASK-16182
+**Related task:** TASK-16188
 **Related spec/plan:** `Docs/Design/2026-09-05-reverse-image-search-tools-design.md`
 
 ## Decision

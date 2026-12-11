@@ -346,5 +346,5 @@ and a benign image; absent those inputs, report each as unverified. An AI-author
 PR still needs the human requester's own rationale-bearing Change summary before
 merge; see the [merge policy](../superpowers/AI_GENERATED_PR_CHANGE_SUMMARY_POLICY_2026_04_17.md).
 
-See [TASK-16182](../../backlog/tasks/task-16182%20-%20Port-reverse-image-search-to-current-dev.md)
+See [TASK-16188](../../backlog/tasks/task-16188%20-%20Port-reverse-image-search-to-current-dev.md)
 for the dev port's test and security results, review, and deployment limits.
