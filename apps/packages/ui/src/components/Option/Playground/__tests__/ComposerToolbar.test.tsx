@@ -653,6 +653,33 @@ describe("composer context review actions", () => {
     },
   );
 
+  // The muted text class won over text-primaryStrong in the stylesheet, so an
+  // "on" toggle showed only a faint tint (seen in the 2026-12-10 review).
+  it("gives every on toggle the primary text colour without the muted one", async () => {
+    const user = userEvent.setup();
+    render(
+      <ToolbarHarness
+        optionsExpanded
+        contextToolsOpen
+        webSearch
+        hasDictation
+        speechAvailable
+        isListening
+      />,
+    );
+    await user.click(screen.getByTestId("composer-formatting-guide-toggle"));
+    for (const id of [
+      "knowledge-search-toggle",
+      "web-search-toggle",
+      "composer-formatting-guide-toggle",
+      "dictation-button",
+    ]) {
+      const toggle = screen.getByTestId(id);
+      expect(toggle).toHaveClass("text-primaryStrong");
+      expect(toggle).not.toHaveClass("text-text-muted");
+    }
+  });
+
   it("names Chat settings in sentence case like its neighbours", () => {
     render(<ToolbarHarness optionsExpanded />);
     expect(
