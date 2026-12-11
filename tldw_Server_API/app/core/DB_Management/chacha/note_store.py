@@ -25,7 +25,10 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     logger,
 )
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
-from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
+from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
+    rebind_semantic_chunk,
+    semantic_content_fingerprint,
+)
 from tldw_Server_API.app.core.Sync_Contracts.models import validate_notes_note_upsert_payload
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
@@ -251,6 +254,90 @@ class NoteStore:
             content_fingerprint=semantic_content_fingerprint(title, content, content_version),
             now=self._semantic_now(),
         )
+
+    def _mark_note_semantic_changed(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str | None,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> None:
+        """Move the semantic record to a new note version, re-embedding only changed text.
+
+        A version-only change (a tag or folder relink, a metadata edit) leaves an indexed
+        record's vectors valid, so they are re-bound to the new version (W5-4). Anything
+        else (new text, or a record that is not indexed) is marked dirty, as before. The
+        record has to follow every version: semantic results only admit a note whose
+        version equals its record's (W5-5).
+        """
+        if dataset_id is None:
+            dataset_id = self._ctx.db.note_semantic_store.resolve_enabled_dataset_for_local_mutation(
+                tx=conn
+            )
+        if dataset_id is None:
+            return
+        if self._advance_note_semantic_version(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        ):
+            return
+        self._mark_note_semantic_dirty(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        )
+
+    def _advance_note_semantic_version(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind an indexed record whose text is unchanged; return whether it did."""
+        store = self._ctx.db.note_semantic_store
+        manifest = store.load_indexed_note_manifest(dataset_id=dataset_id, note_id=note_id, tx=conn)
+        if manifest is None:
+            return False
+        record, chunks = manifest
+        if not chunks or record.content_version >= content_version:
+            return False
+        rebound: list[tuple[str, str]] = []
+        for chunk in chunks:
+            chunk_fingerprint = rebind_semantic_chunk(
+                chunk,
+                content_fingerprint=record.content_fingerprint,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            if chunk_fingerprint is None:
+                return False
+            rebound.append((chunk.chunk_id, chunk_fingerprint))
+        return store.advance_indexed_note(
+            dataset_id=dataset_id,
+            generation_id=record.generation_id,
+            note_id=note_id,
+            from_version=record.content_version,
+            content_version=content_version,
+            content_fingerprint=semantic_content_fingerprint(title, content, content_version),
+            chunk_fingerprints=rebound,
+            now=self._semantic_now(),
+            tx=conn,
+        ) is not None
 
     def _mark_note_semantic_tombstone(
         self,
@@ -2699,18 +2786,19 @@ class NoteStore:
                         note_id=note_id,
                         conn=transaction_conn,
                     )
-                    persisted = transaction_conn.execute(
-                        "SELECT title, content FROM notes WHERE id = ?",
-                        (note_id,),
-                    ).fetchone()
-                    self._mark_note_semantic_dirty(
-                        transaction_conn,
-                        dataset_id=semantic_dataset_id,
-                        note_id=note_id,
-                        title=str(persisted["title"]),
-                        content=str(persisted["content"]),
-                        content_version=next_version_val,
-                    )
+                persisted = transaction_conn.execute(
+                    "SELECT title, content FROM notes WHERE id = ?",
+                    (note_id,),
+                ).fetchone()
+                # A metadata-only update still moves the version, so the record follows it.
+                self._mark_note_semantic_changed(
+                    transaction_conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(persisted["title"]),
+                    content=str(persisted["content"]),
+                    content_version=next_version_val,
+                )
                 logger.info(f"Updated note ID {note_id} from version {expected_version} to version {next_version_val}.")
                 return True
 
@@ -2780,7 +2868,7 @@ class NoteStore:
                 projection=parse_wikilinks(str(note["content"] or ""), source_note_id=note_id),
                 conn=transaction_conn,
             )
-            self._mark_note_semantic_dirty(
+            self._mark_note_semantic_changed(
                 transaction_conn,
                 dataset_id=semantic_dataset_id,
                 note_id=note_id,
