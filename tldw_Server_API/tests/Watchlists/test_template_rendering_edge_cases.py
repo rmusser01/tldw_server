@@ -5,12 +5,15 @@ very long summaries, JS-style operator normalization, and build_items_context.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.services.outputs_service import (
+    OutputTemplateError,
     build_items_context_from_content_items,
+    group_items,
     render_output_template,
 )
 
@@ -256,15 +259,35 @@ def test_markdown_link_filter_no_url():
 # 9. Template syntax errors
 # ---------------------------------------------------------------------------
 
-def test_syntax_error_returns_original():
-    """Jinja2 syntax error falls back to returning original template."""
-    template = "{% for item in items %}"  # Missing endfor
-    result = render_output_template(template, {"items": []})
-    assert result == template
+@pytest.mark.parametrize("template", ["{% for item in items %}", "Hello {{ name"])
+def test_invalid_syntax_raises_a_render_error(template):
+    with pytest.raises(OutputTemplateError, match="Template rendering failed"):
+        render_output_template(template, {"items": [], "name": "World"})
 
 
-def test_unclosed_variable_returns_original():
-    """Unclosed {{ returns original template."""
-    template = "Hello {{ name"
-    result = render_output_template(template, {"name": "World"})
-    assert result == template
+@pytest.mark.parametrize("grouped", [True, False])
+def test_packaged_grouped_briefing_renders_items_and_optional_summaries(grouped):
+    template_dir = Path(__file__).resolve().parents[2] / "Config_Files/templates/watchlists"
+    template = (template_dir / "grouped_briefing_markdown.md").read_text(encoding="utf-8")
+    items = [
+        {"title": "Research & notes", "url": "https://example.org/a", "summary": "Short summary", "tags": ["Daily"]},
+        {"title": "Second", "url": "https://example.org/b", "tags": ["Daily"]},
+    ]
+    groups = group_items(items) if grouped else []
+    if groups:
+        groups[0]["summary"] = "Daily summary"
+    rendered = render_output_template(template, {
+        "title": "Digest", "items": items, "item_count": len(items), "groups": groups,
+        "has_groups": bool(groups), "group_count": len(groups),
+    })
+    assert "Research &amp; notes" in rendered
+    assert "https://example.org/a" in rendered
+    assert "Short summary" in rendered
+    assert "https://example.org/b" in rendered
+    assert ("## Daily (2 items)" in rendered) == grouped
+    assert ("> Daily summary" in rendered) == grouped
+    assert "{{" not in rendered
+
+
+def test_literal_briefing_is_valid_output():
+    assert render_output_template("Literal briefing", {}) == "Literal briefing"

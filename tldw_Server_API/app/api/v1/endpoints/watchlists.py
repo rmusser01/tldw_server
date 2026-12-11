@@ -23,6 +23,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
+from itertools import chain
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -7385,9 +7386,10 @@ async def create_output(
         "alert_count": report_snapshot.get("alert_count", 0),
     }
 
-    # Inject LLM summaries into context
+    # Grouped items are separate mappings from the flat template context.
     if llm_summaries:
-        for item_ctx in context.get("items", []):
+        grouped_items = (item for group in output_groups for item in group["items"])
+        for item_ctx in chain(context["items"], grouped_items):
             item_id = item_ctx.get("id")
             if item_id is not None and int(item_id) in llm_summaries:
                 item_ctx["llm_summary"] = llm_summaries[int(item_id)]
@@ -7399,8 +7401,7 @@ async def create_output(
         try:
             content = _render_template_with_context(output_template.body, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     elif template_record:
         context["template_name"] = template_record.name
         if template_record.description:
@@ -7408,8 +7409,7 @@ async def create_output(
         try:
             content = _render_template_with_context(template_record.content, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     else:
         if output_format == "html":
             content = _render_default_html(title, item_models)
@@ -8247,10 +8247,9 @@ async def preview_template(
     warnings: list[str] = []
     try:
         rendered = _render_template_with_context(payload.content, context)
-    except Exception as exc:
-        logger.warning(f"Template preview render error: {exc}")
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         warnings.append("Template rendering failed")
-        rendered = payload.content
+        rendered = ""
 
     return TemplatePreviewResponse(
         rendered=rendered,
